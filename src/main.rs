@@ -29,7 +29,11 @@ fn main() {
         Commands::Browser => println!("browser"),
         Commands::Doc => println!("doc"),
         Commands::Diff { .. } => match diff::diff() {
-            Ok(patch) => println!("{patch}"),
+            Ok(patch) => {
+                for line in patch {
+                    println!("{:?}", line)
+                }
+            }
             Err(err) => eprintln!("rxb: {err}"),
         },
     }
