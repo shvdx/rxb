@@ -1,0 +1,51 @@
+use std::{ffi::OsStr, io, path::Path, process};
+
+pub fn diff<I, S>(root: &Path, args: I) -> io::Result<String>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    git(&[0], |cmd| {
+        cmd.arg("-C")
+            .arg(root)
+            .args([
+                "--literal-pathspecs",
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                "--find-renames",
+            ])
+            .args(args)
+    })
+}
+
+fn git<F>(ok: &[i32], modifier: F) -> io::Result<String>
+where
+    F: FnOnce(&mut process::Command) -> &mut process::Command,
+{
+    let cmd = modifier(&mut process::Command::new("git"))
+        .env("GIT_PAGER", "cat")
+        .stdin(process::Stdio::null())
+        .output()?;
+
+    if !cmd.status.code().is_some_and(|code| ok.contains(&code)) {
+        let err = cmd_output(&cmd.stderr);
+
+        let msg = if err.is_empty() {
+            format!("git: {}", cmd.status)
+        } else {
+            err
+        };
+
+        return Err(io::Error::other(msg));
+    }
+
+    Ok(cmd_output(&cmd.stdout))
+}
+
+fn cmd_output(buf: &[u8]) -> String {
+    String::from_utf8_lossy(buf).trim().to_owned()
+}
