@@ -28,15 +28,10 @@ fn main() {
     match args.commands {
         Commands::Browser => println!("browser"),
         Commands::Doc => println!("doc"),
-        Commands::Diff { .. } => match diff::diff() {
-            Ok(patch) => {
-                for line in patch {
-                    println!("{:?}", line)
-                }
+        Commands::Diff { .. } => {
+            if let Err(err) = diff::diff() {
+                eprintln!("rxb: {}", err)
             }
-            Err(err) => eprintln!("rxb: {err}"),
-        },
+        }
     }
-
-    println!("Hello, world!");
 }

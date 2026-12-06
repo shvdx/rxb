@@ -3,6 +3,7 @@ use std::{io, path, sync::Arc};
 use crate::diff::Line::Note;
 
 mod git;
+mod view;
 
 #[derive(Debug)]
 pub enum Line {
@@ -14,9 +15,11 @@ pub enum Line {
     Note(Arc<str>),
 }
 
-pub fn diff() -> io::Result<Vec<Line>> {
+pub fn diff() -> io::Result<()> {
     let patch = git::diff(path::Path::new("."), ["HEAD"])?;
-    Ok(parse(&patch))
+    let lines = parse(&patch);
+
+    view::run(lines)
 }
 
 fn parse(patch: &str) -> Vec<Line> {
