@@ -18,7 +18,7 @@ enum Commands {
     Diff {
         #[arg(long)]
         staged: bool,
-        target: String,
+        target: Option<String>,
     },
 }
 
@@ -28,7 +28,10 @@ fn main() {
     match args.commands {
         Commands::Browser => println!("browser"),
         Commands::Doc => println!("doc"),
-        Commands::Diff { staged, target } => println!("diff"),
+        Commands::Diff { .. } => match diff::diff() {
+            Ok(patch) => println!("{patch}"),
+            Err(err) => eprintln!("rxb: {err}"),
+        },
     }
 
     println!("Hello, world!");
