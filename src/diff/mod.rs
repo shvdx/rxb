@@ -3,6 +3,7 @@ use std::{io, path, sync::Arc};
 use crate::diff::Line::Note;
 
 mod git;
+mod myers;
 mod view;
 
 #[derive(Debug)]
