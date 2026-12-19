@@ -77,7 +77,11 @@ fn paint(hl: &mut HighlightLines, text: &str, syntaxes: &SyntaxSet) -> Vec<(Rang
             at = range.end;
 
             let fg = style.foreground;
-            let color = if fg.a == 0 { Color::Indexed(fg.r) } else { Color::Reset };
+            let color = if fg.a == 0 {
+                Color::Indexed(fg.r)
+            } else {
+                Color::Reset
+            };
             (range, color)
         })
         .collect()
@@ -88,22 +92,38 @@ const PALETTE_RULES: [(&str, u8); 6] = [
     ("string", 2),
     ("constant", 3),
     ("keyword, storage", 5),
-    ("entity.name.function, support.function, meta.function-call", 4),
-    ("entity.name.type, entity.name.struct, entity.name.enum, support.type", 6),
+    (
+        "entity.name.function, support.function, meta.function-call",
+        4,
+    ),
+    (
+        "entity.name.type, entity.name.struct, entity.name.enum, support.type",
+        6,
+    ),
 ];
 
 fn palette_theme() -> Theme {
     let scopes = PALETTE_RULES
         .iter()
         .map(|&(scope, slot)| ThemeItem {
-            scope: scope.parse::<ScopeSelectors>().expect("valid scope selector"),
+            scope: scope
+                .parse::<ScopeSelectors>()
+                .expect("valid scope selector"),
             style: StyleModifier {
-                foreground: Some(SyntectColor { r: slot, g: 0, b: 0, a: 0 }),
+                foreground: Some(SyntectColor {
+                    r: slot,
+                    g: 0,
+                    b: 0,
+                    a: 0,
+                }),
                 background: None,
                 font_style: None,
             },
         })
         .collect();
 
-    Theme { scopes, ..Theme::default() }
+    Theme {
+        scopes,
+        ..Theme::default()
+    }
 }
