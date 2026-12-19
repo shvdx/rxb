@@ -37,6 +37,15 @@ pub fn diff() -> io::Result<()> {
     view::run(lines, commits)
 }
 
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+fn commit_lines(commit: &Commit) -> io::Result<Vec<Line>> {
+    let parent = commit.parent.as_deref().unwrap_or(EMPTY_TREE);
+    let patch = git::diff(path::Path::new("."), [parent, commit.sha.as_str()])?;
+
+    Ok(parse(&patch))
+}
+
 fn parse_log(log: &str) -> Vec<Commit> {
     log.lines()
         .filter_map(|row| {

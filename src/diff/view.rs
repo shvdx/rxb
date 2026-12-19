@@ -100,6 +100,39 @@ impl Patch {
     }
 }
 
+struct Screen {
+    patch: Patch,
+    nav: Nav,
+    collapsed: Vec<bool>,
+}
+
+impl Screen {
+    fn new(patch: Patch) -> Screen {
+        let nav = Nav {
+            focus: Focus::List,
+            entry: patch
+                .tree
+                .iter()
+                .position(|e| e.file.is_some())
+                .unwrap_or(0),
+            selected: 0,
+            top: 0,
+            cursor: 0,
+            anchor: None,
+            is_split: true,
+            show_tree: true,
+            center: false,
+        };
+        let collapsed = vec![false; patch.tree.len()];
+
+        Screen {
+            patch,
+            nav,
+            collapsed,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct FileStat {
     line: usize,
@@ -179,37 +212,18 @@ pub fn run(lines: Vec<super::Line>, commits: Vec<Commit>) -> io::Result<()> {
 
     let mut terminal = ratatui::init();
     palette::load();
-    let result = event_loop(&mut terminal, &patch, &commits);
+    let result = event_loop(&mut terminal, patch, &commits);
     let released = mouse(false);
     ratatui::restore();
     result.and(released)
 }
 
-fn event_loop(terminal: &mut DefaultTerminal, patch: &Patch, commits: &[Commit]) -> io::Result<()> {
-    let Patch {
-        lines,
-        marks,
-        colors,
-        rows,
-        files,
-        tree,
-    } = patch;
-
-    let mut nav = Nav {
-        focus: Focus::List,
-        entry: tree.iter().position(|e| e.file.is_some()).unwrap_or(0),
-        selected: 0,
-        top: 0,
-        cursor: 0,
-        anchor: None,
-        is_split: true,
-        show_tree: true,
-        center: false,
-    };
+fn event_loop(terminal: &mut DefaultTerminal, patch: Patch, commits: &[Commit]) -> io::Result<()> {
+    let mut work = Screen::new(patch);
+    let mut opened: Option<Screen> = None;
     let mut tab = Tab::Diff;
     let mut pending_g = false;
     let mut copied: Option<usize> = None;
-    let mut collapsed = vec![false; tree.len()];
     let mut drawn: Vec<(usize, Rect)> = Vec::new();
     let mut drag = Drag::Idle;
     let mut commit_at: usize = 0;
@@ -218,6 +232,25 @@ fn event_loop(terminal: &mut DefaultTerminal, patch: &Patch, commits: &[Commit])
     mouse(true)?;
 
     loop {
+        let in_log = tab == Tab::Commits && opened.is_none();
+        let screen = match (tab, opened.as_mut()) {
+            (Tab::Commits, Some(screen)) => screen,
+            _ => &mut work,
+        };
+        let Screen {
+            patch,
+            nav,
+            collapsed,
+        } = screen;
+        let Patch {
+            lines,
+            marks,
+            colors,
+            rows,
+            files,
+            tree,
+        } = &*patch;
+
         let size = terminal.size()?;
         let height = (size.height as usize).saturating_sub(2);
         let width = (size.width as usize).saturating_sub(2);
@@ -231,7 +264,7 @@ fn event_loop(terminal: &mut DefaultTerminal, patch: &Patch, commits: &[Commit])
         let range = file_range(lines.len(), rows, files, nav.selected, nav.is_split);
         let is_split = nav.is_split;
 
-        settle(&mut nav, range.clone(), height, |at| {
+        settle(nav, range.clone(), height, |at| {
             if is_split {
                 pair_height(lines, marks, colors, rows[at], view_width)
             } else {
@@ -246,16 +279,16 @@ fn event_loop(terminal: &mut DefaultTerminal, patch: &Patch, commits: &[Commit])
         drawn.clear();
 
         terminal.draw(|f| {
-            let hints = match (tab, nav.focus) {
-                (Tab::Commits, _) => COMMIT_HINTS,
-                (_, Focus::List) => LIST_HINTS,
-                (_, Focus::Diff) => DIFF_HINTS,
+            let hints = match (in_log, nav.focus) {
+                (true, _) => COMMIT_HINTS,
+                (false, Focus::List) => LIST_HINTS,
+                (false, Focus::Diff) => DIFF_HINTS,
             };
 
-            let status_line = if tab == Tab::Commits {
+            let status_line = if in_log {
                 Line::from(format!(" commit {}/{} ", commit_at + 1, commits.len()))
             } else {
-                status(lines, rows, files, nav, copied)
+                status(lines, rows, files, *nav, copied)
             };
             let fits = status_line.width() + hints.len() + 3 <= f.area().width as usize;
 
@@ -274,12 +307,12 @@ fn event_loop(terminal: &mut DefaultTerminal, patch: &Patch, commits: &[Commit])
             let body = frame_block.inner(f.area());
             f.render_widget(frame_block, f.area());
 
-            if tab == Tab::Commits {
+            if in_log {
                 draw_commits(f, body, commits, commit_top, commit_at);
                 return;
             }
 
-            if tab != Tab::Diff {
+            if matches!(tab, Tab::Prs | Tab::Stash) {
                 draw_placeholder(f, body, tab);
                 return;
             }
@@ -295,7 +328,7 @@ fn event_loop(terminal: &mut DefaultTerminal, patch: &Patch, commits: &[Commit])
                 ..body
             };
 
-            draw_files(f, list, tree, files, &collapsed, nav);
+            draw_files(f, list, tree, files, collapsed, *nav);
 
             let visible = nav.top..range.end;
             drawn = if nav.is_split {
@@ -305,8 +338,8 @@ fn event_loop(terminal: &mut DefaultTerminal, patch: &Patch, commits: &[Commit])
             };
 
             if nav.focus == Focus::Diff {
-                mark_selection(f, nav, &drawn);
-                mark_cursor(f, view, lines, rows, nav, &drawn);
+                mark_selection(f, *nav, &drawn);
+                mark_cursor(f, view, lines, rows, *nav, &drawn);
             }
         })?;
 
@@ -318,8 +351,8 @@ fn event_loop(terminal: &mut DefaultTerminal, patch: &Patch, commits: &[Commit])
         let key = match event::read()? {
             Event::Key(key) => key,
             Event::Mouse(event) => {
-                if tab == Tab::Diff && mouse_drag(&mut nav, &mut drag, event, &drawn) {
-                    copied = copy_picked(lines, rows, nav)?;
+                if tab == Tab::Diff && mouse_drag(nav, &mut drag, event, &drawn) {
+                    copied = copy_picked(lines, rows, *nav)?;
                 }
 
                 continue;
@@ -359,12 +392,25 @@ fn event_loop(terminal: &mut DefaultTerminal, patch: &Patch, commits: &[Commit])
             _ => {}
         }
 
-        if tab == Tab::Commits {
+        if in_log {
+            if key.code == KeyCode::Enter {
+                if let Some(commit) = commits.get(commit_at) {
+                    opened = Some(Screen::new(Patch::new(super::commit_lines(commit)?)));
+                }
+
+                continue;
+            }
+
             commit_at = commit_key(commit_at, key.code, commits.len());
             continue;
         }
 
-        if tab != Tab::Diff || files.is_empty() {
+        if tab == Tab::Commits && nav.focus == Focus::List && key.code == KeyCode::Esc {
+            opened = None;
+            continue;
+        }
+
+        if matches!(tab, Tab::Prs | Tab::Stash) || files.is_empty() {
             continue;
         }
 
@@ -379,14 +425,14 @@ fn event_loop(terminal: &mut DefaultTerminal, patch: &Patch, commits: &[Commit])
         }
 
         if nav.focus == Focus::Diff && key.code == KeyCode::Char('y') {
-            copied = copy_picked(lines, rows, nav)?;
+            copied = copy_picked(lines, rows, *nav)?;
             nav.anchor = None;
             continue;
         }
 
         match nav.focus {
-            Focus::List => list_key(&mut nav, key.code, tree, &mut collapsed, rows),
-            Focus::Diff => diff_key(&mut nav, key, height, range, lines, rows),
+            Focus::List => list_key(nav, key.code, tree, collapsed, rows),
+            Focus::Diff => diff_key(nav, key, height, range, lines, rows),
         }
     }
 }
