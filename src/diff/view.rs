@@ -38,15 +38,19 @@ const TAGS: [(Tab, &str); 4] = [
     (Tab::Stash, "Stash"),
 ];
 
-const LIST_HINTS: &str =
-    " j/k  gg/G  enter toggle/open  l/h expand/collapse  \\ tree  s split  tab/S-tab tabs  q quit ";
+const LIST_HINTS: &str = concat!(
+    " j/k  gg/G  enter toggle/open  l/h expand/collapse  / n/N find  ",
+    "\\ tree  s split  tab/S-tab tabs  q quit ",
+);
 const DIFF_HINTS: &str = concat!(
     " j/k  ^d/^u  gg/G  ]/[ change  / n/N find  V/y select/copy  ",
     "\\ tree  s split  esc files  tab/S-tab tabs  q quit ",
 );
 
-const COMMIT_HINTS: &str =
-    " j/k  gg/G  enter open/load  h/l branches/log  \\ branches  tab/S-tab tabs  q quit ";
+const COMMIT_HINTS: &str = concat!(
+    " j/k  gg/G  enter open/load  h/l branches/log  / n/N find  ",
+    "\\ branches  tab/S-tab tabs  q quit ",
+);
 
 const PANE_COLS_MIN: usize = 24;
 const PANE_COLS_MAX: usize = 40;
@@ -54,11 +58,43 @@ const _: () = assert!(PANE_COLS_MIN <= PANE_COLS_MAX);
 
 const PROMPT_HINTS: &str = " enter keep  esc cancel ";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Target {
+    Diff,
+    Files,
+    Branches,
+    Log,
+}
+
 struct Prompt {
     typed: String,
     before: String,
-    cursor: usize,
+    target: Target,
+    nav: Nav,
+    entry: usize,
+    at: usize,
     top: usize,
+}
+
+impl Prompt {
+    fn new(target: Target, nav: Nav, history: &History) -> Prompt {
+        Prompt {
+            typed: String::new(),
+            before: super::find::query(),
+            target,
+            nav,
+            entry: history.entry,
+            at: history.at,
+            top: history.top,
+        }
+    }
+
+    fn restore(&self, nav: &mut Nav, history: &mut History) {
+        *nav = self.nav;
+        history.entry = self.entry;
+        history.at = self.at;
+        history.top = self.top;
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -411,9 +447,13 @@ fn event_loop(
             }
 
             let query = super::find::query();
+            let target = prompt
+                .as_ref()
+                .map_or(target_of(in_log, history.focus, nav.focus), |p| p.target);
+            let is_searchable = matches!(tab, Tab::Diff | Tab::Commits);
 
-            if !in_log && (prompt.is_some() || !query.is_empty()) {
-                let count = found_count(lines, rows, files, *nav, &query);
+            if is_searchable && (prompt.is_some() || !query.is_empty()) {
+                let count = search_count(target, patch, collapsed, *nav, &history, &query);
 
                 frame_block = frame_block.title(find_title(&query, prompt.is_some(), &count));
             }
@@ -517,8 +557,6 @@ fn event_loop(
         }
 
         if let Some(open) = prompt.as_mut() {
-            let split_rows = if nav.is_split { Some(&rows[..]) } else { None };
-
             match key.code {
                 KeyCode::Char(c) => open.typed.push(c),
                 KeyCode::Backspace if !open.typed.is_empty() => _ = open.typed.pop(),
@@ -528,7 +566,7 @@ fn event_loop(
                 }
                 KeyCode::Esc | KeyCode::Backspace => {
                     super::find::set(&open.before);
-                    (nav.cursor, nav.top) = (open.cursor, open.top);
+                    open.restore(nav, &mut history);
                     prompt = None;
                     continue;
                 }
@@ -536,17 +574,45 @@ fn event_loop(
             }
 
             super::find::set(&open.typed);
+            open.restore(nav, &mut history);
 
-            match seek(
-                lines,
-                split_rows,
-                range.clone(),
-                open.cursor,
-                true,
-                &open.typed,
-            ) {
-                Some(at) => land(nav, at),
-                None => (nav.cursor, nav.top) = (open.cursor, open.top),
+            let query = open.typed.as_str();
+
+            match open.target {
+                Target::Diff => {
+                    let split_rows = if nav.is_split { Some(&rows[..]) } else { None };
+
+                    if let Some(at) =
+                        seek(lines, split_rows, range.clone(), nav.cursor, true, query)
+                    {
+                        land(nav, at);
+                    }
+                }
+                Target::Files => {
+                    let shown = visible(tree, collapsed);
+                    let from = shown.iter().position(|&k| k == nav.entry).unwrap_or(0);
+                    let hit = |k: usize| name_hit(&tree[shown[k]], query);
+
+                    if let Some(k) = seek_list(shown.len(), from, true, hit) {
+                        pick(nav, tree, shown[k]);
+                    }
+                }
+                Target::Branches => {
+                    let shown = visible(&history.tree, &history.collapsed);
+                    let from = shown.iter().position(|&k| k == history.entry).unwrap_or(0);
+                    let hit = |k: usize| name_hit(&history.tree[shown[k]], query);
+
+                    if let Some(k) = seek_list(shown.len(), from, true, hit) {
+                        history.entry = shown[k];
+                    }
+                }
+                Target::Log => {
+                    let hit = |k: usize| commit_hit(&history.commits[k], query);
+
+                    if let Some(k) = seek_list(history.commits.len(), history.at, true, hit) {
+                        history.at = k;
+                    }
+                }
             }
 
             continue;
@@ -573,6 +639,13 @@ fn event_loop(
             _ => {}
         }
 
+        if in_log && key.code == KeyCode::Char('/') {
+            let target = target_of(true, history.focus, nav.focus);
+
+            prompt = Some(Prompt::new(target, *nav, &history));
+            continue;
+        }
+
         if in_log {
             match history_key(&mut history, key.code, &branches) {
                 Ok(true) => {
@@ -590,7 +663,11 @@ fn event_loop(
             continue;
         }
 
-        if tab == Tab::Commits && nav.focus == Focus::List && key.code == KeyCode::Esc {
+        if tab == Tab::Commits
+            && nav.focus == Focus::List
+            && key.code == KeyCode::Esc
+            && super::find::query().is_empty()
+        {
             opened = None;
             continue;
         }
@@ -609,13 +686,10 @@ fn event_loop(
             continue;
         }
 
-        if nav.focus == Focus::Diff && key.code == KeyCode::Char('/') {
-            prompt = Some(Prompt {
-                typed: String::new(),
-                before: super::find::query(),
-                cursor: nav.cursor,
-                top: nav.top,
-            });
+        if key.code == KeyCode::Char('/') {
+            let target = target_of(false, history.focus, nav.focus);
+
+            prompt = Some(Prompt::new(target, *nav, &history));
             continue;
         }
 
@@ -653,6 +727,15 @@ fn list_key(nav: &mut Nav, code: KeyCode, tree: &[Entry], collapsed: &mut [bool]
                 pick(nav, tree, parent);
             }
         }
+        KeyCode::Char('n') | KeyCode::Char('N') => {
+            let query = super::find::query();
+            let hit = |k: usize| name_hit(&tree[shown[k]], &query);
+
+            if let Some(k) = step(shown.len(), at, code == KeyCode::Char('n'), hit) {
+                pick(nav, tree, shown[k]);
+            }
+        }
+        KeyCode::Esc => super::find::set(""),
         KeyCode::Char('s') => toggle_split(nav, rows),
         _ => {}
     }
@@ -803,6 +886,16 @@ fn history_key(history: &mut History, code: KeyCode, branches: &[Branch]) -> io:
     match history.focus {
         Pane::Commits => match code {
             KeyCode::Enter => return Ok(true),
+            KeyCode::Char('n') | KeyCode::Char('N') => {
+                let query = super::find::query();
+                let hit = |k: usize| commit_hit(&history.commits[k], &query);
+                let forward = code == KeyCode::Char('n');
+
+                if let Some(k) = step(history.commits.len(), history.at, forward, hit) {
+                    history.at = k;
+                }
+            }
+            KeyCode::Esc if !super::find::query().is_empty() => super::find::set(""),
             KeyCode::Esc | KeyCode::Char('h') if history.show_branches => {
                 history.focus = Pane::Branches
             }
@@ -824,6 +917,15 @@ fn branch_key(history: &mut History, code: KeyCode, branches: &[Branch]) -> io::
     let entry = &history.tree[history.entry];
 
     match code {
+        KeyCode::Char('n') | KeyCode::Char('N') => {
+            let query = super::find::query();
+            let hit = |k: usize| name_hit(&history.tree[shown[k]], &query);
+
+            if let Some(k) = step(shown.len(), at, code == KeyCode::Char('n'), hit) {
+                history.entry = shown[k];
+            }
+        }
+        KeyCode::Esc => super::find::set(""),
         KeyCode::Char('j') | KeyCode::Down => history.entry = shown[(at + 1).min(shown.len() - 1)],
         KeyCode::Char('k') | KeyCode::Up => history.entry = shown[at.saturating_sub(1)],
         KeyCode::Char('g') | KeyCode::Home => history.entry = shown[0],
@@ -875,10 +977,7 @@ fn branch_label(entry: &Entry, is_shown: bool, is_head: bool, is_collapsed: bool
             chevron,
             Style::new().add_modifier(Modifier::DIM),
         ));
-        spans.push(Span::styled(
-            entry.name.as_str(),
-            Style::new().add_modifier(Modifier::BOLD),
-        ));
+        spans.extend(lit(&entry.name, Style::new().add_modifier(Modifier::BOLD)));
 
         return Line::from(spans);
     }
@@ -890,7 +989,7 @@ fn branch_label(entry: &Entry, is_shown: bool, is_head: bool, is_collapsed: bool
     }
 
     spans.push(Span::raw("  "));
-    spans.push(Span::styled(entry.name.as_str(), style));
+    spans.extend(lit(&entry.name, style));
 
     Line::from(spans)
 }
@@ -936,9 +1035,7 @@ fn draw_branches(frame: &mut Frame, area: Rect, history: &History, branches: &[B
         frame.render_widget(label, rect);
 
         if k == history.entry && history.focus == Pane::Branches {
-            frame
-                .buffer_mut()
-                .set_style(rect, Style::new().bg(palette::tints().select));
+            tint(frame, rect, palette::tints().select);
         }
     }
 }
@@ -1001,23 +1098,28 @@ fn draw_commits(frame: &mut Frame, area: Rect, commits: &[Commit], top: usize, a
     for (y, (k, commit)) in (area.y..area.bottom()).zip(shown) {
         let sha = commit.sha.get(..7).unwrap_or(&commit.sha);
 
-        let line = Line::from(vec![
-            Span::raw(" "),
-            Span::styled(sha.to_owned(), Style::new().fg(Color::Yellow)),
-            Span::raw("  "),
-            Span::styled(
-                format!("{:<age_cols$}", commit.age),
-                Style::new().add_modifier(Modifier::DIM),
-            ),
-            Span::raw("  "),
-            Span::styled(
-                format!("{:<author_cols$.author_cols$}", commit.author),
-                Style::new().fg(Color::Blue),
-            ),
-            Span::raw("  "),
-            refs_span(&commit.refs),
-            Span::raw(commit.subject.clone()),
-        ]);
+        let author = format!("{:<author_cols$.author_cols$}", commit.author);
+        let refs = if commit.refs.is_empty() {
+            String::new()
+        } else {
+            format!("({}) ", commit.refs)
+        };
+
+        let mut spans = vec![Span::raw(" ")];
+
+        spans.extend(lit(sha, Style::new().fg(Color::Yellow)));
+        spans.push(Span::raw("  "));
+        spans.push(Span::styled(
+            format!("{:<age_cols$}", commit.age),
+            Style::new().add_modifier(Modifier::DIM),
+        ));
+        spans.push(Span::raw("  "));
+        spans.extend(lit(&author, Style::new().fg(Color::Blue)));
+        spans.push(Span::raw("  "));
+        spans.extend(lit(&refs, Style::new().fg(Color::Magenta)));
+        spans.extend(lit(&commit.subject, Style::new()));
+
+        let line = Line::from(spans);
 
         let rect = Rect {
             y,
@@ -1028,9 +1130,7 @@ fn draw_commits(frame: &mut Frame, area: Rect, commits: &[Commit], top: usize, a
         frame.render_widget(line, rect);
 
         if k == at {
-            frame
-                .buffer_mut()
-                .set_style(rect, Style::new().bg(palette::tints().select));
+            tint(frame, rect, palette::tints().select);
         }
     }
 }
@@ -1175,10 +1275,7 @@ fn entry_label<'a>(
             chevron,
             Style::new().add_modifier(Modifier::DIM),
         ));
-        spans.push(Span::styled(
-            entry.name.as_str(),
-            Style::new().add_modifier(Modifier::BOLD),
-        ));
+        spans.extend(lit(&entry.name, Style::new().add_modifier(Modifier::BOLD)));
 
         return Line::from(spans);
     };
@@ -1191,7 +1288,7 @@ fn entry_label<'a>(
     };
 
     spans.push(Span::raw("  "));
-    spans.push(Span::styled(entry.name.as_str(), name_style));
+    spans.extend(lit(&entry.name, name_style));
 
     if stat.added > 0 {
         spans.push(Span::styled(
@@ -1265,9 +1362,7 @@ fn draw_files(
         frame.render_widget(entry_label(entry, files, is_current, collapsed[k]), rect);
 
         if k == nav.entry && nav.focus == Focus::List {
-            frame
-                .buffer_mut()
-                .set_style(rect, Style::new().bg(palette::tints().select));
+            tint(frame, rect, palette::tints().select);
         }
     }
 }
@@ -1809,6 +1904,129 @@ fn status(
     )
 }
 
+fn target_of(in_log: bool, pane: Pane, focus: Focus) -> Target {
+    match (in_log, pane, focus) {
+        (true, Pane::Branches, _) => Target::Branches,
+        (true, Pane::Commits, _) => Target::Log,
+        (false, _, Focus::List) => Target::Files,
+        (false, _, Focus::Diff) => Target::Diff,
+    }
+}
+
+fn search_count(
+    target: Target,
+    patch: &Patch,
+    collapsed: &[bool],
+    nav: Nav,
+    history: &History,
+    query: &str,
+) -> String {
+    match target {
+        Target::Diff => found_count(&patch.lines, &patch.rows, &patch.files, nav, query),
+        Target::Files => {
+            let shown = visible(&patch.tree, collapsed);
+            let at = shown.iter().position(|&k| k == nav.entry).unwrap_or(0);
+
+            tally(shown.len(), at, |k| name_hit(&patch.tree[shown[k]], query))
+        }
+        Target::Branches => {
+            let shown = visible(&history.tree, &history.collapsed);
+            let at = shown.iter().position(|&k| k == history.entry).unwrap_or(0);
+
+            tally(shown.len(), at, |k| {
+                name_hit(&history.tree[shown[k]], query)
+            })
+        }
+        Target::Log => tally(history.commits.len(), history.at, |k| {
+            commit_hit(&history.commits[k], query)
+        }),
+    }
+}
+
+fn tally(count: usize, at: usize, hit: impl Fn(usize) -> bool) -> String {
+    let total = (0..count).filter(|&k| hit(k)).count();
+
+    if total == 0 {
+        return "no match".to_owned();
+    }
+
+    let k = (0..=at.min(count - 1)).filter(|&k| hit(k)).count();
+
+    format!("{k}/{total}")
+}
+
+fn seek_list(
+    count: usize,
+    from: usize,
+    forward: bool,
+    hit: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+
+    let from = from.min(count - 1);
+
+    if forward {
+        (from..count).chain(0..from).find(|&k| hit(k))
+    } else {
+        (0..=from)
+            .rev()
+            .chain((from + 1..count).rev())
+            .find(|&k| hit(k))
+    }
+}
+
+fn step(count: usize, at: usize, forward: bool, hit: impl Fn(usize) -> bool) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+
+    let from = if forward {
+        (at + 1) % count
+    } else {
+        (at + count - 1) % count
+    };
+
+    seek_list(count, from, forward, hit)
+}
+
+fn name_hit(entry: &Entry, query: &str) -> bool {
+    !super::find::matches(&entry.name, query).is_empty()
+}
+
+fn commit_hit(commit: &Commit, query: &str) -> bool {
+    [&commit.sha, &commit.author, &commit.refs, &commit.subject]
+        .iter()
+        .any(|text| !super::find::matches(text, query).is_empty())
+}
+
+fn lit(text: &str, style: Style) -> Vec<Span<'static>> {
+    let found = super::find::ranges(text);
+    let hit = Style {
+        bg: Some(palette::tints().found),
+        ..style
+    };
+
+    let mut out = Vec::new();
+    let mut at = 0;
+
+    for range in found {
+        if at < range.start {
+            out.push(Span::styled(text[at..range.start].to_owned(), style));
+        }
+
+        out.push(Span::styled(text[range.clone()].to_owned(), hit));
+        at = range.end;
+    }
+
+    if at < text.len() {
+        out.push(Span::styled(text[at..].to_owned(), style));
+    }
+
+    out
+}
+
 fn found_count(
     lines: &[super::Line],
     rows: &[Row],
@@ -2293,6 +2511,22 @@ mod tests {
             seek(&lines, Some(&rows), 0..rows.len(), 4, true, "bar"),
             Some(3)
         );
+    }
+
+    #[test]
+    fn list_search_wraps_both_ways() {
+        let names = ["main", "feat/x", "fix", "origin/main"];
+        let hit = |k: usize| names[k].contains("ma");
+
+        assert_eq!(seek_list(4, 0, true, hit), Some(0));
+        assert_eq!(seek_list(4, 1, true, hit), Some(3));
+        assert_eq!(step(4, 3, true, hit), Some(0));
+        assert_eq!(step(4, 0, false, hit), Some(3));
+        assert_eq!(step(4, 0, true, |_| false), None);
+        assert_eq!(seek_list(0, 0, true, hit), None);
+        assert_eq!(tally(4, 3, hit), "2/2");
+        assert_eq!(tally(4, 1, hit), "1/2");
+        assert_eq!(tally(4, 0, |_| false), "no match");
     }
 
     #[test]
