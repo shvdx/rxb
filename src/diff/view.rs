@@ -274,10 +274,10 @@ pub fn run(
     branches: Vec<Branch>,
     fetched: Option<Receiver<io::Result<Vec<Branch>>>>,
 ) -> io::Result<()> {
-    let patch = Patch::new(lines);
-
     let mut terminal = ratatui::init();
     palette::load();
+
+    let patch = Patch::new(lines);
     let result = event_loop(&mut terminal, patch, commits, branches, fetched);
     let released = mouse(false);
     ratatui::restore();
@@ -295,7 +295,7 @@ fn event_loop(
     let mut opened: Option<Screen> = None;
     let mut tab = Tab::Diff;
     let mut pending_g = false;
-    let mut copied: Option<usize> = None;
+    let mut notice: Option<String> = None;
     let mut drawn: Vec<(usize, Rect)> = Vec::new();
     let mut drag = Drag::Idle;
     let mut history = History::new(commits, &branches);
@@ -308,11 +308,14 @@ fn event_loop(
         {
             fetched = None;
 
-            if let Ok(fresh) = result {
-                let shown = history.branch.map(|b| branches[b].refname.clone());
+            match result {
+                Ok(fresh) => {
+                    let shown = history.branch.map(|b| branches[b].refname.clone());
 
-                branches = fresh;
-                history.set_branches(&branches, shown.as_deref());
+                    branches = fresh;
+                    history.set_branches(&branches, shown.as_deref());
+                }
+                Err(err) => notice = Some(format!("fetch: {}", failure(&err))),
             }
         }
 
@@ -377,9 +380,9 @@ fn event_loop(
             };
 
             let status_line = if in_log {
-                log_status(&history, &branches, fetched.is_some())
+                log_status(&history, &branches, fetched.is_some(), notice.as_deref())
             } else {
-                status(lines, rows, files, *nav, copied)
+                status(lines, rows, files, *nav, notice.as_deref())
             };
             let fits = status_line.width() + hints.len() + 3 <= f.area().width as usize;
 
@@ -474,7 +477,7 @@ fn event_loop(
             Event::Key(key) => key,
             Event::Mouse(event) => {
                 if tab == Tab::Diff && mouse_drag(nav, &mut drag, event, &drawn) {
-                    copied = copy_picked(lines, rows, *nav)?;
+                    notice = copy_picked(lines, rows, *nav)?.map(|n| format!("copied {n} lines"));
                 }
 
                 continue;
@@ -486,7 +489,7 @@ fn event_loop(
             continue;
         }
 
-        copied = None;
+        notice = None;
 
         if drag == Drag::Released {
             drag = Drag::Idle;
@@ -515,15 +518,17 @@ fn event_loop(
         }
 
         if in_log {
-            if history_key(&mut history, key.code, &branches)?
-                && let Some(commit) = history.commits.get(history.at)
-            {
-                let lines = super::commit_lines(commit)?;
-                let detail = super::commit_detail(commit)?;
-                let mut screen = Screen::new(Patch::new(lines));
-
-                screen.head = commit_head(commit, &detail, &screen.patch.files);
-                opened = Some(screen);
+            match history_key(&mut history, key.code, &branches) {
+                Ok(true) => {
+                    if let Some(commit) = history.commits.get(history.at) {
+                        match open_commit(commit) {
+                            Ok(screen) => opened = Some(screen),
+                            Err(err) => notice = Some(failure(&err)),
+                        }
+                    }
+                }
+                Ok(false) => {}
+                Err(err) => notice = Some(failure(&err)),
             }
 
             continue;
@@ -549,7 +554,7 @@ fn event_loop(
         }
 
         if nav.focus == Focus::Diff && key.code == KeyCode::Char('y') {
-            copied = copy_picked(lines, rows, *nav)?;
+            notice = copy_picked(lines, rows, *nav)?.map(|n| format!("copied {n} lines"));
             nav.anchor = None;
             continue;
         }
@@ -852,15 +857,36 @@ fn draw_branches(frame: &mut Frame, area: Rect, history: &History, branches: &[B
     }
 }
 
-fn log_status(history: &History, branches: &[Branch], is_fetching: bool) -> Line<'static> {
+fn log_status(
+    history: &History,
+    branches: &[Branch],
+    is_fetching: bool,
+    notice: Option<&str>,
+) -> Line<'static> {
     let name = history.branch.map_or("HEAD", |b| branches[b].name.as_str());
     let fetching = if is_fetching { " · fetching" } else { "" };
+    let note = notice.map_or(String::new(), |n| format!(" · {n}"));
 
     Line::from(format!(
-        " {name} · commit {}/{}{fetching} ",
+        " {name} · commit {}/{}{fetching}{note} ",
         history.at + 1,
         history.commits.len()
     ))
+}
+
+fn open_commit(commit: &Commit) -> io::Result<Screen> {
+    let lines = super::commit_lines(commit)?;
+    let detail = super::commit_detail(commit)?;
+    let mut screen = Screen::new(Patch::new(lines));
+
+    screen.head = commit_head(commit, &detail, &screen.patch.files);
+    Ok(screen)
+}
+
+fn failure(err: &io::Error) -> String {
+    let text = err.to_string();
+
+    text.lines().next().unwrap_or("git failed").to_owned()
 }
 
 fn commit_key(at: usize, code: KeyCode, count: usize) -> usize {
@@ -1592,10 +1618,12 @@ fn status(
     rows: &[Row],
     files: &[FileStat],
     nav: Nav,
-    copied: Option<usize>,
+    notice: Option<&str>,
 ) -> Line<'static> {
+    let note = notice.map_or(String::new(), |n| format!(" · {n}"));
+
     let Some(&stat) = files.get(nav.selected) else {
-        return Line::from(" no changes ");
+        return Line::from(format!(" no changes{note} "));
     };
 
     let start = stat.line;
@@ -1618,11 +1646,9 @@ fn status(
         _ => String::new(),
     };
 
-    let copy = copied.map_or(String::new(), |n| format!(" · copied {n} lines"));
-
     Line::styled(
         format!(
-            " {} · file {}/{} · change {change}/{changes}{number}{copy} ",
+            " {} · file {}/{} · change {change}/{changes}{number}{note} ",
             file_path(lines, stat),
             nav.selected + 1,
             files.len(),
