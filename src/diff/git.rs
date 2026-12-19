@@ -26,7 +26,11 @@ pub fn log(root: &Path, limit: u32) -> io::Result<String> {
     git(&[0], |cmd| {
         cmd.arg("-C")
             .arg(root)
-            .args(["log", "--no-color", "--format=%H%x00%P%x00%an%x00%ar%x00%s"])
+            .args([
+                "log",
+                "--no-color",
+                "--format=%H%x00%P%x00%an%x00%ar%x00%D%x00%s",
+            ])
             .arg(format!("-n{limit}"))
     })
 }

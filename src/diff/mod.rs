@@ -25,6 +25,7 @@ pub struct Commit {
     parent: Option<String>,
     author: String,
     age: String,
+    refs: String,
     subject: String,
 }
 
@@ -77,7 +78,7 @@ fn pr_number(subject: &str) -> Option<u32> {
 fn parse_log(log: &str) -> Vec<Commit> {
     log.lines()
         .filter_map(|row| {
-            let mut fields = row.splitn(5, '\0');
+            let mut fields = row.splitn(6, '\0');
 
             Some(Commit {
                 sha: fields.next()?.to_owned(),
@@ -89,6 +90,7 @@ fn parse_log(log: &str) -> Vec<Commit> {
                     .map(Into::into),
                 author: fields.next()?.to_owned(),
                 age: fields.next()?.to_owned(),
+                refs: fields.next()?.to_owned(),
                 subject: fields.next()?.to_owned(),
             })
         })
@@ -177,7 +179,8 @@ mod tests {
 
     #[test]
     fn log_keeps_first_parent_and_whole_subject() {
-        let log = "a1\0p1 p2\0Ann\02 days ago\0merge: x \0 y\nb2\0\0Bo\01 year ago\0init\nbroken";
+        let log = "a1\0p1 p2\0Ann\02 days ago\0HEAD -> main\0merge: x \0 y\n\
+                   b2\0\0Bo\01 year ago\0\0init\nbroken";
         let commits = parse_log(log);
 
         assert_eq!(commits.len(), 2);
@@ -185,5 +188,7 @@ mod tests {
         assert_eq!(commits[0].subject, "merge: x \0 y");
         assert_eq!(commits[1].parent, None);
         assert_eq!(commits[1].author, "Bo");
+        assert_eq!(commits[0].refs, "HEAD -> main");
+        assert_eq!(commits[1].refs, "");
     }
 }

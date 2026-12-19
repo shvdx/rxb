@@ -640,6 +640,7 @@ fn draw_commits(frame: &mut Frame, area: Rect, commits: &[Commit], top: usize, a
                 Style::new().fg(Color::Blue),
             ),
             Span::raw("  "),
+            refs_span(&commit.refs),
             Span::raw(commit.subject.clone()),
         ]);
 
@@ -657,6 +658,14 @@ fn draw_commits(frame: &mut Frame, area: Rect, commits: &[Commit], top: usize, a
                 .set_style(rect, Style::new().bg(palette::tints().select));
         }
     }
+}
+
+fn refs_span(refs: &str) -> Span<'static> {
+    if refs.is_empty() {
+        return Span::raw("");
+    }
+
+    Span::styled(format!("({refs}) "), Style::new().fg(Color::Magenta))
 }
 
 fn commit_head(commit: &Commit, detail: &Detail, files: &[FileStat]) -> Vec<Line<'static>> {
@@ -678,10 +687,14 @@ fn commit_head(commit: &Commit, detail: &Detail, files: &[FileStat]) -> Vec<Line
                 Style::new().add_modifier(Modifier::DIM),
             ),
         ]),
-        Line::styled(
-            format!(" {}", commit.subject),
-            Style::new().add_modifier(Modifier::BOLD),
-        ),
+        Line::from(vec![
+            Span::raw(" "),
+            refs_span(&commit.refs),
+            Span::styled(
+                commit.subject.clone(),
+                Style::new().add_modifier(Modifier::BOLD),
+            ),
+        ]),
     ];
 
     if !detail.body.is_empty() {
