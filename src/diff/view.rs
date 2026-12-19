@@ -394,7 +394,8 @@ fn event_loop(
                 log_status(&history, &branches, fetched.is_some(), notice.as_deref())
             } else {
                 status(lines, rows, files, *nav, notice.as_deref())
-            };
+            }
+            .patch_style(Style::new().fg(Color::Reset));
             let fits = status_line.width() + hints.len() + 3 <= f.area().width as usize;
 
             let mut frame_block = Block::bordered()
