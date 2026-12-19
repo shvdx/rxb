@@ -41,15 +41,46 @@ pub struct Branch {
     is_head: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    Staged,
+    Unstaged,
+    Untracked,
+}
+
+const UNTRACKED_MAX: usize = 200;
+
 pub fn diff() -> io::Result<()> {
     let root = path::Path::new(".");
-    let patch = git::diff(root, ["HEAD"])?;
-    let lines = parse(&patch);
     let branches = branches()?;
     let missing = missing_remotes(&git::remotes(root)?, &branches);
     let fetched = (!missing.is_empty()).then(|| fetch_in_background(missing));
 
-    view::run(lines, log("HEAD")?, branches, fetched)
+    view::run(work()?, log("HEAD")?, branches, fetched)
+}
+
+fn work() -> io::Result<Vec<(Stage, Vec<Line>)>> {
+    let root = path::Path::new(".");
+    let mut untracked = String::new();
+
+    for path in git::untracked(root)?.lines().take(UNTRACKED_MAX) {
+        untracked.push_str(&git::untracked_diff(root, path)?);
+        untracked.push('\n');
+    }
+
+    Ok(vec![
+        (Stage::Staged, parse(&git::diff(root, ["--cached"])?)),
+        (Stage::Unstaged, parse(&git::diff(root, None::<&str>)?)),
+        (Stage::Untracked, parse(&untracked)),
+    ])
+}
+
+fn stage(paths: &[&str]) -> io::Result<()> {
+    git::stage(path::Path::new("."), paths).map(drop)
+}
+
+fn unstage(paths: &[&str]) -> io::Result<()> {
+    git::unstage(path::Path::new("."), paths).map(drop)
 }
 
 fn missing_remotes(remotes: &str, branches: &[Branch]) -> Vec<String> {

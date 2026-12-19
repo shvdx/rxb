@@ -22,6 +22,51 @@ where
     })
 }
 
+pub fn untracked(root: &Path) -> io::Result<String> {
+    git(&[0], |cmd| {
+        cmd.arg("-C")
+            .arg(root)
+            .args(["ls-files", "--others", "--exclude-standard"])
+    })
+}
+
+pub fn untracked_diff(root: &Path, path: &str) -> io::Result<String> {
+    git(&[0, 1], |cmd| {
+        cmd.arg("-C")
+            .arg(root)
+            .args([
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--src-prefix=a/",
+                "--dst-prefix=b/",
+                "--no-index",
+                "--",
+                "/dev/null",
+            ])
+            .arg(path)
+    })
+}
+
+pub fn stage(root: &Path, paths: &[&str]) -> io::Result<String> {
+    git(&[0], |cmd| {
+        cmd.arg("-C")
+            .arg(root)
+            .args(["--literal-pathspecs", "add", "--"])
+            .args(paths)
+    })
+}
+
+pub fn unstage(root: &Path, paths: &[&str]) -> io::Result<String> {
+    git(&[0], |cmd| {
+        cmd.arg("-C")
+            .arg(root)
+            .args(["--literal-pathspecs", "restore", "--staged", "--"])
+            .args(paths)
+    })
+}
+
 pub fn log(root: &Path, rev: &str, limit: u32) -> io::Result<String> {
     git(&[0], |cmd| {
         cmd.arg("-C")

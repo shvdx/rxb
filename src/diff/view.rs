@@ -21,7 +21,7 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthChar;
 
-use super::{Branch, Commit, Detail, palette, tree::Entry};
+use super::{Branch, Commit, Detail, Stage, palette, tree::Entry};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -39,7 +39,7 @@ const TAGS: [(Tab, &str); 4] = [
 ];
 
 const LIST_HINTS: &str = concat!(
-    " j/k  gg/G  enter toggle/open  l/h expand/collapse  / n/N find  ",
+    " j/k  gg/G  enter toggle/open  l/h expand/collapse  space stage  / n/N find  ",
     "\\ tree  s split  tab/S-tab tabs  q quit ",
 );
 const DIFF_HINTS: &str = concat!(
@@ -136,9 +136,37 @@ struct Patch {
     rows: Vec<Row>,
     files: Vec<FileStat>,
     tree: Vec<Entry>,
+    stages: Vec<Stage>,
+    staged_at: usize,
 }
 
 impl Patch {
+    fn work(sections: Vec<(Stage, Vec<super::Line>)>) -> Patch {
+        let mut lines = Vec::new();
+        let mut stages = Vec::new();
+
+        for (stage, part) in sections {
+            let count = part
+                .iter()
+                .filter(|l| matches!(l, super::Line::File(_)))
+                .count();
+
+            stages.extend(std::iter::repeat_n(stage, count));
+            lines.extend(part);
+        }
+
+        let mut patch = Patch::new(lines);
+
+        assert_eq!(patch.files.len(), stages.len());
+
+        let (tree, staged_at) = sections_tree(&patch.lines, &patch.files, &stages);
+
+        patch.tree = tree;
+        patch.stages = stages;
+        patch.staged_at = staged_at;
+        patch
+    }
+
     fn new(lines: Vec<super::Line>) -> Patch {
         let marks = super::myers::emphasis(&lines);
         let rows = split_rows(&lines);
@@ -152,7 +180,9 @@ impl Patch {
             colors,
             rows,
             files,
+            staged_at: tree.len(),
             tree,
+            stages: Vec::new(),
         }
     }
 }
@@ -213,14 +243,16 @@ struct Screen {
 
 impl Screen {
     fn new(patch: Patch) -> Screen {
+        let entry = patch
+            .tree
+            .iter()
+            .position(|e| e.file.is_some())
+            .unwrap_or(0);
+
         let nav = Nav {
             focus: Focus::List,
-            entry: patch
-                .tree
-                .iter()
-                .position(|e| e.file.is_some())
-                .unwrap_or(0),
-            selected: 0,
+            entry,
+            selected: patch.tree.get(entry).and_then(|e| e.file).unwrap_or(0),
             top: 0,
             cursor: 0,
             anchor: None,
@@ -314,7 +346,7 @@ fn split_rows(lines: &[super::Line]) -> Vec<Row> {
 }
 
 pub fn run(
-    lines: Vec<super::Line>,
+    work: Vec<(Stage, Vec<super::Line>)>,
     commits: Vec<Commit>,
     branches: Vec<Branch>,
     fetched: Option<Receiver<io::Result<Vec<Branch>>>>,
@@ -322,7 +354,7 @@ pub fn run(
     let mut terminal = ratatui::init();
     palette::load();
 
-    let patch = Patch::new(lines);
+    let patch = Patch::work(work);
     let result = event_loop(&mut terminal, patch, commits, branches, fetched);
     let released = mouse(false);
     ratatui::restore();
@@ -383,6 +415,7 @@ fn event_loop(
             rows,
             files,
             tree,
+            ..
         } = &*patch;
 
         let size = terminal.size()?;
@@ -394,7 +427,7 @@ fn event_loop(
         let height = (size.height as usize).saturating_sub(2 + head_rows);
         let width = (size.width as usize).saturating_sub(2);
         let list_cols = if nav.show_tree {
-            list_width(tree, files, width)
+            list_width(patch, width)
         } else {
             0
         };
@@ -513,7 +546,7 @@ fn event_loop(
                 ..body
             };
 
-            draw_files(f, list, tree, files, collapsed, *nav);
+            draw_files(f, list, patch, collapsed, *nav);
 
             let visible = nav.top..range.end;
             drawn = if nav.is_split {
@@ -700,18 +733,38 @@ fn event_loop(
         }
 
         match nav.focus {
-            Focus::List => list_key(nav, key.code, tree, collapsed, rows),
+            Focus::List => {
+                let picked = list_key(nav, key.code, tree, collapsed, rows);
+
+                if let Some(picked) = picked
+                    && !patch.stages.is_empty()
+                {
+                    let staged = toggle_stage(patch, &picked);
+                    let reloaded = reload_work(&mut work);
+
+                    if let Err(err) = staged.and(reloaded) {
+                        notice = Some(failure(&err));
+                    }
+                }
+            }
             Focus::Diff => diff_key(nav, key, height, range, lines, rows),
         }
     }
 }
 
-fn list_key(nav: &mut Nav, code: KeyCode, tree: &[Entry], collapsed: &mut [bool], rows: &[Row]) {
+fn list_key(
+    nav: &mut Nav,
+    code: KeyCode,
+    tree: &[Entry],
+    collapsed: &mut [bool],
+    rows: &[Row],
+) -> Option<Vec<usize>> {
     let shown = visible(tree, collapsed);
     let at = shown.iter().position(|&k| k == nav.entry).unwrap_or(0);
     let entry = &tree[nav.entry];
 
     match code {
+        KeyCode::Char(' ') => return Some(files_under(tree, nav.entry)),
         KeyCode::Char('j') | KeyCode::Down => pick(nav, tree, shown[(at + 1).min(shown.len() - 1)]),
         KeyCode::Char('k') | KeyCode::Up => pick(nav, tree, shown[at.saturating_sub(1)]),
         KeyCode::Char('g') | KeyCode::Home => pick(nav, tree, shown[0]),
@@ -739,6 +792,110 @@ fn list_key(nav: &mut Nav, code: KeyCode, tree: &[Entry], collapsed: &mut [bool]
         KeyCode::Char('s') => toggle_split(nav, rows),
         _ => {}
     }
+
+    None
+}
+
+fn files_under(tree: &[Entry], entry: usize) -> Vec<usize> {
+    if let Some(file) = tree[entry].file {
+        return vec![file];
+    }
+
+    let depth = tree[entry].depth;
+
+    tree[entry + 1..]
+        .iter()
+        .take_while(|e| e.depth > depth)
+        .filter_map(|e| e.file)
+        .collect()
+}
+
+fn sections_tree(
+    lines: &[super::Line],
+    files: &[FileStat],
+    stages: &[Stage],
+) -> (Vec<Entry>, usize) {
+    let changes = (0..files.len()).filter(|&f| stages[f] != Stage::Staged);
+    let staged = (0..files.len()).filter(|&f| stages[f] == Stage::Staged);
+
+    let mut tree = part_tree(lines, files, changes.collect());
+    let staged_at = tree.len();
+
+    tree.extend(part_tree(lines, files, staged.collect()));
+    (tree, staged_at)
+}
+
+fn part_tree(lines: &[super::Line], files: &[FileStat], mut picked: Vec<usize>) -> Vec<Entry> {
+    picked.sort_by(|&a, &b| file_path(lines, files[a]).cmp(file_path(lines, files[b])));
+
+    let paths = picked.iter().map(|&f| file_path(lines, files[f]));
+
+    super::tree::entries(paths)
+        .into_iter()
+        .map(|e| Entry {
+            file: e.file.map(|k| picked[k]),
+            ..e
+        })
+        .collect()
+}
+
+fn toggle_stage(patch: &Patch, picked: &[usize]) -> io::Result<()> {
+    let (staged, rest): (Vec<usize>, Vec<usize>) = picked
+        .iter()
+        .partition(|&&f| patch.stages[f] == Stage::Staged);
+
+    let paths = |set: &[usize]| -> Vec<&str> {
+        set.iter()
+            .map(|&f| file_path(&patch.lines, patch.files[f]))
+            .collect()
+    };
+
+    if !rest.is_empty() {
+        super::stage(&paths(&rest))?;
+    }
+
+    if !staged.is_empty() {
+        super::unstage(&paths(&staged))?;
+    }
+
+    Ok(())
+}
+
+fn reload_work(work: &mut Screen) -> io::Result<()> {
+    let patch = Patch::work(super::work()?);
+    let old = std::mem::replace(work, Screen::new(patch));
+    let tree = &work.patch.tree;
+
+    let key = |k: usize, staged_at: usize, e: &Entry| (k >= staged_at, e.depth, e.name.clone());
+    let folded: Vec<_> = old
+        .patch
+        .tree
+        .iter()
+        .enumerate()
+        .filter(|&(k, _)| old.collapsed[k])
+        .map(|(k, e)| key(k, old.patch.staged_at, e))
+        .collect();
+
+    for (k, entry) in tree.iter().enumerate() {
+        work.collapsed[k] = folded.contains(&key(k, work.patch.staged_at, entry));
+    }
+
+    work.nav.focus = old.nav.focus;
+    work.nav.is_split = old.nav.is_split;
+    work.nav.show_tree = old.nav.show_tree;
+
+    let shown = visible(tree, &work.collapsed);
+
+    if let Some(&entry) = shown
+        .iter()
+        .rev()
+        .find(|&&k| k <= old.nav.entry)
+        .or(shown.first())
+    {
+        pick(&mut work.nav, tree, entry);
+    }
+
+    Ok(())
 }
 
 fn pick(nav: &mut Nav, tree: &[Entry], entry: usize) {
@@ -978,6 +1135,7 @@ fn branch_label(entry: &Entry, is_shown: bool, is_head: bool, is_collapsed: bool
             Style::new().add_modifier(Modifier::DIM),
         ));
         spans.extend(lit(&entry.name, Style::new().add_modifier(Modifier::BOLD)));
+        spans.push(Span::styled("/", Style::new().add_modifier(Modifier::BOLD)));
 
         return Line::from(spans);
     }
@@ -1257,7 +1415,7 @@ fn file_path(lines: &[super::Line], stat: FileStat) -> &str {
 
 fn entry_label<'a>(
     entry: &'a Entry,
-    files: &[FileStat],
+    patch: &Patch,
     is_current: bool,
     is_collapsed: bool,
 ) -> Line<'a> {
@@ -1276,16 +1434,21 @@ fn entry_label<'a>(
             Style::new().add_modifier(Modifier::DIM),
         ));
         spans.extend(lit(&entry.name, Style::new().add_modifier(Modifier::BOLD)));
+        spans.push(Span::styled("/", Style::new().add_modifier(Modifier::BOLD)));
 
         return Line::from(spans);
     };
 
-    let stat = files[file];
-    let name_style = if is_current {
-        Style::new().add_modifier(Modifier::BOLD)
-    } else {
-        Style::new()
-    };
+    let stat = patch.files[file];
+    let mut name_style = Style::new();
+
+    if is_current {
+        name_style = name_style.add_modifier(Modifier::BOLD);
+    }
+
+    if patch.stages.get(file) == Some(&Stage::Untracked) {
+        name_style = name_style.add_modifier(Modifier::DIM);
+    }
 
     spans.push(Span::raw("  "));
     spans.extend(lit(&entry.name, name_style));
@@ -1306,10 +1469,11 @@ fn entry_label<'a>(
     Line::from(spans)
 }
 
-fn list_width(tree: &[Entry], files: &[FileStat], width: usize) -> usize {
-    let widest = tree
+fn list_width(patch: &Patch, width: usize) -> usize {
+    let widest = patch
+        .tree
         .iter()
-        .map(|e| entry_label(e, files, false, false).width())
+        .map(|e| entry_label(e, patch, false, false).width())
         .max()
         .unwrap_or(0);
 
@@ -1326,14 +1490,7 @@ fn pane_width(widest: usize, width: usize) -> usize {
         .min(width / 3)
 }
 
-fn draw_files(
-    frame: &mut Frame,
-    area: Rect,
-    tree: &[Entry],
-    files: &[FileStat],
-    collapsed: &[bool],
-    nav: Nav,
-) {
+fn draw_files(frame: &mut Frame, area: Rect, patch: &Patch, collapsed: &[bool], nav: Nav) {
     if area.width == 0 {
         return;
     }
@@ -1345,21 +1502,67 @@ fn draw_files(
     let inner = list_block.inner(area);
     frame.render_widget(list_block, area);
 
-    let shown = visible(tree, collapsed);
-    let at = shown.iter().position(|&k| k == nav.entry).unwrap_or(0);
-    let first = at.saturating_sub((inner.height as usize).saturating_sub(1));
+    let shown = visible(&patch.tree, collapsed);
+    let split = shown.partition_point(|&k| k < patch.staged_at);
+    let (changes, staged) = shown.split_at(split);
 
-    for (y, &k) in (inner.y..inner.bottom()).zip(shown.iter().skip(first)) {
+    if staged.is_empty() {
+        draw_entries(frame, inner, patch, collapsed, nav, changes);
+        return;
+    }
+
+    let low_min = (staged.len() as u16 + 1)
+        .min(inner.height / 2)
+        .max(2)
+        .min(inner.height);
+
+    let top = Rect {
+        height: (changes.len() as u16).min(inner.height - low_min),
+        ..inner
+    };
+
+    let low = Rect {
+        y: inner.y + top.height,
+        height: inner.height - top.height,
+        ..inner
+    };
+
+    let rule = Block::new()
+        .borders(Borders::TOP)
+        .border_style(Style::new().fg(Color::DarkGray))
+        .title(Line::styled(" Staged ", Style::new().fg(Color::Reset)));
+    let low_inner = rule.inner(low);
+
+    frame.render_widget(rule, low);
+    draw_entries(frame, top, patch, collapsed, nav, changes);
+    draw_entries(frame, low_inner, patch, collapsed, nav, staged);
+}
+
+fn draw_entries(
+    frame: &mut Frame,
+    area: Rect,
+    patch: &Patch,
+    collapsed: &[bool],
+    nav: Nav,
+    part: &[usize],
+) {
+    let at = part.iter().position(|&k| k == nav.entry);
+    let first = at.map_or(0, |at| {
+        at.saturating_sub((area.height as usize).saturating_sub(1))
+    });
+
+    for (y, &k) in (area.y..area.bottom()).zip(part.iter().skip(first)) {
         let rect = Rect {
             y,
             height: 1,
-            ..inner
+            ..area
         };
 
-        let entry = &tree[k];
+        let entry = &patch.tree[k];
         let is_current = entry.file == Some(nav.selected);
+        let label = entry_label(entry, patch, is_current, collapsed[k]);
 
-        frame.render_widget(entry_label(entry, files, is_current, collapsed[k]), rect);
+        frame.render_widget(label, rect);
 
         if k == nav.entry && nav.focus == Focus::List {
             tint(frame, rect, palette::tints().select);
@@ -2527,6 +2730,90 @@ mod tests {
         assert_eq!(tally(4, 3, hit), "2/2");
         assert_eq!(tally(4, 1, hit), "1/2");
         assert_eq!(tally(4, 0, |_| false), "no match");
+    }
+
+    #[test]
+    fn changes_on_top_staged_below_untracked_marked() {
+        let file = |p: &str| super::super::Line::File(p.into());
+        let add = || super::super::Line::Add {
+            new: 1,
+            line: "x".into(),
+        };
+
+        let patch = Patch::work(vec![
+            (Stage::Staged, vec![file("src/a.rs"), add()]),
+            (
+                Stage::Unstaged,
+                vec![file("src/a.rs"), add(), file("src/b.rs"), add()],
+            ),
+            (Stage::Untracked, vec![file("notes.md"), add()]),
+        ]);
+
+        let rows: Vec<(usize, &str, Option<usize>)> = patch
+            .tree
+            .iter()
+            .map(|e| (e.depth, e.name.as_str(), e.file))
+            .collect();
+
+        assert_eq!(
+            rows,
+            [
+                (0, "notes.md", Some(3)),
+                (0, "src", None),
+                (1, "a.rs", Some(1)),
+                (1, "b.rs", Some(2)),
+                (0, "src", None),
+                (1, "a.rs", Some(0)),
+            ]
+        );
+        assert_eq!(patch.staged_at, 4);
+        assert_eq!(files_under(&patch.tree, 1), [1, 2]);
+        assert_eq!(files_under(&patch.tree, 4), [0]);
+
+        let label = |k: usize| entry_label(&patch.tree[k], &patch, false, false);
+        let name_style = |k: usize| {
+            label(k)
+                .spans
+                .iter()
+                .find(|span| span.content == patch.tree[k].name)
+                .map(|span| span.style)
+                .expect("name span")
+        };
+
+        assert!(label(1).to_string().ends_with("src/"));
+        assert!(name_style(0).add_modifier.contains(Modifier::DIM));
+        assert!(!name_style(2).add_modifier.contains(Modifier::DIM));
+    }
+
+    #[test]
+    fn staged_rule_sits_right_below_the_changes() {
+        let file = |p: &str| super::super::Line::File(p.into());
+        let add = || super::super::Line::Add {
+            new: 1,
+            line: "x".into(),
+        };
+
+        let patch = Patch::work(vec![
+            (Stage::Staged, vec![file("src/a.rs"), add()]),
+            (Stage::Unstaged, vec![file("src/b.rs"), add()]),
+            (Stage::Untracked, vec![file("notes.md"), add()]),
+        ]);
+        let screen = Screen::new(patch);
+
+        let backend = ratatui::backend::TestBackend::new(30, 12);
+        let mut terminal = ratatui::Terminal::new(backend).expect("test terminal");
+
+        terminal
+            .draw(|f| draw_files(f, f.area(), &screen.patch, &screen.collapsed, screen.nav))
+            .expect("draw");
+
+        let buffer = terminal.backend().buffer();
+        let row = |y: u16| -> String { (0..30).map(|x| buffer[(x, y)].symbol()).collect() };
+
+        assert!(row(0).contains("notes.md"));
+        assert!(row(2).contains("b.rs"));
+        assert!(row(3).contains("Staged"));
+        assert!(row(5).contains("a.rs"));
     }
 
     #[test]
