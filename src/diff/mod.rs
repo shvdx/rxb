@@ -6,6 +6,7 @@ use std::{
 
 use crate::diff::Line::Note;
 
+mod find;
 mod git;
 mod myers;
 mod palette;

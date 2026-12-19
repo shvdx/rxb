@@ -41,7 +41,7 @@ const TAGS: [(Tab, &str); 4] = [
 const LIST_HINTS: &str =
     " j/k  gg/G  enter toggle/open  l/h expand/collapse  \\ tree  s split  tab/S-tab tabs  q quit ";
 const DIFF_HINTS: &str = concat!(
-    " j/k  ^d/^u  gg/G  ]/[ change  V/y select/copy  ",
+    " j/k  ^d/^u  gg/G  ]/[ change  / n/N find  V/y select/copy  ",
     "\\ tree  s split  esc files  tab/S-tab tabs  q quit ",
 );
 
@@ -51,6 +51,15 @@ const COMMIT_HINTS: &str =
 const PANE_COLS_MIN: usize = 24;
 const PANE_COLS_MAX: usize = 40;
 const _: () = assert!(PANE_COLS_MIN <= PANE_COLS_MAX);
+
+const PROMPT_HINTS: &str = " enter keep  esc cancel ";
+
+struct Prompt {
+    typed: String,
+    before: String,
+    cursor: usize,
+    top: usize,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pane {
@@ -296,6 +305,7 @@ fn event_loop(
     let mut tab = Tab::Diff;
     let mut pending_g = false;
     let mut notice: Option<String> = None;
+    let mut prompt: Option<Prompt> = None;
     let mut drawn: Vec<(usize, Rect)> = Vec::new();
     let mut drag = Drag::Idle;
     let mut history = History::new(commits, &branches);
@@ -374,6 +384,7 @@ fn event_loop(
 
         terminal.draw(|f| {
             let hints = match (in_log, nav.focus) {
+                _ if prompt.is_some() => PROMPT_HINTS,
                 (true, _) => COMMIT_HINTS,
                 (false, Focus::List) => LIST_HINTS,
                 (false, Focus::Diff) => DIFF_HINTS,
@@ -396,6 +407,14 @@ fn event_loop(
                 frame_block = frame_block.title_bottom(
                     Line::styled(hints, Style::new().fg(Color::DarkGray)).right_aligned(),
                 );
+            }
+
+            let query = super::find::query();
+
+            if !in_log && (prompt.is_some() || !query.is_empty()) {
+                let count = found_count(lines, rows, files, *nav, &query);
+
+                frame_block = frame_block.title(find_title(&query, prompt.is_some(), &count));
             }
 
             let body = frame_block.inner(f.area());
@@ -496,6 +515,42 @@ fn event_loop(
             nav.anchor = None;
         }
 
+        if let Some(open) = prompt.as_mut() {
+            let split_rows = if nav.is_split { Some(&rows[..]) } else { None };
+
+            match key.code {
+                KeyCode::Char(c) => open.typed.push(c),
+                KeyCode::Backspace if !open.typed.is_empty() => _ = open.typed.pop(),
+                KeyCode::Enter => {
+                    prompt = None;
+                    continue;
+                }
+                KeyCode::Esc | KeyCode::Backspace => {
+                    super::find::set(&open.before);
+                    (nav.cursor, nav.top) = (open.cursor, open.top);
+                    prompt = None;
+                    continue;
+                }
+                _ => continue,
+            }
+
+            super::find::set(&open.typed);
+
+            match seek(
+                lines,
+                split_rows,
+                range.clone(),
+                open.cursor,
+                true,
+                &open.typed,
+            ) {
+                Some(at) => land(nav, at),
+                None => (nav.cursor, nav.top) = (open.cursor, open.top),
+            }
+
+            continue;
+        }
+
         let after_g = std::mem::take(&mut pending_g);
 
         match key.code {
@@ -550,6 +605,16 @@ fn event_loop(
             } else {
                 Focus::Diff
             };
+            continue;
+        }
+
+        if nav.focus == Focus::Diff && key.code == KeyCode::Char('/') {
+            prompt = Some(Prompt {
+                typed: String::new(),
+                before: super::find::query(),
+                cursor: nav.cursor,
+                top: nav.top,
+            });
             continue;
         }
 
@@ -636,6 +701,7 @@ fn diff_key(
 
     match key.code {
         KeyCode::Esc if nav.anchor.is_some() => nav.anchor = None,
+        KeyCode::Esc if !super::find::query().is_empty() => super::find::set(""),
         KeyCode::Esc => {
             nav.focus = Focus::List;
             nav.show_tree = true;
@@ -652,6 +718,25 @@ fn diff_key(
         KeyCode::Char('G') | KeyCode::End => nav.cursor = range.end,
         KeyCode::Char(']') => land(nav, jump(lines, split_rows, nav.cursor, range, true)),
         KeyCode::Char('[') => land(nav, jump(lines, split_rows, nav.cursor, range, false)),
+        KeyCode::Char('n') => {
+            let query = super::find::query();
+
+            if let Some(at) = seek(lines, split_rows, range, nav.cursor + 1, true, &query) {
+                land(nav, at);
+            }
+        }
+        KeyCode::Char('N') => {
+            let query = super::find::query();
+            let from = if nav.cursor > range.start {
+                nav.cursor - 1
+            } else {
+                range.end.saturating_sub(1)
+            };
+
+            if let Some(at) = seek(lines, split_rows, range, from, false, &query) {
+                land(nav, at);
+            }
+        }
         KeyCode::Char('V') => {
             nav.anchor = if nav.anchor.is_some() {
                 None
@@ -1186,6 +1271,56 @@ fn draw_files(
     }
 }
 
+fn code(line: &super::Line) -> Option<&str> {
+    match line {
+        super::Line::Same { line, .. }
+        | super::Line::Add { line, .. }
+        | super::Line::Del { line, .. } => Some(line),
+        _ => None,
+    }
+}
+
+fn is_hit(lines: &[super::Line], split_rows: Option<&[Row]>, at: usize, query: &str) -> bool {
+    let hit =
+        |i: usize| code(&lines[i]).is_some_and(|t| !super::find::matches(t, query).is_empty());
+
+    match split_rows {
+        Some(rows) => match rows[at] {
+            Row::Pair(old, new) => old.is_some_and(hit) || new.is_some_and(hit),
+            Row::Wide(_) => false,
+        },
+        None => hit(at),
+    }
+}
+
+fn seek(
+    lines: &[super::Line],
+    split_rows: Option<&[Row]>,
+    range: Range<usize>,
+    from: usize,
+    forward: bool,
+    query: &str,
+) -> Option<usize> {
+    if query.is_empty() {
+        return None;
+    }
+
+    let hit = |at: &usize| is_hit(lines, split_rows, *at, query);
+
+    if forward {
+        let from = from.min(range.end);
+
+        (from..range.end).chain(range.start..from).find(hit)
+    } else {
+        let from = from.min(range.end.saturating_sub(1));
+
+        (range.start..=from)
+            .rev()
+            .chain((from + 1..range.end).rev())
+            .find(hit)
+    }
+}
+
 fn is_change(line: &super::Line) -> bool {
     matches!(line, super::Line::Add { .. } | super::Line::Del { .. })
 }
@@ -1384,10 +1519,26 @@ fn mark_selection(frame: &mut Frame, nav: Nav, drawn: &[(usize, Rect)]) {
         return;
     };
 
-    let style = Style::new().bg(palette::tints().select);
+    let select = palette::tints().select;
 
     for (_, rect) in drawn.iter().filter(|(at, _)| picked.contains(at)) {
-        frame.buffer_mut().set_style(*rect, style);
+        tint(frame, *rect, select);
+    }
+}
+
+fn tint(frame: &mut Frame, area: Rect, bg: Color) {
+    let found = palette::tints().found;
+    let buffer = frame.buffer_mut();
+    let area = area.intersection(buffer.area);
+
+    for y in area.top()..area.bottom() {
+        for x in area.left()..area.right() {
+            let cell = &mut buffer[(x, y)];
+
+            if cell.bg != found {
+                cell.set_bg(bg);
+            }
+        }
     }
 }
 
@@ -1579,7 +1730,7 @@ fn mark_cursor(
     for (area, line, gutter) in halves {
         let bg = line.map_or(palette::tints().select, |i| cursor_bg(&lines[i]));
 
-        frame.buffer_mut().set_style(area, Style::new().bg(bg));
+        tint(frame, area, bg);
 
         let number = Rect {
             height: 1,
@@ -1655,6 +1806,40 @@ fn status(
         ),
         Style::new(),
     )
+}
+
+fn found_count(
+    lines: &[super::Line],
+    rows: &[Row],
+    files: &[FileStat],
+    nav: Nav,
+    query: &str,
+) -> String {
+    let split_rows = if nav.is_split { Some(rows) } else { None };
+    let range = file_range(lines.len(), rows, files, nav.selected, nav.is_split);
+    let hit = |at: &usize| is_hit(lines, split_rows, *at, query);
+    let total = range.clone().filter(hit).count();
+
+    if total == 0 {
+        return "no match".to_owned();
+    }
+
+    let upto = nav.cursor.min(range.end.saturating_sub(1));
+    let k = (range.start..=upto).filter(hit).count();
+
+    format!("{k}/{total}")
+}
+
+fn find_title(query: &str, is_typing: bool, count: &str) -> Line<'static> {
+    let text = Style::new().fg(Color::Reset);
+    let caret = if is_typing { "▏" } else { "" };
+
+    Line::from(vec![
+        Span::styled(" /", text),
+        Span::styled(query.to_owned(), text.add_modifier(Modifier::BOLD)),
+        Span::styled(format!("{caret}  {count} "), text),
+    ])
+    .right_aligned()
 }
 
 fn draw_split(
@@ -1953,10 +2138,12 @@ fn split<'a>(
     colors: &[(Range<usize>, Color)],
     style: Style,
 ) -> Vec<Span<'a>> {
+    let found = super::find::ranges(text);
     let mut cuts: Vec<usize> = colors
         .iter()
         .map(|(r, _)| r.start)
         .chain(marks.iter().flat_map(|r| [r.start, r.end]))
+        .chain(found.iter().flat_map(|r| [r.start, r.end]))
         .filter(|at| window.contains(at))
         .chain([window.start, window.end])
         .collect();
@@ -1968,7 +2155,12 @@ fn split<'a>(
         .map(|w| {
             let piece = &text[w[0]..w[1]];
 
-            let style = if marks.iter().any(|m| m.contains(&w[0])) {
+            let style = if found.iter().any(|f| f.contains(&w[0])) {
+                Style {
+                    bg: Some(palette::tints().found),
+                    ..style
+                }
+            } else if marks.iter().any(|m| m.contains(&w[0])) {
                 Style {
                     bg: palette::tints().mark(style.bg),
                     ..style
@@ -2055,6 +2247,51 @@ mod tests {
         assert_eq!(nearest_row(&drawn, 5), Some(6));
         assert_eq!(nearest_row(&drawn, 9), Some(7));
         assert_eq!(nearest_row(&[], 3), None);
+    }
+
+    #[test]
+    fn seek_wraps_and_skips_headers() {
+        let t = |s: &str| s.into();
+        let lines = [
+            super::super::Line::File(t("foo.rs")),
+            super::super::Line::Hunk(t("@@ foo @@")),
+            super::super::Line::Same {
+                old: 1,
+                new: 1,
+                line: t("foo"),
+            },
+            super::super::Line::Del {
+                old: 2,
+                line: t("bar"),
+            },
+            super::super::Line::Add {
+                new: 2,
+                line: t("Foo2"),
+            },
+            super::super::Line::Same {
+                old: 3,
+                new: 3,
+                line: t("baz"),
+            },
+        ];
+
+        assert_eq!(seek(&lines, None, 0..6, 0, true, "foo"), Some(2));
+        assert_eq!(seek(&lines, None, 0..6, 3, true, "foo"), Some(4));
+        assert_eq!(seek(&lines, None, 0..6, 5, true, "foo"), Some(2));
+        assert_eq!(seek(&lines, None, 0..6, 1, false, "foo"), Some(4));
+        assert_eq!(seek(&lines, None, 0..6, 0, true, "Foo"), Some(4));
+        assert_eq!(seek(&lines, None, 0..6, 0, true, "nope"), None);
+
+        let rows = split_rows(&lines);
+
+        assert_eq!(
+            seek(&lines, Some(&rows), 0..rows.len(), 3, true, "foo"),
+            Some(3)
+        );
+        assert_eq!(
+            seek(&lines, Some(&rows), 0..rows.len(), 4, true, "bar"),
+            Some(3)
+        );
     }
 
     #[test]
