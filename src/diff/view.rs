@@ -47,6 +47,10 @@ const DIFF_HINTS: &str = concat!(
 const COMMIT_HINTS: &str =
     " j/k  gg/G  enter open/load  h/l branches/log  \\ branches  tab/S-tab tabs  q quit ";
 
+const PANE_COLS_MIN: usize = 24;
+const PANE_COLS_MAX: usize = 40;
+const _: () = assert!(PANE_COLS_MIN <= PANE_COLS_MAX);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Pane {
     Branches,
@@ -770,17 +774,13 @@ fn branch_label(entry: &Entry, is_shown: bool, is_head: bool, is_collapsed: bool
 }
 
 fn branch_width(tree: &[Entry], width: usize) -> usize {
-    if width < 80 {
-        return 0;
-    }
-
     let widest = tree
         .iter()
         .map(|e| branch_label(e, false, false, false).width())
         .max()
         .unwrap_or(0);
 
-    (widest + 2).min(width / 4)
+    pane_width(widest, width)
 }
 
 fn draw_branches(frame: &mut Frame, area: Rect, history: &History, branches: &[Branch]) {
@@ -1066,17 +1066,23 @@ fn entry_label<'a>(
 }
 
 fn list_width(tree: &[Entry], files: &[FileStat], width: usize) -> usize {
-    if width < 80 {
-        return 0;
-    }
-
     let widest = tree
         .iter()
         .map(|e| entry_label(e, files, false, false).width())
         .max()
         .unwrap_or(0);
 
-    (widest + 2).min(width / 4)
+    pane_width(widest, width)
+}
+
+fn pane_width(widest: usize, width: usize) -> usize {
+    if width < 80 {
+        return 0;
+    }
+
+    (widest + 2)
+        .clamp(PANE_COLS_MIN, PANE_COLS_MAX)
+        .min(width / 3)
 }
 
 fn draw_files(
@@ -1991,6 +1997,15 @@ mod tests {
         assert_eq!(nearest_row(&drawn, 5), Some(6));
         assert_eq!(nearest_row(&drawn, 9), Some(7));
         assert_eq!(nearest_row(&[], 3), None);
+    }
+
+    #[test]
+    fn side_panes_stay_between_min_and_max() {
+        assert_eq!(pane_width(5, 79), 0);
+        assert_eq!(pane_width(5, 80), PANE_COLS_MIN);
+        assert_eq!(pane_width(30, 120), 32);
+        assert_eq!(pane_width(90, 200), PANE_COLS_MAX);
+        assert_eq!(pane_width(90, 90), 30);
     }
 
     #[test]
