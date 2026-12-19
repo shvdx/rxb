@@ -54,9 +54,72 @@ pub fn diff() -> io::Result<()> {
     let root = path::Path::new(".");
     let branches = branches()?;
     let missing = missing_remotes(&git::remotes(root)?, &branches);
-    let fetched = (!missing.is_empty()).then(|| fetch_in_background(missing));
+    let fetched = (!missing.is_empty()).then(|| {
+        let mut args = ["fetch", "--quiet", "--no-write-fetch-head", "--multiple"]
+            .map(String::from)
+            .to_vec();
+
+        args.extend(missing);
+        job("fetching", "fetched", args)
+    });
 
     view::run(work()?, log("HEAD")?, branches, fetched)
+}
+
+pub struct Job {
+    pub doing: &'static str,
+    pub done: &'static str,
+    pub receiver: mpsc::Receiver<io::Result<()>>,
+}
+
+fn job(doing: &'static str, done: &'static str, args: Vec<String>) -> Job {
+    let (sender, receiver) = mpsc::channel();
+
+    thread::spawn(move || {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let result = git::sync(path::Path::new("."), &args).map(drop);
+
+        let _ = sender.send(result);
+    });
+
+    Job {
+        doing,
+        done,
+        receiver,
+    }
+}
+
+fn fetch_all() -> Job {
+    job(
+        "fetching",
+        "fetched",
+        ["fetch", "--all", "--prune", "--quiet"]
+            .map(String::from)
+            .to_vec(),
+    )
+}
+
+fn pull() -> Job {
+    job(
+        "pulling",
+        "pulled",
+        ["pull", "--quiet"].map(String::from).to_vec(),
+    )
+}
+
+fn push() -> Job {
+    job(
+        "pushing",
+        "pushed",
+        ["push", "--quiet"].map(String::from).to_vec(),
+    )
+}
+
+fn ahead_behind() -> Option<(u32, u32)> {
+    let out = git::ahead_behind(path::Path::new(".")).ok()?;
+    let (behind, ahead) = out.split_once('\t')?;
+
+    Some((ahead.parse().ok()?, behind.parse().ok()?))
 }
 
 fn work() -> io::Result<Vec<(Stage, Vec<Line>)>> {
@@ -187,22 +250,6 @@ fn missing_remotes(remotes: &str, branches: &[Branch]) -> Vec<String> {
         })
         .map(Into::into)
         .collect()
-}
-
-fn fetch_in_background(remotes: Vec<String>) -> mpsc::Receiver<io::Result<Vec<Branch>>> {
-    let (sender, receiver) = mpsc::channel();
-
-    thread::spawn(move || {
-        let root = path::Path::new(".");
-        let fetched = remotes
-            .iter()
-            .try_for_each(|remote| git::fetch(root, remote).map(drop))
-            .and_then(|()| branches());
-
-        let _ = sender.send(fetched);
-    });
-
-    receiver
 }
 
 fn log(rev: &str) -> io::Result<Vec<Commit>> {

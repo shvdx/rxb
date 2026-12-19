@@ -142,14 +142,22 @@ pub fn remotes(root: &Path) -> io::Result<String> {
     git(&[0], |cmd| cmd.arg("-C").arg(root).arg("remote"))
 }
 
-pub fn fetch(root: &Path, remote: &str) -> io::Result<String> {
+pub fn sync(root: &Path, args: &[&str]) -> io::Result<String> {
     git(&[0], |cmd| {
         detach(cmd)
             .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_MERGE_AUTOEDIT", "no")
             .arg("-C")
             .arg(root)
-            .args(["fetch", "--quiet", "--no-write-fetch-head"])
-            .arg(remote)
+            .args(args)
+    })
+}
+
+pub fn ahead_behind(root: &Path) -> io::Result<String> {
+    git(&[0], |cmd| {
+        cmd.arg("-C")
+            .arg(root)
+            .args(["rev-list", "--left-right", "--count", "@{upstream}...HEAD"])
     })
 }
 
@@ -181,11 +189,14 @@ where
 
     if !cmd.status.code().is_some_and(|code| ok.contains(&code)) {
         let err = cmd_output(&cmd.stderr);
+        let out = cmd_output(&cmd.stdout);
 
-        let msg = if err.is_empty() {
-            format!("git: {}", cmd.status)
-        } else {
+        let msg = if !err.is_empty() {
             err
+        } else if !out.is_empty() {
+            out
+        } else {
+            format!("git: {}", cmd.status)
         };
 
         return Err(io::Error::other(msg));

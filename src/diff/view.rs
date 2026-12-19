@@ -1,7 +1,6 @@
 use std::{
     io::{self, Write},
     ops::{Range, RangeInclusive},
-    sync::mpsc::Receiver,
     time::Duration,
 };
 
@@ -21,7 +20,7 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthChar;
 
-use super::{Branch, Commit, Detail, Stage, palette, tree::Entry};
+use super::{Branch, Commit, Detail, Job, Stage, palette, tree::Entry};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -39,7 +38,8 @@ const TAGS: [(Tab, &str); 4] = [
 ];
 
 const LIST_HINTS: &str = concat!(
-    " j/k  gg/G  enter toggle/open  l/h expand/collapse  space stage  / n/N find  ",
+    " j/k  gg/G  enter toggle/open  l/h expand/collapse  space stage  / n/N find  r reload  ",
+    "f/p/P fetch/pull/push  ",
     "\\ tree  s split  tab/S-tab tabs  q quit ",
 );
 const DIFF_HINTS: &str = concat!(
@@ -48,7 +48,7 @@ const DIFF_HINTS: &str = concat!(
 );
 
 const COMMIT_HINTS: &str = concat!(
-    " j/k  gg/G  enter open/load  h/l branches/log  / n/N find  ",
+    " j/k  gg/G  enter open/load  h/l branches/log  / n/N find  r reload  f/p/P fetch/pull/push  ",
     "\\ branches  tab/S-tab tabs  q quit ",
 );
 
@@ -197,6 +197,7 @@ struct History {
     branch: Option<usize>,
     focus: Pane,
     show_branches: bool,
+    sync: Option<(u32, u32)>,
 }
 
 impl History {
@@ -216,6 +217,7 @@ impl History {
             branch: None,
             focus: Pane::Commits,
             show_branches: true,
+            sync: None,
         };
 
         history.set_branches(branches, head);
@@ -349,13 +351,13 @@ pub fn run(
     work: Vec<(Stage, Vec<super::Line>)>,
     commits: Vec<Commit>,
     branches: Vec<Branch>,
-    fetched: Option<Receiver<io::Result<Vec<Branch>>>>,
+    job: Option<Job>,
 ) -> io::Result<()> {
     let mut terminal = ratatui::init();
     palette::load();
 
     let patch = Patch::work(work);
-    let result = event_loop(&mut terminal, patch, commits, branches, fetched);
+    let result = event_loop(&mut terminal, patch, commits, branches, job);
     let released = mouse(false);
     ratatui::restore();
     result.and(released)
@@ -366,7 +368,7 @@ fn event_loop(
     patch: Patch,
     commits: Vec<Commit>,
     mut branches: Vec<Branch>,
-    mut fetched: Option<Receiver<io::Result<Vec<Branch>>>>,
+    mut job: Option<Job>,
 ) -> io::Result<()> {
     let mut work = Screen::new(patch);
     let mut opened: Option<Screen> = None;
@@ -378,22 +380,21 @@ fn event_loop(
     let mut drag = Drag::Idle;
     let mut history = History::new(commits, &branches);
 
+    history.sync = super::ahead_behind();
     mouse(true)?;
 
     loop {
-        if let Some(receiver) = &fetched
-            && let Ok(result) = receiver.try_recv()
+        if let Some(running) = &job
+            && let Ok(result) = running.receiver.try_recv()
         {
-            fetched = None;
+            notice = Some(match result {
+                Ok(()) => running.done.to_owned(),
+                Err(err) => failure(&err),
+            });
+            job = None;
 
-            match result {
-                Ok(fresh) => {
-                    let shown = history.branch.map(|b| branches[b].refname.clone());
-
-                    branches = fresh;
-                    history.set_branches(&branches, shown.as_deref());
-                }
-                Err(err) => notice = Some(format!("fetch: {}", failure(&err))),
+            if let Err(err) = reload_all(&mut work, &mut history, &mut branches) {
+                notice = Some(failure(&err));
             }
         }
 
@@ -459,10 +460,16 @@ fn event_loop(
                 (false, Focus::Diff) => DIFF_HINTS,
             };
 
+            let busy = job.as_ref().map(|running| format!("{}…", running.doing));
+            let note = match (busy, &notice) {
+                (Some(busy), Some(notice)) => Some(format!("{busy} · {notice}")),
+                (busy, notice) => busy.or_else(|| notice.clone()),
+            };
+
             let status_line = if in_log {
-                log_status(&history, &branches, fetched.is_some(), notice.as_deref())
+                log_status(&history, &branches, note.as_deref())
             } else {
-                status(lines, rows, files, *nav, notice.as_deref())
+                status(lines, rows, files, *nav, note.as_deref())
             }
             .patch_style(Style::new().fg(Color::Reset));
             let fits = status_line.width() + hints.len() + 3 <= f.area().width as usize;
@@ -652,9 +659,30 @@ fn event_loop(
         }
 
         let after_g = std::mem::take(&mut pending_g);
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
 
         match key.code {
             KeyCode::Char('q') => return Ok(()),
+            KeyCode::Char('r') if !ctrl => {
+                if let Err(err) = reload_all(&mut work, &mut history, &mut branches) {
+                    notice = Some(failure(&err));
+                }
+
+                continue;
+            }
+            KeyCode::Char(c @ ('f' | 'p' | 'P')) if !ctrl => {
+                if let Some(running) = &job {
+                    notice = Some(format!("busy: {}…", running.doing));
+                } else {
+                    job = Some(match c {
+                        'f' => super::fetch_all(),
+                        'p' => super::pull(),
+                        _ => super::push(),
+                    });
+                }
+
+                continue;
+            }
             KeyCode::Char('g') if !after_g => {
                 pending_g = true;
                 continue;
@@ -1293,18 +1321,17 @@ fn draw_branches(frame: &mut Frame, area: Rect, history: &History, branches: &[B
     }
 }
 
-fn log_status(
-    history: &History,
-    branches: &[Branch],
-    is_fetching: bool,
-    notice: Option<&str>,
-) -> Line<'static> {
+fn log_status(history: &History, branches: &[Branch], notice: Option<&str>) -> Line<'static> {
     let name = history.branch.map_or("HEAD", |b| branches[b].name.as_str());
-    let fetching = if is_fetching { " · fetching" } else { "" };
+    let is_head = history.branch.is_some_and(|b| branches[b].is_head);
+    let sync = match history.sync {
+        Some((ahead, behind)) if is_head => format!(" ↑{ahead} ↓{behind}"),
+        _ => String::new(),
+    };
     let note = notice.map_or(String::new(), |n| format!(" · {n}"));
 
     Line::from(format!(
-        " {name} · commit {}/{}{fetching}{note} ",
+        " {name}{sync} · commit {}/{}{note} ",
         history.at + 1,
         history.commits.len()
     ))
@@ -1321,8 +1348,44 @@ fn open_commit(commit: &Commit) -> io::Result<Screen> {
 
 fn failure(err: &io::Error) -> String {
     let text = err.to_string();
+    let is_cause = |line: &&str| {
+        let line = line.trim_start();
 
-    text.lines().next().unwrap_or("git failed").to_owned()
+        line.starts_with("fatal:")
+            || line.starts_with("error:")
+            || line.starts_with("! [")
+            || line.starts_with("CONFLICT")
+    };
+
+    text.lines()
+        .find(is_cause)
+        .or(text.lines().next())
+        .unwrap_or("git failed")
+        .trim()
+        .to_owned()
+}
+
+fn reload_all(
+    work: &mut Screen,
+    history: &mut History,
+    branches: &mut Vec<Branch>,
+) -> io::Result<()> {
+    reload_work(work, true)?;
+
+    let shown = history.branch.map(|b| branches[b].refname.clone());
+
+    *branches = super::branches()?;
+    history.set_branches(branches, shown.as_deref());
+
+    let rev = history
+        .branch
+        .map_or_else(|| "HEAD".to_owned(), |b| branches[b].refname.clone());
+    let at = history.at;
+
+    history.commits = super::log(&rev)?;
+    history.at = at.min(history.commits.len().saturating_sub(1));
+    history.sync = super::ahead_behind();
+    Ok(())
 }
 
 fn commit_key(at: usize, code: KeyCode, count: usize) -> usize {
@@ -2909,6 +2972,29 @@ mod tests {
         assert!(row(2).contains("b.rs"));
         assert!(row(3).contains("Staged"));
         assert!(row(5).contains("a.rs"));
+    }
+
+    #[test]
+    fn failure_shows_the_line_that_says_why() {
+        let err = |text: &str| io::Error::other(text.to_owned());
+
+        assert_eq!(
+            failure(&err("To /tmp/o.git\n \
+                 ! [rejected]        main -> main (fetch first)\n\
+                 error: failed to push")),
+            "! [rejected]        main -> main (fetch first)"
+        );
+        assert_eq!(
+            failure(&err("hint: x\nfatal: no upstream")),
+            "fatal: no upstream"
+        );
+        assert_eq!(
+            failure(&err(
+                "Auto-merging f.txt\nCONFLICT (content): Merge conflict in f.txt"
+            )),
+            "CONFLICT (content): Merge conflict in f.txt"
+        );
+        assert_eq!(failure(&err("plain message")), "plain message");
     }
 
     #[test]
