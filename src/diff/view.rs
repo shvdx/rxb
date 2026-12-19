@@ -20,7 +20,7 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthChar;
 
-use super::{Commit, Detail, palette, tree::Entry};
+use super::{Branch, Commit, Detail, palette, tree::Entry};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -44,7 +44,14 @@ const DIFF_HINTS: &str = concat!(
     "\\ tree  s split  esc files  tab/S-tab tabs  q quit ",
 );
 
-const COMMIT_HINTS: &str = " j/k  gg/G  tab/S-tab tabs  q quit ";
+const COMMIT_HINTS: &str =
+    " j/k  gg/G  enter open/load  h/l branches/log  \\ branches  tab/S-tab tabs  q quit ";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pane {
+    Branches,
+    Commits,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Focus {
@@ -96,6 +103,42 @@ impl Patch {
             rows,
             files,
             tree,
+        }
+    }
+}
+
+struct History {
+    commits: Vec<Commit>,
+    at: usize,
+    top: usize,
+    tree: Vec<Entry>,
+    collapsed: Vec<bool>,
+    entry: usize,
+    branch: Option<usize>,
+    focus: Pane,
+    show_branches: bool,
+}
+
+impl History {
+    fn new(commits: Vec<Commit>, branches: &[Branch]) -> History {
+        let tree = super::tree::entries(branches.iter().map(|b| b.name.as_str()));
+        let branch = branches.iter().position(|b| b.is_head);
+        let entry = tree
+            .iter()
+            .position(|e| e.file.is_some() && e.file == branch)
+            .unwrap_or(0);
+        let collapsed = vec![false; tree.len()];
+
+        History {
+            commits,
+            at: 0,
+            top: 0,
+            tree,
+            collapsed,
+            entry,
+            branch,
+            focus: Pane::Commits,
+            show_branches: true,
         }
     }
 }
@@ -209,18 +252,23 @@ fn split_rows(lines: &[super::Line]) -> Vec<Row> {
     out
 }
 
-pub fn run(lines: Vec<super::Line>, commits: Vec<Commit>) -> io::Result<()> {
+pub fn run(lines: Vec<super::Line>, commits: Vec<Commit>, branches: Vec<Branch>) -> io::Result<()> {
     let patch = Patch::new(lines);
 
     let mut terminal = ratatui::init();
     palette::load();
-    let result = event_loop(&mut terminal, patch, &commits);
+    let result = event_loop(&mut terminal, patch, commits, &branches);
     let released = mouse(false);
     ratatui::restore();
     result.and(released)
 }
 
-fn event_loop(terminal: &mut DefaultTerminal, patch: Patch, commits: &[Commit]) -> io::Result<()> {
+fn event_loop(
+    terminal: &mut DefaultTerminal,
+    patch: Patch,
+    commits: Vec<Commit>,
+    branches: &[Branch],
+) -> io::Result<()> {
     let mut work = Screen::new(patch);
     let mut opened: Option<Screen> = None;
     let mut tab = Tab::Diff;
@@ -228,8 +276,7 @@ fn event_loop(terminal: &mut DefaultTerminal, patch: Patch, commits: &[Commit]) 
     let mut copied: Option<usize> = None;
     let mut drawn: Vec<(usize, Rect)> = Vec::new();
     let mut drag = Drag::Idle;
-    let mut commit_at: usize = 0;
-    let mut commit_top = 0;
+    let mut history = History::new(commits, branches);
 
     mouse(true)?;
 
@@ -280,9 +327,10 @@ fn event_loop(terminal: &mut DefaultTerminal, patch: Patch, commits: &[Commit]) 
             }
         });
 
-        commit_top = commit_top
-            .min(commit_at)
-            .max((commit_at + 1).saturating_sub(height));
+        history.top = history
+            .top
+            .min(history.at)
+            .max((history.at + 1).saturating_sub(height));
 
         drawn.clear();
 
@@ -294,7 +342,7 @@ fn event_loop(terminal: &mut DefaultTerminal, patch: Patch, commits: &[Commit]) 
             };
 
             let status_line = if in_log {
-                Line::from(format!(" commit {}/{} ", commit_at + 1, commits.len()))
+                log_status(&history, branches)
             } else {
                 status(lines, rows, files, *nav, copied)
             };
@@ -316,7 +364,25 @@ fn event_loop(terminal: &mut DefaultTerminal, patch: Patch, commits: &[Commit]) 
             f.render_widget(frame_block, f.area());
 
             if in_log {
-                draw_commits(f, body, commits, commit_top, commit_at);
+                let pane_cols = if history.show_branches {
+                    branch_width(&history.tree, body.width as usize)
+                } else {
+                    0
+                };
+
+                let pane = Rect {
+                    width: pane_cols as u16,
+                    ..body
+                };
+
+                let log = Rect {
+                    x: body.x + pane_cols as u16,
+                    width: body.width.saturating_sub(pane_cols as u16),
+                    ..body
+                };
+
+                draw_branches(f, pane, &history, branches);
+                draw_commits(f, log, &history.commits, history.top, history.at);
                 return;
             }
 
@@ -414,20 +480,17 @@ fn event_loop(terminal: &mut DefaultTerminal, patch: Patch, commits: &[Commit]) 
         }
 
         if in_log {
-            if key.code == KeyCode::Enter {
-                if let Some(commit) = commits.get(commit_at) {
-                    let lines = super::commit_lines(commit)?;
-                    let detail = super::commit_detail(commit)?;
-                    let mut screen = Screen::new(Patch::new(lines));
+            if history_key(&mut history, key.code, branches)?
+                && let Some(commit) = history.commits.get(history.at)
+            {
+                let lines = super::commit_lines(commit)?;
+                let detail = super::commit_detail(commit)?;
+                let mut screen = Screen::new(Patch::new(lines));
 
-                    screen.head = commit_head(commit, &detail, &screen.patch.files);
-                    opened = Some(screen);
-                }
-
-                continue;
+                screen.head = commit_head(commit, &detail, &screen.patch.files);
+                opened = Some(screen);
             }
 
-            commit_at = commit_key(commit_at, key.code, commits.len());
             continue;
         }
 
@@ -598,6 +661,174 @@ fn tabs_title(active: Tab) -> Line<'static> {
     }
 
     Line::from(spans)
+}
+
+fn history_key(history: &mut History, code: KeyCode, branches: &[Branch]) -> io::Result<bool> {
+    if code == KeyCode::Char('\\') {
+        history.show_branches = !history.show_branches;
+        history.focus = if history.show_branches {
+            Pane::Branches
+        } else {
+            Pane::Commits
+        };
+        return Ok(false);
+    }
+
+    match history.focus {
+        Pane::Commits => match code {
+            KeyCode::Enter => return Ok(true),
+            KeyCode::Esc | KeyCode::Char('h') if history.show_branches => {
+                history.focus = Pane::Branches
+            }
+            _ => history.at = commit_key(history.at, code, history.commits.len()),
+        },
+        Pane::Branches => branch_key(history, code, branches)?,
+    }
+
+    Ok(false)
+}
+
+fn branch_key(history: &mut History, code: KeyCode, branches: &[Branch]) -> io::Result<()> {
+    if history.tree.is_empty() {
+        return Ok(());
+    }
+
+    let shown = visible(&history.tree, &history.collapsed);
+    let at = shown.iter().position(|&k| k == history.entry).unwrap_or(0);
+    let entry = &history.tree[history.entry];
+
+    match code {
+        KeyCode::Char('j') | KeyCode::Down => history.entry = shown[(at + 1).min(shown.len() - 1)],
+        KeyCode::Char('k') | KeyCode::Up => history.entry = shown[at.saturating_sub(1)],
+        KeyCode::Char('g') | KeyCode::Home => history.entry = shown[0],
+        KeyCode::Char('G') | KeyCode::End => history.entry = shown[shown.len() - 1],
+        KeyCode::Enter if entry.file.is_none() => {
+            history.collapsed[history.entry] = !history.collapsed[history.entry]
+        }
+        KeyCode::Char('l') if entry.file.is_none() => history.collapsed[history.entry] = false,
+        KeyCode::Enter | KeyCode::Char('l') => {
+            if let Some(branch) = entry.file {
+                history.commits = super::log(&branches[branch].refname)?;
+                history.branch = Some(branch);
+                history.at = 0;
+                history.top = 0;
+                history.focus = Pane::Commits;
+            }
+        }
+        KeyCode::Char('h') if entry.file.is_none() && !history.collapsed[history.entry] => {
+            history.collapsed[history.entry] = true
+        }
+        KeyCode::Char('h') => {
+            let depth = entry.depth;
+            let parent = (0..history.entry)
+                .rev()
+                .find(|&k| history.tree[k].depth < depth);
+
+            if let Some(parent) = parent {
+                history.entry = parent;
+            }
+        }
+        _ => {}
+    }
+
+    Ok(())
+}
+
+fn branch_label(entry: &Entry, is_shown: bool, is_head: bool, is_collapsed: bool) -> Line<'_> {
+    let marker = if is_shown { "▌" } else { " " };
+
+    let mut spans = vec![
+        Span::styled(marker, Style::new().fg(Color::Blue)),
+        Span::raw("  ".repeat(entry.depth)),
+    ];
+
+    if entry.file.is_none() {
+        let chevron = if is_collapsed { "▸ " } else { "▾ " };
+
+        spans.push(Span::styled(
+            chevron,
+            Style::new().add_modifier(Modifier::DIM),
+        ));
+        spans.push(Span::styled(
+            entry.name.as_str(),
+            Style::new().add_modifier(Modifier::BOLD),
+        ));
+
+        return Line::from(spans);
+    }
+
+    let mut style = Style::new().fg(Color::Magenta);
+
+    if is_head {
+        style = style.add_modifier(Modifier::BOLD);
+    }
+
+    spans.push(Span::raw("  "));
+    spans.push(Span::styled(entry.name.as_str(), style));
+
+    Line::from(spans)
+}
+
+fn branch_width(tree: &[Entry], width: usize) -> usize {
+    if width < 80 {
+        return 0;
+    }
+
+    let widest = tree
+        .iter()
+        .map(|e| branch_label(e, false, false, false).width())
+        .max()
+        .unwrap_or(0);
+
+    (widest + 2).min(width / 4)
+}
+
+fn draw_branches(frame: &mut Frame, area: Rect, history: &History, branches: &[Branch]) {
+    if area.width == 0 {
+        return;
+    }
+
+    let block = Block::new()
+        .borders(Borders::RIGHT)
+        .border_style(Style::new().fg(Color::DarkGray));
+    let inner = block.inner(area);
+
+    frame.render_widget(block, area);
+
+    let shown = visible(&history.tree, &history.collapsed);
+    let at = shown.iter().position(|&k| k == history.entry).unwrap_or(0);
+    let first = at.saturating_sub((inner.height as usize).saturating_sub(1));
+
+    for (y, &k) in (inner.y..inner.bottom()).zip(shown.iter().skip(first)) {
+        let rect = Rect {
+            y,
+            height: 1,
+            ..inner
+        };
+
+        let entry = &history.tree[k];
+        let is_shown = entry.file.is_some() && entry.file == history.branch;
+        let is_head = entry.file.is_some_and(|b| branches[b].is_head);
+        let label = branch_label(entry, is_shown, is_head, history.collapsed[k]);
+
+        frame.render_widget(label, rect);
+
+        if k == history.entry && history.focus == Pane::Branches {
+            frame
+                .buffer_mut()
+                .set_style(rect, Style::new().bg(palette::tints().select));
+        }
+    }
+}
+
+fn log_status(history: &History, branches: &[Branch]) -> Line<'static> {
+    let name = history.branch.map_or("HEAD", |b| branches[b].name.as_str());
+
+    Line::from(format!(
+        " {name} · commit {}/{} ",
+        history.at + 1,
+        history.commits.len()
+    ))
 }
 
 fn commit_key(at: usize, code: KeyCode, count: usize) -> usize {

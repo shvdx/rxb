@@ -22,7 +22,7 @@ where
     })
 }
 
-pub fn log(root: &Path, limit: u32) -> io::Result<String> {
+pub fn log(root: &Path, rev: &str, limit: u32) -> io::Result<String> {
     git(&[0], |cmd| {
         cmd.arg("-C")
             .arg(root)
@@ -32,6 +32,19 @@ pub fn log(root: &Path, limit: u32) -> io::Result<String> {
                 "--format=%H%x00%P%x00%an%x00%ar%x00%D%x00%s",
             ])
             .arg(format!("-n{limit}"))
+            .arg(rev)
+            .arg("--")
+    })
+}
+
+pub fn branches(root: &Path) -> io::Result<String> {
+    git(&[0], |cmd| {
+        cmd.arg("-C").arg(root).args([
+            "for-each-ref",
+            "--format=%(HEAD)%00%(refname)",
+            "refs/heads",
+            "refs/remotes",
+        ])
     })
 }
 

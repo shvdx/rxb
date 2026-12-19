@@ -29,13 +29,49 @@ pub struct Commit {
     subject: String,
 }
 
+#[derive(Debug)]
+pub struct Branch {
+    name: String,
+    refname: String,
+    is_head: bool,
+}
+
 pub fn diff() -> io::Result<()> {
     let root = path::Path::new(".");
     let patch = git::diff(root, ["HEAD"])?;
     let lines = parse(&patch);
-    let commits = parse_log(&git::log(root, 500)?);
 
-    view::run(lines, commits)
+    view::run(lines, log("HEAD")?, branches()?)
+}
+
+fn log(rev: &str) -> io::Result<Vec<Commit>> {
+    Ok(parse_log(&git::log(path::Path::new("."), rev, 500)?))
+}
+
+fn branches() -> io::Result<Vec<Branch>> {
+    Ok(parse_branches(&git::branches(path::Path::new("."))?))
+}
+
+fn parse_branches(out: &str) -> Vec<Branch> {
+    out.lines()
+        .filter_map(|row| {
+            let (head, refname) = row.split_once('\0')?;
+
+            if refname.ends_with("/HEAD") {
+                return None;
+            }
+
+            let name = refname
+                .strip_prefix("refs/heads/")
+                .or_else(|| refname.strip_prefix("refs/remotes/"))?;
+
+            Some(Branch {
+                name: name.to_owned(),
+                refname: refname.to_owned(),
+                is_head: head == "*",
+            })
+        })
+        .collect()
 }
 
 #[derive(Debug)]
@@ -168,6 +204,19 @@ fn hunk_start(text: &str) -> Option<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn branches_skip_remote_head_and_mark_current() {
+        let out = "*\0refs/heads/main\n \0refs/heads/feat/x\n\
+                   \x20\0refs/remotes/origin/HEAD\n \0refs/remotes/origin/main";
+        let branches = parse_branches(out);
+        let names: Vec<&str> = branches.iter().map(|b| b.name.as_str()).collect();
+
+        assert_eq!(names, ["main", "feat/x", "origin/main"]);
+        assert!(branches[0].is_head);
+        assert!(!branches[2].is_head);
+        assert_eq!(branches[2].refname, "refs/remotes/origin/main");
+    }
 
     #[test]
     fn pr_number_reads_squash_and_merge_subjects() {
