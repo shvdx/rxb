@@ -1,4 +1,8 @@
-use std::{io, path, sync::Arc};
+use std::{
+    io, path,
+    sync::{Arc, mpsc},
+    thread,
+};
 
 use crate::diff::Line::Note;
 
@@ -40,8 +44,39 @@ pub fn diff() -> io::Result<()> {
     let root = path::Path::new(".");
     let patch = git::diff(root, ["HEAD"])?;
     let lines = parse(&patch);
+    let branches = branches()?;
+    let missing = missing_remotes(&git::remotes(root)?, &branches);
+    let fetched = (!missing.is_empty()).then(|| fetch_in_background(missing));
 
-    view::run(lines, log("HEAD")?, branches()?)
+    view::run(lines, log("HEAD")?, branches, fetched)
+}
+
+fn missing_remotes(remotes: &str, branches: &[Branch]) -> Vec<String> {
+    remotes
+        .lines()
+        .filter(|remote| {
+            let prefix = format!("refs/remotes/{remote}/");
+
+            !branches.iter().any(|b| b.refname.starts_with(&prefix))
+        })
+        .map(Into::into)
+        .collect()
+}
+
+fn fetch_in_background(remotes: Vec<String>) -> mpsc::Receiver<io::Result<Vec<Branch>>> {
+    let (sender, receiver) = mpsc::channel();
+
+    thread::spawn(move || {
+        let root = path::Path::new(".");
+        let fetched = remotes
+            .iter()
+            .try_for_each(|remote| git::fetch(root, remote).map(drop))
+            .and_then(|()| branches());
+
+        let _ = sender.send(fetched);
+    });
+
+    receiver
 }
 
 fn log(rev: &str) -> io::Result<Vec<Commit>> {
@@ -216,6 +251,14 @@ mod tests {
         assert!(branches[0].is_head);
         assert!(!branches[2].is_head);
         assert_eq!(branches[2].refname, "refs/remotes/origin/main");
+    }
+
+    #[test]
+    fn remote_without_local_branches_is_missing() {
+        let branches = parse_branches(" \0refs/heads/main\n \0refs/remotes/origin/main");
+
+        assert_eq!(missing_remotes("origin\nupstream", &branches), ["upstream"]);
+        assert!(missing_remotes("", &branches).is_empty());
     }
 
     #[test]

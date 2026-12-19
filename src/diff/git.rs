@@ -63,6 +63,38 @@ pub fn show(root: &Path, sha: &str) -> io::Result<String> {
     })
 }
 
+pub fn remotes(root: &Path) -> io::Result<String> {
+    git(&[0], |cmd| cmd.arg("-C").arg(root).arg("remote"))
+}
+
+pub fn fetch(root: &Path, remote: &str) -> io::Result<String> {
+    git(&[0], |cmd| {
+        detach(cmd)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .arg("-C")
+            .arg(root)
+            .args(["fetch", "--quiet", "--no-write-fetch-head"])
+            .arg(remote)
+    })
+}
+
+#[cfg(unix)]
+fn detach(cmd: &mut process::Command) -> &mut process::Command {
+    use std::os::unix::process::CommandExt;
+
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        })
+    }
+}
+
+#[cfg(not(unix))]
+fn detach(cmd: &mut process::Command) -> &mut process::Command {
+    cmd
+}
+
 fn git<F>(ok: &[i32], modifier: F) -> io::Result<String>
 where
     F: FnOnce(&mut process::Command) -> &mut process::Command,

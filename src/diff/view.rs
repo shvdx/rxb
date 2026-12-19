@@ -1,6 +1,7 @@
 use std::{
     io::{self, Write},
     ops::{Range, RangeInclusive},
+    sync::mpsc::Receiver,
     time::Duration,
 };
 
@@ -125,25 +126,36 @@ struct History {
 
 impl History {
     fn new(commits: Vec<Commit>, branches: &[Branch]) -> History {
-        let tree = super::tree::entries(branches.iter().map(|b| b.name.as_str()));
-        let branch = branches.iter().position(|b| b.is_head);
-        let entry = tree
+        let head = branches
             .iter()
-            .position(|e| e.file.is_some() && e.file == branch)
-            .unwrap_or(0);
-        let collapsed = vec![false; tree.len()];
+            .find(|b| b.is_head)
+            .map(|b| b.refname.as_str());
 
-        History {
+        let mut history = History {
             commits,
             at: 0,
             top: 0,
-            tree,
-            collapsed,
-            entry,
-            branch,
+            tree: Vec::new(),
+            collapsed: Vec::new(),
+            entry: 0,
+            branch: None,
             focus: Pane::Commits,
             show_branches: true,
-        }
+        };
+
+        history.set_branches(branches, head);
+        history
+    }
+
+    fn set_branches(&mut self, branches: &[Branch], shown: Option<&str>) {
+        self.tree = super::tree::entries(branches.iter().map(|b| b.name.as_str()));
+        self.collapsed = vec![false; self.tree.len()];
+        self.branch = shown.and_then(|r| branches.iter().position(|b| b.refname == r));
+        self.entry = self
+            .tree
+            .iter()
+            .position(|e| e.file.is_some() && e.file == self.branch)
+            .unwrap_or(0);
     }
 }
 
@@ -256,12 +268,17 @@ fn split_rows(lines: &[super::Line]) -> Vec<Row> {
     out
 }
 
-pub fn run(lines: Vec<super::Line>, commits: Vec<Commit>, branches: Vec<Branch>) -> io::Result<()> {
+pub fn run(
+    lines: Vec<super::Line>,
+    commits: Vec<Commit>,
+    branches: Vec<Branch>,
+    fetched: Option<Receiver<io::Result<Vec<Branch>>>>,
+) -> io::Result<()> {
     let patch = Patch::new(lines);
 
     let mut terminal = ratatui::init();
     palette::load();
-    let result = event_loop(&mut terminal, patch, commits, &branches);
+    let result = event_loop(&mut terminal, patch, commits, branches, fetched);
     let released = mouse(false);
     ratatui::restore();
     result.and(released)
@@ -271,7 +288,8 @@ fn event_loop(
     terminal: &mut DefaultTerminal,
     patch: Patch,
     commits: Vec<Commit>,
-    branches: &[Branch],
+    mut branches: Vec<Branch>,
+    mut fetched: Option<Receiver<io::Result<Vec<Branch>>>>,
 ) -> io::Result<()> {
     let mut work = Screen::new(patch);
     let mut opened: Option<Screen> = None;
@@ -280,11 +298,24 @@ fn event_loop(
     let mut copied: Option<usize> = None;
     let mut drawn: Vec<(usize, Rect)> = Vec::new();
     let mut drag = Drag::Idle;
-    let mut history = History::new(commits, branches);
+    let mut history = History::new(commits, &branches);
 
     mouse(true)?;
 
     loop {
+        if let Some(receiver) = &fetched
+            && let Ok(result) = receiver.try_recv()
+        {
+            fetched = None;
+
+            if let Ok(fresh) = result {
+                let shown = history.branch.map(|b| branches[b].refname.clone());
+
+                branches = fresh;
+                history.set_branches(&branches, shown.as_deref());
+            }
+        }
+
         let in_log = tab == Tab::Commits && opened.is_none();
         let screen = match (tab, opened.as_mut()) {
             (Tab::Commits, Some(screen)) => screen,
@@ -346,7 +377,7 @@ fn event_loop(
             };
 
             let status_line = if in_log {
-                log_status(&history, branches)
+                log_status(&history, &branches, fetched.is_some())
             } else {
                 status(lines, rows, files, *nav, copied)
             };
@@ -385,7 +416,7 @@ fn event_loop(
                     ..body
                 };
 
-                draw_branches(f, pane, &history, branches);
+                draw_branches(f, pane, &history, &branches);
                 draw_commits(f, log, &history.commits, history.top, history.at);
                 return;
             }
@@ -484,7 +515,7 @@ fn event_loop(
         }
 
         if in_log {
-            if history_key(&mut history, key.code, branches)?
+            if history_key(&mut history, key.code, &branches)?
                 && let Some(commit) = history.commits.get(history.at)
             {
                 let lines = super::commit_lines(commit)?;
@@ -821,11 +852,12 @@ fn draw_branches(frame: &mut Frame, area: Rect, history: &History, branches: &[B
     }
 }
 
-fn log_status(history: &History, branches: &[Branch]) -> Line<'static> {
+fn log_status(history: &History, branches: &[Branch], is_fetching: bool) -> Line<'static> {
     let name = history.branch.map_or("HEAD", |b| branches[b].name.as_str());
+    let fetching = if is_fetching { " · fetching" } else { "" };
 
     Line::from(format!(
-        " {name} · commit {}/{} ",
+        " {name} · commit {}/{}{fetching} ",
         history.at + 1,
         history.commits.len()
     ))
