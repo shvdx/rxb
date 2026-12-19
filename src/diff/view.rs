@@ -37,26 +37,113 @@ const TAGS: [(Tab, &str); 4] = [
     (Tab::Stash, "Stash"),
 ];
 
-const LIST_HINTS: &str = concat!(
-    " j/k  gg/G  enter toggle/open  l/h expand/collapse  space stage  / n/N find  r reload  ",
-    "f/p/P fetch/pull/push  ",
-    "\\ tree  s split  tab/S-tab tabs  q quit ",
-);
-const DIFF_HINTS: &str = concat!(
-    " j/k  ^d/^u  gg/G  ]/[ change  space stage  / n/N find  V/y select/copy  ",
-    "\\ tree  s split  esc files  tab/S-tab tabs  q quit ",
-);
+const LIST_HINTS: &[&str] = &[
+    "j/k",
+    "enter open",
+    "space stage",
+    "/ find",
+    "r reload",
+    "f/p/P sync",
+    "l/h fold",
+    "\\ tree",
+    "s split",
+    "tab tabs",
+    "? help",
+    "q quit",
+];
 
-const COMMIT_HINTS: &str = concat!(
-    " j/k  gg/G  enter open/load  h/l branches/log  / n/N find  r reload  f/p/P fetch/pull/push  ",
-    "\\ branches  tab/S-tab tabs  q quit ",
-);
+const DIFF_HINTS: &[&str] = &[
+    "j/k",
+    "]/[ change",
+    "space stage",
+    "/ find",
+    "V/y copy",
+    "r reload",
+    "f/p/P sync",
+    "^d/^u",
+    "gg/G",
+    "\\ tree",
+    "s split",
+    "esc files",
+    "? help",
+    "q quit",
+];
+
+const COMMIT_HINTS: &[&str] = &[
+    "j/k",
+    "enter open",
+    "h/l panes",
+    "/ find",
+    "r reload",
+    "f/p/P sync",
+    "\\ branches",
+    "tab tabs",
+    "? help",
+    "q quit",
+];
+
+const HELP_HINTS: &[&str] = &["esc close"];
+
+const HELP: &[(&str, &[(&str, &str)])] = &[
+    (
+        "anywhere",
+        &[
+            ("tab / S-tab", "switch tab"),
+            ("r", "reload changes, branches, log"),
+            ("f / p / P", "fetch / pull / push"),
+            ("/", "find in the focused pane"),
+            ("n / N", "next / previous match"),
+            ("?", "this help"),
+            ("q", "quit"),
+        ],
+    ),
+    (
+        "file tree",
+        &[
+            ("j / k", "move"),
+            ("gg / G", "top / bottom"),
+            ("enter / l", "open file, toggle folder"),
+            ("h", "fold folder, go to parent"),
+            ("space", "stage / unstage file or folder"),
+            ("\\", "hide / show tree"),
+            ("s", "split / inline diff"),
+            ("esc", "clear find"),
+        ],
+    ),
+    (
+        "diff",
+        &[
+            ("j / k", "move"),
+            ("^d / ^u  ^f / ^b", "half page / page"),
+            ("gg / G", "top / bottom"),
+            ("] / [", "next / previous change"),
+            ("space", "stage / unstage change or selection"),
+            ("V", "select lines"),
+            ("y", "copy code"),
+            ("esc", "clear selection, find; back to files"),
+        ],
+    ),
+    (
+        "commits",
+        &[
+            ("j / k", "move"),
+            ("enter", "open commit, load branch"),
+            ("h / l", "branches / log"),
+            ("\\", "hide / show branches"),
+            ("esc", "close commit, clear find"),
+        ],
+    ),
+    (
+        "mouse",
+        &[("drag", "select and copy (diff tab)"), ("wheel", "scroll")],
+    ),
+];
 
 const PANE_COLS_MIN: usize = 24;
 const PANE_COLS_MAX: usize = 40;
 const _: () = assert!(PANE_COLS_MIN <= PANE_COLS_MAX);
 
-const PROMPT_HINTS: &str = " enter keep  esc cancel ";
+const PROMPT_HINTS: &[&str] = &["enter keep", "esc cancel"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Target {
@@ -376,6 +463,7 @@ fn event_loop(
     let mut pending_g = false;
     let mut notice: Option<String> = None;
     let mut prompt: Option<Prompt> = None;
+    let mut help = false;
     let mut drawn: Vec<(usize, Rect)> = Vec::new();
     let mut drag = Drag::Idle;
     let mut history = History::new(commits, &branches);
@@ -454,6 +542,7 @@ fn event_loop(
 
         terminal.draw(|f| {
             let hints = match (in_log, nav.focus) {
+                _ if help => HELP_HINTS,
                 _ if prompt.is_some() => PROMPT_HINTS,
                 (true, _) => COMMIT_HINTS,
                 (false, Focus::List) => LIST_HINTS,
@@ -472,7 +561,7 @@ fn event_loop(
                 status(lines, rows, files, *nav, note.as_deref())
             }
             .patch_style(Style::new().fg(Color::Reset));
-            let fits = status_line.width() + hints.len() + 3 <= f.area().width as usize;
+            let room = (f.area().width as usize).saturating_sub(status_line.width() + 3);
 
             let mut frame_block = Block::bordered()
                 .border_type(BorderType::Rounded)
@@ -480,10 +569,8 @@ fn event_loop(
                 .title(tabs_title(tab))
                 .title_bottom(status_line);
 
-            if fits {
-                frame_block = frame_block.title_bottom(
-                    Line::styled(hints, Style::new().fg(Color::DarkGray)).right_aligned(),
-                );
+            if let Some(hints) = hint_line(hints, room) {
+                frame_block = frame_block.title_bottom(hints);
             }
 
             let query = super::find::query();
@@ -521,11 +608,13 @@ fn event_loop(
 
                 draw_branches(f, pane, &history, &branches);
                 draw_commits(f, log, &history.commits, history.top, history.at);
+                draw_help(f, help);
                 return;
             }
 
             if matches!(tab, Tab::Prs | Tab::Stash) {
                 draw_placeholder(f, body, tab);
+                draw_help(f, help);
                 return;
             }
 
@@ -566,6 +655,8 @@ fn event_loop(
                 mark_selection(f, *nav, &drawn);
                 mark_cursor(f, view, lines, rows, *nav, &drawn);
             }
+
+            draw_help(f, help);
         })?;
 
         if !event::poll(Duration::from_secs(1))? {
@@ -658,11 +749,26 @@ fn event_loop(
             continue;
         }
 
+        if help {
+            if matches!(
+                key.code,
+                KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q')
+            ) {
+                help = false;
+            }
+
+            continue;
+        }
+
         let after_g = std::mem::take(&mut pending_g);
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
 
         match key.code {
             KeyCode::Char('q') => return Ok(()),
+            KeyCode::Char('?') => {
+                help = true;
+                continue;
+            }
             KeyCode::Char('r') if !ctrl => {
                 if let Err(err) = reload_all(&mut work, &mut history, &mut branches) {
                     notice = Some(failure(&err));
@@ -2410,6 +2516,93 @@ fn found_count(
     format!("{k}/{total}")
 }
 
+fn hint_line(hints: &[&str], room: usize) -> Option<Line<'static>> {
+    let (last, rest) = hints.split_last()?;
+    let mut text = String::from(" ");
+
+    for hint in rest {
+        if text.len() + hint.len() + 2 + last.len() + 1 > room {
+            break;
+        }
+
+        text.push_str(hint);
+        text.push_str("  ");
+    }
+
+    text.push_str(last);
+    text.push(' ');
+
+    if text.len() > room {
+        return None;
+    }
+
+    Some(Line::styled(text, Style::new().fg(Color::DarkGray)).right_aligned())
+}
+
+fn draw_help(frame: &mut Frame, is_open: bool) {
+    if !is_open {
+        return;
+    }
+
+    let key_cols = HELP
+        .iter()
+        .flat_map(|(_, keys)| keys.iter().map(|(key, _)| key.len()))
+        .max()
+        .unwrap_or(0);
+
+    let mut lines = Vec::new();
+
+    for (title, keys) in HELP {
+        if !lines.is_empty() {
+            lines.push(Line::raw(""));
+        }
+
+        lines.push(Line::styled(
+            format!(" {title}"),
+            Style::new().add_modifier(Modifier::BOLD),
+        ));
+
+        for (key, what) in *keys {
+            lines.push(Line::from(vec![
+                Span::styled(format!("   {key:<key_cols$}"), Style::new().fg(Color::Blue)),
+                Span::raw(format!("  {what}")),
+            ]));
+        }
+    }
+
+    let area = frame.area();
+    let width = lines.iter().map(Line::width).max().unwrap_or(0) as u16 + 3;
+    let width = width.min(area.width.saturating_sub(4));
+    let height = (lines.len() as u16 + 2).min(area.height.saturating_sub(2));
+
+    let popup = Rect {
+        x: area.x + (area.width - width) / 2,
+        y: area.y + (area.height - height) / 2,
+        width,
+        height,
+    };
+
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(Color::DarkGray))
+        .title(Line::styled(" keys ", Style::new().fg(Color::Reset)));
+    let inner = block.inner(popup);
+
+    frame.render_widget(ratatui::widgets::Clear, popup);
+    frame.render_widget(block, popup);
+
+    for (y, line) in (inner.y..inner.bottom()).zip(lines) {
+        frame.render_widget(
+            line,
+            Rect {
+                y,
+                height: 1,
+                ..inner
+            },
+        );
+    }
+}
+
 fn find_title(query: &str, is_typing: bool, count: &str) -> Line<'static> {
     let text = Style::new().fg(Color::Reset);
     let caret = if is_typing { "▏" } else { "" };
@@ -2995,6 +3188,21 @@ mod tests {
             "CONFLICT (content): Merge conflict in f.txt"
         );
         assert_eq!(failure(&err("plain message")), "plain message");
+    }
+
+    #[test]
+    fn hints_fill_the_room_and_keep_the_last_one() {
+        let hints = ["j/k", "space stage", "/ find", "q quit"];
+        let text = |room: usize| hint_line(&hints, room).map(|line| line.to_string());
+
+        assert_eq!(
+            text(100).as_deref(),
+            Some(" j/k  space stage  / find  q quit ")
+        );
+        assert_eq!(text(26).as_deref(), Some(" j/k  space stage  q quit "));
+        assert_eq!(text(13).as_deref(), Some(" j/k  q quit "));
+        assert_eq!(text(8).as_deref(), Some(" q quit "));
+        assert_eq!(text(7), None);
     }
 
     #[test]
