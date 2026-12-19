@@ -5,8 +5,14 @@ use std::{
 
 use ratatui::{
     DefaultTerminal, Frame,
-    crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
-    layout::Rect,
+    crossterm::{
+        event::{
+            self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
+            KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+        },
+        execute,
+    },
+    layout::{Position, Rect},
     style::{Color, Modifier, Style, Stylize},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders},
@@ -41,6 +47,13 @@ const DIFF_HINTS: &str = concat!(
 enum Focus {
     List,
     Diff,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Drag {
+    Idle,
+    Held,
+    Released,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -140,8 +153,9 @@ pub fn run(lines: Vec<super::Line>) -> io::Result<()> {
     let mut terminal = ratatui::init();
     palette::load();
     let result = event_loop(&mut terminal, &lines, &marks, &colors, &rows, &files, &tree);
+    let released = mouse(false);
     ratatui::restore();
-    result
+    result.and(released)
 }
 
 fn event_loop(
@@ -166,7 +180,12 @@ fn event_loop(
     };
     let mut tab = Tab::Diff;
     let mut pending_g = false;
+    let mut copied: Option<usize> = None;
     let mut collapsed = vec![false; tree.len()];
+    let mut drawn: Vec<(usize, Rect)> = Vec::new();
+    let mut drag = Drag::Idle;
+
+    mouse(true)?;
 
     loop {
         let size = terminal.size()?;
@@ -190,20 +209,28 @@ fn event_loop(
             }
         });
 
+        drawn.clear();
+
         terminal.draw(|f| {
             let hints = match nav.focus {
                 Focus::List => LIST_HINTS,
                 Focus::Diff => DIFF_HINTS,
             };
 
-            let frame_block = Block::bordered()
+            let status_line = status(lines, rows, files, nav, copied);
+            let fits = status_line.width() + hints.len() + 3 <= f.area().width as usize;
+
+            let mut frame_block = Block::bordered()
                 .border_type(BorderType::Rounded)
                 .border_style(Style::new().fg(Color::DarkGray))
                 .title(tabs_title(tab))
-                .title_bottom(status(lines, rows, files, nav))
-                .title_bottom(
+                .title_bottom(status_line);
+
+            if fits {
+                frame_block = frame_block.title_bottom(
                     Line::styled(hints, Style::new().fg(Color::DarkGray)).right_aligned(),
                 );
+            }
 
             let body = frame_block.inner(f.area());
             f.render_widget(frame_block, f.area());
@@ -227,7 +254,7 @@ fn event_loop(
             draw_files(f, list, tree, files, &collapsed, nav);
 
             let visible = nav.top..range.end;
-            let drawn = if nav.is_split {
+            drawn = if nav.is_split {
                 draw_split(f, view, lines, marks, colors, rows, visible)
             } else {
                 draw(f, view, lines, marks, colors, visible)
@@ -239,12 +266,27 @@ fn event_loop(
             }
         })?;
 
-        let Event::Key(key) = event::read()? else {
-            continue;
+        let key = match event::read()? {
+            Event::Key(key) => key,
+            Event::Mouse(event) => {
+                if tab == Tab::Diff && mouse_drag(&mut nav, &mut drag, event, &drawn) {
+                    copied = copy_picked(lines, rows, nav)?;
+                }
+
+                continue;
+            }
+            _ => continue,
         };
 
         if key.kind != KeyEventKind::Press {
             continue;
+        }
+
+        copied = None;
+
+        if drag == Drag::Released {
+            drag = Drag::Idle;
+            nav.anchor = None;
         }
 
         let after_g = std::mem::take(&mut pending_g);
@@ -257,10 +299,12 @@ fn event_loop(
             }
             KeyCode::Tab => {
                 tab = shift(tab, 1);
+                mouse(tab == Tab::Diff)?;
                 continue;
             }
             KeyCode::BackTab => {
                 tab = shift(tab, TAGS.len() - 1);
+                mouse(tab == Tab::Diff)?;
                 continue;
             }
             _ => {}
@@ -281,14 +325,7 @@ fn event_loop(
         }
 
         if nav.focus == Focus::Diff && key.code == KeyCode::Char('y') {
-            let split_rows = if nav.is_split { Some(rows) } else { None };
-            let picked = selection(nav).unwrap_or(nav.cursor..=nav.cursor);
-            let text = yank_text(lines, split_rows, picked);
-
-            if !text.is_empty() {
-                copy(&text)?;
-            }
-
+            copied = copy_picked(lines, rows, nav)?;
             nav.anchor = None;
             continue;
         }
@@ -797,6 +834,89 @@ fn mark_selection(frame: &mut Frame, nav: Nav, drawn: &[(usize, Rect)]) {
     }
 }
 
+fn mouse(capture: bool) -> io::Result<()> {
+    if capture {
+        execute!(io::stdout(), EnableMouseCapture)
+    } else {
+        execute!(io::stdout(), DisableMouseCapture)
+    }
+}
+
+fn mouse_drag(nav: &mut Nav, drag: &mut Drag, event: MouseEvent, drawn: &[(usize, Rect)]) -> bool {
+    let spot = Position::new(event.column, event.row);
+
+    match event.kind {
+        MouseEventKind::Down(MouseButton::Left) => {
+            let Some(&(at, _)) = drawn.iter().find(|(_, rect)| rect.contains(spot)) else {
+                return false;
+            };
+
+            nav.focus = Focus::Diff;
+            nav.cursor = at;
+            nav.anchor = Some(at);
+            *drag = Drag::Held;
+            false
+        }
+        MouseEventKind::Drag(MouseButton::Left) if *drag == Drag::Held => {
+            if let Some(at) = nearest_row(drawn, event.row) {
+                nav.cursor = at;
+            }
+
+            false
+        }
+        MouseEventKind::Up(MouseButton::Left) if *drag == Drag::Held => {
+            if nav.anchor == Some(nav.cursor) {
+                nav.anchor = None;
+                *drag = Drag::Idle;
+                return false;
+            }
+
+            *drag = Drag::Released;
+            true
+        }
+        MouseEventKind::ScrollDown => {
+            nav.focus = Focus::Diff;
+            nav.cursor += 3;
+            false
+        }
+        MouseEventKind::ScrollUp => {
+            nav.focus = Focus::Diff;
+            nav.cursor = nav.cursor.saturating_sub(3);
+            false
+        }
+        _ => false,
+    }
+}
+
+fn nearest_row(drawn: &[(usize, Rect)], y: u16) -> Option<usize> {
+    let &(first, top) = drawn.first()?;
+    let &(last, _) = drawn.last()?;
+
+    if y < top.y {
+        return Some(first.saturating_sub(1));
+    }
+
+    Some(
+        drawn
+            .iter()
+            .find(|(_, rect)| y < rect.bottom())
+            .map_or(last + 1, |(at, _)| *at),
+    )
+}
+
+fn copy_picked(lines: &[super::Line], rows: &[Row], nav: Nav) -> io::Result<Option<usize>> {
+    let split_rows = if nav.is_split { Some(rows) } else { None };
+    let picked = selection(nav).unwrap_or(nav.cursor..=nav.cursor);
+    let text = yank_text(lines, split_rows, picked);
+
+    if text.is_empty() {
+        return Ok(None);
+    }
+
+    copy(&text)?;
+    Ok(Some(text.matches('\n').count()))
+}
+
 fn yank_text(
     lines: &[super::Line],
     split_rows: Option<&[Row]>,
@@ -936,7 +1056,13 @@ fn grow(drawn: &mut [(usize, Rect)], y: u16) {
     }
 }
 
-fn status(lines: &[super::Line], rows: &[Row], files: &[FileStat], nav: Nav) -> Line<'static> {
+fn status(
+    lines: &[super::Line],
+    rows: &[Row],
+    files: &[FileStat],
+    nav: Nav,
+    copied: Option<usize>,
+) -> Line<'static> {
     let Some(&stat) = files.get(nav.selected) else {
         return Line::from(" no changes ");
     };
@@ -961,9 +1087,11 @@ fn status(lines: &[super::Line], rows: &[Row], files: &[FileStat], nav: Nav) -> 
         _ => String::new(),
     };
 
+    let copy = copied.map_or(String::new(), |n| format!(" · copied {n} lines"));
+
     Line::styled(
         format!(
-            " {} · file {}/{} · change {change}/{changes}{number} ",
+            " {} · file {}/{} · change {change}/{changes}{number}{copy} ",
             file_path(lines, stat),
             nav.selected + 1,
             files.len(),
@@ -1357,6 +1485,19 @@ mod tests {
 
         assert_eq!(jump(&lines, Some(&rows), 0, 0..rows.len(), true), 3);
         assert_eq!(jump(&lines, Some(&rows), 3, 0..rows.len(), true), 5);
+    }
+
+    #[test]
+    fn drag_past_the_edges_steps_one_row_out() {
+        let rect = |y: u16, height: u16| Rect::new(10, y, 40, height);
+        let drawn = [(4, rect(2, 1)), (5, rect(3, 2)), (6, rect(5, 1))];
+
+        assert_eq!(nearest_row(&drawn, 0), Some(3));
+        assert_eq!(nearest_row(&drawn, 2), Some(4));
+        assert_eq!(nearest_row(&drawn, 4), Some(5));
+        assert_eq!(nearest_row(&drawn, 5), Some(6));
+        assert_eq!(nearest_row(&drawn, 9), Some(7));
+        assert_eq!(nearest_row(&[], 3), None);
     }
 
     #[test]
