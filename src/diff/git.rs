@@ -67,6 +67,36 @@ pub fn unstage(root: &Path, paths: &[&str]) -> io::Result<String> {
     })
 }
 
+pub fn apply_cached(root: &Path, patch: &str, reverse: bool) -> io::Result<()> {
+    use io::Write;
+
+    let mut child = process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(["apply", "--cached", "--recount", "--whitespace=nowarn"])
+        .args(reverse.then_some("-R"))
+        .arg("-")
+        .env("GIT_PAGER", "cat")
+        .stdin(process::Stdio::piped())
+        .stdout(process::Stdio::piped())
+        .stderr(process::Stdio::piped())
+        .spawn()?;
+
+    child
+        .stdin
+        .take()
+        .expect("piped stdin")
+        .write_all(patch.as_bytes())?;
+
+    let out = child.wait_with_output()?;
+
+    if out.status.success() {
+        return Ok(());
+    }
+
+    Err(io::Error::other(cmd_output(&out.stderr)))
+}
+
 pub fn log(root: &Path, rev: &str, limit: u32) -> io::Result<String> {
     git(&[0], |cmd| {
         cmd.arg("-C")
@@ -165,5 +195,7 @@ where
 }
 
 fn cmd_output(buf: &[u8]) -> String {
-    String::from_utf8_lossy(buf).trim().to_owned()
+    String::from_utf8_lossy(buf)
+        .trim_end_matches('\n')
+        .to_owned()
 }

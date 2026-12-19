@@ -83,6 +83,100 @@ fn unstage(paths: &[&str]) -> io::Result<()> {
     git::unstage(path::Path::new("."), paths).map(drop)
 }
 
+fn apply_cached(patch: &str, reverse: bool) -> io::Result<()> {
+    git::apply_cached(path::Path::new("."), patch, reverse)
+}
+
+fn partial_patch(
+    path: &str,
+    lines: &[Line],
+    file: std::ops::Range<usize>,
+    picked: &[usize],
+    reverse: bool,
+) -> Option<String> {
+    let heads: Vec<usize> = file
+        .clone()
+        .filter(|&i| matches!(lines[i], Line::Hunk(_)))
+        .collect();
+
+    let mut out = format!("diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n");
+    let mut delta: i64 = 0;
+    let mut kept_any = false;
+
+    for (k, &head) in heads.iter().enumerate() {
+        let end = heads.get(k + 1).copied().unwrap_or(file.end);
+        let body = head + 1..end;
+
+        let is_change = |i: usize| matches!(lines[i], Line::Add { .. } | Line::Del { .. });
+
+        if !body.clone().any(|i| picked.contains(&i) && is_change(i)) {
+            continue;
+        }
+
+        let Line::Hunk(text) = &lines[head] else {
+            unreachable!("heads hold hunk lines");
+        };
+        let (old, new) = hunk_start(text)?;
+
+        let mut hunk = String::new();
+        let (mut old_count, mut new_count) = (0u32, 0u32);
+        let mut kept = false;
+
+        for i in body {
+            let is_picked = picked.contains(&i);
+            let (mark, text) = match &lines[i] {
+                Line::Same { line, .. } => (Some(' '), line),
+                Line::Add { line, .. } if is_picked => (Some('+'), line),
+                Line::Del { line, .. } if is_picked => (Some('-'), line),
+                Line::Add { line, .. } => (reverse.then_some(' '), line),
+                Line::Del { line, .. } => ((!reverse).then_some(' '), line),
+                Line::Note(note) => {
+                    if kept {
+                        hunk.push_str(note);
+                        hunk.push('\n');
+                    }
+
+                    continue;
+                }
+                Line::File(_) | Line::Hunk(_) => continue,
+            };
+
+            kept = mark.is_some();
+
+            let Some(mark) = mark else {
+                continue;
+            };
+
+            match mark {
+                '+' => new_count += 1,
+                '-' => old_count += 1,
+                _ => {
+                    old_count += 1;
+                    new_count += 1;
+                }
+            }
+
+            hunk.push(mark);
+            hunk.push_str(text);
+            hunk.push('\n');
+        }
+
+        let (old, new) = if reverse {
+            (i64::from(new) - delta, i64::from(new))
+        } else {
+            (i64::from(old), i64::from(old) + delta)
+        };
+
+        out.push_str(&format!(
+            "@@ -{old},{old_count} +{new},{new_count} @@\n{hunk}"
+        ));
+        delta += i64::from(new_count) - i64::from(old_count);
+        kept_any = true;
+    }
+
+    kept_any.then_some(out)
+}
+
 fn missing_remotes(remotes: &str, branches: &[Branch]) -> Vec<String> {
     remotes
         .lines()
@@ -283,6 +377,96 @@ mod tests {
         assert!(branches[0].is_head);
         assert!(!branches[2].is_head);
         assert_eq!(branches[2].refname, "refs/remotes/origin/main");
+    }
+
+    fn sample() -> Vec<Line> {
+        let t = |s: &str| -> Arc<str> { s.into() };
+
+        vec![
+            Line::File(t("f")),
+            Line::Hunk(t("@@ -1,3 +1,3 @@")),
+            Line::Same {
+                old: 1,
+                new: 1,
+                line: t("a"),
+            },
+            Line::Del {
+                old: 2,
+                line: t("b"),
+            },
+            Line::Add {
+                new: 2,
+                line: t("B"),
+            },
+            Line::Same {
+                old: 3,
+                new: 3,
+                line: t("c"),
+            },
+            Line::Hunk(t("@@ -10,2 +10,3 @@")),
+            Line::Same {
+                old: 10,
+                new: 10,
+                line: t("x"),
+            },
+            Line::Add {
+                new: 11,
+                line: t("y"),
+            },
+            Line::Same {
+                old: 11,
+                new: 12,
+                line: t("z"),
+            },
+        ]
+    }
+
+    #[test]
+    fn partial_patch_keeps_only_picked_changes() {
+        let lines = sample();
+        let head = "diff --git a/f b/f\n--- a/f\n+++ b/f\n";
+        let patch = |picked: &[usize], reverse| partial_patch("f", &lines, 0..10, picked, reverse);
+
+        assert_eq!(
+            patch(&[4], false).unwrap(),
+            format!("{head}@@ -1,3 +1,4 @@\n a\n b\n+B\n c\n")
+        );
+        assert_eq!(
+            patch(&[3, 8], false).unwrap(),
+            format!("{head}@@ -1,3 +1,2 @@\n a\n-b\n c\n@@ -10,2 +9,3 @@\n x\n+y\n z\n")
+        );
+        assert_eq!(
+            patch(&[4], true).unwrap(),
+            format!("{head}@@ -1,2 +1,3 @@\n a\n+B\n c\n")
+        );
+        assert_eq!(patch(&[2], false), None);
+    }
+
+    #[test]
+    fn partial_patch_keeps_no_newline_notes_after_kept_lines() {
+        let t = |s: &str| -> Arc<str> { s.into() };
+        let note = "\\ No newline at end of file";
+        let lines = vec![
+            Line::File(t("f")),
+            Line::Hunk(t("@@ -1 +1 @@")),
+            Line::Del {
+                old: 1,
+                line: t("a"),
+            },
+            Line::Note(t(note)),
+            Line::Add {
+                new: 1,
+                line: t("b"),
+            },
+            Line::Note(t(note)),
+        ];
+
+        assert_eq!(
+            partial_patch("f", &lines, 0..6, &[2, 4], false).unwrap(),
+            format!(
+                "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,1 +1,1 @@\n-a\n{note}\n+b\n{note}\n"
+            )
+        );
     }
 
     #[test]

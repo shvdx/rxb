@@ -43,7 +43,7 @@ const LIST_HINTS: &str = concat!(
     "\\ tree  s split  tab/S-tab tabs  q quit ",
 );
 const DIFF_HINTS: &str = concat!(
-    " j/k  ^d/^u  gg/G  ]/[ change  / n/N find  V/y select/copy  ",
+    " j/k  ^d/^u  gg/G  ]/[ change  space stage  / n/N find  V/y select/copy  ",
     "\\ tree  s split  esc files  tab/S-tab tabs  q quit ",
 );
 
@@ -740,14 +740,28 @@ fn event_loop(
                     && !patch.stages.is_empty()
                 {
                     let staged = toggle_stage(patch, &picked);
-                    let reloaded = reload_work(&mut work);
+                    let reloaded = reload_work(&mut work, false);
 
                     if let Err(err) = staged.and(reloaded) {
                         notice = Some(failure(&err));
                     }
                 }
             }
-            Focus::Diff => diff_key(nav, key, height, range, lines, rows),
+            Focus::Diff => {
+                let picked = diff_key(nav, key, height, range, lines, rows);
+
+                if let Some(picked) = picked
+                    && !picked.is_empty()
+                    && !patch.stages.is_empty()
+                {
+                    let staged = stage_lines(patch, nav.selected, &picked);
+                    let reloaded = reload_work(&mut work, true);
+
+                    if let Err(err) = staged.and(reloaded) {
+                        notice = Some(failure(&err));
+                    }
+                }
+            }
         }
     }
 }
@@ -861,7 +875,7 @@ fn toggle_stage(patch: &Patch, picked: &[usize]) -> io::Result<()> {
     Ok(())
 }
 
-fn reload_work(work: &mut Screen) -> io::Result<()> {
+fn reload_work(work: &mut Screen, keep_file: bool) -> io::Result<()> {
     let patch = Patch::work(super::work()?);
     let old = std::mem::replace(work, Screen::new(patch));
     let tree = &work.patch.tree;
@@ -884,6 +898,20 @@ fn reload_work(work: &mut Screen) -> io::Result<()> {
     work.nav.is_split = old.nav.is_split;
     work.nav.show_tree = old.nav.show_tree;
 
+    let same = keep_file
+        .then(|| same_file(&old.patch, old.nav.selected, &work.patch))
+        .flatten();
+
+    if let Some(file) = same
+        && let Some(entry) = tree.iter().position(|e| e.file == Some(file))
+    {
+        work.nav.entry = entry;
+        work.nav.selected = file;
+        work.nav.cursor = old.nav.cursor;
+        work.nav.top = old.nav.top;
+        return Ok(());
+    }
+
     let shown = visible(tree, &work.collapsed);
 
     if let Some(&entry) = shown
@@ -896,6 +924,14 @@ fn reload_work(work: &mut Screen) -> io::Result<()> {
     }
 
     Ok(())
+}
+
+fn same_file(old: &Patch, file: usize, new: &Patch) -> Option<usize> {
+    let stage = *old.stages.get(file)?;
+    let path = file_path(&old.lines, old.files[file]);
+
+    (0..new.files.len())
+        .find(|&f| new.stages[f] == stage && file_path(&new.lines, new.files[f]) == path)
 }
 
 fn pick(nav: &mut Nav, tree: &[Entry], entry: usize) {
@@ -936,11 +972,12 @@ fn diff_key(
     range: Range<usize>,
     lines: &[super::Line],
     rows: &[Row],
-) {
+) -> Option<Vec<usize>> {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let split_rows = if nav.is_split { Some(rows) } else { None };
 
     match key.code {
+        KeyCode::Char(' ') => return Some(picked_lines(*nav, lines, rows)),
         KeyCode::Esc if nav.anchor.is_some() => nav.anchor = None,
         KeyCode::Esc if !super::find::query().is_empty() => super::find::set(""),
         KeyCode::Esc => {
@@ -987,6 +1024,64 @@ fn diff_key(
         }
         KeyCode::Char('s') => toggle_split(nav, rows),
         _ => {}
+    }
+
+    None
+}
+
+fn picked_lines(nav: Nav, lines: &[super::Line], rows: &[Row]) -> Vec<usize> {
+    let to_lines = |at: usize| -> Vec<usize> {
+        if !nav.is_split {
+            return vec![at];
+        }
+
+        match rows[at] {
+            Row::Wide(i) => vec![i],
+            Row::Pair(old, new) => old.into_iter().chain(new).collect(),
+        }
+    };
+
+    if let Some(picked) = selection(nav) {
+        return picked
+            .flat_map(to_lines)
+            .filter(|&i| is_change(&lines[i]))
+            .collect();
+    }
+
+    let Some(seed) = to_lines(nav.cursor)
+        .into_iter()
+        .find(|&i| is_change(&lines[i]))
+    else {
+        return Vec::new();
+    };
+
+    let mut start = seed;
+    let mut end = seed;
+
+    while start > 0 && is_change(&lines[start - 1]) {
+        start -= 1;
+    }
+
+    while end + 1 < lines.len() && is_change(&lines[end + 1]) {
+        end += 1;
+    }
+
+    (start..=end).collect()
+}
+
+fn stage_lines(patch: &Patch, file: usize, picked: &[usize]) -> io::Result<()> {
+    let path = file_path(&patch.lines, patch.files[file]);
+    let reverse = match patch.stages[file] {
+        Stage::Untracked => return super::stage(&[path]),
+        Stage::Staged => true,
+        Stage::Unstaged => false,
+    };
+
+    let range = file_range(patch.lines.len(), &patch.rows, &patch.files, file, false);
+
+    match super::partial_patch(path, &patch.lines, range, picked, reverse) {
+        Some(text) => super::apply_cached(&text, reverse),
+        None => Ok(()),
     }
 }
 
