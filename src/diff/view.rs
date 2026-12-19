@@ -6,8 +6,9 @@ use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style, Stylize},
     text::{Line, Span},
-    widgets::Paragraph,
 };
+
+use super::palette;
 
 #[derive(Debug, Clone, Copy)]
 enum Row {
@@ -65,9 +66,11 @@ fn split_rows(lines: &[super::Line]) -> Vec<Row> {
 pub fn run(lines: Vec<super::Line>) -> io::Result<()> {
     let marks = super::myers::emphasis(&lines);
     let rows = split_rows(&lines);
+    let colors = super::syntax::colors(&lines);
 
     let mut terminal = ratatui::init();
-    let result = event_loop(&mut terminal, &lines, &marks, &rows);
+    palette::load();
+    let result = event_loop(&mut terminal, &lines, &marks, &colors, &rows);
     ratatui::restore();
     result
 }
@@ -76,6 +79,7 @@ fn event_loop(
     terminal: &mut DefaultTerminal,
     lines: &[super::Line],
     marks: &[Vec<Range<usize>>],
+    colors: &[Vec<(Range<usize>, Color)>],
     rows: &[Row],
 ) -> io::Result<()> {
     let mut top = 0usize;
@@ -85,9 +89,9 @@ fn event_loop(
         let height = terminal.size()?.height as usize;
         terminal.draw(|f| {
             if is_split {
-                draw_split(f, lines, marks, rows, top)
+                draw_split(f, lines, marks, colors, rows, top)
             } else {
-                draw(f, lines, marks, top)
+                draw(f, lines, marks, colors, top)
             }
         })?;
 
@@ -135,6 +139,7 @@ fn draw_split(
     frame: &mut Frame,
     lines: &[super::Line],
     marks: &[Vec<Range<usize>>],
+    colors: &[Vec<(Range<usize>, Color)>],
     rows: &[Row],
     top: usize,
 ) {
@@ -160,20 +165,33 @@ fn draw_split(
         };
 
         match *rw {
-            Row::Wide(i) => frame.render_widget(Paragraph::new(row(&lines[i], &marks[i])), full),
+            Row::Wide(i) => {
+                frame.render_widget(row(&lines[i], &marks[i], &colors[i]), full)
+            }
             Row::Pair(old, new) => {
                 if let Some(i) = old {
-                    frame.render_widget(Paragraph::new(side(&lines[i], &marks[i], true)), left);
+                    frame.render_widget(
+                        side(&lines[i], &marks[i], &colors[i], true),
+                        left,
+                    );
                 }
                 if let Some(i) = new {
-                    frame.render_widget(Paragraph::new(side(&lines[i], &marks[i], false)), right);
+                    frame.render_widget(
+                        side(&lines[i], &marks[i], &colors[i], false),
+                        right,
+                    );
                 }
             }
         }
     }
 }
 
-fn side<'a>(line: &'a super::Line, marks: &[Range<usize>], is_old: bool) -> Line<'a> {
+fn side<'a>(
+    line: &'a super::Line,
+    marks: &[Range<usize>],
+    colors: &[(Range<usize>, Color)],
+    is_old: bool,
+) -> Line<'a> {
     let (n, mark, text, marks, style) = match line {
         super::Line::Same { old, new, line } => {
             let n = if is_old { *old } else { *new };
@@ -185,11 +203,15 @@ fn side<'a>(line: &'a super::Line, marks: &[Range<usize>], is_old: bool) -> Line
             '+',
             line.as_ref(),
             marks,
-            Style::new().fg(Color::Green),
+            Style::new().fg(Color::Green).bg(palette::tints().add),
         ),
-        super::Line::Del { old, line } => {
-            (*old, '-', line.as_ref(), marks, Style::new().fg(Color::Red))
-        }
+        super::Line::Del { old, line } => (
+            *old,
+            '-',
+            line.as_ref(),
+            marks,
+            Style::new().fg(Color::Red).bg(palette::tints().del),
+        ),
         _ => unreachable!("pair holds content lines"),
     };
 
@@ -197,24 +219,36 @@ fn side<'a>(line: &'a super::Line, marks: &[Range<usize>], is_old: bool) -> Line
         Span::styled(format!("{n:>4} "), Style::new().add_modifier(Modifier::DIM)),
         Span::styled(format!("{mark} "), style),
     ];
-    spans.extend(split(text, marks, style));
+    spans.extend(split(text, marks, colors, style));
 
-    Line::from(spans)
+    tinted(Line::from(spans), style)
 }
 
-fn draw(frame: &mut Frame, lines: &[super::Line], marks: &[Vec<Range<usize>>], top: usize) {
+fn draw(
+    frame: &mut Frame,
+    lines: &[super::Line],
+    marks: &[Vec<Range<usize>>],
+    colors: &[Vec<(Range<usize>, Color)>],
+    top: usize,
+) {
     let area = frame.area();
-    let rows: Vec<Line> = lines
-        .iter()
-        .zip(marks)
-        .skip(top)
-        .take(area.height as usize)
-        .map(|(line, marks)| row(line, marks))
-        .collect();
-    frame.render_widget(Paragraph::new(rows), area);
+
+    for (y, i) in (area.y..area.bottom()).zip(top..lines.len()) {
+        let full = Rect {
+            y,
+            height: 1,
+            ..area
+        };
+
+        frame.render_widget(row(&lines[i], &marks[i], &colors[i]), full);
+    }
 }
 
-fn row<'a>(line: &'a super::Line, marks: &[Range<usize>]) -> Line<'a> {
+fn row<'a>(
+    line: &'a super::Line,
+    marks: &[Range<usize>],
+    colors: &[(Range<usize>, Color)],
+) -> Line<'a> {
     match line {
         super::Line::File(path) => {
             Line::styled(path.as_ref(), Style::new().fg(Color::Cyan)).add_modifier(Modifier::BOLD)
@@ -226,6 +260,7 @@ fn row<'a>(line: &'a super::Line, marks: &[Range<usize>]) -> Line<'a> {
             ' ',
             line.as_ref(),
             &[],
+            colors,
             Style::new(),
         ),
         super::Line::Add { new, line } => numbered(
@@ -234,7 +269,8 @@ fn row<'a>(line: &'a super::Line, marks: &[Range<usize>]) -> Line<'a> {
             '+',
             line.as_ref(),
             marks,
-            Style::new().fg(Color::Green),
+            colors,
+            Style::new().fg(Color::Green).bg(palette::tints().add),
         ),
         super::Line::Del { old, line } => numbered(
             Some(*old),
@@ -242,7 +278,8 @@ fn row<'a>(line: &'a super::Line, marks: &[Range<usize>]) -> Line<'a> {
             '-',
             line.as_ref(),
             marks,
-            Style::new().fg(Color::Red),
+            colors,
+            Style::new().fg(Color::Red).bg(palette::tints().del),
         ),
         super::Line::Note(text) => {
             Line::styled(text.as_ref(), Style::new().add_modifier(Modifier::DIM))
@@ -256,6 +293,7 @@ fn numbered<'a>(
     mark: char,
     text: &'a str,
     marks: &[Range<usize>],
+    colors: &[(Range<usize>, Color)],
     style: Style,
 ) -> Line<'a> {
     let num = |n: Option<u32>| n.map_or_else(|| "    ".to_owned(), |n| format!("{n:>4}"));
@@ -267,25 +305,48 @@ fn numbered<'a>(
         ),
         Span::styled(format!("{mark} "), style),
     ];
-    spans.extend(split(text, marks, style));
+    spans.extend(split(text, marks, colors, style));
 
-    Line::from(spans)
+    tinted(Line::from(spans), style)
 }
 
-fn split<'a>(text: &'a str, marks: &[Range<usize>], style: Style) -> Vec<Span<'a>> {
-    let mut out = Vec::with_capacity(marks.len() * 2 + 1);
-    let mut at = 0;
-
-    for r in marks.into_iter() {
-        out.push(Span::styled(&text[at..r.start], style));
-        out.push(Span::styled(
-            &text[r.clone()],
-            style.add_modifier(Modifier::REVERSED),
-        ));
-
-        at = r.end;
+fn tinted(line: Line<'_>, style: Style) -> Line<'_> {
+    match style.bg {
+        Some(bg) => line.bg(bg),
+        None => line,
     }
+}
 
-    out.push(Span::styled(&text[at..], style));
-    out
+fn split<'a>(
+    text: &'a str,
+    marks: &[Range<usize>],
+    colors: &[(Range<usize>, Color)],
+    style: Style,
+) -> Vec<Span<'a>> {
+    let mut cuts: Vec<usize> = colors
+        .iter()
+        .map(|(r, _)| r.start)
+        .chain(marks.iter().flat_map(|r| [r.start, r.end]))
+        .chain([0, text.len()])
+        .collect();
+
+    cuts.sort_unstable();
+    cuts.dedup();
+
+    cuts.windows(2)
+        .map(|w| {
+            let piece = &text[w[0]..w[1]];
+
+            let style = if marks.iter().any(|m| m.contains(&w[0])) {
+                Style { bg: palette::tints().mark(style.bg), ..style }
+            } else {
+                style
+            };
+
+            match colors.iter().find(|(r, _)| r.contains(&w[0])) {
+                Some((_, fg)) => Span::styled(piece, style.fg(*fg)),
+                None => Span::styled(piece, style),
+            }
+        })
+        .collect()
 }

@@ -1,0 +1,167 @@
+use std::sync::OnceLock;
+
+use ratatui::style::Color;
+
+#[derive(Debug, Clone, Copy)]
+pub struct Tints {
+    pub add: Color,
+    pub del: Color,
+    pub add_mark: Color,
+    pub del_mark: Color,
+}
+
+impl Tints {
+    pub fn mark(self, bg: Option<Color>) -> Option<Color> {
+        match bg {
+            Some(bg) if bg == self.add => Some(self.add_mark),
+            Some(bg) if bg == self.del => Some(self.del_mark),
+            _ => bg,
+        }
+    }
+}
+
+const FALLBACK: Tints = Tints {
+    add: Color::Rgb(0x17, 0x33, 0x24),
+    del: Color::Rgb(0x3d, 0x1a, 0x1e),
+    add_mark: Color::Rgb(0x2a, 0x5c, 0x40),
+    del_mark: Color::Rgb(0x6e, 0x2c, 0x33),
+};
+
+static TINTS: OnceLock<Tints> = OnceLock::new();
+
+pub fn load() {
+    let _ = TINTS.set(query().unwrap_or(FALLBACK));
+}
+
+pub fn tints() -> Tints {
+    TINTS.get().copied().unwrap_or(FALLBACK)
+}
+
+fn query() -> Option<Tints> {
+    let reply = tty::ask(b"\x1b]11;?\x1b\\\x1b]4;1;?\x1b\\\x1b]4;2;?\x1b\\\x1b[c")?;
+    let bg = rgb(&reply, "]11;")?;
+    let red = rgb(&reply, "]4;1;")?;
+    let green = rgb(&reply, "]4;2;")?;
+
+    Some(Tints {
+        add: mix(bg, green, 1),
+        del: mix(bg, red, 1),
+        add_mark: mix(bg, green, 2),
+        del_mark: mix(bg, red, 2),
+    })
+}
+
+fn rgb(reply: &str, key: &str) -> Option<(u8, u8, u8)> {
+    let start = reply.find(key)? + key.len();
+    let body = reply[start..].strip_prefix("rgb:")?;
+    let end = body.find(['\x1b', '\x07'])?;
+    let mut parts = body[..end].split('/').map(channel);
+
+    Some((parts.next()??, parts.next()??, parts.next()??))
+}
+
+fn channel(hex: &str) -> Option<u8> {
+    if hex.is_empty() || hex.len() > 4 {
+        return None;
+    }
+    let value = u32::from_str_radix(hex, 16).ok()?;
+    let max = (1u32 << (4 * hex.len())) - 1;
+
+    Some((value * 255 / max) as u8)
+}
+
+fn mix(bg: (u8, u8, u8), fg: (u8, u8, u8), fifths: u16) -> Color {
+    assert!(fifths <= 5);
+    let blend = |b: u8, f: u8| ((b as u16 * (5 - fifths) + f as u16 * fifths) / 5) as u8;
+    Color::Rgb(blend(bg.0, fg.0), blend(bg.1, fg.1), blend(bg.2, fg.2))
+}
+
+#[cfg(unix)]
+mod tty {
+    use std::{
+        fs::OpenOptions,
+        io::{Read, Write},
+        os::fd::AsRawFd,
+        time::{Duration, Instant},
+    };
+
+    const WAIT: Duration = Duration::from_millis(200);
+
+    pub fn ask(query: &[u8]) -> Option<String> {
+        let mut tty = OpenOptions::new().read(true).write(true).open("/dev/tty").ok()?;
+        tty.write_all(query).ok()?;
+        tty.flush().ok()?;
+
+        let deadline = Instant::now() + WAIT;
+        let mut reply = Vec::new();
+        let mut chunk = [0u8; 512];
+
+        while !answered(&reply) {
+            let left = deadline.checked_duration_since(Instant::now())?;
+            if !readable(tty.as_raw_fd(), left) {
+                return None;
+            }
+            let n = tty.read(&mut chunk).ok()?;
+            if n == 0 {
+                return None;
+            }
+            reply.extend_from_slice(&chunk[..n]);
+        }
+
+        String::from_utf8(reply).ok()
+    }
+
+    fn answered(reply: &[u8]) -> bool {
+        let Some(at) = reply.windows(3).position(|w| w == b"\x1b[?") else {
+            return false;
+        };
+        reply[at..].contains(&b'c')
+    }
+
+    fn readable(fd: i32, wait: Duration) -> bool {
+        let mut poll = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        let ms = wait.as_millis().min(i32::MAX as u128) as i32;
+
+        unsafe { libc::poll(&mut poll, 1, ms) > 0 }
+    }
+}
+
+#[cfg(not(unix))]
+mod tty {
+    pub fn ask(_: &[u8]) -> Option<String> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_replies_in_any_width_and_terminator() {
+        let reply = "\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\\x1b]4;1;rgb:f3/8b/a8\x07\x1b]4;2;rgb:a/e/a\x1b\\\x1b[?62;22c";
+        assert_eq!(rgb(reply, "]11;"), Some((0x1e, 0x1e, 0x2e)));
+        assert_eq!(rgb(reply, "]4;1;"), Some((0xf3, 0x8b, 0xa8)));
+        assert_eq!(rgb(reply, "]4;2;"), Some((0xaa, 0xee, 0xaa)));
+        assert_eq!(rgb(reply, "]4;3;"), None);
+    }
+
+    #[test]
+    fn mix_moves_fifths_toward_fg() {
+        assert_eq!(mix((0, 0, 0), (255, 100, 5), 1), Color::Rgb(51, 20, 1));
+        assert_eq!(mix((0, 0, 0), (255, 100, 5), 2), Color::Rgb(102, 40, 2));
+        assert_eq!(mix((10, 10, 10), (255, 100, 5), 0), Color::Rgb(10, 10, 10));
+    }
+
+    #[test]
+    fn mark_follows_the_row_tint() {
+        let t = FALLBACK;
+        assert_eq!(t.mark(Some(t.add)), Some(t.add_mark));
+        assert_eq!(t.mark(Some(t.del)), Some(t.del_mark));
+        assert_eq!(t.mark(None), None);
+    }
+}

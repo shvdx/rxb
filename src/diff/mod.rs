@@ -4,6 +4,8 @@ use crate::diff::Line::Note;
 
 mod git;
 mod myers;
+mod palette;
+mod syntax;
 mod view;
 
 #[derive(Debug)]
