@@ -31,6 +31,21 @@ pub fn log(root: &Path, limit: u32) -> io::Result<String> {
     })
 }
 
+pub fn show(root: &Path, sha: &str) -> io::Result<String> {
+    git(&[0], |cmd| {
+        cmd.arg("-C")
+            .arg(root)
+            .args([
+                "show",
+                "-s",
+                "--no-color",
+                "--date=format:%a %d %b %Y %H:%M %z",
+                "--format=%ad%x00%b",
+            ])
+            .arg(sha)
+    })
+}
+
 fn git<F>(ok: &[i32], modifier: F) -> io::Result<String>
 where
     F: FnOnce(&mut process::Command) -> &mut process::Command,

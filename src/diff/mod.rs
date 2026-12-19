@@ -37,6 +37,13 @@ pub fn diff() -> io::Result<()> {
     view::run(lines, commits)
 }
 
+#[derive(Debug)]
+pub struct Detail {
+    date: String,
+    body: String,
+    pr: Option<u32>,
+}
+
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 fn commit_lines(commit: &Commit) -> io::Result<Vec<Line>> {
@@ -44,6 +51,27 @@ fn commit_lines(commit: &Commit) -> io::Result<Vec<Line>> {
     let patch = git::diff(path::Path::new("."), [parent, commit.sha.as_str()])?;
 
     Ok(parse(&patch))
+}
+
+fn commit_detail(commit: &Commit) -> io::Result<Detail> {
+    let out = git::show(path::Path::new("."), &commit.sha)?;
+    let (date, body) = out.split_once('\0').unwrap_or((&out, ""));
+
+    Ok(Detail {
+        date: date.to_owned(),
+        body: body.trim().to_owned(),
+        pr: pr_number(&commit.subject),
+    })
+}
+
+fn pr_number(subject: &str) -> Option<u32> {
+    let digits = if let Some(rest) = subject.strip_prefix("Merge pull request #") {
+        rest.split(' ').next()?
+    } else {
+        subject.trim_end().strip_suffix(')')?.rsplit_once("(#")?.1
+    };
+
+    digits.parse().ok()
 }
 
 fn parse_log(log: &str) -> Vec<Commit> {
@@ -138,6 +166,14 @@ fn hunk_start(text: &str) -> Option<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pr_number_reads_squash_and_merge_subjects() {
+        assert_eq!(pr_number("rxb: fix tabs (#12)"), Some(12));
+        assert_eq!(pr_number("Merge pull request #7 from x/y"), Some(7));
+        assert_eq!(pr_number("fix #12 crash"), None);
+        assert_eq!(pr_number("note (#abc)"), None);
+    }
 
     #[test]
     fn log_keeps_first_parent_and_whole_subject() {

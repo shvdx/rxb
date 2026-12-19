@@ -20,7 +20,7 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthChar;
 
-use super::{Commit, palette, tree::Entry};
+use super::{Commit, Detail, palette, tree::Entry};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -104,6 +104,7 @@ struct Screen {
     patch: Patch,
     nav: Nav,
     collapsed: Vec<bool>,
+    head: Vec<Line<'static>>,
 }
 
 impl Screen {
@@ -129,6 +130,7 @@ impl Screen {
             patch,
             nav,
             collapsed,
+            head: Vec::new(),
         }
     }
 }
@@ -241,6 +243,7 @@ fn event_loop(terminal: &mut DefaultTerminal, patch: Patch, commits: &[Commit]) 
             patch,
             nav,
             collapsed,
+            head,
         } = screen;
         let Patch {
             lines,
@@ -252,7 +255,12 @@ fn event_loop(terminal: &mut DefaultTerminal, patch: Patch, commits: &[Commit]) 
         } = &*patch;
 
         let size = terminal.size()?;
-        let height = (size.height as usize).saturating_sub(2);
+        let head_rows = if head.is_empty() {
+            0
+        } else {
+            head.len().min(size.height as usize / 3) + 1
+        };
+        let height = (size.height as usize).saturating_sub(2 + head_rows);
         let width = (size.width as usize).saturating_sub(2);
         let list_cols = if nav.show_tree {
             list_width(tree, files, width)
@@ -316,6 +324,19 @@ fn event_loop(terminal: &mut DefaultTerminal, patch: Patch, commits: &[Commit]) 
                 draw_placeholder(f, body, tab);
                 return;
             }
+
+            let head_area = Rect {
+                height: head_rows as u16,
+                ..body
+            };
+
+            let body = Rect {
+                y: body.y + head_rows as u16,
+                height: body.height.saturating_sub(head_rows as u16),
+                ..body
+            };
+
+            draw_head(f, head_area, head);
 
             let list = Rect {
                 width: list_cols as u16,
@@ -395,7 +416,12 @@ fn event_loop(terminal: &mut DefaultTerminal, patch: Patch, commits: &[Commit]) 
         if in_log {
             if key.code == KeyCode::Enter {
                 if let Some(commit) = commits.get(commit_at) {
-                    opened = Some(Screen::new(Patch::new(super::commit_lines(commit)?)));
+                    let lines = super::commit_lines(commit)?;
+                    let detail = super::commit_detail(commit)?;
+                    let mut screen = Screen::new(Patch::new(lines));
+
+                    screen.head = commit_head(commit, &detail, &screen.patch.files);
+                    opened = Some(screen);
                 }
 
                 continue;
@@ -630,6 +656,70 @@ fn draw_commits(frame: &mut Frame, area: Rect, commits: &[Commit], top: usize, a
                 .buffer_mut()
                 .set_style(rect, Style::new().bg(palette::tints().select));
         }
+    }
+}
+
+fn commit_head(commit: &Commit, detail: &Detail, files: &[FileStat]) -> Vec<Line<'static>> {
+    let sha = commit.sha.get(..7).unwrap_or(&commit.sha).to_owned();
+    let pr = detail.pr.map_or(String::new(), |n| format!("#{n}  "));
+    let added: u32 = files.iter().map(|f| f.added).sum();
+    let removed: u32 = files.iter().map(|f| f.removed).sum();
+
+    let mut out = vec![
+        Line::from(vec![
+            Span::raw(" "),
+            Span::styled(sha, Style::new().fg(Color::Yellow)),
+            Span::raw("  "),
+            Span::styled(pr, Style::new().fg(Color::Magenta)),
+            Span::styled(commit.author.clone(), Style::new().fg(Color::Blue)),
+            Span::raw(format!("  {}", detail.date)),
+            Span::styled(
+                format!(" · {}", commit.age),
+                Style::new().add_modifier(Modifier::DIM),
+            ),
+        ]),
+        Line::styled(
+            format!(" {}", commit.subject),
+            Style::new().add_modifier(Modifier::BOLD),
+        ),
+    ];
+
+    if !detail.body.is_empty() {
+        out.push(Line::raw(""));
+        out.extend(detail.body.lines().map(|l| Line::raw(format!(" {l}"))));
+    }
+
+    out.push(Line::from(vec![
+        Span::raw(format!(" {} files changed  ", files.len())),
+        Span::styled(format!("+{added}"), Style::new().fg(Color::Green)),
+        Span::raw("  "),
+        Span::styled(format!("-{removed}"), Style::new().fg(Color::Red)),
+    ]));
+
+    out
+}
+
+fn draw_head(frame: &mut Frame, area: Rect, head: &[Line<'static>]) {
+    if area.height == 0 {
+        return;
+    }
+
+    let block = Block::new()
+        .borders(Borders::BOTTOM)
+        .border_style(Style::new().fg(Color::DarkGray));
+    let inner = block.inner(area);
+
+    frame.render_widget(block, area);
+
+    for (y, line) in (inner.y..inner.bottom()).zip(head) {
+        frame.render_widget(
+            line.clone(),
+            Rect {
+                y,
+                height: 1,
+                ..inner
+            },
+        );
     }
 }
 
