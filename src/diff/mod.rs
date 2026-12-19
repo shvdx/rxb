@@ -19,11 +19,43 @@ pub enum Line {
     Note(Arc<str>),
 }
 
-pub fn diff() -> io::Result<()> {
-    let patch = git::diff(path::Path::new("."), ["HEAD"])?;
-    let lines = parse(&patch);
+#[derive(Debug)]
+pub struct Commit {
+    sha: String,
+    parent: Option<String>,
+    author: String,
+    age: String,
+    subject: String,
+}
 
-    view::run(lines)
+pub fn diff() -> io::Result<()> {
+    let root = path::Path::new(".");
+    let patch = git::diff(root, ["HEAD"])?;
+    let lines = parse(&patch);
+    let commits = parse_log(&git::log(root, 500)?);
+
+    view::run(lines, commits)
+}
+
+fn parse_log(log: &str) -> Vec<Commit> {
+    log.lines()
+        .filter_map(|row| {
+            let mut fields = row.splitn(5, '\0');
+
+            Some(Commit {
+                sha: fields.next()?.to_owned(),
+                parent: fields
+                    .next()?
+                    .split(' ')
+                    .next()
+                    .filter(|p| !p.is_empty())
+                    .map(Into::into),
+                author: fields.next()?.to_owned(),
+                age: fields.next()?.to_owned(),
+                subject: fields.next()?.to_owned(),
+            })
+        })
+        .collect()
 }
 
 fn parse(patch: &str) -> Vec<Line> {
@@ -92,4 +124,21 @@ fn hunk_start(text: &str) -> Option<(u32, u32)> {
 
     let start = |r: &str| -> Option<u32> { r.split(',').next()?.parse().ok() };
     Some((start(old)?, start(new)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn log_keeps_first_parent_and_whole_subject() {
+        let log = "a1\0p1 p2\0Ann\02 days ago\0merge: x \0 y\nb2\0\0Bo\01 year ago\0init\nbroken";
+        let commits = parse_log(log);
+
+        assert_eq!(commits.len(), 2);
+        assert_eq!(commits[0].parent.as_deref(), Some("p1"));
+        assert_eq!(commits[0].subject, "merge: x \0 y");
+        assert_eq!(commits[1].parent, None);
+        assert_eq!(commits[1].author, "Bo");
+    }
 }

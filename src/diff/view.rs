@@ -1,6 +1,7 @@
 use std::{
     io::{self, Write},
     ops::{Range, RangeInclusive},
+    time::Duration,
 };
 
 use ratatui::{
@@ -19,7 +20,7 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthChar;
 
-use super::{palette, tree::Entry};
+use super::{Commit, palette, tree::Entry};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -42,6 +43,8 @@ const DIFF_HINTS: &str = concat!(
     " j/k  ^d/^u  gg/G  ]/[ change  V/y select/copy  ",
     "\\ tree  s split  esc files  tab/S-tab tabs  q quit ",
 );
+
+const COMMIT_HINTS: &str = " j/k  gg/G  tab/S-tab tabs  q quit ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Focus {
@@ -67,6 +70,34 @@ struct Nav {
     is_split: bool,
     show_tree: bool,
     center: bool,
+}
+
+struct Patch {
+    lines: Vec<super::Line>,
+    marks: Vec<Vec<Range<usize>>>,
+    colors: Vec<Vec<(Range<usize>, Color)>>,
+    rows: Vec<Row>,
+    files: Vec<FileStat>,
+    tree: Vec<Entry>,
+}
+
+impl Patch {
+    fn new(lines: Vec<super::Line>) -> Patch {
+        let marks = super::myers::emphasis(&lines);
+        let rows = split_rows(&lines);
+        let colors = super::syntax::colors(&lines);
+        let files = file_stats(&lines);
+        let tree = super::tree::entries(files.iter().map(|f| file_path(&lines, *f)));
+
+        Patch {
+            lines,
+            marks,
+            colors,
+            rows,
+            files,
+            tree,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -143,30 +174,27 @@ fn split_rows(lines: &[super::Line]) -> Vec<Row> {
     out
 }
 
-pub fn run(lines: Vec<super::Line>) -> io::Result<()> {
-    let marks = super::myers::emphasis(&lines);
-    let rows = split_rows(&lines);
-    let colors = super::syntax::colors(&lines);
-    let files = file_stats(&lines);
-    let tree = super::tree::entries(files.iter().map(|f| file_path(&lines, *f)));
+pub fn run(lines: Vec<super::Line>, commits: Vec<Commit>) -> io::Result<()> {
+    let patch = Patch::new(lines);
 
     let mut terminal = ratatui::init();
     palette::load();
-    let result = event_loop(&mut terminal, &lines, &marks, &colors, &rows, &files, &tree);
+    let result = event_loop(&mut terminal, &patch, &commits);
     let released = mouse(false);
     ratatui::restore();
     result.and(released)
 }
 
-fn event_loop(
-    terminal: &mut DefaultTerminal,
-    lines: &[super::Line],
-    marks: &[Vec<Range<usize>>],
-    colors: &[Vec<(Range<usize>, Color)>],
-    rows: &[Row],
-    files: &[FileStat],
-    tree: &[Entry],
-) -> io::Result<()> {
+fn event_loop(terminal: &mut DefaultTerminal, patch: &Patch, commits: &[Commit]) -> io::Result<()> {
+    let Patch {
+        lines,
+        marks,
+        colors,
+        rows,
+        files,
+        tree,
+    } = patch;
+
     let mut nav = Nav {
         focus: Focus::List,
         entry: tree.iter().position(|e| e.file.is_some()).unwrap_or(0),
@@ -184,6 +212,8 @@ fn event_loop(
     let mut collapsed = vec![false; tree.len()];
     let mut drawn: Vec<(usize, Rect)> = Vec::new();
     let mut drag = Drag::Idle;
+    let mut commit_at: usize = 0;
+    let mut commit_top = 0;
 
     mouse(true)?;
 
@@ -209,15 +239,24 @@ fn event_loop(
             }
         });
 
+        commit_top = commit_top
+            .min(commit_at)
+            .max((commit_at + 1).saturating_sub(height));
+
         drawn.clear();
 
         terminal.draw(|f| {
-            let hints = match nav.focus {
-                Focus::List => LIST_HINTS,
-                Focus::Diff => DIFF_HINTS,
+            let hints = match (tab, nav.focus) {
+                (Tab::Commits, _) => COMMIT_HINTS,
+                (_, Focus::List) => LIST_HINTS,
+                (_, Focus::Diff) => DIFF_HINTS,
             };
 
-            let status_line = status(lines, rows, files, nav, copied);
+            let status_line = if tab == Tab::Commits {
+                Line::from(format!(" commit {}/{} ", commit_at + 1, commits.len()))
+            } else {
+                status(lines, rows, files, nav, copied)
+            };
             let fits = status_line.width() + hints.len() + 3 <= f.area().width as usize;
 
             let mut frame_block = Block::bordered()
@@ -234,6 +273,11 @@ fn event_loop(
 
             let body = frame_block.inner(f.area());
             f.render_widget(frame_block, f.area());
+
+            if tab == Tab::Commits {
+                draw_commits(f, body, commits, commit_top, commit_at);
+                return;
+            }
 
             if tab != Tab::Diff {
                 draw_placeholder(f, body, tab);
@@ -265,6 +309,11 @@ fn event_loop(
                 mark_cursor(f, view, lines, rows, nav, &drawn);
             }
         })?;
+
+        if !event::poll(Duration::from_secs(1))? {
+            palette::reload();
+            continue;
+        }
 
         let key = match event::read()? {
             Event::Key(key) => key,
@@ -308,6 +357,11 @@ fn event_loop(
                 continue;
             }
             _ => {}
+        }
+
+        if tab == Tab::Commits {
+            commit_at = commit_key(commit_at, key.code, commits.len());
+            continue;
         }
 
         if tab != Tab::Diff || files.is_empty() {
@@ -464,7 +518,7 @@ fn tabs_title(active: Tab) -> Line<'static> {
         let style = if tab == active {
             active_tab()
         } else {
-            Style::new().add_modifier(Modifier::DIM)
+            Style::new().fg(Color::Reset).add_modifier(Modifier::DIM)
         };
 
         spans.push(Span::styled(format!(" {name} "), style));
@@ -472,6 +526,65 @@ fn tabs_title(active: Tab) -> Line<'static> {
     }
 
     Line::from(spans)
+}
+
+fn commit_key(at: usize, code: KeyCode, count: usize) -> usize {
+    let last = count.saturating_sub(1);
+
+    match code {
+        KeyCode::Char('j') | KeyCode::Down => (at + 1).min(last),
+        KeyCode::Char('k') | KeyCode::Up => at.saturating_sub(1),
+        KeyCode::Char('g') | KeyCode::Home => 0,
+        KeyCode::Char('G') | KeyCode::End => last,
+        _ => at,
+    }
+}
+
+fn draw_commits(frame: &mut Frame, area: Rect, commits: &[Commit], top: usize, at: usize) {
+    let age_cols = commits.iter().map(|c| c.age.len()).max().unwrap_or(0);
+    let author_cols = commits
+        .iter()
+        .map(|c| c.author.len())
+        .max()
+        .unwrap_or(0)
+        .min(20);
+
+    let shown = commits.iter().enumerate().skip(top);
+
+    for (y, (k, commit)) in (area.y..area.bottom()).zip(shown) {
+        let sha = commit.sha.get(..7).unwrap_or(&commit.sha);
+
+        let line = Line::from(vec![
+            Span::raw(" "),
+            Span::styled(sha.to_owned(), Style::new().fg(Color::Yellow)),
+            Span::raw("  "),
+            Span::styled(
+                format!("{:<age_cols$}", commit.age),
+                Style::new().add_modifier(Modifier::DIM),
+            ),
+            Span::raw("  "),
+            Span::styled(
+                format!("{:<author_cols$.author_cols$}", commit.author),
+                Style::new().fg(Color::Blue),
+            ),
+            Span::raw("  "),
+            Span::raw(commit.subject.clone()),
+        ]);
+
+        let rect = Rect {
+            y,
+            height: 1,
+            ..area
+        };
+
+        frame.render_widget(line, rect);
+
+        if k == at {
+            frame
+                .buffer_mut()
+                .set_style(rect, Style::new().bg(palette::tints().select));
+        }
+    }
 }
 
 fn draw_placeholder(frame: &mut Frame, area: Rect, tab: Tab) {

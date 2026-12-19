@@ -1,8 +1,11 @@
-use std::sync::OnceLock;
+use std::sync::{
+    RwLock,
+    atomic::{AtomicBool, Ordering},
+};
 
 use ratatui::style::Color;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tints {
     pub add: Color,
     pub del: Color,
@@ -33,14 +36,34 @@ const FALLBACK: Tints = Tints {
     accent_text: Color::Reset,
 };
 
-static TINTS: OnceLock<Tints> = OnceLock::new();
+static TINTS: RwLock<Tints> = RwLock::new(FALLBACK);
+static ANSWERS: AtomicBool = AtomicBool::new(false);
 
 pub fn load() {
-    let _ = TINTS.set(query().unwrap_or(FALLBACK));
+    if let Some(fresh) = query() {
+        *TINTS.write().expect("tints lock") = fresh;
+        ANSWERS.store(true, Ordering::Relaxed);
+    }
+}
+
+pub fn reload() -> bool {
+    if !ANSWERS.load(Ordering::Relaxed) {
+        return false;
+    }
+
+    let Some(fresh) = query() else {
+        return false;
+    };
+
+    let mut tints = TINTS.write().expect("tints lock");
+    let changed = *tints != fresh;
+
+    *tints = fresh;
+    changed
 }
 
 pub fn tints() -> Tints {
-    TINTS.get().copied().unwrap_or(FALLBACK)
+    *TINTS.read().expect("tints lock")
 }
 
 fn query() -> Option<Tints> {
@@ -54,13 +77,14 @@ fn query() -> Option<Tints> {
     let green = rgb(&reply, "]4;2;")?;
     let blue = rgb(&reply, "]4;4;")?;
     let cursor = rgb(&reply, "]12;");
+    let is_light = luminance(bg) > luminance(fg);
 
     Some(Tints {
         add: mix(bg, green, 1, 5),
         del: mix(bg, red, 1, 5),
         add_mark: mix(bg, green, 2, 5),
         del_mark: mix(bg, red, 2, 5),
-        select: mix(bg, blue, 2, 5),
+        select: mix(bg, blue, if is_light { 1 } else { 2 }, 5),
         accent: cursor.map_or(Color::Reset, |(r, g, b)| Color::Rgb(r, g, b)),
         accent_text: cursor.map_or(Color::Reset, |c| readable_on(c, fg, bg)),
     })
@@ -86,15 +110,11 @@ fn channel(hex: &str) -> Option<u8> {
 }
 
 fn readable_on(surface: (u8, u8, u8), fg: (u8, u8, u8), bg: (u8, u8, u8)) -> Color {
-    let wants_dark = contrast(surface, (0, 0, 0)) >= contrast(surface, (255, 255, 255));
-
-    let (dark, light) = if luminance(fg) <= luminance(bg) {
-        (fg, bg)
+    let (r, g, b) = if contrast(surface, fg) >= contrast(surface, bg) {
+        fg
     } else {
-        (bg, fg)
+        bg
     };
-
-    let (r, g, b) = if wants_dark { dark } else { light };
 
     Color::Rgb(r, g, b)
 }
@@ -212,7 +232,7 @@ mod tests {
         let light_bg = (0xfa, 0xfa, 0xfa);
         assert_eq!(
             readable_on((0x1a, 0x8a, 0x6a), light_fg, light_bg),
-            Color::Rgb(0x1a, 0x1a, 0x1a)
+            Color::Rgb(0xfa, 0xfa, 0xfa)
         );
 
         let dark_fg = (0xff, 0xff, 0xff);

@@ -22,6 +22,15 @@ where
     })
 }
 
+pub fn log(root: &Path, limit: u32) -> io::Result<String> {
+    git(&[0], |cmd| {
+        cmd.arg("-C")
+            .arg(root)
+            .args(["log", "--no-color", "--format=%H%x00%P%x00%an%x00%ar%x00%s"])
+            .arg(format!("-n{limit}"))
+    })
+}
+
 fn git<F>(ok: &[i32], modifier: F) -> io::Result<String>
 where
     F: FnOnce(&mut process::Command) -> &mut process::Command,
