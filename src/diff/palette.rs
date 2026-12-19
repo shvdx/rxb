@@ -8,6 +8,9 @@ pub struct Tints {
     pub del: Color,
     pub add_mark: Color,
     pub del_mark: Color,
+    pub select: Color,
+    pub accent: Color,
+    pub accent_text: Color,
 }
 
 impl Tints {
@@ -25,6 +28,9 @@ const FALLBACK: Tints = Tints {
     del: Color::Rgb(0x3d, 0x1a, 0x1e),
     add_mark: Color::Rgb(0x2a, 0x5c, 0x40),
     del_mark: Color::Rgb(0x6e, 0x2c, 0x33),
+    select: Color::Rgb(0x1e, 0x2e, 0x4a),
+    accent: Color::Reset,
+    accent_text: Color::Reset,
 };
 
 static TINTS: OnceLock<Tints> = OnceLock::new();
@@ -38,16 +44,25 @@ pub fn tints() -> Tints {
 }
 
 fn query() -> Option<Tints> {
-    let reply = tty::ask(b"\x1b]11;?\x1b\\\x1b]4;1;?\x1b\\\x1b]4;2;?\x1b\\\x1b[c")?;
+    let reply = tty::ask(
+        b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]12;?\x1b\\\x1b]4;1;?\x1b\\\x1b]4;2;?\x1b\\\x1b]4;4;?\x1b\\\x1b[c",
+    )?;
+
+    let fg = rgb(&reply, "]10;")?;
     let bg = rgb(&reply, "]11;")?;
     let red = rgb(&reply, "]4;1;")?;
     let green = rgb(&reply, "]4;2;")?;
+    let blue = rgb(&reply, "]4;4;")?;
+    let cursor = rgb(&reply, "]12;");
 
     Some(Tints {
-        add: mix(bg, green, 1),
-        del: mix(bg, red, 1),
-        add_mark: mix(bg, green, 2),
-        del_mark: mix(bg, red, 2),
+        add: mix(bg, green, 1, 5),
+        del: mix(bg, red, 1, 5),
+        add_mark: mix(bg, green, 2, 5),
+        del_mark: mix(bg, red, 2, 5),
+        select: mix(bg, blue, 2, 5),
+        accent: cursor.map_or(Color::Reset, |(r, g, b)| Color::Rgb(r, g, b)),
+        accent_text: cursor.map_or(Color::Reset, |c| readable_on(c, fg, bg)),
     })
 }
 
@@ -70,9 +85,46 @@ fn channel(hex: &str) -> Option<u8> {
     Some((value * 255 / max) as u8)
 }
 
-fn mix(bg: (u8, u8, u8), fg: (u8, u8, u8), fifths: u16) -> Color {
-    assert!(fifths <= 5);
-    let blend = |b: u8, f: u8| ((b as u16 * (5 - fifths) + f as u16 * fifths) / 5) as u8;
+fn readable_on(surface: (u8, u8, u8), fg: (u8, u8, u8), bg: (u8, u8, u8)) -> Color {
+    let wants_dark = contrast(surface, (0, 0, 0)) >= contrast(surface, (255, 255, 255));
+
+    let (dark, light) = if luminance(fg) <= luminance(bg) {
+        (fg, bg)
+    } else {
+        (bg, fg)
+    };
+
+    let (r, g, b) = if wants_dark { dark } else { light };
+
+    Color::Rgb(r, g, b)
+}
+
+fn contrast(a: (u8, u8, u8), b: (u8, u8, u8)) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+fn luminance((r, g, b): (u8, u8, u8)) -> f32 {
+    let linear = |c: u8| {
+        let c = c as f32 / 255.0;
+
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+
+    0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+}
+
+fn mix(bg: (u8, u8, u8), fg: (u8, u8, u8), part: u16, whole: u16) -> Color {
+    assert!(whole > 0);
+    assert!(part <= whole);
+
+    let blend = |b: u8, f: u8| ((b as u16 * (whole - part) + f as u16 * part) / whole) as u8;
+
     Color::Rgb(blend(bg.0, fg.0), blend(bg.1, fg.1), blend(bg.2, fg.2))
 }
 
@@ -88,7 +140,11 @@ mod tty {
     const WAIT: Duration = Duration::from_millis(200);
 
     pub fn ask(query: &[u8]) -> Option<String> {
-        let mut tty = OpenOptions::new().read(true).write(true).open("/dev/tty").ok()?;
+        let mut tty = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/tty")
+            .ok()?;
         tty.write_all(query).ok()?;
         tty.flush().ok()?;
 
@@ -151,10 +207,38 @@ mod tests {
     }
 
     #[test]
-    fn mix_moves_fifths_toward_fg() {
-        assert_eq!(mix((0, 0, 0), (255, 100, 5), 1), Color::Rgb(51, 20, 1));
-        assert_eq!(mix((0, 0, 0), (255, 100, 5), 2), Color::Rgb(102, 40, 2));
-        assert_eq!(mix((10, 10, 10), (255, 100, 5), 0), Color::Rgb(10, 10, 10));
+    fn accent_text_picks_the_higher_contrast_side() {
+        let light_fg = (0x1a, 0x1a, 0x1a);
+        let light_bg = (0xfa, 0xfa, 0xfa);
+        assert_eq!(
+            readable_on((0x1a, 0x8a, 0x6a), light_fg, light_bg),
+            Color::Rgb(0x1a, 0x1a, 0x1a)
+        );
+
+        let dark_fg = (0xff, 0xff, 0xff);
+        let dark_bg = (0x10, 0x10, 0x10);
+        assert_eq!(
+            readable_on((0x99, 0xff, 0xe4), dark_fg, dark_bg),
+            Color::Rgb(0x10, 0x10, 0x10)
+        );
+        assert_eq!(
+            readable_on((0x20, 0x30, 0x60), dark_fg, dark_bg),
+            Color::Rgb(0xff, 0xff, 0xff)
+        );
+    }
+
+    #[test]
+    fn mix_moves_part_of_whole_toward_fg() {
+        assert_eq!(mix((0, 0, 0), (255, 100, 5), 1, 5), Color::Rgb(51, 20, 1));
+        assert_eq!(mix((0, 0, 0), (255, 100, 5), 2, 5), Color::Rgb(102, 40, 2));
+        assert_eq!(
+            mix((10, 10, 10), (255, 100, 5), 0, 5),
+            Color::Rgb(10, 10, 10)
+        );
+        assert_eq!(
+            mix((250, 250, 250), (26, 26, 26), 1, 8),
+            Color::Rgb(222, 222, 222)
+        );
     }
 
     #[test]

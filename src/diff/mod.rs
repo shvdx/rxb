@@ -6,6 +6,7 @@ mod git;
 mod myers;
 mod palette;
 mod syntax;
+mod tree;
 mod view;
 
 #[derive(Debug)]

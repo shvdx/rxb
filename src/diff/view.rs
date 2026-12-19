@@ -2,15 +2,15 @@ use std::{io, ops::Range};
 
 use ratatui::{
     DefaultTerminal, Frame,
-    crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
+    crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
     layout::Rect,
     style::{Color, Modifier, Style, Stylize},
     text::{Line, Span},
-    widgets::{Block, BorderType},
+    widgets::{Block, BorderType, Borders},
 };
 use unicode_width::UnicodeWidthChar;
 
-use super::palette;
+use super::{palette, tree::Entry};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -27,7 +27,35 @@ const TAGS: [(Tab, &str); 4] = [
     (Tab::Stash, "Stash"),
 ];
 
-const HINTS: &str = " j/k  ^d/^u  gg/G  ]/[ file  }/{ hunk  s split  tab/S-tab tabs  q quit ";
+const LIST_HINTS: &str =
+    " j/k  gg/G  enter toggle/open  l/h expand/collapse  \\ tree  s split  tab/S-tab tabs  q quit ";
+const DIFF_HINTS: &str =
+    " j/k  ^d/^u  gg/G  ]/[ change  \\ tree  s split  esc files  tab/S-tab tabs  q quit ";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Focus {
+    List,
+    Diff,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Nav {
+    focus: Focus,
+    entry: usize,
+    selected: usize,
+    top: usize,
+    cursor: usize,
+    is_split: bool,
+    show_tree: bool,
+    center: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct FileStat {
+    line: usize,
+    added: u32,
+    removed: u32,
+}
 
 #[derive(Debug, Clone, Copy)]
 enum Row {
@@ -40,6 +68,20 @@ impl Row {
         match self {
             Row::Wide(i) => i,
             Row::Pair(old, new) => old.or(new).expect("pair holds a side"),
+        }
+    }
+
+    fn focus_line(self) -> usize {
+        match self {
+            Row::Wide(i) => i,
+            Row::Pair(old, new) => new.or(old).expect("pair holds a side"),
+        }
+    }
+
+    fn contains(self, line: usize) -> bool {
+        match self {
+            Row::Wide(i) => i == line,
+            Row::Pair(old, new) => old == Some(line) || new == Some(line),
         }
     }
 }
@@ -86,10 +128,12 @@ pub fn run(lines: Vec<super::Line>) -> io::Result<()> {
     let marks = super::myers::emphasis(&lines);
     let rows = split_rows(&lines);
     let colors = super::syntax::colors(&lines);
+    let files = file_stats(&lines);
+    let tree = super::tree::entries(files.iter().map(|f| file_path(&lines, *f)));
 
     let mut terminal = ratatui::init();
     palette::load();
-    let result = event_loop(&mut terminal, &lines, &marks, &colors, &rows);
+    let result = event_loop(&mut terminal, &lines, &marks, &colors, &rows, &files, &tree);
     ratatui::restore();
     result
 }
@@ -100,38 +144,90 @@ fn event_loop(
     marks: &[Vec<Range<usize>>],
     colors: &[Vec<(Range<usize>, Color)>],
     rows: &[Row],
+    files: &[FileStat],
+    tree: &[Entry],
 ) -> io::Result<()> {
-    let mut top = 0usize;
-    let mut is_split = true;
+    let mut nav = Nav {
+        focus: Focus::List,
+        entry: tree.iter().position(|e| e.file.is_some()).unwrap_or(0),
+        selected: 0,
+        top: 0,
+        cursor: 0,
+        is_split: true,
+        show_tree: true,
+        center: false,
+    };
     let mut tab = Tab::Diff;
     let mut pending_g = false;
+    let mut collapsed = vec![false; tree.len()];
 
     loop {
         let size = terminal.size()?;
         let height = (size.height as usize).saturating_sub(2);
         let width = (size.width as usize).saturating_sub(2);
+        let list_cols = if nav.show_tree {
+            list_width(tree, files, width)
+        } else {
+            0
+        };
+        let view_width = width.saturating_sub(list_cols);
+
+        let range = file_range(lines.len(), rows, files, nav.selected, nav.is_split);
+        let is_split = nav.is_split;
+
+        settle(&mut nav, range.clone(), height, |at| {
+            if is_split {
+                pair_height(lines, marks, colors, rows[at], view_width)
+            } else {
+                row(&lines[at], &marks[at], &colors[at], view_width).len()
+            }
+        });
 
         terminal.draw(|f| {
+            let hints = match nav.focus {
+                Focus::List => LIST_HINTS,
+                Focus::Diff => DIFF_HINTS,
+            };
+
             let frame_block = Block::bordered()
                 .border_type(BorderType::Rounded)
                 .border_style(Style::new().fg(Color::DarkGray))
                 .title(tabs_title(tab))
+                .title_bottom(status(lines, rows, files, nav))
                 .title_bottom(
-                    Line::styled(HINTS, Style::new().fg(Color::DarkGray)).right_aligned(),
+                    Line::styled(hints, Style::new().fg(Color::DarkGray)).right_aligned(),
                 );
 
             let body = frame_block.inner(f.area());
             f.render_widget(frame_block, f.area());
 
-            match tab {
-                Tab::Diff => {
-                    if is_split {
-                        draw_split(f, body, lines, marks, colors, rows, top)
-                    } else {
-                        draw(f, body, lines, marks, colors, top)
-                    }
-                }
-                _ => draw_placeholder(f, body, tab),
+            if tab != Tab::Diff {
+                draw_placeholder(f, body, tab);
+                return;
+            }
+
+            let list = Rect {
+                width: list_cols as u16,
+                ..body
+            };
+
+            let view = Rect {
+                x: body.x + list_cols as u16,
+                width: view_width as u16,
+                ..body
+            };
+
+            draw_files(f, list, tree, files, &collapsed, nav);
+
+            let visible = nav.top..range.end;
+            let drawn = if nav.is_split {
+                draw_split(f, view, lines, marks, colors, rows, visible)
+            } else {
+                draw(f, view, lines, marks, colors, visible)
+            };
+
+            if nav.focus == Focus::Diff {
+                mark_cursor(f, view, lines, rows, nav, &drawn);
             }
         })?;
 
@@ -143,11 +239,10 @@ fn event_loop(
             continue;
         }
 
-        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let after_g = std::mem::take(&mut pending_g);
 
         match key.code {
-            KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
+            KeyCode::Char('q') => return Ok(()),
             KeyCode::Char('g') if !after_g => {
                 pending_g = true;
                 continue;
@@ -163,51 +258,114 @@ fn event_loop(
             _ => {}
         }
 
-        if tab != Tab::Diff {
+        if tab != Tab::Diff || files.is_empty() {
             continue;
         }
 
-        let last_inline = last_top(lines.len(), height, |i| {
-            row(&lines[i], &marks[i], &colors[i], width).len()
-        });
-        let last_split = last_top(rows.len(), height, |r| {
-            pair_height(lines, marks, colors, rows[r], width)
-        });
-        let last = if is_split { last_split } else { last_inline };
-        top = match key.code {
-            KeyCode::Char('j') | KeyCode::Down => top + 1,
-            KeyCode::Char('k') | KeyCode::Up => top.saturating_sub(1),
-            KeyCode::Char('d') if ctrl => top + height / 2,
-            KeyCode::Char('u') if ctrl => top.saturating_sub(height / 2),
-            KeyCode::Char('f') if ctrl => top + height,
-            KeyCode::PageDown => top + height,
-            KeyCode::Char('b') if ctrl => top.saturating_sub(height),
-            KeyCode::PageUp => top.saturating_sub(height),
-            KeyCode::Char('g') | KeyCode::Home => 0,
-            KeyCode::Char('G') | KeyCode::End => last,
-            KeyCode::Char(']') => jump(lines, rows, is_split, top, true, is_file),
-            KeyCode::Char('[') => jump(lines, rows, is_split, top, false, is_file),
-            KeyCode::Char('}') => jump(lines, rows, is_split, top, true, is_hunk),
-            KeyCode::Char('{') => jump(lines, rows, is_split, top, false, is_hunk),
-            KeyCode::Char('s') => {
-                if is_split {
-                    is_split = false;
-
-                    let top = rows.get(top).map_or(0, |r| r.first());
-                    top.min(last_inline)
-                } else {
-                    is_split = true;
-
-                    let top = rows
-                        .iter()
-                        .position(|r| r.first() >= top)
-                        .unwrap_or_default();
-                    top.min(last_split)
-                }
-            }
-            _ => top,
+        if key.code == KeyCode::Char('\\') {
+            nav.show_tree = !nav.show_tree;
+            nav.focus = if nav.show_tree {
+                Focus::List
+            } else {
+                Focus::Diff
+            };
+            continue;
         }
-        .min(last);
+
+        match nav.focus {
+            Focus::List => list_key(&mut nav, key.code, tree, &mut collapsed, rows),
+            Focus::Diff => diff_key(&mut nav, key, height, range, lines, rows),
+        }
+    }
+}
+
+fn list_key(nav: &mut Nav, code: KeyCode, tree: &[Entry], collapsed: &mut [bool], rows: &[Row]) {
+    let shown = visible(tree, collapsed);
+    let at = shown.iter().position(|&k| k == nav.entry).unwrap_or(0);
+    let entry = &tree[nav.entry];
+
+    match code {
+        KeyCode::Char('j') | KeyCode::Down => pick(nav, tree, shown[(at + 1).min(shown.len() - 1)]),
+        KeyCode::Char('k') | KeyCode::Up => pick(nav, tree, shown[at.saturating_sub(1)]),
+        KeyCode::Char('g') | KeyCode::Home => pick(nav, tree, shown[0]),
+        KeyCode::Char('G') | KeyCode::End => pick(nav, tree, shown[shown.len() - 1]),
+        KeyCode::Enter if entry.file.is_none() => collapsed[nav.entry] = !collapsed[nav.entry],
+        KeyCode::Char('l') if entry.file.is_none() => collapsed[nav.entry] = false,
+        KeyCode::Enter | KeyCode::Char('l') => nav.focus = Focus::Diff,
+        KeyCode::Char('h') if entry.file.is_none() && !collapsed[nav.entry] => {
+            collapsed[nav.entry] = true
+        }
+        KeyCode::Char('h') => {
+            if let Some(parent) = (0..nav.entry).rev().find(|&k| tree[k].depth < entry.depth) {
+                pick(nav, tree, parent);
+            }
+        }
+        KeyCode::Char('s') => toggle_split(nav, rows),
+        _ => {}
+    }
+}
+
+fn pick(nav: &mut Nav, tree: &[Entry], entry: usize) {
+    nav.entry = entry;
+
+    if let Some(file) = tree[entry].file {
+        open(nav, file);
+    }
+}
+
+fn visible(tree: &[Entry], collapsed: &[bool]) -> Vec<usize> {
+    let mut out = Vec::with_capacity(tree.len());
+    let mut hidden_below: Option<usize> = None;
+
+    for (k, entry) in tree.iter().enumerate() {
+        if let Some(depth) = hidden_below {
+            if entry.depth > depth {
+                continue;
+            }
+
+            hidden_below = None;
+        }
+
+        out.push(k);
+
+        if collapsed[k] {
+            hidden_below = Some(entry.depth);
+        }
+    }
+
+    out
+}
+
+fn diff_key(
+    nav: &mut Nav,
+    key: KeyEvent,
+    height: usize,
+    range: Range<usize>,
+    lines: &[super::Line],
+    rows: &[Row],
+) {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let split_rows = if nav.is_split { Some(rows) } else { None };
+
+    match key.code {
+        KeyCode::Esc => {
+            nav.focus = Focus::List;
+            nav.show_tree = true;
+        }
+        KeyCode::Char('j') | KeyCode::Down => nav.cursor += 1,
+        KeyCode::Char('k') | KeyCode::Up => nav.cursor = nav.cursor.saturating_sub(1),
+        KeyCode::Char('d') if ctrl => nav.cursor += height / 2,
+        KeyCode::Char('u') if ctrl => nav.cursor = nav.cursor.saturating_sub(height / 2),
+        KeyCode::Char('f') if ctrl => nav.cursor += height,
+        KeyCode::PageDown => nav.cursor += height,
+        KeyCode::Char('b') if ctrl => nav.cursor = nav.cursor.saturating_sub(height),
+        KeyCode::PageUp => nav.cursor = nav.cursor.saturating_sub(height),
+        KeyCode::Char('g') | KeyCode::Home => nav.cursor = range.start,
+        KeyCode::Char('G') | KeyCode::End => nav.cursor = range.end,
+        KeyCode::Char(']') => land(nav, jump(lines, split_rows, nav.cursor, range, true)),
+        KeyCode::Char('[') => land(nav, jump(lines, split_rows, nav.cursor, range, false)),
+        KeyCode::Char('s') => toggle_split(nav, rows),
+        _ => {}
     }
 }
 
@@ -220,16 +378,27 @@ fn shift(tab: Tab, by: usize) -> Tab {
     TAGS[(at + by) % TAGS.len()].0
 }
 
+fn active_tab() -> Style {
+    let tints = palette::tints();
+
+    if tints.accent == Color::Reset {
+        return Style::new().add_modifier(Modifier::BOLD | Modifier::REVERSED);
+    }
+
+    Style::new()
+        .fg(tints.accent_text)
+        .bg(tints.accent)
+        .add_modifier(Modifier::BOLD)
+}
+
 fn tabs_title(active: Tab) -> Line<'static> {
     let mut spans = vec![Span::raw(" ")];
 
     for &(tab, name) in &TAGS {
         let style = if tab == active {
-            Style::new()
-                .fg(Color::Blue)
-                .add_modifier(Modifier::BOLD | Modifier::REVERSED)
+            active_tab()
         } else {
-            Style::new().fg(Color::Reset)
+            Style::new().add_modifier(Modifier::DIM)
         };
 
         spans.push(Span::styled(format!(" {name} "), style));
@@ -256,49 +425,298 @@ fn draw_placeholder(frame: &mut Frame, area: Rect, tab: Tab) {
     frame.render_widget(text.centered(), middle);
 }
 
-fn is_file(line: &super::Line) -> bool {
-    matches!(line, super::Line::File(_))
+fn file_stats(lines: &[super::Line]) -> Vec<FileStat> {
+    let mut out: Vec<FileStat> = Vec::new();
+
+    for (i, line) in lines.iter().enumerate() {
+        match (line, out.last_mut()) {
+            (super::Line::File(_), _) => out.push(FileStat {
+                line: i,
+                added: 0,
+                removed: 0,
+            }),
+            (super::Line::Add { .. }, Some(file)) => file.added += 1,
+            (super::Line::Del { .. }, Some(file)) => file.removed += 1,
+            _ => {}
+        }
+    }
+
+    out
 }
 
-fn is_hunk(line: &super::Line) -> bool {
-    matches!(line, super::Line::Hunk(_))
+fn file_path(lines: &[super::Line], stat: FileStat) -> &str {
+    let super::Line::File(path) = &lines[stat.line] else {
+        unreachable!("stat points at a file line");
+    };
+
+    path
+}
+
+fn entry_label<'a>(
+    entry: &'a Entry,
+    files: &[FileStat],
+    is_current: bool,
+    is_collapsed: bool,
+) -> Line<'a> {
+    let marker = if is_current { "▌" } else { " " };
+
+    let mut spans = vec![
+        Span::styled(marker, Style::new().fg(Color::Blue)),
+        Span::raw("  ".repeat(entry.depth)),
+    ];
+
+    let Some(file) = entry.file else {
+        let chevron = if is_collapsed { "▸ " } else { "▾ " };
+
+        spans.push(Span::styled(
+            chevron,
+            Style::new().add_modifier(Modifier::DIM),
+        ));
+        spans.push(Span::styled(
+            entry.name.as_str(),
+            Style::new().add_modifier(Modifier::BOLD),
+        ));
+
+        return Line::from(spans);
+    };
+
+    let stat = files[file];
+    let name_style = if is_current {
+        Style::new().add_modifier(Modifier::BOLD)
+    } else {
+        Style::new()
+    };
+
+    spans.push(Span::raw("  "));
+    spans.push(Span::styled(entry.name.as_str(), name_style));
+
+    if stat.added > 0 {
+        spans.push(Span::styled(
+            format!(" +{}", stat.added),
+            Style::new().fg(Color::Green),
+        ));
+    }
+    if stat.removed > 0 {
+        spans.push(Span::styled(
+            format!(" -{}", stat.removed),
+            Style::new().fg(Color::Red),
+        ));
+    }
+
+    Line::from(spans)
+}
+
+fn list_width(tree: &[Entry], files: &[FileStat], width: usize) -> usize {
+    if width < 80 {
+        return 0;
+    }
+
+    let widest = tree
+        .iter()
+        .map(|e| entry_label(e, files, false, false).width())
+        .max()
+        .unwrap_or(0);
+
+    (widest + 2).min(width / 4)
+}
+
+fn draw_files(
+    frame: &mut Frame,
+    area: Rect,
+    tree: &[Entry],
+    files: &[FileStat],
+    collapsed: &[bool],
+    nav: Nav,
+) {
+    if area.width == 0 {
+        return;
+    }
+
+    let list_block = Block::new()
+        .borders(Borders::RIGHT)
+        .border_style(Style::new().fg(Color::DarkGray));
+
+    let inner = list_block.inner(area);
+    frame.render_widget(list_block, area);
+
+    let shown = visible(tree, collapsed);
+    let at = shown.iter().position(|&k| k == nav.entry).unwrap_or(0);
+    let first = at.saturating_sub((inner.height as usize).saturating_sub(1));
+
+    for (y, &k) in (inner.y..inner.bottom()).zip(shown.iter().skip(first)) {
+        let rect = Rect {
+            y,
+            height: 1,
+            ..inner
+        };
+
+        let entry = &tree[k];
+        let is_current = entry.file == Some(nav.selected);
+
+        frame.render_widget(entry_label(entry, files, is_current, collapsed[k]), rect);
+
+        if k == nav.entry && nav.focus == Focus::List {
+            frame
+                .buffer_mut()
+                .set_style(rect, Style::new().bg(palette::tints().select));
+        }
+    }
+}
+
+fn is_change(line: &super::Line) -> bool {
+    matches!(line, super::Line::Add { .. } | super::Line::Del { .. })
+}
+
+fn is_change_row(lines: &[super::Line], split_rows: Option<&[Row]>, at: usize) -> bool {
+    match split_rows {
+        Some(rows) => match rows[at] {
+            Row::Pair(old, new) => old.or(new).is_some_and(|i| is_change(&lines[i])),
+            Row::Wide(_) => false,
+        },
+        None => is_change(&lines[at]),
+    }
 }
 
 fn jump(
     lines: &[super::Line],
-    rows: &[Row],
-    is_split: bool,
-    top: usize,
+    split_rows: Option<&[Row]>,
+    at: usize,
+    range: Range<usize>,
     forward: bool,
-    target: fn(&super::Line) -> bool,
 ) -> usize {
     let hit = |at: usize| {
-        if is_split {
-            matches!(rows[at], Row::Wide(i) if target(&lines[i]))
-        } else {
-            target(&lines[at])
-        }
+        is_change_row(lines, split_rows, at)
+            && (at == range.start || !is_change_row(lines, split_rows, at - 1))
     };
-    let count = if is_split { rows.len() } else { lines.len() };
 
     if forward {
-        (top + 1..count).find(|&at| hit(at)).unwrap_or(top)
+        (at + 1..range.end).find(|&at| hit(at)).unwrap_or(at)
     } else {
-        (0..top).rev().find(|&at| hit(at)).unwrap_or(top)
+        (range.start..at).rev().find(|&at| hit(at)).unwrap_or(at)
     }
 }
 
-fn last_top(count: usize, height: usize, row_height: impl Fn(usize) -> usize) -> usize {
+fn land(nav: &mut Nav, at: usize) {
+    if at == nav.cursor {
+        return;
+    }
+
+    nav.cursor = at;
+    nav.center = true;
+}
+
+fn open(nav: &mut Nav, file: usize) {
+    nav.selected = file;
+    nav.top = 0;
+    nav.cursor = 0;
+}
+
+fn toggle_split(nav: &mut Nav, rows: &[Row]) {
+    if nav.is_split {
+        nav.top = rows[nav.top].first();
+        nav.cursor = rows[nav.cursor].focus_line();
+    } else {
+        nav.top = rows.iter().position(|r| r.first() >= nav.top).unwrap_or(0);
+        nav.cursor = rows
+            .iter()
+            .position(|r| r.contains(nav.cursor))
+            .unwrap_or(0);
+    }
+
+    nav.is_split = !nav.is_split;
+}
+
+fn file_range(
+    line_count: usize,
+    rows: &[Row],
+    files: &[FileStat],
+    file: usize,
+    is_split: bool,
+) -> Range<usize> {
+    let Some(stat) = files.get(file) else {
+        return 0..0;
+    };
+
+    let start = stat.line;
+    let end = files.get(file + 1).map_or(line_count, |f| f.line);
+
+    if is_split {
+        rows.partition_point(|r| r.first() < start)..rows.partition_point(|r| r.first() < end)
+    } else {
+        start..end
+    }
+}
+
+fn settle(nav: &mut Nav, range: Range<usize>, height: usize, row_height: impl Fn(usize) -> usize) {
+    if range.is_empty() {
+        nav.top = range.start;
+        nav.cursor = range.start;
+        return;
+    }
+
+    nav.cursor = nav.cursor.clamp(range.start, range.end - 1);
+
+    if nav.center {
+        nav.center = false;
+        nav.top = centered_top(nav.cursor, range.start, height, &row_height);
+    }
+
+    nav.top = nav
+        .top
+        .clamp(range.start, last_top(range, height, &row_height));
+
+    if nav.cursor < nav.top {
+        nav.top = nav.cursor;
+        return;
+    }
+
+    let mut used = 0;
+    let mut fits = nav.cursor;
+
+    for at in (nav.top..=nav.cursor).rev() {
+        used += row_height(at);
+        if used > height {
+            break;
+        }
+
+        fits = at;
+    }
+
+    nav.top = fits;
+}
+
+fn centered_top(
+    cursor: usize,
+    start: usize,
+    height: usize,
+    row_height: impl Fn(usize) -> usize,
+) -> usize {
+    let mut used = row_height(cursor) / 2;
+    let mut top = cursor;
+
+    for at in (start..cursor).rev() {
+        used += row_height(at);
+        if used > height / 2 {
+            break;
+        }
+
+        top = at;
+    }
+
+    top
+}
+
+fn last_top(range: Range<usize>, height: usize, row_height: impl Fn(usize) -> usize) -> usize {
     let mut used = 0;
 
-    for i in (0..count).rev() {
-        used += row_height(i);
+    for at in range.clone().rev() {
+        used += row_height(at);
         if used > height {
-            return (i + 1).min(count - 1);
+            return (at + 1).min(range.end - 1);
         }
     }
 
-    0
+    range.start
 }
 
 fn split_widths(width: usize) -> (usize, usize) {
@@ -331,6 +749,112 @@ fn pair_height(
     }
 }
 
+fn mark_cursor(
+    frame: &mut Frame,
+    view: Rect,
+    lines: &[super::Line],
+    rows: &[Row],
+    nav: Nav,
+    drawn: &[(usize, Rect)],
+) {
+    let Some(&(_, rect)) = drawn.iter().find(|(at, _)| *at == nav.cursor) else {
+        return;
+    };
+
+    let halves = match (nav.is_split, rows.get(nav.cursor)) {
+        (true, Some(&Row::Pair(old, new))) => {
+            let (left_cols, right_cols) = split_widths(view.width as usize);
+
+            let left = Rect {
+                width: left_cols as u16,
+                ..rect
+            };
+
+            let right = Rect {
+                x: rect.x + left_cols as u16 + 1,
+                width: right_cols as u16,
+                ..rect
+            };
+
+            vec![(left, old, 4), (right, new, 4)]
+        }
+        (true, Some(&Row::Wide(i))) => vec![(rect, Some(i), 9)],
+        _ => vec![(rect, Some(nav.cursor), 9)],
+    };
+
+    for (area, line, gutter) in halves {
+        let bg = line.map_or(palette::tints().select, |i| cursor_bg(&lines[i]));
+
+        frame.buffer_mut().set_style(area, Style::new().bg(bg));
+
+        let number = Rect {
+            height: 1,
+            width: gutter.min(area.width),
+            ..area
+        };
+
+        frame.buffer_mut().set_style(
+            number,
+            Style::new()
+                .fg(Color::Reset)
+                .add_modifier(Modifier::BOLD)
+                .remove_modifier(Modifier::DIM),
+        );
+    }
+}
+
+fn cursor_bg(line: &super::Line) -> Color {
+    let tints = palette::tints();
+
+    match line {
+        super::Line::Add { .. } => tints.add_mark,
+        super::Line::Del { .. } => tints.del_mark,
+        _ => tints.select,
+    }
+}
+
+fn grow(drawn: &mut [(usize, Rect)], y: u16) {
+    if let Some((_, rect)) = drawn.last_mut() {
+        rect.height = y - rect.y;
+    }
+}
+
+fn status(lines: &[super::Line], rows: &[Row], files: &[FileStat], nav: Nav) -> Line<'static> {
+    let Some(&stat) = files.get(nav.selected) else {
+        return Line::from(" no changes ");
+    };
+
+    let start = stat.line;
+    let end = files.get(nav.selected + 1).map_or(lines.len(), |f| f.line);
+    let line = if nav.is_split {
+        rows.get(nav.cursor).map_or(start, |r| r.focus_line())
+    } else {
+        nav.cursor
+    };
+
+    let starts_change = |i: usize| is_change(&lines[i]) && !is_change(&lines[i - 1]);
+    let changes = (start + 1..end).filter(|&i| starts_change(i)).count();
+    let change = (start + 1..=line.min(end - 1))
+        .filter(|&i| starts_change(i))
+        .count();
+
+    let number = match &lines[line] {
+        super::Line::Same { new, .. } | super::Line::Add { new, .. } => format!(" · L{new}"),
+        super::Line::Del { old, .. } => format!(" · L{old}"),
+        _ => String::new(),
+    };
+
+    Line::styled(
+        format!(
+            " {} · file {}/{} · change {change}/{changes}{number} ",
+            file_path(lines, stat),
+            nav.selected + 1,
+            files.len(),
+        ),
+        Style::new(),
+    )
+}
+
 fn draw_split(
     frame: &mut Frame,
     area: Rect,
@@ -338,17 +862,29 @@ fn draw_split(
     marks: &[Vec<Range<usize>>],
     colors: &[Vec<(Range<usize>, Color)>],
     rows: &[Row],
-    top: usize,
-) {
+    visible: Range<usize>,
+) -> Vec<(usize, Rect)> {
     let (left_cols, right_cols) = split_widths(area.width as usize);
+    let mut drawn = Vec::new();
     let mut y = area.y;
 
-    for rw in rows.iter().skip(top) {
-        match *rw {
+    for at in visible {
+        if y < area.bottom() {
+            drawn.push((
+                at,
+                Rect {
+                    y,
+                    height: 1,
+                    ..area
+                },
+            ));
+        }
+
+        match rows[at] {
             Row::Wide(i) => {
                 for line in row(&lines[i], &marks[i], &colors[i], area.width as usize) {
                     if y >= area.bottom() {
-                        return;
+                        return drawn;
                     }
 
                     let full = Rect {
@@ -359,6 +895,7 @@ fn draw_split(
 
                     frame.render_widget(line, full);
                     y += 1;
+                    grow(&mut drawn, y);
                 }
             }
             Row::Pair(old, new) => {
@@ -371,7 +908,7 @@ fn draw_split(
 
                 for k in 0..left.len().max(right.len()) {
                     if y >= area.bottom() {
-                        return;
+                        return drawn;
                     }
 
                     let full = Rect {
@@ -410,10 +947,13 @@ fn draw_split(
                     }
 
                     y += 1;
+                    grow(&mut drawn, y);
                 }
             }
         }
     }
+
+    drawn
 }
 
 fn side<'a>(
@@ -455,14 +995,26 @@ fn draw(
     lines: &[super::Line],
     marks: &[Vec<Range<usize>>],
     colors: &[Vec<(Range<usize>, Color)>],
-    top: usize,
-) {
+    visible: Range<usize>,
+) -> Vec<(usize, Rect)> {
+    let mut drawn = Vec::new();
     let mut y = area.y;
 
-    for i in top..lines.len() {
+    for i in visible {
+        if y < area.bottom() {
+            drawn.push((
+                i,
+                Rect {
+                    y,
+                    height: 1,
+                    ..area
+                },
+            ));
+        }
+
         for line in row(&lines[i], &marks[i], &colors[i], area.width as usize) {
             if y >= area.bottom() {
-                return;
+                return drawn;
             }
 
             let full = Rect {
@@ -473,8 +1025,11 @@ fn draw(
 
             frame.render_widget(line, full);
             y += 1;
+            grow(&mut drawn, y);
         }
     }
+
+    drawn
 }
 
 fn row<'a>(
@@ -487,7 +1042,10 @@ fn row<'a>(
         super::Line::File(path) => vec![
             Line::styled(path.as_ref(), Style::new().fg(Color::Cyan)).add_modifier(Modifier::BOLD),
         ],
-        super::Line::Hunk(text) => vec![Line::styled(text.as_ref(), Style::new().fg(Color::Blue))],
+        super::Line::Hunk(text) => vec![Line::styled(
+            text.as_ref(),
+            Style::new().add_modifier(Modifier::DIM),
+        )],
         super::Line::Same { old, new, line } => wrapped(
             gutter(Some(*old), Some(*new)),
             ' ',
@@ -623,4 +1181,64 @@ fn split<'a>(
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collapsed_folder_hides_only_its_own_rows() {
+        let tree = super::super::tree::entries(["x/y/a/b/c/d/test.txt", "x/y/a/dump.txt", "z.txt"]);
+        let mut collapsed = vec![false; tree.len()];
+
+        assert_eq!(visible(&tree, &collapsed), [0, 1, 2, 3, 4]);
+
+        collapsed[1] = true;
+        assert_eq!(visible(&tree, &collapsed), [0, 1, 3, 4]);
+
+        collapsed[0] = true;
+        assert_eq!(visible(&tree, &collapsed), [0, 4]);
+    }
+
+    #[test]
+    fn brackets_jump_between_runs_of_changed_lines() {
+        let t = |s: &str| s.into();
+        let lines = [
+            super::super::Line::File(t("x.rs")),
+            super::super::Line::Hunk(t("@@ -1,4 +1,4 @@")),
+            super::super::Line::Same {
+                old: 1,
+                new: 1,
+                line: t("a"),
+            },
+            super::super::Line::Del {
+                old: 2,
+                line: t("b"),
+            },
+            super::super::Line::Add {
+                new: 2,
+                line: t("B"),
+            },
+            super::super::Line::Same {
+                old: 3,
+                new: 3,
+                line: t("c"),
+            },
+            super::super::Line::Add {
+                new: 4,
+                line: t("d"),
+            },
+        ];
+
+        assert_eq!(jump(&lines, None, 0, 0..7, true), 3);
+        assert_eq!(jump(&lines, None, 3, 0..7, true), 6);
+        assert_eq!(jump(&lines, None, 6, 0..7, true), 6);
+        assert_eq!(jump(&lines, None, 6, 0..7, false), 3);
+
+        let rows = split_rows(&lines);
+
+        assert_eq!(jump(&lines, Some(&rows), 0, 0..rows.len(), true), 3);
+        assert_eq!(jump(&lines, Some(&rows), 3, 0..rows.len(), true), 5);
+    }
 }
