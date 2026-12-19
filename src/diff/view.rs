@@ -27,7 +27,7 @@ const TAGS: [(Tab, &str); 4] = [
     (Tab::Stash, "Stash"),
 ];
 
-const HINTS: &str = " j/k  ^d/^u  gg/G  s split  tab/S-tab tabs  q quit ";
+const HINTS: &str = " j/k  ^d/^u  gg/G  ]/[ file  }/{ hunk  s split  tab/S-tab tabs  q quit ";
 
 #[derive(Debug, Clone, Copy)]
 enum Row {
@@ -185,6 +185,10 @@ fn event_loop(
             KeyCode::PageUp => top.saturating_sub(height),
             KeyCode::Char('g') | KeyCode::Home => 0,
             KeyCode::Char('G') | KeyCode::End => last,
+            KeyCode::Char(']') => jump(lines, rows, is_split, top, true, is_file),
+            KeyCode::Char('[') => jump(lines, rows, is_split, top, false, is_file),
+            KeyCode::Char('}') => jump(lines, rows, is_split, top, true, is_hunk),
+            KeyCode::Char('{') => jump(lines, rows, is_split, top, false, is_hunk),
             KeyCode::Char('s') => {
                 if is_split {
                     is_split = false;
@@ -250,6 +254,38 @@ fn draw_placeholder(frame: &mut Frame, area: Rect, tab: Tab) {
     );
 
     frame.render_widget(text.centered(), middle);
+}
+
+fn is_file(line: &super::Line) -> bool {
+    matches!(line, super::Line::File(_))
+}
+
+fn is_hunk(line: &super::Line) -> bool {
+    matches!(line, super::Line::Hunk(_))
+}
+
+fn jump(
+    lines: &[super::Line],
+    rows: &[Row],
+    is_split: bool,
+    top: usize,
+    forward: bool,
+    target: fn(&super::Line) -> bool,
+) -> usize {
+    let hit = |at: usize| {
+        if is_split {
+            matches!(rows[at], Row::Wide(i) if target(&lines[i]))
+        } else {
+            target(&lines[at])
+        }
+    };
+    let count = if is_split { rows.len() } else { lines.len() };
+
+    if forward {
+        (top + 1..count).find(|&at| hit(at)).unwrap_or(top)
+    } else {
+        (0..top).rev().find(|&at| hit(at)).unwrap_or(top)
+    }
 }
 
 fn last_top(count: usize, height: usize, row_height: impl Fn(usize) -> usize) -> usize {
