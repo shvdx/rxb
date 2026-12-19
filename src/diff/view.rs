@@ -555,12 +555,19 @@ fn event_loop(
                 (busy, notice) => busy.or_else(|| notice.clone()),
             };
 
-            let status_line = if in_log {
+            let mut status_line = if in_log {
                 log_status(&history, &branches, note.as_deref())
             } else {
                 status(lines, rows, files, *nav, note.as_deref())
+            };
+
+            if tab == Tab::Diff {
+                status_line
+                    .spans
+                    .splice(0..0, head_spans(&branches, history.sync));
             }
-            .patch_style(Style::new().fg(Color::Reset));
+
+            let status_line = status_line.patch_style(Style::new().fg(Color::Reset));
             let room = (f.area().width as usize).saturating_sub(status_line.width() + 3);
 
             let mut frame_block = Block::bordered()
@@ -1436,11 +1443,34 @@ fn log_status(history: &History, branches: &[Branch], notice: Option<&str>) -> L
     };
     let note = notice.map_or(String::new(), |n| format!(" · {n}"));
 
-    Line::from(format!(
-        " {name}{sync} · commit {}/{}{note} ",
-        history.at + 1,
-        history.commits.len()
-    ))
+    Line::from(vec![
+        Span::raw(" "),
+        Span::styled(name.to_owned(), Style::new().fg(Color::Magenta)),
+        Span::raw(format!(
+            "{sync} · commit {}/{}{note} ",
+            history.at + 1,
+            history.commits.len()
+        )),
+    ])
+}
+
+fn head_spans(branches: &[Branch], sync: Option<(u32, u32)>) -> Vec<Span<'static>> {
+    let name = branches
+        .iter()
+        .find(|b| b.is_head)
+        .map_or("HEAD", |b| b.name.as_str());
+
+    let mut spans = vec![
+        Span::raw(" "),
+        Span::styled(name.to_owned(), Style::new().fg(Color::Magenta)),
+    ];
+
+    if let Some((ahead, behind)) = sync {
+        spans.push(Span::raw(format!(" ↑{ahead} ↓{behind}")));
+    }
+
+    spans.push(Span::raw(" ·"));
+    spans
 }
 
 fn open_commit(commit: &Commit) -> io::Result<Screen> {
@@ -2362,8 +2392,7 @@ fn status(
 
     Line::styled(
         format!(
-            " {} · file {}/{} · change {change}/{changes}{number}{note} ",
-            file_path(lines, stat),
+            " file {}/{} · change {change}/{changes}{number}{note} ",
             nav.selected + 1,
             files.len(),
         ),
