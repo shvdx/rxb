@@ -1,4 +1,7 @@
-use std::{io, ops::Range};
+use std::{
+    io::{self, Write},
+    ops::{Range, RangeInclusive},
+};
 
 use ratatui::{
     DefaultTerminal, Frame,
@@ -29,8 +32,10 @@ const TAGS: [(Tab, &str); 4] = [
 
 const LIST_HINTS: &str =
     " j/k  gg/G  enter toggle/open  l/h expand/collapse  \\ tree  s split  tab/S-tab tabs  q quit ";
-const DIFF_HINTS: &str =
-    " j/k  ^d/^u  gg/G  ]/[ change  \\ tree  s split  esc files  tab/S-tab tabs  q quit ";
+const DIFF_HINTS: &str = concat!(
+    " j/k  ^d/^u  gg/G  ]/[ change  V/y select/copy  ",
+    "\\ tree  s split  esc files  tab/S-tab tabs  q quit ",
+);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Focus {
@@ -45,6 +50,7 @@ struct Nav {
     selected: usize,
     top: usize,
     cursor: usize,
+    anchor: Option<usize>,
     is_split: bool,
     show_tree: bool,
     center: bool,
@@ -153,6 +159,7 @@ fn event_loop(
         selected: 0,
         top: 0,
         cursor: 0,
+        anchor: None,
         is_split: true,
         show_tree: true,
         center: false,
@@ -227,6 +234,7 @@ fn event_loop(
             };
 
             if nav.focus == Focus::Diff {
+                mark_selection(f, nav, &drawn);
                 mark_cursor(f, view, lines, rows, nav, &drawn);
             }
         })?;
@@ -269,6 +277,19 @@ fn event_loop(
             } else {
                 Focus::Diff
             };
+            continue;
+        }
+
+        if nav.focus == Focus::Diff && key.code == KeyCode::Char('y') {
+            let split_rows = if nav.is_split { Some(rows) } else { None };
+            let picked = selection(nav).unwrap_or(nav.cursor..=nav.cursor);
+            let text = yank_text(lines, split_rows, picked);
+
+            if !text.is_empty() {
+                copy(&text)?;
+            }
+
+            nav.anchor = None;
             continue;
         }
 
@@ -348,6 +369,7 @@ fn diff_key(
     let split_rows = if nav.is_split { Some(rows) } else { None };
 
     match key.code {
+        KeyCode::Esc if nav.anchor.is_some() => nav.anchor = None,
         KeyCode::Esc => {
             nav.focus = Focus::List;
             nav.show_tree = true;
@@ -364,6 +386,13 @@ fn diff_key(
         KeyCode::Char('G') | KeyCode::End => nav.cursor = range.end,
         KeyCode::Char(']') => land(nav, jump(lines, split_rows, nav.cursor, range, true)),
         KeyCode::Char('[') => land(nav, jump(lines, split_rows, nav.cursor, range, false)),
+        KeyCode::Char('V') => {
+            nav.anchor = if nav.anchor.is_some() {
+                None
+            } else {
+                Some(nav.cursor)
+            }
+        }
         KeyCode::Char('s') => toggle_split(nav, rows),
         _ => {}
     }
@@ -609,6 +638,7 @@ fn open(nav: &mut Nav, file: usize) {
     nav.selected = file;
     nav.top = 0;
     nav.cursor = 0;
+    nav.anchor = None;
 }
 
 fn toggle_split(nav: &mut Nav, rows: &[Row]) {
@@ -624,6 +654,7 @@ fn toggle_split(nav: &mut Nav, rows: &[Row]) {
     }
 
     nav.is_split = !nav.is_split;
+    nav.anchor = None;
 }
 
 fn file_range(
@@ -747,6 +778,92 @@ fn pair_height(
             left.max(right)
         }
     }
+}
+
+fn selection(nav: Nav) -> Option<RangeInclusive<usize>> {
+    nav.anchor
+        .map(|anchor| anchor.min(nav.cursor)..=anchor.max(nav.cursor))
+}
+
+fn mark_selection(frame: &mut Frame, nav: Nav, drawn: &[(usize, Rect)]) {
+    let Some(picked) = selection(nav) else {
+        return;
+    };
+
+    let style = Style::new().bg(palette::tints().select);
+
+    for (_, rect) in drawn.iter().filter(|(at, _)| picked.contains(at)) {
+        frame.buffer_mut().set_style(*rect, style);
+    }
+}
+
+fn yank_text(
+    lines: &[super::Line],
+    split_rows: Option<&[Row]>,
+    picked: RangeInclusive<usize>,
+) -> String {
+    let mut at: Vec<usize> = match split_rows {
+        Some(rows) => rows[picked]
+            .iter()
+            .flat_map(|r| match *r {
+                Row::Wide(i) => [Some(i), None],
+                Row::Pair(old, new) => [old, new],
+            })
+            .flatten()
+            .collect(),
+        None => picked.collect(),
+    };
+
+    at.sort_unstable();
+    at.dedup();
+
+    let has_new = at
+        .iter()
+        .any(|&i| matches!(lines[i], super::Line::Same { .. } | super::Line::Add { .. }));
+
+    let mut out = String::new();
+
+    for i in at {
+        let text = match &lines[i] {
+            super::Line::Same { line, .. } | super::Line::Add { line, .. } if has_new => line,
+            super::Line::Del { line, .. } if !has_new => line,
+            _ => continue,
+        };
+
+        out.push_str(text);
+        out.push('\n');
+    }
+
+    out
+}
+
+fn copy(text: &str) -> io::Result<()> {
+    let mut out = io::stdout();
+
+    write!(out, "\x1b]52;c;{}\x07", base64(text.as_bytes()))?;
+    out.flush()
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+
+    for chunk in bytes.chunks(3) {
+        let byte = |k: usize| chunk.get(k).copied().unwrap_or(0) as u32;
+        let n = byte(0) << 16 | byte(1) << 8 | byte(2);
+
+        for k in 0..4 {
+            if k <= chunk.len() {
+                out.push(DIGITS[(n >> (18 - 6 * k) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+
+    assert_eq!(out.len(), bytes.len().div_ceil(3) * 4);
+    out
 }
 
 fn mark_cursor(
@@ -1240,5 +1357,49 @@ mod tests {
 
         assert_eq!(jump(&lines, Some(&rows), 0, 0..rows.len(), true), 3);
         assert_eq!(jump(&lines, Some(&rows), 3, 0..rows.len(), true), 5);
+    }
+
+    #[test]
+    fn base64_pads_to_whole_quads() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foo"), "Zm9v");
+        assert_eq!(base64(b"foob"), "Zm9vYg==");
+    }
+
+    #[test]
+    fn yank_keeps_new_side_unless_only_removed_lines_picked() {
+        let t = |s: &str| s.into();
+        let lines = [
+            super::super::Line::Hunk(t("@@ -1,3 +1,3 @@")),
+            super::super::Line::Same {
+                old: 1,
+                new: 1,
+                line: t("a"),
+            },
+            super::super::Line::Del {
+                old: 2,
+                line: t("b"),
+            },
+            super::super::Line::Add {
+                new: 2,
+                line: t("B"),
+            },
+            super::super::Line::Same {
+                old: 3,
+                new: 3,
+                line: t("c"),
+            },
+        ];
+
+        assert_eq!(yank_text(&lines, None, 0..=4), "a\nB\nc\n");
+        assert_eq!(yank_text(&lines, None, 2..=2), "b\n");
+        assert_eq!(yank_text(&lines, None, 0..=0), "");
+
+        let rows = split_rows(&lines);
+
+        assert_eq!(yank_text(&lines, Some(&rows), 1..=2), "a\nB\n");
+        assert_eq!(yank_text(&lines, Some(&rows), 0..=3), "a\nB\nc\n");
     }
 }
