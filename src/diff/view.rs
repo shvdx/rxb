@@ -2531,21 +2531,11 @@ fn commit_head(commit: &Commit, detail: &Detail, files: &[FileStat]) -> Vec<Line
     let added: u32 = files.iter().map(|f| f.added).sum();
     let removed: u32 = files.iter().map(|f| f.removed).sum();
     let muted = Style::new().fg(palette::tints().muted);
-    let branch = format!("{}{}", contained(&detail.branches), tags(&commit.refs));
 
-    let mut out = vec![
-        Line::styled(
-            format!(" {}", commit.subject),
-            Style::new().add_modifier(Modifier::BOLD),
-        ),
-        Line::from(vec![
-            Span::raw(" "),
-            Span::styled(sha, Style::new().fg(Color::Yellow)),
-            Span::styled(" · ", muted),
-            Span::styled(commit.author.clone(), Style::new().fg(Color::Blue)),
-            Span::styled(pr, Style::new().fg(Color::Magenta)),
-        ]),
-    ];
+    let mut out = vec![Line::styled(
+        format!(" {}", commit.subject),
+        Style::new().add_modifier(Modifier::BOLD),
+    )];
 
     if !detail.body.is_empty() {
         let body: Vec<&str> = detail.body.lines().collect();
@@ -2562,10 +2552,18 @@ fn commit_head(commit: &Commit, detail: &Detail, files: &[FileStat]) -> Vec<Line
 
     out.push(Line::raw(""));
     out.push(Line::from(vec![
+        Span::raw(" "),
+        Span::styled(sha, Style::new().fg(Color::Yellow)),
+        Span::styled(" · ", muted),
+        Span::styled(commit.author.clone(), Style::new().fg(Color::Blue)),
+    ]));
+    out.push(Line::from(vec![
         Span::raw(format!(" {}", detail.date)),
         Span::styled(format!(" · {}", commit.age), muted),
-        Span::styled(branch, Style::new().fg(Color::Magenta)),
+        Span::styled(pr, Style::new().fg(Color::Magenta)),
+        Span::styled(tags(&commit.refs), Style::new().fg(Color::Magenta)),
     ]));
+    out.push(Line::raw(""));
     out.push(Line::from(vec![
         Span::raw(format!(" {} files changed  ", files.len())),
         Span::styled(format!("+{added}"), Style::new().fg(Color::Green)),
@@ -2741,23 +2739,6 @@ fn tags(refs: &str) -> String {
     }
 }
 
-fn contained(branches: &[String]) -> String {
-    const SHOWN_MAX: usize = 3;
-
-    if branches.is_empty() {
-        return String::new();
-    }
-
-    let shown = branches[..branches.len().min(SHOWN_MAX)].join(", ");
-    let more = branches.len().saturating_sub(SHOWN_MAX);
-
-    if more > 0 {
-        format!(" · in {shown} +{more}")
-    } else {
-        format!(" · in {shown}")
-    }
-}
-
 fn draw_head(frame: &mut Frame, area: Rect, head: &[Line<'static>]) {
     if area.height == 0 {
         return;
@@ -2788,7 +2769,7 @@ fn draw_head(frame: &mut Frame, area: Rect, head: &[Line<'static>]) {
 }
 
 fn head_picks(len: usize, room: usize) -> Vec<Option<usize>> {
-    const TAIL: usize = 2;
+    const TAIL: usize = 3;
 
     if len <= room || room <= TAIL + 1 {
         return (0..len.min(room)).map(Some).collect();
@@ -4814,13 +4795,13 @@ mod tests {
     }
 
     #[test]
-    fn long_head_keeps_its_last_two_lines() {
+    fn long_head_keeps_its_last_three_lines() {
         assert_eq!(head_picks(4, 6), [Some(0), Some(1), Some(2), Some(3)]);
         assert_eq!(
             head_picks(9, 6),
-            [Some(0), Some(1), Some(2), None, Some(7), Some(8)]
+            [Some(0), Some(1), None, Some(6), Some(7), Some(8)]
         );
-        assert_eq!(head_picks(9, 3), [Some(0), Some(1), Some(2)]);
+        assert_eq!(head_picks(9, 4), [Some(0), Some(1), Some(2), Some(3)]);
     }
 
     #[test]
@@ -4835,12 +4816,7 @@ mod tests {
     }
 
     #[test]
-    fn header_lists_three_branches_then_appends_tags() {
-        let names = |n: usize| -> Vec<String> { (0..n).map(|k| format!("b{k}")).collect() };
-
-        assert_eq!(contained(&[]), "");
-        assert_eq!(contained(&names(2)), " · in b0, b1");
-        assert_eq!(contained(&names(5)), " · in b0, b1, b2 +2");
+    fn header_lists_only_tags_from_refs() {
         assert_eq!(
             tags("HEAD -> main, tag: v0.1.1, origin/main"),
             " · tag: v0.1.1"

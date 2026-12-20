@@ -148,14 +148,6 @@ pub fn branches(root: &Path) -> io::Result<String> {
     })
 }
 
-pub fn containing(root: &Path, sha: &str) -> io::Result<String> {
-    git(&[0], |cmd| {
-        cmd.arg("-C")
-            .arg(root)
-            .args(["branch", "--contains", sha, "--format=%(refname:short)"])
-    })
-}
-
 pub fn show(root: &Path, sha: &str) -> io::Result<String> {
     git(&[0], |cmd| {
         cmd.arg("-C")
