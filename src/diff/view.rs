@@ -280,6 +280,8 @@ struct Output {
     title: String,
     text: String,
     top: usize,
+    follow: bool,
+    is_live: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -583,28 +585,58 @@ fn event_loop(
     mouse(true)?;
 
     loop {
-        if let Some(running) = &job
-            && let Ok(result) = running.receiver.try_recv()
+        let mut finished = None;
+
+        if let Some(running) = job.as_mut() {
+            while let Ok(feed) = running.receiver.try_recv() {
+                match feed {
+                    super::Feed::Text(chunk) => {
+                        if let Some(open) = output.as_mut()
+                            && running.is_live
+                            && open.is_live
+                        {
+                            open.text.push_str(&chunk);
+                        }
+
+                        running.text.push_str(&chunk);
+                    }
+                    super::Feed::Done(status) => {
+                        finished = Some(status);
+                        break;
+                    }
+                }
+            }
+        }
+
+        if let Some(status) = finished
+            && let Some(running) = job.take()
         {
-            let (text, note) = match result {
-                Ok(text) => (text, running.done.to_owned()),
-                Err(err) => (err.to_string(), failure(&err)),
+            let exit = exit_label(&status);
+            let title = running.title.unwrap_or_default();
+            let note = match &status {
+                Ok(code) if code.success() => running.done.to_owned(),
+                Ok(_) => failure(&io::Error::other(running.text.clone())),
+                Err(err) => err.to_string(),
             };
 
-            notice = Some(note);
+            notice = Some(format!("{exit} · {note}"));
 
-            if let Some(title) = &running.title
-                && !text.is_empty()
-            {
+            if running.is_live {
+                if let Some(open) = output.as_mut()
+                    && open.is_live
+                {
+                    open.title = format!("{title} · {exit}");
+                }
+            } else if !title.is_empty() && !running.text.is_empty() {
                 output = Some(Output {
-                    title: title.clone(),
-                    text,
+                    title: format!("{title} · {exit}"),
+                    text: running.text,
                     top: 0,
+                    follow: false,
+                    is_live: false,
                 });
                 mouse(false)?;
             }
-
-            job = None;
 
             if let Err(err) = reload_all(&mut work, &mut history, &mut branches) {
                 notice = Some(failure(&err));
@@ -997,10 +1029,15 @@ fn event_loop(
         if let Some(open) = output.as_mut() {
             match key.code {
                 KeyCode::Char('j') | KeyCode::Down => open.top += 1,
-                KeyCode::Char('k') | KeyCode::Up => open.top = open.top.saturating_sub(1),
+                KeyCode::Char('k') | KeyCode::Up => {
+                    open.top = open.top.saturating_sub(1);
+                    open.follow = false;
+                }
                 KeyCode::Char('y') => {
-                    copy(&open.text)?;
-                    notice = Some(format!("copied {} lines", open.text.lines().count()));
+                    let text: Vec<&str> = open.text.lines().map(latest).collect();
+
+                    copy(&text.join("\n"))?;
+                    notice = Some(format!("copied {} lines", text.len()));
                 }
                 KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter => {
                     output = None;
@@ -1091,11 +1128,24 @@ fn event_loop(
                 if let Some(running) = &job {
                     notice = Some(format!("busy: {}…", running.doing));
                 } else {
-                    job = Some(match c {
+                    let started = match c {
                         'f' => super::fetch_all(),
                         'p' => super::pull(),
                         _ => super::push(),
-                    });
+                    };
+
+                    if let Some(title) = &started.title {
+                        output = Some(Output {
+                            title: format!("{title} · running…"),
+                            text: String::new(),
+                            top: 0,
+                            follow: true,
+                            is_live: true,
+                        });
+                        mouse(false)?;
+                    }
+
+                    job = Some(started);
                 }
 
                 continue;
@@ -3486,19 +3536,38 @@ fn draw_output(frame: &mut Frame, output: Option<&mut Output>) {
         return;
     };
 
+    const LIVE_ROWS: u16 = 16;
+    const LIVE_COLS: u16 = 100;
+
     let area = frame.area();
     let longest = output
         .text
         .lines()
-        .map(|l| Line::raw(l).width())
+        .map(|l| Line::raw(latest(l)).width())
         .max()
         .unwrap_or(0);
-    let width = (longest.max(output.title.len()) as u16 + 4).min(area.width.saturating_sub(4));
+    let width = if output.is_live {
+        LIVE_COLS
+    } else {
+        longest.max(output.title.len()) as u16 + 4
+    };
+    let width = width.min(area.width.saturating_sub(4));
     let rows = wrap_text(&output.text, width.saturating_sub(4) as usize);
-    let height = (rows.len() as u16 + 2).min(area.height.saturating_sub(4));
+    let height = if output.is_live {
+        LIVE_ROWS + 2
+    } else {
+        rows.len() as u16 + 2
+    };
+    let height = height.min(area.height.saturating_sub(4));
     let shown = height.saturating_sub(2) as usize;
+    let last = rows.len().saturating_sub(shown);
 
-    output.top = output.top.min(rows.len().saturating_sub(shown));
+    output.top = if output.follow {
+        last
+    } else {
+        output.top.min(last)
+    };
+    output.follow = output.top == last;
 
     let popup = Rect {
         x: area.x + (area.width - width) / 2,
@@ -3529,11 +3598,26 @@ fn draw_output(frame: &mut Frame, output: Option<&mut Output>) {
     }
 }
 
+fn latest(line: &str) -> &str {
+    line.rsplit('\r')
+        .find(|part| !part.is_empty())
+        .unwrap_or("")
+}
+
+fn exit_label(status: &io::Result<std::process::ExitStatus>) -> String {
+    match status {
+        Ok(code) => code
+            .code()
+            .map_or_else(|| "killed".to_owned(), |n| format!("exit {n}")),
+        Err(_) => "did not start".to_owned(),
+    }
+}
+
 fn wrap_text(text: &str, cols: usize) -> Vec<String> {
     let cols = cols.max(1);
     let mut rows = Vec::new();
 
-    for line in text.lines() {
+    for line in text.lines().map(latest) {
         let mut row = String::new();
         let mut used = 0;
 
@@ -4273,6 +4357,16 @@ mod tests {
         assert!(row(5).starts_with(" Branches "));
         assert!(row(6).contains("feat") || row(6).contains("main"));
         assert!(row(7).contains("feat") || row(7).contains("main"));
+    }
+
+    #[test]
+    fn progress_lines_keep_their_latest_state() {
+        assert_eq!(
+            latest("Counting 50%\rCounting 100%, done.\r"),
+            "Counting 100%, done."
+        );
+        assert_eq!(latest("plain"), "plain");
+        assert_eq!(wrap_text("a 1\ra 2\nb", 10), ["a 2", "b"]);
     }
 
     #[test]

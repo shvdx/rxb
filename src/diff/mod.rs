@@ -68,39 +68,61 @@ pub fn diff() -> io::Result<()> {
 
         Job {
             title: None,
-            ..job("fetching", "fetched", args)
+            ..job("fetching", "fetched", args, false)
         }
     });
 
     view::run(work()?, log("HEAD")?, branches, fetched)
 }
 
+pub enum Feed {
+    Text(String),
+    Done(io::Result<process::ExitStatus>),
+}
+
 pub struct Job {
     pub doing: &'static str,
     pub done: &'static str,
     pub title: Option<String>,
-    pub receiver: mpsc::Receiver<io::Result<String>>,
+    pub is_live: bool,
+    pub text: String,
+    pub receiver: mpsc::Receiver<Feed>,
 }
 
-fn job(doing: &'static str, done: &'static str, args: Vec<String>) -> Job {
+fn job(doing: &'static str, done: &'static str, args: Vec<String>, is_live: bool) -> Job {
     let (sender, receiver) = mpsc::channel();
-    let title = Some(format!("git {}", args.join(" ")));
+    let shown: Vec<&str> = args
+        .iter()
+        .map(String::as_str)
+        .filter(|&arg| arg != "--progress")
+        .collect();
+    let title = Some(format!("git {}", shown.join(" ")));
 
     thread::spawn(move || {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let _ = sender.send(git::sync(path::Path::new("."), &args));
+        let text = |chunk: &str| _ = sender.send(Feed::Text(chunk.to_owned()));
+        let status = git::sync(path::Path::new("."), &args, text);
+
+        let _ = sender.send(Feed::Done(status));
     });
 
     Job {
         doing,
         done,
         title,
+        is_live,
+        text: String::new(),
         receiver,
     }
 }
 
 fn switch(branch: &Branch, branches: &[Branch]) -> Job {
-    job("switching", "switched", switch_args(branch, branches))
+    job(
+        "switching",
+        "switched",
+        switch_args(branch, branches),
+        false,
+    )
 }
 
 fn switch_args(branch: &Branch, branches: &[Branch]) -> Vec<String> {
@@ -131,16 +153,29 @@ fn fetch_all() -> Job {
     job(
         "fetching",
         "fetched",
-        ["fetch", "--all", "--prune"].map(String::from).to_vec(),
+        ["fetch", "--all", "--prune", "--progress"]
+            .map(String::from)
+            .to_vec(),
+        true,
     )
 }
 
 fn pull() -> Job {
-    job("pulling", "pulled", ["pull"].map(String::from).to_vec())
+    job(
+        "pulling",
+        "pulled",
+        ["pull", "--progress"].map(String::from).to_vec(),
+        true,
+    )
 }
 
 fn push() -> Job {
-    job("pushing", "pushed", ["push"].map(String::from).to_vec())
+    job(
+        "pushing",
+        "pushed",
+        ["push", "--progress"].map(String::from).to_vec(),
+        true,
+    )
 }
 
 fn shell(line: &str) -> io::Result<process::ExitStatus> {

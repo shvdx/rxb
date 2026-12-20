@@ -174,7 +174,10 @@ pub fn remotes(root: &Path) -> io::Result<String> {
     git(&[0], |cmd| cmd.arg("-C").arg(root).arg("remote"))
 }
 
-pub fn sync(root: &Path, args: &[&str]) -> io::Result<String> {
+pub fn sync<F>(root: &Path, args: &[&str], mut on_text: F) -> io::Result<process::ExitStatus>
+where
+    F: FnMut(&str),
+{
     let (mut reader, writer) = io::pipe()?;
     let mut child = detach(&mut process::Command::new("git"))
         .env("GIT_PAGER", "cat")
@@ -188,19 +191,35 @@ pub fn sync(root: &Path, args: &[&str]) -> io::Result<String> {
         .stderr(writer)
         .spawn()?;
 
-    let mut out = Vec::new();
-    reader.read_to_end(&mut out)?;
+    let mut buf = [0u8; 4096];
+    let mut pending: Vec<u8> = Vec::new();
 
-    let status = child.wait()?;
-    let text = cmd_output(&out);
+    loop {
+        let count = reader.read(&mut buf)?;
 
-    if status.success() {
-        Ok(text)
-    } else if text.is_empty() {
-        Err(io::Error::other(format!("git: {status}")))
-    } else {
-        Err(io::Error::other(text))
+        if count == 0 {
+            break;
+        }
+
+        pending.extend_from_slice(&buf[..count]);
+
+        let cut = match std::str::from_utf8(&pending) {
+            Ok(text) => text.len(),
+            Err(err) if err.error_len().is_none() => err.valid_up_to(),
+            Err(_) => pending.len(),
+        };
+
+        if cut > 0 {
+            on_text(&String::from_utf8_lossy(&pending[..cut]));
+            pending.drain(..cut);
+        }
     }
+
+    if !pending.is_empty() {
+        on_text(&String::from_utf8_lossy(&pending));
+    }
+
+    child.wait()
 }
 
 pub fn editor(root: &Path) -> io::Result<String> {
