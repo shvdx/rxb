@@ -32,12 +32,14 @@ fn main() {
         Commands::Doc => println!("doc"),
         Commands::Diff { tab, .. } => {
             if let Err(err) = diff::diff(tab) {
-                eprintln!("rxb: {}", err)
+                eprintln!("rxb: {}", err);
+                std::process::exit(1);
             }
         }
         Commands::Upgrade => {
             if let Err(err) = upgrade::upgrade() {
                 eprintln!("rxb: {err}");
+                std::process::exit(1);
             }
         }
     }
