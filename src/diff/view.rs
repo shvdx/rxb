@@ -2502,11 +2502,7 @@ fn commit_head(commit: &Commit, detail: &Detail, files: &[FileStat]) -> Vec<Line
     let added: u32 = files.iter().map(|f| f.added).sum();
     let removed: u32 = files.iter().map(|f| f.removed).sum();
     let muted = Style::new().fg(palette::tints().muted);
-    let branch = if commit.refs.is_empty() {
-        contained(&detail.branches)
-    } else {
-        format!(" · {}", commit.refs)
-    };
+    let branch = format!("{}{}", contained(&detail.branches), tags(&commit.refs));
 
     let mut out = vec![
         Line::styled(
@@ -2566,6 +2562,19 @@ fn trailer_start(body: &[&str]) -> usize {
         start
     } else {
         body.len()
+    }
+}
+
+fn tags(refs: &str) -> String {
+    let tags: Vec<&str> = refs
+        .split(", ")
+        .filter_map(|r| r.strip_prefix("tag: "))
+        .collect();
+
+    if tags.is_empty() {
+        String::new()
+    } else {
+        format!(" · tag: {}", tags.join(", "))
     }
 }
 
@@ -4659,12 +4668,18 @@ mod tests {
     }
 
     #[test]
-    fn contained_lists_three_then_counts_the_rest() {
+    fn header_lists_three_branches_then_appends_tags() {
         let names = |n: usize| -> Vec<String> { (0..n).map(|k| format!("b{k}")).collect() };
 
         assert_eq!(contained(&[]), "");
         assert_eq!(contained(&names(2)), " · in b0, b1");
         assert_eq!(contained(&names(5)), " · in b0, b1, b2 +2");
+        assert_eq!(
+            tags("HEAD -> main, tag: v0.1.1, origin/main"),
+            " · tag: v0.1.1"
+        );
+        assert_eq!(tags("tag: v2, tag: v1"), " · tag: v2, v1");
+        assert_eq!(tags("main"), "");
     }
 
     #[test]

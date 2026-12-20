@@ -543,13 +543,10 @@ fn commit_detail(commit: &Commit) -> io::Result<Detail> {
     let root = path::Path::new(".");
     let out = git::show(root, &commit.sha)?;
     let (date, body) = out.split_once('\0').unwrap_or((&out, ""));
-    let branches = if commit.refs.is_empty() {
-        let out = git::containing(root, &commit.sha)?;
-
-        out.lines().map(str::to_owned).collect()
-    } else {
-        Vec::new()
-    };
+    let branches = git::containing(root, &commit.sha)?
+        .lines()
+        .map(str::to_owned)
+        .collect();
 
     Ok(Detail {
         date: date.to_owned(),
