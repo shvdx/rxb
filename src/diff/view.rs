@@ -3683,14 +3683,14 @@ fn side<'a>(
 
         super::Line::Add { new, line } => (
             *new,
-            '+',
+            '▌',
             line.as_ref(),
             marks,
             Style::new().fg(Color::Green).bg(palette::tints().add),
         ),
         super::Line::Del { old, line } => (
             *old,
-            '-',
+            '▌',
             line.as_ref(),
             marks,
             Style::new().fg(Color::Red).bg(palette::tints().del),
@@ -3769,7 +3769,7 @@ fn row<'a>(
         ),
         super::Line::Add { new, line } => wrapped(
             gutter(None, Some(*new)),
-            '+',
+            '▌',
             line.as_ref(),
             marks,
             colors,
@@ -3778,7 +3778,7 @@ fn row<'a>(
         ),
         super::Line::Del { old, line } => wrapped(
             gutter(Some(*old), None),
-            '-',
+            '▌',
             line.as_ref(),
             marks,
             colors,
@@ -3795,7 +3795,7 @@ fn row<'a>(
 fn gutter(old: Option<u32>, new: Option<u32>) -> String {
     let num = |n: Option<u32>| n.map_or_else(|| "    ".to_owned(), |n| format!("{n:>4}"));
 
-    format!("{} {}", num(old), num(new))
+    format!("{} {} ", num(old), num(new))
 }
 
 fn wrapped<'a>(
@@ -3814,11 +3814,12 @@ fn wrapped<'a>(
         .into_iter()
         .enumerate()
         .map(|(k, piece)| {
-            let (gutter, mark) = if k == 0 {
-                (gutter.clone(), format!("{mark} "))
+            let gutter = if k == 0 {
+                gutter.clone()
             } else {
-                (blank.clone(), "  ".to_owned())
+                blank.clone()
             };
+            let mark = format!("{mark} ");
 
             let mut spans = vec![
                 Span::styled(gutter, Style::new().add_modifier(Modifier::DIM)),
