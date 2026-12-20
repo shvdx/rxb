@@ -1,5 +1,52 @@
 use super::*;
 
+const SECTION_BANDS: [u16; 4] = [1, 0, 1, 1];
+
+pub(super) fn sections_tree(
+    lines: &[diff::Line],
+    files: &[FileStat],
+    stages: &[Stage],
+) -> (Vec<Entry>, usize, usize) {
+    let part = |is_in: fn(Stage) -> bool| -> Vec<usize> {
+        (0..files.len())
+            .filter(|&file| is_in(stages[file]))
+            .collect()
+    };
+
+    let mut tree = part_tree(lines, files, part(|stage| stage == Stage::Unmerged));
+    let changes_at = tree.len();
+
+    tree.extend(part_tree(
+        lines,
+        files,
+        part(|stage| matches!(stage, Stage::Unstaged | Stage::Untracked)),
+    ));
+
+    let staged_at = tree.len();
+
+    tree.extend(part_tree(
+        lines,
+        files,
+        part(|stage| stage == Stage::Staged),
+    ));
+
+    (tree, changes_at, staged_at)
+}
+
+fn part_tree(lines: &[diff::Line], files: &[FileStat], mut picked: Vec<usize>) -> Vec<Entry> {
+    picked.sort_by(|&a, &b| file_path(lines, files[a]).cmp(file_path(lines, files[b])));
+
+    let paths = picked.iter().map(|&file| file_path(lines, files[file]));
+
+    diff::tree::entries(paths)
+        .into_iter()
+        .map(|entry| Entry {
+            file: entry.file.map(|k| picked[k]),
+            ..entry
+        })
+        .collect()
+}
+
 pub(super) fn files_under(tree: &[Entry], entry: usize) -> Vec<usize> {
     if let Some(file) = tree[entry].file {
         return vec![file];
@@ -14,47 +61,9 @@ pub(super) fn files_under(tree: &[Entry], entry: usize) -> Vec<usize> {
         .collect()
 }
 
-pub(super) fn sections_tree(
-    lines: &[diff::Line],
-    files: &[FileStat],
-    stages: &[Stage],
-) -> (Vec<Entry>, usize, usize) {
-    let part = |is_in: fn(Stage) -> bool| -> Vec<usize> {
-        (0..files.len()).filter(|&f| is_in(stages[f])).collect()
-    };
-
-    let mut tree = part_tree(lines, files, part(|s| s == Stage::Unmerged));
-    let changes_at = tree.len();
-
-    tree.extend(part_tree(
-        lines,
-        files,
-        part(|s| matches!(s, Stage::Unstaged | Stage::Untracked)),
-    ));
-
-    let staged_at = tree.len();
-
-    tree.extend(part_tree(lines, files, part(|s| s == Stage::Staged)));
-    (tree, changes_at, staged_at)
-}
-
-fn part_tree(lines: &[diff::Line], files: &[FileStat], mut picked: Vec<usize>) -> Vec<Entry> {
-    picked.sort_by(|&a, &b| file_path(lines, files[a]).cmp(file_path(lines, files[b])));
-
-    let paths = picked.iter().map(|&f| file_path(lines, files[f]));
-
-    diff::tree::entries(paths)
-        .into_iter()
-        .map(|e| Entry {
-            file: e.file.map(|k| picked[k]),
-            ..e
-        })
-        .collect()
-}
-
 pub(super) fn reload_work(work: &mut Screen, keep_file: bool) -> io::Result<()> {
     let patch = Patch::work(diff::work()?);
-    let old = std::mem::replace(work, Screen::new(patch));
+    let old = mem::replace(work, Screen::new(patch));
     let tree = &work.patch.tree;
 
     let key = |k: usize, p: &Patch, e: &Entry| {
@@ -112,7 +121,19 @@ fn same_file(old: &Patch, file: usize, new: &Patch) -> Option<usize> {
     let path = file_path(&old.lines, old.files[file]);
 
     (0..new.files.len())
-        .find(|&f| new.stages[f] == stage && file_path(&new.lines, new.files[f]) == path)
+        .find(|&file| new.stages[file] == stage && file_path(&new.lines, new.files[file]) == path)
+}
+
+pub(super) fn list_width(patch: &Patch, branch_cols: usize, width: usize) -> usize {
+    let widest = patch
+        .tree
+        .iter()
+        .map(|entry| entry_label(entry, patch, false, false).width())
+        .max()
+        .unwrap_or(0)
+        .max(branch_cols);
+
+    pane_width(widest, width)
 }
 
 fn entry_label<'a>(
@@ -122,7 +143,7 @@ fn entry_label<'a>(
     is_collapsed: bool,
 ) -> Line<'a> {
     let marker = if is_current { "▌" } else { " " };
-    let marker_color = match entry.file.and_then(|f| patch.stages.get(f)) {
+    let marker_color = match entry.file.and_then(|file| patch.stages.get(file)) {
         Some(Stage::Unmerged) => Color::Red,
         Some(Stage::Staged) => Color::Green,
         _ => Color::Blue,
@@ -186,18 +207,6 @@ fn entry_label<'a>(
     Line::from(spans)
 }
 
-pub(super) fn list_width(patch: &Patch, branch_cols: usize, width: usize) -> usize {
-    let widest = patch
-        .tree
-        .iter()
-        .map(|e| entry_label(e, patch, false, false).width())
-        .max()
-        .unwrap_or(0)
-        .max(branch_cols);
-
-    pane_width(widest, width)
-}
-
 pub(super) fn pane_width(widest: usize, width: usize) -> usize {
     if width < 80 {
         return 0;
@@ -221,12 +230,10 @@ pub(super) fn draw_files(
         return;
     }
 
-    let list_block = Block::new()
+    let block = Block::new()
         .borders(Borders::RIGHT)
         .border_style(Style::new().fg(palette::tints().rule));
-
-    let inner = list_block.inner(area);
-    frame.render_widget(list_block, area);
+    let inner = block.inner(area);
 
     let shown = visible(&patch.tree, collapsed);
     let changes_at = shown.partition_point(|&k| k < patch.changes_at);
@@ -235,76 +242,98 @@ pub(super) fn draw_files(
     let changes = &shown[changes_at..staged_at];
     let staged = &shown[staged_at..];
     let branch_rows = branch_part.map_or(Vec::new(), |(history, ..)| history.rows());
-    let in_branches = branch_part.is_some_and(|(.., in_branches)| in_branches);
+    let counts = [
+        conflicts.len(),
+        changes.len(),
+        staged.len(),
+        branch_rows.len(),
+    ];
+    let areas = section_areas(inner, counts);
+
+    let tints = palette::tints();
     let has_cursor = nav.focus == Focus::List;
+    let in_branches = branch_part.is_some_and(|(.., in_branches)| in_branches);
 
-    let section = |rows: usize, above: usize, band: u16| -> u16 {
-        if rows == 0 {
-            0
-        } else {
-            rows as u16 + band + u16::from(above > 0)
-        }
-    };
+    frame.render_widget(block, area);
 
-    let heights = section_heights(
-        inner.height,
-        [
-            section(conflicts.len(), 0, 1),
-            section(changes.len(), conflicts.len(), 0),
-            section(staged.len(), changes_at + changes.len(), 1),
-            section(branch_rows.len(), shown.len(), 1),
-        ],
+    let conflict_list = draw_band(frame, areas[0], " Conflicts", tints.conflict_band, false);
+    let staged_list = draw_band(frame, areas[2], " Staged", tints.staged_band, staged_at > 0);
+
+    for (list, part, color) in [
+        (conflict_list, conflicts, tints.conflict_select),
+        (areas[1], changes, tints.select),
+        (staged_list, staged, tints.staged_select),
+    ] {
+        let cursor = (has_cursor && !in_branches).then_some(color);
+
+        spots.extend(draw_entries(
+            frame, list, patch, collapsed, nav, part, cursor,
+        ));
+    }
+
+    if let Some((history, branches, in_branches)) = branch_part {
+        let cursor = (has_cursor && in_branches).then_some(tints.branch_select);
+        let section = (history, branches, &branch_rows[..]);
+
+        spots.extend(draw_branch_section(
+            frame,
+            areas[3],
+            section,
+            !shown.is_empty(),
+            cursor,
+        ));
+    }
+}
+
+fn draw_branch_section(
+    frame: &mut Frame,
+    area: Rect,
+    (history, branches, rows): (&History, &[Branch], &[usize]),
+    has_above: bool,
+    cursor: Option<Color>,
+) -> Vec<(Rect, Spot)> {
+    let list = draw_band(
+        frame,
+        area,
+        " Branches",
+        palette::tints().branch_band,
+        has_above,
     );
+    let head = branches.iter().position(|b| b.is_head);
+    let mut spots = vec![(area, Spot::Branches)];
+
+    spots.extend(draw_branch_rows(
+        frame, list, history, branches, rows, cursor, head,
+    ));
+
+    spots
+}
+
+fn section_areas(inner: Rect, counts: [usize; 4]) -> [Rect; 4] {
+    let mut needs = [0; 4];
+    let mut above = 0;
+
+    for ((need, rows), band) in needs.iter_mut().zip(counts).zip(SECTION_BANDS) {
+        if rows > 0 {
+            *need = rows as u16 + band + u16::from(above > 0);
+        }
+
+        above += rows;
+    }
 
     let mut y = inner.y;
-    let areas = heights.map(|height| {
+    let mut areas = section_heights(inner.height, needs).map(|height| {
         let area = Rect { y, height, ..inner };
 
         y += height;
         area
     });
+    let changes_gap = u16::from(counts[0] > 0 && areas[1].height >= 2);
 
-    let file_cursor = has_cursor && !in_branches;
-    let tints = palette::tints();
-    let conflict_list = draw_band(frame, areas[0], " Conflicts", tints.conflict_band, false);
-    let changes_gap = u16::from(!conflicts.is_empty() && areas[1].height >= 2);
-    let changes_list = Rect {
-        y: areas[1].y + changes_gap,
-        height: areas[1].height - changes_gap,
-        ..inner
-    };
-    let staged_list = draw_band(frame, areas[2], " Staged", tints.staged_band, staged_at > 0);
+    areas[1].y += changes_gap;
+    areas[1].height -= changes_gap;
 
-    for (area, part, color) in [
-        (conflict_list, conflicts, tints.conflict_select),
-        (changes_list, changes, tints.select),
-        (staged_list, staged, tints.staged_select),
-    ] {
-        let cursor = file_cursor.then_some(color);
-
-        spots.extend(draw_entries(
-            frame, area, patch, collapsed, nav, part, cursor,
-        ));
-    }
-
-    if let Some((history, branches, _)) = branch_part {
-        spots.push((areas[3], Spot::Branches));
-
-        let has_above = !shown.is_empty();
-        let list = draw_band(frame, areas[3], " Branches", tints.branch_band, has_above);
-        let branch_cursor = has_cursor && in_branches;
-        let head = branches.iter().position(|b| b.is_head);
-
-        spots.extend(draw_branch_rows(
-            frame,
-            list,
-            history,
-            branches,
-            &branch_rows,
-            branch_cursor.then_some(tints.branch_select),
-            head,
-        ));
-    }
+    areas
 }
 
 fn section_heights<const N: usize>(height: u16, needs: [u16; N]) -> [u16; N] {
@@ -378,12 +407,7 @@ fn draw_entries(
     let mut rows = Vec::new();
 
     for (y, &k) in (area.y..area.bottom()).zip(part.iter().skip(first)) {
-        let rect = Rect {
-            y,
-            height: 1,
-            ..area
-        };
-
+        let rect = row_rect(area, y);
         let entry = &patch.tree[k];
         let is_current = entry.file == Some(nav.selected);
         let label = entry_label(entry, patch, is_current, collapsed[k]);
