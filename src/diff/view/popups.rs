@@ -93,10 +93,10 @@ pub(super) fn output_key(state: &mut State, code: KeyCode) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn draw_help(frame: &mut Frame, is_open: bool) {
-    if !is_open {
+pub(super) fn draw_help(frame: &mut Frame, top: Option<&mut usize>) {
+    let Some(top) = top else {
         return;
-    }
+    };
 
     let key_cols = HELP
         .iter()
@@ -142,10 +142,12 @@ pub(super) fn draw_help(frame: &mut Frame, is_open: bool) {
         .title(Line::styled(" keys ", Style::new().fg(Color::Reset)));
     let inner = block.inner(popup);
 
+    *top = (*top).min(lines.len().saturating_sub(inner.height as usize));
+
     frame.render_widget(ratatui::widgets::Clear, popup);
     frame.render_widget(block, popup);
 
-    for (y, line) in (inner.y..inner.bottom()).zip(lines) {
+    for (y, line) in (inner.y..inner.bottom()).zip(lines.into_iter().skip(*top)) {
         frame.render_widget(
             line,
             Rect {

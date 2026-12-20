@@ -140,7 +140,7 @@ const COMMIT_HINTS: &[&str] = &[
     "q quit",
 ];
 
-const HELP_HINTS: &[&str] = &["esc close"];
+const HELP_HINTS: &[&str] = &["j/k scroll", "g/G top/bottom", "esc close"];
 const OUTPUT_HINTS: &[&str] = &["j/k scroll", "y copy all", "esc close"];
 
 const HELP: &[(&str, &[(&str, &str)])] = &[
@@ -294,7 +294,7 @@ struct State {
     drawn: Vec<(usize, Rect)>,
     spots: Vec<(Rect, Spot)>,
     drag: Drag,
-    help: bool,
+    help: Option<usize>,
     pending_g: bool,
     on_branches: bool,
     reloading: bool,
@@ -323,7 +323,7 @@ impl State {
             drawn: Vec::new(),
             spots: Vec::new(),
             drag: Drag::Idle,
-            help: false,
+            help: None,
             pending_g: false,
             on_branches: false,
             reloading: false,
@@ -470,7 +470,7 @@ fn is_quiet(state: &State) -> bool {
     state.output.is_none()
         && state.command.is_none()
         && state.prompt.is_none()
-        && !state.help
+        && state.help.is_none()
         && current(state).nav.anchor.is_none()
         && state.drag == Drag::Idle
 }
@@ -638,7 +638,7 @@ fn draw_frame(frame: &mut Frame, state: &mut State, layout: &Layout) {
         state.spots.extend(spots);
     }
 
-    draw_help(frame, state.help);
+    draw_help(frame, state.help.as_mut());
     draw_command(frame, state.command.as_ref(), &state.commands);
     draw_output(frame, state.output.as_mut());
 }
@@ -692,7 +692,7 @@ fn hints_of(state: &State, layout: &Layout) -> &'static [&'static str] {
     match (layout.in_log, nav.focus) {
         _ if state.output.is_some() => OUTPUT_HINTS,
         _ if state.command.is_some() => COMMAND_HINTS,
-        _ if state.help => HELP_HINTS,
+        _ if state.help.is_some() => HELP_HINTS,
         _ if state.prompt.is_some() => PROMPT_HINTS,
         (true, _) => COMMIT_HINTS,
         (false, Focus::List) if layout.in_branches => BRANCH_HINTS,

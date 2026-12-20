@@ -1,7 +1,16 @@
 use super::*;
 
 pub(super) fn on_mouse(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Result<()> {
-    if state.help || state.command.is_some() {
+    if let Some(top) = state.help.as_mut() {
+        *top = match event.kind {
+            MouseEventKind::ScrollDown => top.saturating_add(WHEEL_ROWS),
+            MouseEventKind::ScrollUp => top.saturating_sub(WHEEL_ROWS),
+            _ => *top,
+        };
+        return Ok(());
+    }
+
+    if state.command.is_some() {
         return Ok(());
     }
 
@@ -162,13 +171,15 @@ pub(super) fn on_key(
         return Ok(Flow::Done);
     }
 
-    if state.help {
-        if matches!(
-            key.code,
-            KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q')
-        ) {
-            state.help = false;
-        }
+    if let Some(top) = state.help {
+        state.help = match key.code {
+            KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') => None,
+            KeyCode::Char('j') | KeyCode::Down => Some(top.saturating_add(1)),
+            KeyCode::Char('k') | KeyCode::Up => Some(top.saturating_sub(1)),
+            KeyCode::Char('g') | KeyCode::Home => Some(0),
+            KeyCode::Char('G') | KeyCode::End => Some(usize::MAX),
+            _ => Some(top),
+        };
 
         return Ok(Flow::Done);
     }
@@ -198,7 +209,7 @@ fn global_key(
 
     match key.code {
         KeyCode::Char('q') => return Ok(Flow::Quit),
-        KeyCode::Char('?') => state.help = true,
+        KeyCode::Char('?') => state.help = Some(0),
         KeyCode::Char(':') => {
             state.command = Some(CommandLine {
                 typed: String::new(),
