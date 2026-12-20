@@ -1,25 +1,136 @@
 use super::*;
 
 pub(super) fn on_mouse(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Result<()> {
-    let tab = state.tab;
-
-    if layout.in_log {
-        let history = &mut state.history;
-        let count = history.commits.len();
-
-        history.at = match event.kind {
-            MouseEventKind::ScrollDown => (history.at + 3).min(count.saturating_sub(1)),
-            MouseEventKind::ScrollUp => history.at.saturating_sub(3),
-            _ => history.at,
+    if let Some(top) = state.help.as_mut() {
+        *top = match event.kind {
+            MouseEventKind::ScrollDown => top.saturating_add(WHEEL_ROWS),
+            MouseEventKind::ScrollUp => top.saturating_sub(WHEEL_ROWS),
+            _ => *top,
         };
         return Ok(());
     }
 
-    if !matches!(tab, Tab::Diff | Tab::Commits) {
+    if state.command.is_some() {
         return Ok(());
     }
 
-    let Screen { patch, nav, .. } = screen_mut(tab, &mut state.opened, &mut state.work);
+    let spot = spot_at(&state.spots, event.column, event.row);
+
+    match (event.kind, spot) {
+        (MouseEventKind::ScrollDown, _) => wheel(state, layout, spot, true),
+        (MouseEventKind::ScrollUp, _) => wheel(state, layout, spot, false),
+        (
+            MouseEventKind::Down(MouseButton::Left),
+            Some(spot @ (Spot::Tab(_) | Spot::File(_) | Spot::Branch(_) | Spot::Commit(_))),
+        ) => click(state, layout, spot),
+        _ => drag(state, layout, event),
+    }
+}
+
+fn spot_at(spots: &[(Rect, Spot)], column: u16, row: u16) -> Option<Spot> {
+    let at = Position::new(column, row);
+
+    spots
+        .iter()
+        .rev()
+        .find(|(rect, _)| rect.contains(at))
+        .map(|&(_, spot)| spot)
+}
+
+fn wheel(state: &mut State, layout: &Layout, spot: Option<Spot>, down: bool) -> io::Result<()> {
+    let step = if down {
+        KeyCode::Char('j')
+    } else {
+        KeyCode::Char('k')
+    };
+
+    match spot {
+        Some(Spot::View) => scroll_view(
+            &mut screen_mut(state.tab, &mut state.opened, &mut state.work).nav,
+            down,
+        ),
+        Some(Spot::Log | Spot::Commit(_)) => scroll_log(&mut state.history, layout.height, down),
+        Some(Spot::Files | Spot::File(_)) => {
+            let Screen {
+                patch,
+                nav,
+                collapsed,
+                ..
+            } = screen_mut(state.tab, &mut state.opened, &mut state.work);
+
+            if !visible(&patch.tree, collapsed).is_empty() {
+                state.on_branches = false;
+                nav.focus = Focus::List;
+                list_key(nav, step, &patch.tree, collapsed, &patch.rows);
+            }
+        }
+        Some(Spot::Branches | Spot::Branch(_)) if layout.in_log => {
+            state.history.focus = Pane::Branches;
+            history_key(&mut state.history, step, &state.branches)?;
+        }
+        Some(Spot::Branches | Spot::Branch(_)) if !state.history.rows().is_empty() => {
+            state.work.nav.focus = Focus::List;
+            branches_key(state, step);
+        }
+        Some(Spot::Tab(_) | Spot::Branches | Spot::Branch(_)) | None => {}
+    }
+
+    Ok(())
+}
+
+fn click(state: &mut State, layout: &Layout, spot: Spot) -> io::Result<()> {
+    match spot {
+        Spot::Tab(tab) => state.tab = tab,
+        Spot::File(k) => {
+            let Screen {
+                patch,
+                nav,
+                collapsed,
+                ..
+            } = screen_mut(state.tab, &mut state.opened, &mut state.work);
+
+            if patch.tree[k].file.is_none() {
+                collapsed[k] = !collapsed[k];
+            }
+
+            state.on_branches = false;
+            nav.focus = Focus::List;
+            pick(nav, &patch.tree, k);
+        }
+        Spot::Branch(k) if layout.in_log => {
+            state.history.focus = Pane::Branches;
+            pick_branch(&mut state.history, k);
+            follow_branch(&mut state.history, &state.branches)?;
+        }
+        Spot::Branch(k) => {
+            state.on_branches = true;
+            state.work.nav.focus = Focus::List;
+            pick_branch(&mut state.history, k);
+        }
+        Spot::Commit(k) => {
+            state.history.focus = Pane::Commits;
+            state.history.at = k;
+        }
+        Spot::View | Spot::Files | Spot::Branches | Spot::Log => {}
+    }
+
+    Ok(())
+}
+
+fn pick_branch(history: &mut History, k: usize) {
+    if history.tree[k].file.is_none() {
+        history.collapsed[k] = !history.collapsed[k];
+    }
+
+    history.entry = k;
+}
+
+fn drag(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Result<()> {
+    if layout.in_log || !matches!(state.tab, Tab::Diff | Tab::Commits) {
+        return Ok(());
+    }
+
+    let Screen { patch, nav, .. } = screen_mut(state.tab, &mut state.opened, &mut state.work);
 
     if mouse_drag(nav, &mut state.drag, event, &state.drawn) {
         let copied = copy_picked(&patch.lines, &patch.rows, *nav)?;
@@ -60,13 +171,15 @@ pub(super) fn on_key(
         return Ok(Flow::Done);
     }
 
-    if state.help {
-        if matches!(
-            key.code,
-            KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q')
-        ) {
-            state.help = false;
-        }
+    if let Some(top) = state.help {
+        state.help = match key.code {
+            KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') => None,
+            KeyCode::Char('j') | KeyCode::Down => Some(top.saturating_add(1)),
+            KeyCode::Char('k') | KeyCode::Up => Some(top.saturating_sub(1)),
+            KeyCode::Char('g') | KeyCode::Home => Some(0),
+            KeyCode::Char('G') | KeyCode::End => Some(usize::MAX),
+            _ => Some(top),
+        };
 
         return Ok(Flow::Done);
     }
@@ -96,7 +209,7 @@ fn global_key(
 
     match key.code {
         KeyCode::Char('q') => return Ok(Flow::Quit),
-        KeyCode::Char('?') => state.help = true,
+        KeyCode::Char('?') => state.help = Some(0),
         KeyCode::Char(':') => {
             state.command = Some(CommandLine {
                 typed: String::new(),

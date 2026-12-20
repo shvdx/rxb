@@ -140,7 +140,7 @@ const COMMIT_HINTS: &[&str] = &[
     "q quit",
 ];
 
-const HELP_HINTS: &[&str] = &["esc close"];
+const HELP_HINTS: &[&str] = &["j/k scroll", "g/G top/bottom", "esc close"];
 const OUTPUT_HINTS: &[&str] = &["j/k scroll", "y copy all", "esc close"];
 
 const HELP: &[(&str, &[(&str, &str)])] = &[
@@ -209,7 +209,15 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "mouse",
-        &[("drag", "select and copy a diff"), ("wheel", "scroll")],
+        &[
+            ("click", "pick a tab, file, folder, branch or commit"),
+            ("drag", "select and copy a diff"),
+            ("wheel", "scroll the pane under the pointer"),
+            (
+                "shift drag",
+                "terminal's own text select (option in some terminals)",
+            ),
+        ],
     ),
     (
         "git output",
@@ -218,6 +226,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
 ];
 
 const IDLE_RELOAD: Duration = Duration::from_secs(5);
+const WHEEL_ROWS: usize = 3;
 
 const PANE_COLS_MIN: usize = 24;
 const PANE_COLS_MAX: usize = 40;
@@ -258,6 +267,18 @@ enum Drag {
     Released,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Spot {
+    Tab(Tab),
+    View,
+    Files,
+    File(usize),
+    Branches,
+    Branch(usize),
+    Log,
+    Commit(usize),
+}
+
 struct State {
     work: Screen,
     opened: Option<Screen>,
@@ -271,8 +292,9 @@ struct State {
     commands: Vec<String>,
     output: Option<Output>,
     drawn: Vec<(usize, Rect)>,
+    spots: Vec<(Rect, Spot)>,
     drag: Drag,
-    help: bool,
+    help: Option<usize>,
     pending_g: bool,
     on_branches: bool,
     reloading: bool,
@@ -299,8 +321,9 @@ impl State {
             commands: super::load_commands(),
             output: None,
             drawn: Vec::new(),
+            spots: Vec::new(),
             drag: Drag::Idle,
-            help: false,
+            help: None,
             pending_g: false,
             on_branches: false,
             reloading: false,
@@ -447,7 +470,7 @@ fn is_quiet(state: &State) -> bool {
     state.output.is_none()
         && state.command.is_none()
         && state.prompt.is_none()
-        && !state.help
+        && state.help.is_none()
         && current(state).nav.anchor.is_none()
         && state.drag == Drag::Idle
 }
@@ -596,16 +619,26 @@ fn draw_frame(frame: &mut Frame, state: &mut State, layout: &Layout) {
 
     frame.render_widget(block, frame.area());
     state.drawn.clear();
+    state.spots = tab_spots(frame.area());
 
     if layout.in_log {
-        draw_log(frame, body, &state.history, &state.branches);
+        draw_log(
+            frame,
+            body,
+            &state.history,
+            &state.branches,
+            &mut state.spots,
+        );
     } else if matches!(state.tab, Tab::Prs | Tab::Stash) {
         draw_placeholder(frame, body, state.tab);
     } else {
-        state.drawn = draw_screen(frame, body, state, layout);
+        let mut spots = Vec::new();
+
+        state.drawn = draw_screen(frame, body, state, layout, &mut spots);
+        state.spots.extend(spots);
     }
 
-    draw_help(frame, state.help);
+    draw_help(frame, state.help.as_mut());
     draw_command(frame, state.command.as_ref(), &state.commands);
     draw_output(frame, state.output.as_mut());
 }
@@ -659,7 +692,7 @@ fn hints_of(state: &State, layout: &Layout) -> &'static [&'static str] {
     match (layout.in_log, nav.focus) {
         _ if state.output.is_some() => OUTPUT_HINTS,
         _ if state.command.is_some() => COMMAND_HINTS,
-        _ if state.help => HELP_HINTS,
+        _ if state.help.is_some() => HELP_HINTS,
         _ if state.prompt.is_some() => PROMPT_HINTS,
         (true, _) => COMMIT_HINTS,
         (false, Focus::List) if layout.in_branches => BRANCH_HINTS,
@@ -721,6 +754,20 @@ fn tabs_title(active: Tab) -> Line<'static> {
     }
 
     Line::from(spans)
+}
+
+fn tab_spots(area: Rect) -> Vec<(Rect, Spot)> {
+    let mut x = area.x + 2;
+    let mut spots = Vec::new();
+
+    for &(tab, name) in TAGS.iter() {
+        let width = name.width() as u16 + 2;
+
+        spots.push((Rect::new(x, area.y, width, 1), Spot::Tab(tab)));
+        x += width + 1;
+    }
+
+    spots
 }
 
 fn log_status(history: &History, notice: Option<&str>) -> Line<'static> {
@@ -925,6 +972,31 @@ fn hint_line(hints: &[&str], room: usize) -> Option<Line<'static>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tab_spots_sit_on_their_titles() {
+        let backend = ratatui::backend::TestBackend::new(60, 3);
+        let mut terminal = ratatui::Terminal::new(backend).expect("test terminal");
+        let title = |f: &mut Frame| {
+            f.render_widget(Block::bordered().title(tabs_title(Tab::Commits)), f.area())
+        };
+
+        terminal.draw(title).expect("draw");
+
+        let buffer = terminal.backend().buffer();
+        let spots = tab_spots(Rect::new(0, 0, 60, 3));
+
+        assert_eq!(spots.len(), TAGS.len());
+
+        for ((rect, spot), &(tab, name)) in spots.iter().zip(TAGS.iter()) {
+            let text: String = (rect.x..rect.right())
+                .map(|x| buffer[(x, rect.y)].symbol())
+                .collect();
+
+            assert_eq!(*spot, Spot::Tab(tab));
+            assert_eq!(text, format!(" {name} "));
+        }
+    }
 
     #[test]
     fn failure_shows_the_line_that_says_why() {

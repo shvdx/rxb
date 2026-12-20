@@ -11,6 +11,7 @@ pub(super) struct Nav {
     pub(super) is_split: bool,
     pub(super) show_tree: bool,
     center: bool,
+    keep_top: bool,
 }
 
 pub(super) struct Patch {
@@ -99,6 +100,7 @@ impl Screen {
             is_split: false,
             show_tree: true,
             center: false,
+            keep_top: false,
         };
         let collapsed = vec![false; patch.tree.len()];
 
@@ -366,7 +368,15 @@ pub(super) fn settle(
 
     nav.top = nav
         .top
-        .clamp(range.start, last_top(range, height, &row_height));
+        .clamp(range.start, last_top(range.clone(), height, &row_height));
+
+    if nav.keep_top {
+        nav.keep_top = false;
+        nav.cursor = nav
+            .cursor
+            .clamp(nav.top, last_shown(nav.top, range.end, height, &row_height));
+        return;
+    }
 
     if nav.cursor < nav.top {
         nav.top = nav.cursor;
@@ -386,6 +396,31 @@ pub(super) fn settle(
     }
 
     nav.top = fits;
+}
+
+pub(super) fn scroll_view(nav: &mut Nav, down: bool) {
+    nav.top = if down {
+        nav.top + WHEEL_ROWS
+    } else {
+        nav.top.saturating_sub(WHEEL_ROWS)
+    };
+    nav.keep_top = true;
+}
+
+fn last_shown(top: usize, end: usize, height: usize, row_height: impl Fn(usize) -> usize) -> usize {
+    let mut used = 0;
+    let mut last = top;
+
+    for at in top..end {
+        used += row_height(at);
+        if used > height {
+            break;
+        }
+
+        last = at;
+    }
+
+    last
 }
 
 fn centered_top(
@@ -455,6 +490,34 @@ pub(super) fn pair_height(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wheel_moves_the_view_and_pulls_the_cursor_along() {
+        let mut nav = Screen::new(Patch::new(Vec::new())).nav;
+        let one_row = |_: usize| 1;
+
+        nav.cursor = 5;
+        scroll_view(&mut nav, true);
+        settle(&mut nav, 0..100, 10, one_row);
+        assert_eq!((nav.top, nav.cursor), (3, 5));
+
+        nav.cursor = 3;
+        scroll_view(&mut nav, true);
+        settle(&mut nav, 0..100, 10, one_row);
+        assert_eq!((nav.top, nav.cursor), (6, 6));
+
+        nav.cursor = 15;
+        scroll_view(&mut nav, false);
+        settle(&mut nav, 0..100, 10, one_row);
+        assert_eq!((nav.top, nav.cursor), (3, 12));
+
+        for _ in 0..40 {
+            scroll_view(&mut nav, true);
+            settle(&mut nav, 0..100, 10, one_row);
+        }
+
+        assert_eq!(nav.top, 90);
+    }
 
     #[test]
     fn collapsed_folder_hides_only_its_own_rows() {

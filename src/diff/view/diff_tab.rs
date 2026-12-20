@@ -215,6 +215,7 @@ pub(super) fn draw_files(
     collapsed: &[bool],
     nav: Nav,
     branch_part: Option<(&History, &[Branch], bool)>,
+    spots: &mut Vec<(Rect, Spot)>,
 ) {
     if area.width == 0 {
         return;
@@ -281,16 +282,20 @@ pub(super) fn draw_files(
     ] {
         let cursor = file_cursor.then_some(color);
 
-        draw_entries(frame, area, patch, collapsed, nav, part, cursor);
+        spots.extend(draw_entries(
+            frame, area, patch, collapsed, nav, part, cursor,
+        ));
     }
 
     if let Some((history, branches, _)) = branch_part {
+        spots.push((areas[3], Spot::Branches));
+
         let has_above = !shown.is_empty();
         let list = draw_band(frame, areas[3], " Branches", tints.branch_band, has_above);
         let branch_cursor = has_cursor && in_branches;
         let head = branches.iter().position(|b| b.is_head);
 
-        draw_branch_rows(
+        spots.extend(draw_branch_rows(
             frame,
             list,
             history,
@@ -298,7 +303,7 @@ pub(super) fn draw_files(
             &branch_rows,
             branch_cursor.then_some(tints.branch_select),
             head,
-        );
+        ));
     }
 }
 
@@ -365,11 +370,12 @@ fn draw_entries(
     nav: Nav,
     part: &[usize],
     cursor: Option<Color>,
-) {
+) -> Vec<(Rect, Spot)> {
     let at = part.iter().position(|&k| k == nav.entry);
     let first = at.map_or(0, |at| {
         at.saturating_sub((area.height as usize).saturating_sub(1))
     });
+    let mut rows = Vec::new();
 
     for (y, &k) in (area.y..area.bottom()).zip(part.iter().skip(first)) {
         let rect = Rect {
@@ -389,7 +395,11 @@ fn draw_entries(
         {
             tint(frame, rect, color);
         }
+
+        rows.push((rect, Spot::File(k)));
     }
+
+    rows
 }
 
 #[cfg(test)]
@@ -476,6 +486,7 @@ mod tests {
                     &screen.collapsed,
                     screen.nav,
                     None,
+                    &mut Vec::new(),
                 )
             })
             .expect("draw");
@@ -551,6 +562,7 @@ mod tests {
                     &screen.collapsed,
                     screen.nav,
                     part,
+                    &mut Vec::new(),
                 )
             })
             .expect("draw");

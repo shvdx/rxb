@@ -70,7 +70,13 @@ impl History {
     }
 }
 
-pub(super) fn draw_log(frame: &mut Frame, area: Rect, history: &History, branches: &[Branch]) {
+pub(super) fn draw_log(
+    frame: &mut Frame,
+    area: Rect,
+    history: &History,
+    branches: &[Branch],
+    spots: &mut Vec<(Rect, Spot)>,
+) {
     let pane_cols = if history.show_branches {
         branch_width(&history.tree, area.width as usize)
     } else {
@@ -88,8 +94,16 @@ pub(super) fn draw_log(frame: &mut Frame, area: Rect, history: &History, branche
         ..area
     };
 
-    draw_branches(frame, pane, history, branches);
-    draw_commits(frame, log, &history.commits, history.top, history.at);
+    spots.push((pane, Spot::Branches));
+    spots.push((log, Spot::Log));
+    spots.extend(draw_branches(frame, pane, history, branches));
+    spots.extend(draw_commits(
+        frame,
+        log,
+        &history.commits,
+        history.top,
+        history.at,
+    ));
 }
 
 pub(super) fn log_key(state: &mut State, code: KeyCode) {
@@ -118,7 +132,11 @@ pub(super) fn log_key(state: &mut State, code: KeyCode) {
     }
 }
 
-fn history_key(history: &mut History, code: KeyCode, branches: &[Branch]) -> io::Result<Act> {
+pub(super) fn history_key(
+    history: &mut History,
+    code: KeyCode,
+    branches: &[Branch],
+) -> io::Result<Act> {
     if code == KeyCode::Char('\\') {
         history.show_branches = !history.show_branches;
         history.focus = if history.show_branches {
@@ -169,6 +187,20 @@ pub(super) fn follow_branch(history: &mut History, branches: &[Branch]) -> io::R
     Ok(())
 }
 
+pub(super) fn scroll_log(history: &mut History, height: usize, down: bool) {
+    let top_max = history.commits.len().saturating_sub(height);
+
+    history.top = if down {
+        (history.top + WHEEL_ROWS).min(top_max)
+    } else {
+        history.top.saturating_sub(WHEEL_ROWS)
+    };
+
+    let bottom = (history.top + height).saturating_sub(1).max(history.top);
+
+    history.at = history.at.clamp(history.top, bottom);
+}
+
 pub(super) fn show_branch(history: &mut History, branches: &[Branch], b: usize) -> io::Result<()> {
     history.commits = diff::log(&branches[b].refname)?;
     history.branch = Some(b);
@@ -198,7 +230,13 @@ fn commit_key(at: usize, code: KeyCode, count: usize) -> usize {
     }
 }
 
-fn draw_commits(frame: &mut Frame, area: Rect, commits: &[Commit], top: usize, at: usize) {
+fn draw_commits(
+    frame: &mut Frame,
+    area: Rect,
+    commits: &[Commit],
+    top: usize,
+    at: usize,
+) -> Vec<(Rect, Spot)> {
     let graph = graph_rows(commits);
     let graph_cols = graph.iter().map(Vec::len).max().unwrap_or(0);
     let age_cols = commits.iter().map(|c| c.age.len()).max().unwrap_or(0);
@@ -210,6 +248,7 @@ fn draw_commits(frame: &mut Frame, area: Rect, commits: &[Commit], top: usize, a
         .min(20);
 
     let shown = commits.iter().enumerate().skip(top);
+    let mut rows = Vec::new();
 
     for (y, (k, commit)) in (area.y..area.bottom()).zip(shown) {
         let sha = commit.sha.get(..7).unwrap_or(&commit.sha);
@@ -263,7 +302,11 @@ fn draw_commits(frame: &mut Frame, area: Rect, commits: &[Commit], top: usize, a
         if k == at {
             tint(frame, rect, palette::tints().select);
         }
+
+        rows.push((rect, Spot::Commit(k)));
     }
+
+    rows
 }
 
 fn commit_head(commit: &Commit, detail: &Detail, files: &[FileStat]) -> Vec<Line<'static>> {
