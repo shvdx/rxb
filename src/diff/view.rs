@@ -4510,6 +4510,9 @@ fn split<'a>(
             };
 
             match colors.iter().find(|(r, _)| r.contains(&w[0])) {
+                Some((_, Color::Indexed(super::syntax::COMMENT))) => {
+                    Span::styled(piece, style.fg(palette::tints().muted))
+                }
                 Some((_, fg)) => Span::styled(piece, style.fg(*fg)),
                 None => Span::styled(piece, style),
             }
