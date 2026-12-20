@@ -43,7 +43,31 @@ mv "$dir/.rxb.new" "$dir/rxb"
 
 echo "installed $("$dir/rxb" --version) to $dir"
 
+if [ -n "${RXB_NO_MODIFY_PATH:-}" ]; then
+    exit 0
+fi
+
+case "${SHELL##*/}" in
+    zsh) profile=$HOME/.zshenv ;;
+    bash)
+        if [ -f "$HOME/.bash_profile" ]; then
+            profile=$HOME/.bash_profile
+        else
+            profile=$HOME/.profile
+        fi
+        ;;
+    fish) echo "run: fish_add_path $dir"; exit 0 ;;
+    *) profile=$HOME/.profile ;;
+esac
+
+line="export PATH=\"$dir:\$PATH\""
+
+if ! grep -qsF "$line" "$profile"; then
+    printf '\n%s\n' "$line" >> "$profile"
+    echo "added $dir to PATH in $profile"
+fi
+
 case ":$PATH:" in
     *":$dir:"*) ;;
-    *) echo "add $dir to your PATH" ;;
+    *) echo "open a new shell to use rxb" ;;
 esac

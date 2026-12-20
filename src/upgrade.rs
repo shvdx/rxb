@@ -25,6 +25,7 @@ pub fn upgrade() -> io::Result<()> {
         .arg(format!("curl -fsSL {INSTALL} | sh"))
         .env("RXB_INSTALL_DIR", dir)
         .env("RXB_VERSION", format!("v{latest}"))
+        .env("RXB_NO_MODIFY_PATH", "1")
         .stdin(Stdio::null())
         .status()?;
 
