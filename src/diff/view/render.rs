@@ -133,10 +133,7 @@ fn mark_cursor(
 
             frame.buffer_mut().set_style(
                 number,
-                Style::new()
-                    .fg(Color::Reset)
-                    .add_modifier(Modifier::BOLD)
-                    .remove_modifier(Modifier::DIM),
+                Style::new().fg(Color::Reset).add_modifier(Modifier::BOLD),
             );
         }
     }
@@ -348,7 +345,7 @@ pub(super) fn row<'a>(
         ],
         diff::Line::Hunk(text) => vec![Line::styled(
             text.as_ref(),
-            Style::new().add_modifier(Modifier::DIM),
+            Style::new().fg(palette::tints().muted),
         )],
         diff::Line::Same { old, new, line } => wrapped(
             gutter(Some(*old), Some(*new)),
@@ -383,7 +380,7 @@ pub(super) fn row<'a>(
         )],
         diff::Line::Note(text) => vec![Line::styled(
             text.as_ref(),
-            Style::new().add_modifier(Modifier::DIM),
+            Style::new().fg(palette::tints().muted),
         )],
     }
 }
@@ -418,7 +415,7 @@ fn wrapped<'a>(
             let mark = format!("{mark} ");
 
             let mut spans = vec![
-                Span::styled(gutter, Style::new().add_modifier(Modifier::DIM)),
+                Span::styled(gutter, Style::new().fg(palette::tints().muted)),
                 Span::styled(mark, style),
             ];
             spans.extend(split(text, piece, marks, colors, style));
