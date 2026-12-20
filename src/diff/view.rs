@@ -3593,19 +3593,23 @@ fn mark_cursor(
 
         tint(frame, area, bg);
 
-        let number = Rect {
-            height: 1,
-            width: gutter.min(area.width),
-            ..area
-        };
+        let has_numbers = line.is_some_and(|i| code(&lines[i]).is_some());
 
-        frame.buffer_mut().set_style(
-            number,
-            Style::new()
-                .fg(Color::Reset)
-                .add_modifier(Modifier::BOLD)
-                .remove_modifier(Modifier::DIM),
-        );
+        if has_numbers {
+            let number = Rect {
+                height: 1,
+                width: gutter.min(area.width),
+                ..area
+            };
+
+            frame.buffer_mut().set_style(
+                number,
+                Style::new()
+                    .fg(Color::Reset)
+                    .add_modifier(Modifier::BOLD)
+                    .remove_modifier(Modifier::DIM),
+            );
+        }
     }
 }
 
