@@ -49,13 +49,131 @@ fn remote_split(branch: &Branch) -> Option<(&str, &str)> {
         .and_then(|rest| rest.split_once('/'))
 }
 
+pub(super) fn branch_width(tree: &[Entry], width: usize) -> usize {
+    let widest = tree
+        .iter()
+        .map(|entry| branch_label(entry, false, false, false).width())
+        .max()
+        .unwrap_or(0);
+
+    pane_width(widest, width)
+}
+
+pub(super) fn branch_width_of(history: &History) -> usize {
+    history
+        .rows()
+        .into_iter()
+        .map(|k| branch_label(&history.tree[k], false, false, false).width())
+        .max()
+        .unwrap_or(0)
+}
+
+fn branch_label(entry: &Entry, is_shown: bool, is_head: bool, is_collapsed: bool) -> Line<'_> {
+    let marker = if is_shown { "▌" } else { " " };
+    let mut spans = vec![
+        Span::styled(marker, Style::new().fg(Color::Magenta)),
+        Span::raw("  ".repeat(entry.depth)),
+    ];
+
+    if entry.file.is_none() {
+        let chevron = if is_collapsed { "▸ " } else { "▾ " };
+
+        spans.push(Span::styled(
+            chevron,
+            Style::new().add_modifier(Modifier::DIM),
+        ));
+        spans.extend(lit(&entry.name, Style::new().add_modifier(Modifier::BOLD)));
+        spans.push(Span::styled("/", Style::new().add_modifier(Modifier::BOLD)));
+
+        return Line::from(spans);
+    }
+
+    let mut style = Style::new().fg(Color::Magenta);
+
+    if is_head {
+        style = style.add_modifier(Modifier::BOLD);
+    }
+
+    spans.push(Span::raw("  "));
+    spans.extend(lit(&entry.name, style));
+
+    Line::from(spans)
+}
+
+pub(super) fn draw_branches(
+    frame: &mut Frame,
+    area: Rect,
+    history: &History,
+    branches: &[Branch],
+) -> Vec<(Rect, Spot)> {
+    if area.width == 0 {
+        return Vec::new();
+    }
+
+    let block = Block::new()
+        .borders(Borders::RIGHT)
+        .border_style(Style::new().fg(palette::tints().rule));
+    let inner = block.inner(area);
+    let shown = history.rows();
+    let cursor = (history.focus == Pane::Branches).then_some(palette::tints().branch_select);
+
+    frame.render_widget(block, area);
+
+    draw_branch_rows(
+        frame,
+        inner,
+        history,
+        branches,
+        &shown,
+        cursor,
+        history.branch,
+    )
+}
+
+pub(super) fn draw_branch_rows(
+    frame: &mut Frame,
+    area: Rect,
+    history: &History,
+    branches: &[Branch],
+    shown: &[usize],
+    cursor: Option<Color>,
+    marked: Option<usize>,
+) -> Vec<(Rect, Spot)> {
+    let at = shown.iter().position(|&k| k == history.entry).unwrap_or(0);
+    let first = at.saturating_sub((area.height as usize).saturating_sub(1));
+    let mut rows = Vec::new();
+
+    for (y, &k) in (area.y..area.bottom()).zip(shown.iter().skip(first)) {
+        let rect = row_rect(area, y);
+        let entry = &history.tree[k];
+        let is_marked = match cursor {
+            Some(_) => k == history.entry,
+            None => entry.file.is_some() && entry.file == marked,
+        };
+        let is_head = entry.file.is_some_and(|branch| branches[branch].is_head);
+        let label = branch_label(entry, is_marked, is_head, history.collapsed[k]);
+
+        frame.render_widget(label, rect);
+
+        if k == history.entry
+            && let Some(color) = cursor
+        {
+            tint(frame, rect, color);
+        }
+
+        rows.push((rect, Spot::Branch(k)));
+    }
+
+    rows
+}
+
 pub(super) fn jump_to_branches(state: &mut State) {
     let history = &mut state.history;
     let rows = history.rows();
     let head = rows.iter().copied().find(|&k| {
         history.tree[k]
             .file
-            .is_some_and(|b| state.branches[b].is_head)
+            .is_some_and(|branch| state.branches[branch].is_head)
     });
 
     if let Some(entry) = head.or(rows.first().copied()) {
@@ -78,6 +196,7 @@ pub(super) fn branches_key(state: &mut State, code: KeyCode) {
 
     let row = history.tree[history.entry].file;
     let is_top = rows.first() == Some(&history.entry);
+
     let Screen {
         patch,
         nav,
@@ -95,8 +214,8 @@ pub(super) fn branches_key(state: &mut State, code: KeyCode) {
             state.on_branches = false;
             pick(nav, &patch.tree, files_shown[0]);
         }
-        (KeyCode::Char(' ') | KeyCode::Enter, Some(b)) => {
-            state.notice = start_switch(&mut state.job, history, &state.branches, b);
+        (KeyCode::Char(' ') | KeyCode::Enter, Some(branch)) => {
+            state.notice = start_switch(&mut state.job, history, &state.branches, branch);
         }
         (KeyCode::Char('l'), Some(_)) => {}
         (code, _) => {
@@ -164,149 +283,25 @@ pub(super) fn branch_key(
     Ok(None)
 }
 
-fn branch_label(entry: &Entry, is_shown: bool, is_head: bool, is_collapsed: bool) -> Line<'_> {
-    let marker = if is_shown { "▌" } else { " " };
-
-    let mut spans = vec![
-        Span::styled(marker, Style::new().fg(Color::Magenta)),
-        Span::raw("  ".repeat(entry.depth)),
-    ];
-
-    if entry.file.is_none() {
-        let chevron = if is_collapsed { "▸ " } else { "▾ " };
-
-        spans.push(Span::styled(
-            chevron,
-            Style::new().add_modifier(Modifier::DIM),
-        ));
-        spans.extend(lit(&entry.name, Style::new().add_modifier(Modifier::BOLD)));
-        spans.push(Span::styled("/", Style::new().add_modifier(Modifier::BOLD)));
-
-        return Line::from(spans);
-    }
-
-    let mut style = Style::new().fg(Color::Magenta);
-
-    if is_head {
-        style = style.add_modifier(Modifier::BOLD);
-    }
-
-    spans.push(Span::raw("  "));
-    spans.extend(lit(&entry.name, style));
-
-    Line::from(spans)
-}
-
-pub(super) fn branch_width(tree: &[Entry], width: usize) -> usize {
-    let widest = tree
-        .iter()
-        .map(|e| branch_label(e, false, false, false).width())
-        .max()
-        .unwrap_or(0);
-
-    pane_width(widest, width)
-}
-
-pub(super) fn draw_branches(
-    frame: &mut Frame,
-    area: Rect,
-    history: &History,
-    branches: &[Branch],
-) -> Vec<(Rect, Spot)> {
-    if area.width == 0 {
-        return Vec::new();
-    }
-
-    let block = Block::new()
-        .borders(Borders::RIGHT)
-        .border_style(Style::new().fg(palette::tints().rule));
-    let inner = block.inner(area);
-
-    frame.render_widget(block, area);
-
-    let shown = history.rows();
-    let cursor = (history.focus == Pane::Branches).then_some(palette::tints().branch_select);
-
-    draw_branch_rows(
-        frame,
-        inner,
-        history,
-        branches,
-        &shown,
-        cursor,
-        history.branch,
-    )
-}
-
-pub(super) fn draw_branch_rows(
-    frame: &mut Frame,
-    area: Rect,
-    history: &History,
-    branches: &[Branch],
-    shown: &[usize],
-    cursor: Option<Color>,
-    marked: Option<usize>,
-) -> Vec<(Rect, Spot)> {
-    let at = shown.iter().position(|&k| k == history.entry).unwrap_or(0);
-    let first = at.saturating_sub((area.height as usize).saturating_sub(1));
-    let mut rows = Vec::new();
-
-    for (y, &k) in (area.y..area.bottom()).zip(shown.iter().skip(first)) {
-        let rect = Rect {
-            y,
-            height: 1,
-            ..area
-        };
-
-        let entry = &history.tree[k];
-        let is_marked = match cursor {
-            Some(_) => k == history.entry,
-            None => entry.file.is_some() && entry.file == marked,
-        };
-        let is_head = entry.file.is_some_and(|b| branches[b].is_head);
-        let label = branch_label(entry, is_marked, is_head, history.collapsed[k]);
-
-        frame.render_widget(label, rect);
-
-        if k == history.entry
-            && let Some(color) = cursor
-        {
-            tint(frame, rect, color);
-        }
-
-        rows.push((rect, Spot::Branch(k)));
-    }
-
-    rows
-}
-
-pub(super) fn branch_width_of(history: &History) -> usize {
-    history
-        .rows()
-        .into_iter()
-        .map(|k| branch_label(&history.tree[k], false, false, false).width())
-        .max()
-        .unwrap_or(0)
-}
-
 pub(super) fn start_switch(
     job: &mut Option<Job>,
     history: &mut History,
     branches: &[Branch],
-    b: usize,
+    branch: usize,
 ) -> Option<String> {
-    if branches[b].is_head {
-        return Some(format!("already on {}", branches[b].name));
+    if branches[branch].is_head {
+        return Some(format!("already on {}", branches[branch].name));
     }
 
     if let Some(running) = job {
         return Some(format!("busy: {}…", running.doing));
     }
 
-    *job = Some(diff::switch(&branches[b], branches));
+    *job = Some(diff::switch(&branches[branch], branches));
     history.branch = None;
     history.at = 0;
     history.top = 0;
+
     None
 }
 

@@ -1,8 +1,12 @@
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 use std::{
+    env,
     ffi::OsStr,
-    io::{self, Read},
+    io::{self, Read, Write},
     path::Path,
-    process,
+    process::{Command, ExitStatus, Stdio},
+    str,
 };
 
 pub fn diff<I, S>(root: &Path, args: I) -> io::Result<String>
@@ -10,63 +14,129 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    git(&[0], |cmd| {
-        cmd.arg("-C")
-            .arg(root)
-            .args([
-                "--literal-pathspecs",
-                "diff",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--no-color",
-                "--src-prefix=a/",
-                "--dst-prefix=b/",
-                "--find-renames",
-            ])
-            .args(args)
+    git(root, &[0], |cmd| {
+        cmd.args([
+            "--literal-pathspecs",
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--find-renames",
+        ])
+        .args(args)
     })
 }
 
 pub fn unmerged(root: &Path) -> io::Result<String> {
-    git(&[0], |cmd| {
-        cmd.arg("-C")
-            .arg(root)
-            .args(["diff", "--name-only", "--diff-filter=U"])
+    git(root, &[0], |cmd| {
+        cmd.args(["diff", "--name-only", "--diff-filter=U"])
     })
 }
 
 pub fn untracked(root: &Path) -> io::Result<String> {
-    git(&[0], |cmd| {
-        cmd.arg("-C")
-            .arg(root)
-            .args(["ls-files", "--others", "--exclude-standard"])
+    git(root, &[0], |cmd| {
+        cmd.args(["ls-files", "--others", "--exclude-standard"])
     })
 }
 
 pub fn untracked_diff(root: &Path, path: &str) -> io::Result<String> {
-    git(&[0, 1], |cmd| {
-        cmd.arg("-C")
-            .arg(root)
-            .args([
-                "diff",
-                "--no-ext-diff",
-                "--no-textconv",
-                "--no-color",
-                "--src-prefix=a/",
-                "--dst-prefix=b/",
-                "--no-index",
-                "--",
-                "/dev/null",
-            ])
-            .arg(path)
+    git(root, &[0, 1], |cmd| {
+        cmd.args([
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--no-index",
+            "--",
+            "/dev/null",
+        ])
+        .arg(path)
     })
 }
 
+pub fn log(root: &Path, rev: &str, limit: u32) -> io::Result<String> {
+    git(root, &[0], |cmd| {
+        cmd.args([
+            "log",
+            "--no-color",
+            "--date-order",
+            "--format=%H%x00%P%x00%an%x00%ar%x00%D%x00%s",
+        ])
+        .arg(format!("-n{limit}"))
+        .arg(rev)
+        .arg("--")
+    })
+}
+
+pub fn show(root: &Path, sha: &str) -> io::Result<String> {
+    git(root, &[0], |cmd| {
+        cmd.args([
+            "show",
+            "-s",
+            "--no-color",
+            "--date=format:%a %d %b %Y %H:%M %z",
+            "--format=%ad%x00%b",
+        ])
+        .arg(sha)
+    })
+}
+
+pub fn branches(root: &Path) -> io::Result<String> {
+    git(root, &[0], |cmd| {
+        cmd.args([
+            "for-each-ref",
+            "--format=%(HEAD)%00%(refname)",
+            "refs/heads",
+            "refs/remotes",
+        ])
+    })
+}
+
+pub fn refs(root: &Path) -> io::Result<String> {
+    git(root, &[0], |cmd| {
+        cmd.args([
+            "for-each-ref",
+            "--format=%(HEAD)%(objectname)%(refname)",
+            "refs/heads",
+            "refs/remotes",
+        ])
+    })
+}
+
+pub fn remotes(root: &Path) -> io::Result<String> {
+    git(root, &[0], |cmd| cmd.arg("remote"))
+}
+
+pub fn ahead_behind(root: &Path) -> io::Result<String> {
+    git(root, &[0], |cmd| {
+        cmd.args(["rev-list", "--left-right", "--count", "@{upstream}...HEAD"])
+    })
+}
+
+pub fn is_merging(root: &Path) -> bool {
+    git(root, &[0], |cmd| {
+        cmd.args(["rev-parse", "-q", "--verify", "MERGE_HEAD"])
+    })
+    .is_ok()
+}
+
+pub fn editor(root: &Path) -> io::Result<String> {
+    git(root, &[0], |cmd| cmd.args(["var", "GIT_EDITOR"]))
+}
+
 pub fn stage(root: &Path, paths: &[&str]) -> io::Result<String> {
-    git(&[0], |cmd| {
-        cmd.arg("-C")
-            .arg(root)
-            .args(["--literal-pathspecs", "add", "--"])
+    git(root, &[0], |cmd| {
+        cmd.args(["--literal-pathspecs", "add", "--"]).args(paths)
+    })
+}
+
+pub fn unstage(root: &Path, paths: &[&str]) -> io::Result<String> {
+    git(root, &[0], |cmd| {
+        cmd.args(["--literal-pathspecs", "restore", "--staged", "--"])
             .args(paths)
     })
 }
@@ -74,36 +144,20 @@ pub fn stage(root: &Path, paths: &[&str]) -> io::Result<String> {
 pub fn checkout_side(root: &Path, paths: &[&str], ours: bool) -> io::Result<String> {
     let side = if ours { "--ours" } else { "--theirs" };
 
-    git(&[0], |cmd| {
-        cmd.arg("-C")
-            .arg(root)
-            .args(["--literal-pathspecs", "checkout", side, "--"])
-            .args(paths)
-    })
-}
-
-pub fn unstage(root: &Path, paths: &[&str]) -> io::Result<String> {
-    git(&[0], |cmd| {
-        cmd.arg("-C")
-            .arg(root)
-            .args(["--literal-pathspecs", "restore", "--staged", "--"])
+    git(root, &[0], |cmd| {
+        cmd.args(["--literal-pathspecs", "checkout", side, "--"])
             .args(paths)
     })
 }
 
 pub fn apply_cached(root: &Path, patch: &str, reverse: bool) -> io::Result<()> {
-    use io::Write;
-
-    let mut child = process::Command::new("git")
-        .arg("-C")
-        .arg(root)
+    let mut child = git_in(root)
         .args(["apply", "--cached", "--recount", "--whitespace=nowarn"])
         .args(reverse.then_some("-R"))
         .arg("-")
-        .env("GIT_PAGER", "cat")
-        .stdin(process::Stdio::piped())
-        .stdout(process::Stdio::piped())
-        .stderr(process::Stdio::piped())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
         .spawn()?;
 
     child
@@ -121,82 +175,33 @@ pub fn apply_cached(root: &Path, patch: &str, reverse: bool) -> io::Result<()> {
     Err(io::Error::other(cmd_output(&out.stderr)))
 }
 
-pub fn log(root: &Path, rev: &str, limit: u32) -> io::Result<String> {
-    git(&[0], |cmd| {
-        cmd.arg("-C")
-            .arg(root)
-            .args([
-                "log",
-                "--no-color",
-                "--date-order",
-                "--format=%H%x00%P%x00%an%x00%ar%x00%D%x00%s",
-            ])
-            .arg(format!("-n{limit}"))
-            .arg(rev)
-            .arg("--")
-    })
-}
-
-pub fn branches(root: &Path) -> io::Result<String> {
-    git(&[0], |cmd| {
-        cmd.arg("-C").arg(root).args([
-            "for-each-ref",
-            "--format=%(HEAD)%00%(refname)",
-            "refs/heads",
-            "refs/remotes",
-        ])
-    })
-}
-
-pub fn show(root: &Path, sha: &str) -> io::Result<String> {
-    git(&[0], |cmd| {
-        cmd.arg("-C")
-            .arg(root)
-            .args([
-                "show",
-                "-s",
-                "--no-color",
-                "--date=format:%a %d %b %Y %H:%M %z",
-                "--format=%ad%x00%b",
-            ])
-            .arg(sha)
-    })
-}
-
-pub fn remotes(root: &Path) -> io::Result<String> {
-    git(&[0], |cmd| cmd.arg("-C").arg(root).arg("remote"))
-}
-
-pub fn sync<F>(root: &Path, args: &[&str], mut on_text: F) -> io::Result<process::ExitStatus>
+pub fn sync<F>(root: &Path, args: &[&str], mut on_text: F) -> io::Result<ExitStatus>
 where
     F: FnMut(&str),
 {
     let (mut reader, writer) = io::pipe()?;
-    let mut child = detach(&mut process::Command::new("git"))
-        .env("GIT_PAGER", "cat")
+    let mut child = detach(&mut git_in(root))
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_MERGE_AUTOEDIT", "no")
-        .arg("-C")
-        .arg(root)
         .args(args)
-        .stdin(process::Stdio::null())
+        .stdin(Stdio::null())
         .stdout(writer.try_clone()?)
         .stderr(writer)
         .spawn()?;
 
-    let mut buf = [0u8; 4096];
+    let mut chunk = [0u8; 4096];
     let mut pending: Vec<u8> = Vec::new();
 
     loop {
-        let count = reader.read(&mut buf)?;
+        let count = reader.read(&mut chunk)?;
 
         if count == 0 {
             break;
         }
 
-        pending.extend_from_slice(&buf[..count]);
+        pending.extend_from_slice(&chunk[..count]);
 
-        let cut = match std::str::from_utf8(&pending) {
+        let cut = match str::from_utf8(&pending) {
             Ok(text) => text.len(),
             Err(err) if err.error_len().is_none() => err.valid_up_to(),
             Err(_) => pending.len(),
@@ -215,63 +220,66 @@ where
     child.wait()
 }
 
-pub fn editor(root: &Path) -> io::Result<String> {
-    git(&[0], |cmd| {
-        cmd.arg("-C").arg(root).args(["var", "GIT_EDITOR"])
-    })
-}
-
-pub fn edit(root: &Path, editor: &str, path: &str) -> io::Result<process::ExitStatus> {
-    let mut cmd = process::Command::new("sh");
+pub fn edit(root: &Path, editor: &str, path: &str) -> io::Result<ExitStatus> {
+    let mut cmd = Command::new("sh");
 
     cmd.current_dir(root)
         .arg("-c")
         .arg(format!("{editor} \"$1\""))
         .arg("rxb-edit")
         .arg(path);
+
     attached(&mut cmd)
 }
 
-pub fn is_merging(root: &Path) -> bool {
-    git(&[0], |cmd| {
-        cmd.arg("-C")
-            .arg(root)
-            .args(["rev-parse", "-q", "--verify", "MERGE_HEAD"])
-    })
-    .is_ok()
-}
-
-pub fn shell(root: &Path, line: &str) -> io::Result<process::ExitStatus> {
-    let program = std::env::var_os("SHELL").unwrap_or_else(|| "sh".into());
-    let mut cmd = process::Command::new(program);
+pub fn shell(root: &Path, line: &str) -> io::Result<ExitStatus> {
+    let program = env::var_os("SHELL").unwrap_or_else(|| "sh".into());
+    let mut cmd = Command::new(program);
 
     cmd.current_dir(root).arg("-c").arg(line);
+
     attached(&mut cmd)
 }
 
-pub fn refs(root: &Path) -> io::Result<String> {
-    git(&[0], |cmd| {
-        cmd.arg("-C").arg(root).args([
-            "for-each-ref",
-            "--format=%(HEAD)%(objectname)%(refname)",
-            "refs/heads",
-            "refs/remotes",
-        ])
-    })
+fn git<F>(root: &Path, ok: &[i32], modifier: F) -> io::Result<String>
+where
+    F: FnOnce(&mut Command) -> &mut Command,
+{
+    let out = modifier(&mut git_in(root)).stdin(Stdio::null()).output()?;
+
+    if out.status.code().is_some_and(|code| ok.contains(&code)) {
+        return Ok(cmd_output(&out.stdout));
+    }
+
+    let stderr = cmd_output(&out.stderr);
+    let stdout = cmd_output(&out.stdout);
+    let message = if !stderr.is_empty() {
+        stderr
+    } else if !stdout.is_empty() {
+        stdout
+    } else {
+        format!("git: {}", out.status)
+    };
+
+    Err(io::Error::other(message))
 }
 
-pub fn ahead_behind(root: &Path) -> io::Result<String> {
-    git(&[0], |cmd| {
-        cmd.arg("-C")
-            .arg(root)
-            .args(["rev-list", "--left-right", "--count", "@{upstream}...HEAD"])
-    })
+fn git_in(root: &Path) -> Command {
+    let mut cmd = Command::new("git");
+
+    cmd.arg("-C").arg(root).env("GIT_PAGER", "cat");
+
+    cmd
+}
+
+fn cmd_output(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+        .trim_end_matches('\n')
+        .to_owned()
 }
 
 #[cfg(unix)]
-fn attached(cmd: &mut process::Command) -> io::Result<process::ExitStatus> {
-    use std::os::unix::process::CommandExt;
-
+fn attached(cmd: &mut Command) -> io::Result<ExitStatus> {
     let before = unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
     let status = unsafe {
         cmd.pre_exec(|| {
@@ -282,18 +290,17 @@ fn attached(cmd: &mut process::Command) -> io::Result<process::ExitStatus> {
     .status();
 
     unsafe { libc::signal(libc::SIGINT, before) };
+
     status
 }
 
 #[cfg(not(unix))]
-fn attached(cmd: &mut process::Command) -> io::Result<process::ExitStatus> {
+fn attached(cmd: &mut Command) -> io::Result<ExitStatus> {
     cmd.status()
 }
 
 #[cfg(unix)]
-fn detach(cmd: &mut process::Command) -> &mut process::Command {
-    use std::os::unix::process::CommandExt;
-
+fn detach(cmd: &mut Command) -> &mut Command {
     unsafe {
         cmd.pre_exec(|| {
             libc::setsid();
@@ -303,39 +310,6 @@ fn detach(cmd: &mut process::Command) -> &mut process::Command {
 }
 
 #[cfg(not(unix))]
-fn detach(cmd: &mut process::Command) -> &mut process::Command {
+fn detach(cmd: &mut Command) -> &mut Command {
     cmd
-}
-
-fn git<F>(ok: &[i32], modifier: F) -> io::Result<String>
-where
-    F: FnOnce(&mut process::Command) -> &mut process::Command,
-{
-    let cmd = modifier(&mut process::Command::new("git"))
-        .env("GIT_PAGER", "cat")
-        .stdin(process::Stdio::null())
-        .output()?;
-
-    if !cmd.status.code().is_some_and(|code| ok.contains(&code)) {
-        let err = cmd_output(&cmd.stderr);
-        let out = cmd_output(&cmd.stdout);
-
-        let msg = if !err.is_empty() {
-            err
-        } else if !out.is_empty() {
-            out
-        } else {
-            format!("git: {}", cmd.status)
-        };
-
-        return Err(io::Error::other(msg));
-    }
-
-    Ok(cmd_output(&cmd.stdout))
-}
-
-fn cmd_output(buf: &[u8]) -> String {
-    String::from_utf8_lossy(buf)
-        .trim_end_matches('\n')
-        .to_owned()
 }

@@ -30,7 +30,7 @@ fn insert(root: &mut Node, path: &str, file: usize) {
         let at = match node
             .children
             .iter()
-            .position(|c| c.file.is_none() && c.name == dir)
+            .position(|child| child.file.is_none() && child.name == dir)
         {
             Some(at) => at,
             None => {
@@ -38,6 +38,7 @@ fn insert(root: &mut Node, path: &str, file: usize) {
                     name: dir.to_owned(),
                     ..Node::default()
                 });
+
                 node.children.len() - 1
             }
         };
@@ -55,11 +56,17 @@ fn insert(root: &mut Node, path: &str, file: usize) {
 
 fn flatten(root: Node) -> Vec<Entry> {
     let mut out = Vec::new();
-    let mut stack: Vec<(Node, usize)> = root.children.into_iter().rev().map(|n| (n, 0)).collect();
+    let mut stack: Vec<(Node, usize)> = root
+        .children
+        .into_iter()
+        .rev()
+        .map(|node| (node, 0))
+        .collect();
 
     while let Some((mut node, depth)) = stack.pop() {
         while node.file.is_none() && node.children.len() == 1 && node.children[0].file.is_none() {
             let child = node.children.pop().expect("one child");
+
             node.name = format!("{}/{}", node.name, child.name);
             node.children = child.children;
         }
@@ -69,7 +76,12 @@ fn flatten(root: Node) -> Vec<Entry> {
             name: node.name,
             file: node.file,
         });
-        stack.extend(node.children.into_iter().rev().map(|c| (c, depth + 1)));
+        stack.extend(
+            node.children
+                .into_iter()
+                .rev()
+                .map(|child| (child, depth + 1)),
+        );
     }
 
     out
