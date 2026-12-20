@@ -13,6 +13,7 @@ pub struct Tints {
     pub del_mark: Color,
     pub select: Color,
     pub found: Color,
+    pub band: Color,
     pub accent: Color,
     pub accent_text: Color,
 }
@@ -34,6 +35,7 @@ const FALLBACK: Tints = Tints {
     del_mark: Color::Rgb(0x6e, 0x2c, 0x33),
     select: Color::Rgb(0x1e, 0x2e, 0x4a),
     found: Color::Rgb(0x4a, 0x40, 0x12),
+    band: Color::Rgb(0x2a, 0x2a, 0x2a),
     accent: Color::Reset,
     accent_text: Color::Reset,
 };
@@ -89,6 +91,7 @@ fn query() -> Option<Tints> {
         del_mark: mix(bg, red, 2, 5),
         select: mix(bg, blue, if is_light { 1 } else { 2 }, 5),
         found: mix(bg, yellow, 2, 5),
+        band: mix(bg, fg, 1, 8),
         accent: cursor.map_or(Color::Reset, |(r, g, b)| Color::Rgb(r, g, b)),
         accent_text: cursor.map_or(Color::Reset, |c| readable_on(c, fg, bg)),
     })

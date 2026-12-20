@@ -1948,9 +1948,9 @@ fn draw_files(frame: &mut Frame, area: Rect, patch: &Patch, collapsed: &[bool], 
         return;
     }
 
-    let low_min = (staged.len() as u16 + 1)
+    let low_min = (staged.len() as u16 + 2)
         .min(inner.height / 2)
-        .max(2)
+        .max(3)
         .min(inner.height);
 
     let top = Rect {
@@ -1958,19 +1958,24 @@ fn draw_files(frame: &mut Frame, area: Rect, patch: &Patch, collapsed: &[bool], 
         ..inner
     };
 
+    let gap = u16::from(inner.height - top.height >= 3);
+
     let low = Rect {
-        y: inner.y + top.height,
-        height: inner.height - top.height,
+        y: inner.y + top.height + gap,
+        height: inner.height - top.height - gap,
         ..inner
     };
 
-    let rule = Block::new()
-        .borders(Borders::TOP)
-        .border_style(Style::new().fg(Color::DarkGray))
-        .title(Line::styled(" Staged ", Style::new().fg(Color::Reset)));
-    let low_inner = rule.inner(low);
+    let band = Style::new().bg(palette::tints().band).fg(Color::Reset);
+    let header = Rect { height: 1, ..low };
+    let low_inner = Rect {
+        y: low.y + 1,
+        height: low.height.saturating_sub(1),
+        ..low
+    };
 
-    frame.render_widget(rule, low);
+    frame.buffer_mut().set_style(header, band);
+    frame.render_widget(Line::styled(" Staged", band), header);
     draw_entries(frame, top, patch, collapsed, nav, changes);
     draw_entries(frame, low_inner, patch, collapsed, nav, staged);
 }
@@ -3440,8 +3445,10 @@ mod tests {
 
         assert!(row(0).contains("notes.md"));
         assert!(row(2).contains("b.rs"));
-        assert!(row(3).contains("Staged"));
-        assert!(row(5).contains("a.rs"));
+        assert_eq!(row(3).trim(), "│");
+        assert!(row(4).starts_with(" Staged "));
+        assert!((0..29).all(|x| buffer[(x, 4)].bg == palette::tints().band));
+        assert!(row(6).contains("a.rs"));
     }
 
     #[test]
