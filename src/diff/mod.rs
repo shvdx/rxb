@@ -60,7 +60,11 @@ pub fn diff() -> io::Result<()> {
             .to_vec();
 
         args.extend(missing);
-        job("fetching", "fetched", args)
+
+        Job {
+            title: None,
+            ..job("fetching", "fetched", args)
+        }
     });
 
     view::run(work()?, log("HEAD")?, branches, fetched)
@@ -69,22 +73,23 @@ pub fn diff() -> io::Result<()> {
 pub struct Job {
     pub doing: &'static str,
     pub done: &'static str,
-    pub receiver: mpsc::Receiver<io::Result<()>>,
+    pub title: Option<String>,
+    pub receiver: mpsc::Receiver<io::Result<String>>,
 }
 
 fn job(doing: &'static str, done: &'static str, args: Vec<String>) -> Job {
     let (sender, receiver) = mpsc::channel();
+    let title = Some(format!("git {}", args.join(" ")));
 
     thread::spawn(move || {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let result = git::sync(path::Path::new("."), &args).map(drop);
-
-        let _ = sender.send(result);
+        let _ = sender.send(git::sync(path::Path::new("."), &args));
     });
 
     Job {
         doing,
         done,
+        title,
         receiver,
     }
 }
@@ -93,26 +98,16 @@ fn fetch_all() -> Job {
     job(
         "fetching",
         "fetched",
-        ["fetch", "--all", "--prune", "--quiet"]
-            .map(String::from)
-            .to_vec(),
+        ["fetch", "--all", "--prune"].map(String::from).to_vec(),
     )
 }
 
 fn pull() -> Job {
-    job(
-        "pulling",
-        "pulled",
-        ["pull", "--quiet"].map(String::from).to_vec(),
-    )
+    job("pulling", "pulled", ["pull"].map(String::from).to_vec())
 }
 
 fn push() -> Job {
-    job(
-        "pushing",
-        "pushed",
-        ["push", "--quiet"].map(String::from).to_vec(),
-    )
+    job("pushing", "pushed", ["push"].map(String::from).to_vec())
 }
 
 fn ahead_behind() -> Option<(u32, u32)> {

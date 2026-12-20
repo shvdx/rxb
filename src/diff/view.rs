@@ -83,6 +83,7 @@ const COMMIT_HINTS: &[&str] = &[
 ];
 
 const HELP_HINTS: &[&str] = &["esc close"];
+const OUTPUT_HINTS: &[&str] = &["j/k scroll", "y copy all", "esc close"];
 
 const HELP: &[(&str, &[(&str, &str)])] = &[
     (
@@ -136,6 +137,10 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
     (
         "mouse",
         &[("drag", "select and copy (diff tab)"), ("wheel", "scroll")],
+    ),
+    (
+        "git output",
+        &[("j / k", "scroll"), ("y", "copy all"), ("esc", "close")],
     ),
 ];
 
@@ -201,6 +206,12 @@ enum Drag {
     Idle,
     Held,
     Released,
+}
+
+struct Output {
+    title: String,
+    text: String,
+    top: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -464,6 +475,7 @@ fn event_loop(
     let mut notice: Option<String> = None;
     let mut prompt: Option<Prompt> = None;
     let mut help = false;
+    let mut output: Option<Output> = None;
     let mut drawn: Vec<(usize, Rect)> = Vec::new();
     let mut drag = Drag::Idle;
     let mut history = History::new(commits, &branches);
@@ -475,10 +487,24 @@ fn event_loop(
         if let Some(running) = &job
             && let Ok(result) = running.receiver.try_recv()
         {
-            notice = Some(match result {
-                Ok(()) => running.done.to_owned(),
-                Err(err) => failure(&err),
-            });
+            let (text, note) = match result {
+                Ok(text) => (text, running.done.to_owned()),
+                Err(err) => (err.to_string(), failure(&err)),
+            };
+
+            notice = Some(note);
+
+            if let Some(title) = &running.title
+                && !text.is_empty()
+            {
+                output = Some(Output {
+                    title: title.clone(),
+                    text,
+                    top: 0,
+                });
+                mouse(false)?;
+            }
+
             job = None;
 
             if let Err(err) = reload_all(&mut work, &mut history, &mut branches) {
@@ -542,6 +568,7 @@ fn event_loop(
 
         terminal.draw(|f| {
             let hints = match (in_log, nav.focus) {
+                _ if output.is_some() => OUTPUT_HINTS,
                 _ if help => HELP_HINTS,
                 _ if prompt.is_some() => PROMPT_HINTS,
                 (true, _) => COMMIT_HINTS,
@@ -616,12 +643,14 @@ fn event_loop(
                 draw_branches(f, pane, &history, &branches);
                 draw_commits(f, log, &history.commits, history.top, history.at);
                 draw_help(f, help);
+                draw_output(f, output.as_mut());
                 return;
             }
 
             if matches!(tab, Tab::Prs | Tab::Stash) {
                 draw_placeholder(f, body, tab);
                 draw_help(f, help);
+                draw_output(f, output.as_mut());
                 return;
             }
 
@@ -664,6 +693,7 @@ fn event_loop(
             }
 
             draw_help(f, help);
+            draw_output(f, output.as_mut());
         })?;
 
         if !event::poll(Duration::from_secs(1))? {
@@ -751,6 +781,24 @@ fn event_loop(
                         history.at = k;
                     }
                 }
+            }
+
+            continue;
+        }
+
+        if let Some(open) = output.as_mut() {
+            match key.code {
+                KeyCode::Char('j') | KeyCode::Down => open.top += 1,
+                KeyCode::Char('k') | KeyCode::Up => open.top = open.top.saturating_sub(1),
+                KeyCode::Char('y') => {
+                    copy(&open.text)?;
+                    notice = Some(format!("copied {} lines", open.text.lines().count()));
+                }
+                KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter => {
+                    output = None;
+                    mouse(tab == Tab::Diff)?;
+                }
+                _ => {}
             }
 
             continue;
@@ -2632,6 +2680,80 @@ fn draw_help(frame: &mut Frame, is_open: bool) {
     }
 }
 
+fn draw_output(frame: &mut Frame, output: Option<&mut Output>) {
+    let Some(output) = output else {
+        return;
+    };
+
+    let area = frame.area();
+    let longest = output
+        .text
+        .lines()
+        .map(|l| Line::raw(l).width())
+        .max()
+        .unwrap_or(0);
+    let width = (longest.max(output.title.len()) as u16 + 4).min(area.width.saturating_sub(4));
+    let rows = wrap_text(&output.text, width.saturating_sub(4) as usize);
+    let height = (rows.len() as u16 + 2).min(area.height.saturating_sub(4));
+    let shown = height.saturating_sub(2) as usize;
+
+    output.top = output.top.min(rows.len().saturating_sub(shown));
+
+    let popup = Rect {
+        x: area.x + (area.width - width) / 2,
+        y: area.y + (area.height - height) / 2,
+        width,
+        height,
+    };
+
+    let text = Style::new().fg(Color::Reset);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(Color::DarkGray))
+        .title(Line::styled(format!(" {} ", output.title), text));
+    let inner = block.inner(popup);
+
+    frame.render_widget(ratatui::widgets::Clear, popup);
+    frame.render_widget(block, popup);
+
+    for (y, row) in (inner.y..inner.bottom()).zip(&rows[output.top..]) {
+        frame.render_widget(
+            Line::styled(format!(" {row}"), text),
+            Rect {
+                y,
+                height: 1,
+                ..inner
+            },
+        );
+    }
+}
+
+fn wrap_text(text: &str, cols: usize) -> Vec<String> {
+    let cols = cols.max(1);
+    let mut rows = Vec::new();
+
+    for line in text.lines() {
+        let mut row = String::new();
+        let mut used = 0;
+
+        for c in line.chars().filter(|c| !c.is_control()) {
+            let w = c.width().unwrap_or(0);
+
+            if used + w > cols {
+                rows.push(std::mem::take(&mut row));
+                used = 0;
+            }
+
+            row.push(c);
+            used += w;
+        }
+
+        rows.push(row);
+    }
+
+    rows
+}
+
 fn find_title(query: &str, is_typing: bool, count: &str) -> Line<'static> {
     let text = Style::new().fg(Color::Reset);
     let caret = if is_typing { "▏" } else { "" };
@@ -3194,6 +3316,11 @@ mod tests {
         assert!(row(2).contains("b.rs"));
         assert!(row(3).contains("Staged"));
         assert!(row(5).contains("a.rs"));
+    }
+
+    #[test]
+    fn output_wraps_at_width_and_keeps_blank_lines() {
+        assert_eq!(wrap_text("abcde\n\nfg", 2), ["ab", "cd", "e", "", "fg"]);
     }
 
     #[test]

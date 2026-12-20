@@ -1,4 +1,9 @@
-use std::{ffi::OsStr, io, path::Path, process};
+use std::{
+    ffi::OsStr,
+    io::{self, Read},
+    path::Path,
+    process,
+};
 
 pub fn diff<I, S>(root: &Path, args: I) -> io::Result<String>
 where
@@ -143,14 +148,32 @@ pub fn remotes(root: &Path) -> io::Result<String> {
 }
 
 pub fn sync(root: &Path, args: &[&str]) -> io::Result<String> {
-    git(&[0], |cmd| {
-        detach(cmd)
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_MERGE_AUTOEDIT", "no")
-            .arg("-C")
-            .arg(root)
-            .args(args)
-    })
+    let (mut reader, writer) = io::pipe()?;
+    let mut child = detach(&mut process::Command::new("git"))
+        .env("GIT_PAGER", "cat")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_MERGE_AUTOEDIT", "no")
+        .arg("-C")
+        .arg(root)
+        .args(args)
+        .stdin(process::Stdio::null())
+        .stdout(writer.try_clone()?)
+        .stderr(writer)
+        .spawn()?;
+
+    let mut out = Vec::new();
+    reader.read_to_end(&mut out)?;
+
+    let status = child.wait()?;
+    let text = cmd_output(&out);
+
+    if status.success() {
+        Ok(text)
+    } else if text.is_empty() {
+        Err(io::Error::other(format!("git: {status}")))
+    } else {
+        Err(io::Error::other(text))
+    }
 }
 
 pub fn ahead_behind(root: &Path) -> io::Result<String> {
