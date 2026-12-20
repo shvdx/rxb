@@ -2493,8 +2493,7 @@ fn draw_commits(frame: &mut Frame, area: Rect, commits: &[Commit], top: usize, a
             spans.push(Span::styled(fill, style));
         }
 
-        spans.push(Span::raw("  ".repeat(graph_cols - graph[k].len())));
-        spans.push(Span::raw(" "));
+        spans.push(Span::raw(" ".repeat(2 * (graph_cols - graph[k].len()) + 1)));
 
         let used: usize = spans.iter().map(Span::width).sum();
         let room = (area.width as usize).saturating_sub(used + 1);
@@ -2668,23 +2667,29 @@ fn graph_cells(
     joined: &[(usize, bool)],
 ) -> Vec<Cell> {
     let edges = merging.iter().chain(joined.iter().map(|(i, _)| i));
-    let low = edges.clone().copied().chain([col]).min().unwrap_or(col);
-    let high = edges.copied().chain([col]).max().unwrap_or(col);
+    let low = edges.clone().fold(col, |low, &i| low.min(i));
+    let high = edges.fold(col, |high, &i| high.max(i));
 
     (0..lanes.len().min(LANES_MAX))
         .map(|i| {
             let joint = joined.iter().find(|&&(j, _)| j == i);
-            let glyph = match joint {
-                _ if i == col => "●",
-                _ if merging.contains(&i) && i > col => "╯",
-                _ if merging.contains(&i) => "╰",
-                Some((_, true)) if i > col => "╮",
-                Some((_, true)) => "╭",
-                Some(_) if i > col => "┤",
-                Some(_) => "├",
-                None if lanes[i].is_some() => "│",
-                None if low < i && i < high => "─",
-                None => " ",
+            let glyph = if i == col {
+                "●"
+            } else if merging.contains(&i) {
+                if i > col { "╯" } else { "╰" }
+            } else if let Some(&(_, is_new)) = joint {
+                match (is_new, i > col) {
+                    (true, true) => "╮",
+                    (true, false) => "╭",
+                    (false, true) => "┤",
+                    (false, false) => "├",
+                }
+            } else if lanes[i].is_some() {
+                "│"
+            } else if low < i && i < high {
+                "─"
+            } else {
+                " "
             };
             let fill = if low <= i && i < high { "─" } else { " " };
 
