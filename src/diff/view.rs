@@ -1176,7 +1176,7 @@ fn on_key(
     }
 
     if state.prompt.is_some() {
-        prompt_key(state, layout, key.code);
+        prompt_key(state, layout, key.code)?;
         return Ok(Flow::Done);
     }
 
@@ -1215,9 +1215,9 @@ fn on_key(
     Ok(Flow::Done)
 }
 
-fn prompt_key(state: &mut State, layout: &Layout, code: KeyCode) {
+fn prompt_key(state: &mut State, layout: &Layout, code: KeyCode) -> io::Result<()> {
     let Some(open) = state.prompt.as_mut() else {
-        return;
+        return Ok(());
     };
     let Screen {
         patch,
@@ -1230,16 +1230,23 @@ fn prompt_key(state: &mut State, layout: &Layout, code: KeyCode) {
         KeyCode::Char(c) => open.typed.push(c),
         KeyCode::Backspace if !open.typed.is_empty() => _ = open.typed.pop(),
         KeyCode::Enter => {
+            let target = open.target;
+
             state.prompt = None;
-            return;
+
+            if layout.in_log && target == Target::Branches {
+                follow_branch(&mut state.history, &state.branches)?;
+            }
+
+            return Ok(());
         }
         KeyCode::Esc | KeyCode::Backspace => {
             super::find::set(&open.before);
             open.restore(nav, &mut state.history);
             state.prompt = None;
-            return;
+            return Ok(());
         }
-        _ => return,
+        _ => return Ok(()),
     }
 
     super::find::set(&open.typed);
@@ -1256,6 +1263,8 @@ fn prompt_key(state: &mut State, layout: &Layout, code: KeyCode) {
         &mut state.history,
         range,
     );
+
+    Ok(())
 }
 
 fn prompt_seek(
@@ -2164,15 +2173,21 @@ fn history_key(history: &mut History, code: KeyCode, branches: &[Branch]) -> io:
                 return Ok(Act::Switch(branch));
             }
 
-            if let Some(b) = history.tree.get(history.entry).and_then(|e| e.file)
-                && history.branch != Some(b)
-            {
-                show_branch(history, branches, b)?;
-            }
+            follow_branch(history, branches)?;
         }
     }
 
     Ok(Act::Stay)
+}
+
+fn follow_branch(history: &mut History, branches: &[Branch]) -> io::Result<()> {
+    if let Some(b) = history.tree.get(history.entry).and_then(|e| e.file)
+        && history.branch != Some(b)
+    {
+        show_branch(history, branches, b)?;
+    }
+
+    Ok(())
 }
 
 fn show_branch(history: &mut History, branches: &[Branch], b: usize) -> io::Result<()> {
