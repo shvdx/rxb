@@ -204,7 +204,7 @@ const PANE_COLS_MAX: usize = 40;
 const _: () = assert!(PANE_COLS_MIN <= PANE_COLS_MAX);
 
 const PROMPT_HINTS: &[&str] = &["enter keep", "esc cancel"];
-const COMMAND_HINTS: &[&str] = &["↑/↓ history", "enter run", "esc cancel"];
+const COMMAND_HINTS: &[&str] = &["tab/↑ older", "↓ newer", "enter run", "esc cancel"];
 const COMMAND_ROWS_MAX: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -993,13 +993,13 @@ fn event_loop(
                     open.typed.pop();
                     open.pick = None;
                 }
-                KeyCode::Up if !commands.is_empty() => {
+                KeyCode::Up | KeyCode::Tab if !commands.is_empty() => {
                     let pick = open.pick.map_or(0, |p| (p + 1).min(commands.len() - 1));
 
                     open.pick = Some(pick);
                     open.typed = newest(pick);
                 }
-                KeyCode::Down => {
+                KeyCode::Down | KeyCode::BackTab => {
                     open.pick = open.pick.and_then(|p| p.checked_sub(1));
                     open.typed = open.pick.map_or(String::new(), newest);
                 }
