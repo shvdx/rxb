@@ -21,6 +21,7 @@ pub use view::Tab;
 #[derive(Debug)]
 pub enum Line {
     File(Arc<str>),
+    Rename(Arc<str>),
     Hunk(Arc<str>),
     Same { old: u32, new: u32, line: Arc<str> },
     Add { new: u32, line: Arc<str> },
@@ -443,7 +444,7 @@ fn partial_patch(
 
                     continue;
                 }
-                Line::File(_) | Line::Hunk(_) => continue,
+                Line::File(_) | Line::Rename(_) | Line::Hunk(_) => continue,
             };
 
             kept = mark.is_some();
@@ -609,6 +610,11 @@ fn parse(patch: &str) -> Vec<Line> {
             (old, new) = (o, n);
 
             out.push(Line::Hunk(text.into()));
+            continue;
+        }
+
+        if !in_hunk && let Some(from) = text.strip_prefix("rename from ") {
+            out.push(Line::Rename(from.into()));
             continue;
         }
 
@@ -837,6 +843,7 @@ mod tests {
             .iter()
             .map(|l| match l {
                 Line::File(p) => format!("F {p}"),
+                Line::Rename(p) => format!("R {p}"),
                 Line::Hunk(h) => format!("H {h}"),
                 Line::Same { old, line, .. } => format!("= {old} {line}"),
                 Line::Del { old, line } => format!("- {old} {line}"),
@@ -871,6 +878,17 @@ mod tests {
         let lines = parse(patch);
 
         assert_eq!(lines.len(), 4);
+    }
+
+    #[test]
+    fn rename_keeps_the_path_it_came_from() {
+        let patch = "diff --git a/x/old.rs b/y/new.rs\nsimilarity index 100%\n\
+                     rename from x/old.rs\nrename to y/new.rs\n";
+        let lines = parse(patch);
+
+        assert_eq!(lines.len(), 2);
+        assert!(matches!(&lines[0], Line::File(p) if p.as_ref() == "y/new.rs"));
+        assert!(matches!(&lines[1], Line::Rename(p) if p.as_ref() == "x/old.rs"));
     }
 
     #[test]

@@ -446,7 +446,14 @@ fn toggle_stage(patch: &Patch, picked: &[usize]) -> io::Result<()> {
     }
 
     if !staged.is_empty() {
-        diff::unstage(&paths(&staged))?;
+        let mut paths = paths(&staged);
+
+        paths.extend(
+            staged
+                .iter()
+                .filter_map(|&f| renamed_from(&patch.lines, patch.files[f])),
+        );
+        diff::unstage(&paths)?;
     }
 
     Ok(())

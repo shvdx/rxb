@@ -243,6 +243,13 @@ pub(super) fn file_path(lines: &[diff::Line], stat: FileStat) -> &str {
     path
 }
 
+pub(super) fn renamed_from(lines: &[diff::Line], stat: FileStat) -> Option<&str> {
+    match lines.get(stat.line + 1) {
+        Some(diff::Line::Rename(from)) => Some(from),
+        _ => None,
+    }
+}
+
 pub(super) fn code(line: &diff::Line) -> Option<&str> {
     match line {
         diff::Line::Same { line, .. }
