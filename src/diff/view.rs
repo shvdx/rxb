@@ -2155,10 +2155,24 @@ fn history_key(history: &mut History, code: KeyCode, branches: &[Branch]) -> io:
             if let Some(branch) = branch_key(history, code, branches)? {
                 return Ok(Act::Switch(branch));
             }
+
+            if let Some(b) = history.tree.get(history.entry).and_then(|e| e.file)
+                && history.branch != Some(b)
+            {
+                show_branch(history, branches, b)?;
+            }
         }
     }
 
     Ok(Act::Stay)
+}
+
+fn show_branch(history: &mut History, branches: &[Branch], b: usize) -> io::Result<()> {
+    history.commits = super::log(&branches[b].refname)?;
+    history.branch = Some(b);
+    history.at = 0;
+    history.top = 0;
+    Ok(())
 }
 
 fn branch_key(
@@ -2195,10 +2209,7 @@ fn branch_key(
         KeyCode::Char('l') if entry.file.is_none() => history.collapsed[history.entry] = false,
         KeyCode::Enter | KeyCode::Char('l') => {
             if let Some(branch) = entry.file {
-                history.commits = super::log(&branches[branch].refname)?;
-                history.branch = Some(branch);
-                history.at = 0;
-                history.top = 0;
+                show_branch(history, branches, branch)?;
                 history.focus = Pane::Commits;
             }
         }
