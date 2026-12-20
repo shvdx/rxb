@@ -75,6 +75,7 @@ const LIST_HINTS: &[&str] = &[
     "\\ tree",
     "s split",
     "tab tabs",
+    "b branches",
     "e edit",
     "c commit",
     ": cmd",
@@ -95,6 +96,7 @@ const DIFF_HINTS: &[&str] = &[
     "\\ tree",
     "s split",
     "esc files",
+    "b branches",
     "e edit",
     "c commit",
     ": cmd",
@@ -130,6 +132,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("f / p / P", "fetch / pull / push"),
             ("/", "find in the focused pane"),
             ("n / N", "next / previous match"),
+            ("b", "jump to the branches"),
             ("e", "edit the file in git's editor (diff tab)"),
             ("c", "commit staged changes, or a merge"),
             (":", "run a shell command"),
@@ -1041,6 +1044,27 @@ fn event_loop(
                     notice = Some(failure(&err));
                 }
 
+                continue;
+            }
+            KeyCode::Char('b') if !ctrl && tab == Tab::Diff => {
+                let rows = history.rows();
+                let head = rows
+                    .iter()
+                    .copied()
+                    .find(|&k| history.tree[k].file.is_some_and(|b| branches[b].is_head));
+
+                if let Some(entry) = head.or(rows.first().copied()) {
+                    history.entry = entry;
+                    on_branches = true;
+                    nav.show_tree = true;
+                    nav.focus = Focus::List;
+                }
+
+                continue;
+            }
+            KeyCode::Char('b') if !ctrl && in_log => {
+                history.show_branches = true;
+                history.focus = Pane::Branches;
                 continue;
             }
             KeyCode::Char('c') if !ctrl => {
