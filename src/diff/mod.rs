@@ -882,8 +882,8 @@ mod tests {
 
     #[test]
     fn log_keeps_first_parent_and_whole_subject() {
-        let log = "a1\0p1 p2\0Ann\02 days ago\0HEAD -> main\0merge: x \0 y\n\
-                   b2\0\0Bo\01 year ago\0\0init\nbroken";
+        let log = "a1\0p1 p2\0Ann\x002 days ago\0HEAD -> main\0merge: x \0 y\n\
+                   b2\0\0Bo\x001 year ago\0\0init\nbroken";
         let commits = parse_log(log);
 
         assert_eq!(commits.len(), 2);

@@ -147,6 +147,7 @@ fn channel(hex: &str) -> Option<u8> {
     if hex.is_empty() || hex.len() > 4 {
         return None;
     }
+
     let value = u32::from_str_radix(hex, 16).ok()?;
     let max = (1u32 << (4 * hex.len())) - 1;
 
@@ -218,13 +219,17 @@ mod tty {
 
         while !answered(&reply) {
             let left = deadline.checked_duration_since(Instant::now())?;
+
             if !readable(tty.as_raw_fd(), left) {
                 return None;
             }
+
             let n = tty.read(&mut chunk).ok()?;
+
             if n == 0 {
                 return None;
             }
+
             reply.extend_from_slice(&chunk[..n]);
         }
 
@@ -263,7 +268,8 @@ mod tests {
 
     #[test]
     fn parses_replies_in_any_width_and_terminator() {
-        let reply = "\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\\x1b]4;1;rgb:f3/8b/a8\x07\x1b]4;2;rgb:a/e/a\x1b\\\x1b[?62;22c";
+        let reply = "\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\\x1b]4;1;rgb:f3/8b/a8\x07\
+                     \x1b]4;2;rgb:a/e/a\x1b\\\x1b[?62;22c";
         assert_eq!(rgb(reply, "]11;"), Some((0x1e, 0x1e, 0x2e)));
         assert_eq!(rgb(reply, "]4;1;"), Some((0xf3, 0x8b, 0xa8)));
         assert_eq!(rgb(reply, "]4;2;"), Some((0xaa, 0xee, 0xaa)));

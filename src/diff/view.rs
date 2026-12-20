@@ -647,6 +647,7 @@ fn event_loop(
         let in_log = tab == Tab::Commits && opened.is_none();
 
         history.local_only = tab == Tab::Diff;
+
         let screen = match (tab, opened.as_mut()) {
             (Tab::Commits, Some(screen)) => screen,
             _ => &mut work,
@@ -2385,6 +2386,7 @@ fn entry_label<'a>(
             Style::new().fg(Color::Green),
         ));
     }
+
     if stat.removed > 0 {
         spans.push(Span::styled(
             format!(" -{}", stat.removed),
@@ -3510,6 +3512,7 @@ fn draw_command(frame: &mut Frame, command: Option<&CommandLine>, commands: &[St
 
     frame.render_widget(ratatui::widgets::Clear, popup);
     frame.render_widget(block, popup);
+
     let input_y = inner.bottom().saturating_sub(1);
 
     frame.render_widget(
@@ -3741,6 +3744,7 @@ fn draw_split(
                     if let Some(line) = left.get(k) {
                         frame.render_widget(line, left_rect);
                     }
+
                     if let Some(line) = right.get(k) {
                         frame.render_widget(line, right_rect);
                     }

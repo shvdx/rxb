@@ -72,6 +72,7 @@ fn tokens(text: &str) -> Vec<&str> {
         if let Some(s) = word.take() {
             out.push(&text[s..i]);
         }
+
         out.push(&text[i..i + c.len_utf8()]);
     }
 

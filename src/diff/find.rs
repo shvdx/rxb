@@ -53,7 +53,7 @@ mod tests {
     #[test]
     fn smart_case_and_non_overlapping() {
         assert_eq!(matches("Foo foo FOO", "foo"), [0..3, 4..7, 8..11]);
-        assert_eq!(matches("Foo foo FOO", "Foo"), [0..3]);
+        assert_eq!(matches("Foo foo FOO Foo", "Foo"), [0..3, 12..15]);
         assert_eq!(matches("aaaa", "aa"), [0..2, 2..4]);
         assert_eq!(matches("é é", "é"), [0..2, 3..5]);
         assert!(matches("abc", "").is_empty());
