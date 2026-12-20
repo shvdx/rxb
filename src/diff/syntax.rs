@@ -87,8 +87,10 @@ fn paint(hl: &mut HighlightLines, text: &str, syntaxes: &SyntaxSet) -> Vec<(Rang
         .collect()
 }
 
+pub const COMMENT: u8 = 8;
+
 const PALETTE_RULES: [(&str, u8); 6] = [
-    ("comment", 8),
+    ("comment", COMMENT),
     ("string", 2),
     ("constant", 3),
     ("keyword, storage", 5),

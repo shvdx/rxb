@@ -1176,7 +1176,7 @@ fn on_key(
     }
 
     if state.prompt.is_some() {
-        prompt_key(state, layout, key.code);
+        prompt_key(state, layout, key.code)?;
         return Ok(Flow::Done);
     }
 
@@ -1215,9 +1215,9 @@ fn on_key(
     Ok(Flow::Done)
 }
 
-fn prompt_key(state: &mut State, layout: &Layout, code: KeyCode) {
+fn prompt_key(state: &mut State, layout: &Layout, code: KeyCode) -> io::Result<()> {
     let Some(open) = state.prompt.as_mut() else {
-        return;
+        return Ok(());
     };
     let Screen {
         patch,
@@ -1230,16 +1230,23 @@ fn prompt_key(state: &mut State, layout: &Layout, code: KeyCode) {
         KeyCode::Char(c) => open.typed.push(c),
         KeyCode::Backspace if !open.typed.is_empty() => _ = open.typed.pop(),
         KeyCode::Enter => {
+            let target = open.target;
+
             state.prompt = None;
-            return;
+
+            if layout.in_log && target == Target::Branches {
+                follow_branch(&mut state.history, &state.branches)?;
+            }
+
+            return Ok(());
         }
         KeyCode::Esc | KeyCode::Backspace => {
             super::find::set(&open.before);
             open.restore(nav, &mut state.history);
             state.prompt = None;
-            return;
+            return Ok(());
         }
-        _ => return,
+        _ => return Ok(()),
     }
 
     super::find::set(&open.typed);
@@ -1256,6 +1263,8 @@ fn prompt_key(state: &mut State, layout: &Layout, code: KeyCode) {
         &mut state.history,
         range,
     );
+
+    Ok(())
 }
 
 fn prompt_seek(
@@ -2164,15 +2173,21 @@ fn history_key(history: &mut History, code: KeyCode, branches: &[Branch]) -> io:
                 return Ok(Act::Switch(branch));
             }
 
-            if let Some(b) = history.tree.get(history.entry).and_then(|e| e.file)
-                && history.branch != Some(b)
-            {
-                show_branch(history, branches, b)?;
-            }
+            follow_branch(history, branches)?;
         }
     }
 
     Ok(Act::Stay)
+}
+
+fn follow_branch(history: &mut History, branches: &[Branch]) -> io::Result<()> {
+    if let Some(b) = history.tree.get(history.entry).and_then(|e| e.file)
+        && history.branch != Some(b)
+    {
+        show_branch(history, branches, b)?;
+    }
+
+    Ok(())
 }
 
 fn show_branch(history: &mut History, branches: &[Branch], b: usize) -> io::Result<()> {
@@ -2596,9 +2611,8 @@ fn trailer_start(body: &[&str]) -> usize {
         .rposition(|l| l.trim().is_empty())
         .map_or(0, |k| k + 1);
     let is_trailer = |line: &&str| {
-        line.split_once(": ").is_some_and(|(key, _)| {
-            !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-        })
+        line.split_once(": ")
+            .is_some_and(|(key, _)| is_trailer_key(key))
     };
 
     if start < body.len() && body[start..].iter().all(is_trailer) {
@@ -2606,6 +2620,14 @@ fn trailer_start(body: &[&str]) -> usize {
     } else {
         body.len()
     }
+}
+
+const TRAILER_WORDS: [&str; 4] = ["Closes", "Fixes", "Refs", "Resolves"];
+
+fn is_trailer_key(key: &str) -> bool {
+    let is_word = !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+
+    is_word && (key.contains('-') || TRAILER_WORDS.contains(&key))
 }
 
 type Cell = (&'static str, &'static str, usize);
@@ -4510,6 +4532,9 @@ fn split<'a>(
             };
 
             match colors.iter().find(|(r, _)| r.contains(&w[0])) {
+                Some((_, Color::Indexed(super::syntax::COMMENT))) => {
+                    Span::styled(piece, style.fg(palette::tints().muted))
+                }
                 Some((_, fg)) => Span::styled(piece, style.fg(*fg)),
                 None => Span::styled(piece, style),
             }
@@ -4830,6 +4855,8 @@ mod tests {
             4
         );
         assert_eq!(trailer_start(&["plain body"]), 1);
+        assert_eq!(trailer_start(&["ci: code owners for every path"]), 1);
+        assert_eq!(trailer_start(&["why", "", "Fixes: #4"]), 2);
     }
 
     #[test]
