@@ -194,7 +194,7 @@ where
     Ok(note)
 }
 
-pub(super) fn wait_key() -> io::Result<()> {
+fn wait_key() -> io::Result<()> {
     loop {
         if let Event::Key(key) = event::read()?
             && key.kind == KeyEventKind::Press
@@ -362,7 +362,7 @@ pub(super) fn draw_output(frame: &mut Frame, output: Option<&mut Output>) {
     }
 }
 
-pub(super) fn latest(line: &str) -> &str {
+fn latest(line: &str) -> &str {
     line.rsplit('\r')
         .find(|part| !part.is_empty())
         .unwrap_or("")
@@ -377,7 +377,7 @@ pub(super) fn exit_label(status: &io::Result<std::process::ExitStatus>) -> Strin
     }
 }
 
-pub(super) fn wrap_text(text: &str, cols: usize) -> Vec<String> {
+fn wrap_text(text: &str, cols: usize) -> Vec<String> {
     let cols = cols.max(1);
     let mut rows = Vec::new();
 

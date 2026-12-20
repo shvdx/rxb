@@ -118,11 +118,7 @@ pub(super) fn log_key(state: &mut State, code: KeyCode) {
     }
 }
 
-pub(super) fn history_key(
-    history: &mut History,
-    code: KeyCode,
-    branches: &[Branch],
-) -> io::Result<Act> {
+fn history_key(history: &mut History, code: KeyCode, branches: &[Branch]) -> io::Result<Act> {
     if code == KeyCode::Char('\\') {
         history.show_branches = !history.show_branches;
         history.focus = if history.show_branches {
@@ -181,7 +177,7 @@ pub(super) fn show_branch(history: &mut History, branches: &[Branch], b: usize) 
     Ok(())
 }
 
-pub(super) fn open_commit(commit: &Commit) -> io::Result<Screen> {
+fn open_commit(commit: &Commit) -> io::Result<Screen> {
     let lines = diff::commit_lines(commit)?;
     let detail = diff::commit_detail(commit)?;
     let mut screen = Screen::new(Patch::new(lines));
@@ -190,7 +186,7 @@ pub(super) fn open_commit(commit: &Commit) -> io::Result<Screen> {
     Ok(screen)
 }
 
-pub(super) fn commit_key(at: usize, code: KeyCode, count: usize) -> usize {
+fn commit_key(at: usize, code: KeyCode, count: usize) -> usize {
     let last = count.saturating_sub(1);
 
     match code {
@@ -202,13 +198,7 @@ pub(super) fn commit_key(at: usize, code: KeyCode, count: usize) -> usize {
     }
 }
 
-pub(super) fn draw_commits(
-    frame: &mut Frame,
-    area: Rect,
-    commits: &[Commit],
-    top: usize,
-    at: usize,
-) {
+fn draw_commits(frame: &mut Frame, area: Rect, commits: &[Commit], top: usize, at: usize) {
     let graph = graph_rows(commits);
     let graph_cols = graph.iter().map(Vec::len).max().unwrap_or(0);
     let age_cols = commits.iter().map(|c| c.age.len()).max().unwrap_or(0);
@@ -276,11 +266,7 @@ pub(super) fn draw_commits(
     }
 }
 
-pub(super) fn commit_head(
-    commit: &Commit,
-    detail: &Detail,
-    files: &[FileStat],
-) -> Vec<Line<'static>> {
+fn commit_head(commit: &Commit, detail: &Detail, files: &[FileStat]) -> Vec<Line<'static>> {
     let sha = commit.sha.get(..7).unwrap_or(&commit.sha).to_owned();
     let pr = detail.pr.map_or(String::new(), |n| format!(" · #{n}"));
     let added: u32 = files.iter().map(|f| f.added).sum();
@@ -329,7 +315,7 @@ pub(super) fn commit_head(
     out
 }
 
-pub(super) fn trailer_start(body: &[&str]) -> usize {
+fn trailer_start(body: &[&str]) -> usize {
     let start = body
         .iter()
         .rposition(|l| l.trim().is_empty())
@@ -346,19 +332,19 @@ pub(super) fn trailer_start(body: &[&str]) -> usize {
     }
 }
 
-pub(super) const TRAILER_WORDS: [&str; 4] = ["Closes", "Fixes", "Refs", "Resolves"];
+const TRAILER_WORDS: [&str; 4] = ["Closes", "Fixes", "Refs", "Resolves"];
 
-pub(super) fn is_trailer_key(key: &str) -> bool {
+fn is_trailer_key(key: &str) -> bool {
     let is_word = !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
 
     is_word && (key.contains('-') || TRAILER_WORDS.contains(&key))
 }
 
-pub(super) type Cell = (&'static str, &'static str, usize);
+type Cell = (&'static str, &'static str, usize);
 
-pub(super) const LANES_MAX: usize = 12;
+const LANES_MAX: usize = 12;
 
-pub(super) const LANE_COLORS: [Color; 6] = [
+const LANE_COLORS: [Color; 6] = [
     Color::Blue,
     Color::Magenta,
     Color::Green,
@@ -367,7 +353,7 @@ pub(super) const LANE_COLORS: [Color; 6] = [
     Color::Red,
 ];
 
-pub(super) fn graph_rows(commits: &[Commit]) -> Vec<Vec<Cell>> {
+fn graph_rows(commits: &[Commit]) -> Vec<Vec<Cell>> {
     let mut lanes: Vec<Option<&str>> = Vec::new();
     let mut out = Vec::with_capacity(commits.len());
 
@@ -411,7 +397,7 @@ pub(super) fn graph_rows(commits: &[Commit]) -> Vec<Vec<Cell>> {
     out
 }
 
-pub(super) fn free_lane(lanes: &mut Vec<Option<&str>>) -> usize {
+fn free_lane(lanes: &mut Vec<Option<&str>>) -> usize {
     match lanes.iter().position(Option::is_none) {
         Some(i) => i,
         None => {
@@ -421,7 +407,7 @@ pub(super) fn free_lane(lanes: &mut Vec<Option<&str>>) -> usize {
     }
 }
 
-pub(super) fn graph_cells(
+fn graph_cells(
     lanes: &[Option<&str>],
     col: usize,
     merging: &[usize],
@@ -459,7 +445,7 @@ pub(super) fn graph_cells(
         .collect()
 }
 
-pub(super) fn refs_label(refs: &str, cols: usize) -> String {
+fn refs_label(refs: &str, cols: usize) -> String {
     const COLS_MIN: usize = 4;
 
     if refs.is_empty() || cols < COLS_MIN {
@@ -475,7 +461,7 @@ pub(super) fn refs_label(refs: &str, cols: usize) -> String {
     }
 }
 
-pub(super) fn clip(text: &str, cols: usize) -> &str {
+fn clip(text: &str, cols: usize) -> &str {
     let mut used = 0;
 
     for (i, c) in text.char_indices() {
@@ -489,7 +475,7 @@ pub(super) fn clip(text: &str, cols: usize) -> &str {
     text
 }
 
-pub(super) fn tags(refs: &str) -> String {
+fn tags(refs: &str) -> String {
     let tags: Vec<&str> = refs
         .split(", ")
         .filter_map(|r| r.strip_prefix("tag: "))
@@ -531,7 +517,7 @@ pub(super) fn draw_head(frame: &mut Frame, area: Rect, head: &[Line<'static>]) {
     }
 }
 
-pub(super) fn head_picks(len: usize, room: usize) -> Vec<Option<usize>> {
+fn head_picks(len: usize, room: usize) -> Vec<Option<usize>> {
     const TAIL: usize = 3;
 
     if len <= room || room <= TAIL + 1 {

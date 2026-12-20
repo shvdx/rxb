@@ -68,7 +68,7 @@ pub(super) fn mouse_drag(
     }
 }
 
-pub(super) fn nearest_row(drawn: &[(usize, Rect)], y: u16) -> Option<usize> {
+fn nearest_row(drawn: &[(usize, Rect)], y: u16) -> Option<usize> {
     let &(first, top) = drawn.first()?;
     let &(last, _) = drawn.last()?;
 
@@ -101,7 +101,7 @@ pub(super) fn copy_picked(
     Ok(Some(text.matches('\n').count()))
 }
 
-pub(super) fn yank_text(
+fn yank_text(
     lines: &[diff::Line],
     split_rows: Option<&[Row]>,
     picked: RangeInclusive<usize>,
@@ -148,7 +148,7 @@ pub(super) fn copy(text: &str) -> io::Result<()> {
     out.flush()
 }
 
-pub(super) fn base64(bytes: &[u8]) -> String {
+fn base64(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);

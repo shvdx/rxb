@@ -91,7 +91,7 @@ pub(super) fn prompt_key(state: &mut State, layout: &Layout, code: KeyCode) -> i
     Ok(())
 }
 
-pub(super) fn prompt_seek(
+fn prompt_seek(
     target: Target,
     query: &str,
     patch: &Patch,
@@ -142,12 +142,7 @@ pub(super) fn prompt_seek(
     }
 }
 
-pub(super) fn is_hit(
-    lines: &[diff::Line],
-    split_rows: Option<&[Row]>,
-    at: usize,
-    query: &str,
-) -> bool {
+fn is_hit(lines: &[diff::Line], split_rows: Option<&[Row]>, at: usize, query: &str) -> bool {
     let hit = |i: usize| code(&lines[i]).is_some_and(|t| !diff::find::matches(t, query).is_empty());
 
     match split_rows {
@@ -227,7 +222,7 @@ pub(super) fn search_count(
     }
 }
 
-pub(super) fn tally(count: usize, at: usize, hit: impl Fn(usize) -> bool) -> String {
+fn tally(count: usize, at: usize, hit: impl Fn(usize) -> bool) -> String {
     let total = (0..count).filter(|&k| hit(k)).count();
 
     if total == 0 {
@@ -239,7 +234,7 @@ pub(super) fn tally(count: usize, at: usize, hit: impl Fn(usize) -> bool) -> Str
     format!("{k}/{total}")
 }
 
-pub(super) fn seek_list(
+fn seek_list(
     count: usize,
     from: usize,
     forward: bool,
@@ -316,7 +311,7 @@ pub(super) fn lit(text: &str, style: Style) -> Vec<Span<'static>> {
     out
 }
 
-pub(super) fn found_count(
+fn found_count(
     lines: &[diff::Line],
     rows: &[Row],
     files: &[FileStat],

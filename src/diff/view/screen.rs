@@ -216,7 +216,7 @@ pub(super) fn visible(tree: &[Entry], collapsed: &[bool]) -> Vec<usize> {
     out
 }
 
-pub(super) fn file_stats(lines: &[diff::Line]) -> Vec<FileStat> {
+fn file_stats(lines: &[diff::Line]) -> Vec<FileStat> {
     let mut out: Vec<FileStat> = Vec::new();
 
     for (i, line) in lines.iter().enumerate() {
@@ -256,7 +256,7 @@ pub(super) fn is_change(line: &diff::Line) -> bool {
     matches!(line, diff::Line::Add { .. } | diff::Line::Del { .. })
 }
 
-pub(super) fn is_change_row(lines: &[diff::Line], split_rows: Option<&[Row]>, at: usize) -> bool {
+fn is_change_row(lines: &[diff::Line], split_rows: Option<&[Row]>, at: usize) -> bool {
     match split_rows {
         Some(rows) => match rows[at] {
             Row::Pair(old, new) => old.or(new).is_some_and(|i| is_change(&lines[i])),
@@ -381,7 +381,7 @@ pub(super) fn settle(
     nav.top = fits;
 }
 
-pub(super) fn centered_top(
+fn centered_top(
     cursor: usize,
     start: usize,
     height: usize,
@@ -402,11 +402,7 @@ pub(super) fn centered_top(
     top
 }
 
-pub(super) fn last_top(
-    range: Range<usize>,
-    height: usize,
-    row_height: impl Fn(usize) -> usize,
-) -> usize {
+fn last_top(range: Range<usize>, height: usize, row_height: impl Fn(usize) -> usize) -> usize {
     let mut used = 0;
 
     for at in range.clone().rev() {

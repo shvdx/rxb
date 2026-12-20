@@ -38,11 +38,7 @@ pub(super) fn sections_tree(
     (tree, changes_at, staged_at)
 }
 
-pub(super) fn part_tree(
-    lines: &[diff::Line],
-    files: &[FileStat],
-    mut picked: Vec<usize>,
-) -> Vec<Entry> {
+fn part_tree(lines: &[diff::Line], files: &[FileStat], mut picked: Vec<usize>) -> Vec<Entry> {
     picked.sort_by(|&a, &b| file_path(lines, files[a]).cmp(file_path(lines, files[b])));
 
     let paths = picked.iter().map(|&f| file_path(lines, files[f]));
@@ -111,7 +107,7 @@ pub(super) fn reload_work(work: &mut Screen, keep_file: bool) -> io::Result<()> 
     Ok(())
 }
 
-pub(super) fn same_file(old: &Patch, file: usize, new: &Patch) -> Option<usize> {
+fn same_file(old: &Patch, file: usize, new: &Patch) -> Option<usize> {
     let stage = *old.stages.get(file)?;
     let path = file_path(&old.lines, old.files[file]);
 
@@ -119,7 +115,7 @@ pub(super) fn same_file(old: &Patch, file: usize, new: &Patch) -> Option<usize> 
         .find(|&f| new.stages[f] == stage && file_path(&new.lines, new.files[f]) == path)
 }
 
-pub(super) fn entry_label<'a>(
+fn entry_label<'a>(
     entry: &'a Entry,
     patch: &Patch,
     is_current: bool,
@@ -306,7 +302,7 @@ pub(super) fn draw_files(
     }
 }
 
-pub(super) fn section_heights<const N: usize>(height: u16, needs: [u16; N]) -> [u16; N] {
+fn section_heights<const N: usize>(height: u16, needs: [u16; N]) -> [u16; N] {
     if needs.iter().sum::<u16>() <= height {
         return needs;
     }
@@ -332,7 +328,7 @@ pub(super) fn section_heights<const N: usize>(height: u16, needs: [u16; N]) -> [
     out
 }
 
-pub(super) fn draw_band(
+fn draw_band(
     frame: &mut Frame,
     area: Rect,
     title: &str,
@@ -361,7 +357,7 @@ pub(super) fn draw_band(
     }
 }
 
-pub(super) fn draw_entries(
+fn draw_entries(
     frame: &mut Frame,
     area: Rect,
     patch: &Patch,

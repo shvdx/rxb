@@ -84,7 +84,7 @@ pub(super) fn tint(frame: &mut Frame, area: Rect, bg: Color) {
     }
 }
 
-pub(super) fn mark_cursor(
+fn mark_cursor(
     frame: &mut Frame,
     view: Rect,
     lines: &[diff::Line],
@@ -142,7 +142,7 @@ pub(super) fn mark_cursor(
     }
 }
 
-pub(super) fn cursor_bg(line: &diff::Line) -> Color {
+fn cursor_bg(line: &diff::Line) -> Color {
     let tints = palette::tints();
 
     match line {
@@ -152,13 +152,13 @@ pub(super) fn cursor_bg(line: &diff::Line) -> Color {
     }
 }
 
-pub(super) fn grow(drawn: &mut [(usize, Rect)], y: u16) {
+fn grow(drawn: &mut [(usize, Rect)], y: u16) {
     if let Some((_, rect)) = drawn.last_mut() {
         rect.height = y - rect.y;
     }
 }
 
-pub(super) fn draw_split(
+fn draw_split(
     frame: &mut Frame,
     area: Rect,
     lines: &[diff::Line],
@@ -384,13 +384,13 @@ pub(super) fn row<'a>(
     }
 }
 
-pub(super) fn gutter(old: Option<u32>, new: Option<u32>) -> String {
+fn gutter(old: Option<u32>, new: Option<u32>) -> String {
     let num = |n: Option<u32>| n.map_or_else(|| "    ".to_owned(), |n| format!("{n:>4}"));
 
     format!("{} {} ", num(old), num(new))
 }
 
-pub(super) fn wrapped<'a>(
+fn wrapped<'a>(
     gutter: String,
     mark: char,
     text: &'a str,
@@ -424,7 +424,7 @@ pub(super) fn wrapped<'a>(
         .collect()
 }
 
-pub(super) fn breaks(text: &str, cols: usize) -> Vec<Range<usize>> {
+fn breaks(text: &str, cols: usize) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let (mut start, mut used) = (0, 0);
 
@@ -442,7 +442,7 @@ pub(super) fn breaks(text: &str, cols: usize) -> Vec<Range<usize>> {
     out
 }
 
-pub(super) fn tinted(line: Line<'_>, style: Style) -> Line<'_> {
+fn tinted(line: Line<'_>, style: Style) -> Line<'_> {
     match style.bg {
         Some(bg) => line.bg(bg),
         None => line,

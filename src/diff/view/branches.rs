@@ -42,7 +42,7 @@ pub(super) fn branch_entries(branches: &[Branch]) -> Vec<Entry> {
     out
 }
 
-pub(super) fn remote_split(branch: &Branch) -> Option<(&str, &str)> {
+fn remote_split(branch: &Branch) -> Option<(&str, &str)> {
     branch
         .refname
         .strip_prefix("refs/remotes/")
@@ -164,12 +164,7 @@ pub(super) fn branch_key(
     Ok(None)
 }
 
-pub(super) fn branch_label(
-    entry: &Entry,
-    is_shown: bool,
-    is_head: bool,
-    is_collapsed: bool,
-) -> Line<'_> {
+fn branch_label(entry: &Entry, is_shown: bool, is_head: bool, is_collapsed: bool) -> Line<'_> {
     let marker = if is_shown { "▌" } else { " " };
 
     let mut spans = vec![

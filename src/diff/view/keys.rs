@@ -85,7 +85,7 @@ pub(super) fn on_key(
     Ok(Flow::Done)
 }
 
-pub(super) fn global_key(
+fn global_key(
     terminal: &mut DefaultTerminal,
     state: &mut State,
     layout: &Layout,
@@ -126,7 +126,7 @@ pub(super) fn global_key(
     Ok(Flow::Done)
 }
 
-pub(super) fn commit_staged(terminal: &mut DefaultTerminal, state: &mut State) -> io::Result<()> {
+fn commit_staged(terminal: &mut DefaultTerminal, state: &mut State) -> io::Result<()> {
     let stages = &state.work.patch.stages;
 
     if stages.contains(&Stage::Unmerged) {
@@ -147,7 +147,7 @@ pub(super) fn commit_staged(terminal: &mut DefaultTerminal, state: &mut State) -
     Ok(())
 }
 
-pub(super) fn start_sync(state: &mut State, key: char) -> io::Result<()> {
+fn start_sync(state: &mut State, key: char) -> io::Result<()> {
     if let Some(running) = &state.job {
         state.notice = Some(format!("busy: {}…", running.doing));
     } else {
@@ -174,7 +174,7 @@ pub(super) fn start_sync(state: &mut State, key: char) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn screen_key(
+fn screen_key(
     terminal: &mut DefaultTerminal,
     state: &mut State,
     layout: &Layout,
@@ -244,7 +244,7 @@ pub(super) fn screen_key(
     Ok(())
 }
 
-pub(super) fn toggle_tree(nav: &mut Nav) {
+fn toggle_tree(nav: &mut Nav) {
     nav.show_tree = !nav.show_tree;
     nav.focus = if nav.show_tree {
         Focus::List
@@ -253,7 +253,7 @@ pub(super) fn toggle_tree(nav: &mut Nav) {
     };
 }
 
-pub(super) fn copy_lines(state: &mut State) -> io::Result<()> {
+fn copy_lines(state: &mut State) -> io::Result<()> {
     let Screen { patch, nav, .. } = screen_mut(state.tab, &mut state.opened, &mut state.work);
     let copied = copy_picked(&patch.lines, &patch.rows, *nav)?;
 
@@ -262,7 +262,7 @@ pub(super) fn copy_lines(state: &mut State) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn edit_file(terminal: &mut DefaultTerminal, state: &mut State) -> io::Result<String> {
+fn edit_file(terminal: &mut DefaultTerminal, state: &mut State) -> io::Result<String> {
     let Screen { patch, nav, .. } = &state.work;
     let file = match nav.focus {
         Focus::List => patch.tree[nav.entry].file,
@@ -288,7 +288,7 @@ pub(super) fn edit_file(terminal: &mut DefaultTerminal, state: &mut State) -> io
     }
 }
 
-pub(super) fn take_conflict_side(state: &mut State, side: char) -> String {
+fn take_conflict_side(state: &mut State, side: char) -> String {
     let Screen { patch, nav, .. } = &state.work;
     let picked = match nav.focus {
         Focus::List => files_under(&patch.tree, nav.entry),
@@ -314,7 +314,7 @@ pub(super) fn take_conflict_side(state: &mut State, side: char) -> String {
     }
 }
 
-pub(super) fn list_focus_key(state: &mut State, code: KeyCode) {
+fn list_focus_key(state: &mut State, code: KeyCode) {
     let tab = state.tab;
     let Screen {
         patch,
@@ -354,7 +354,7 @@ pub(super) fn list_focus_key(state: &mut State, code: KeyCode) {
     }
 }
 
-pub(super) fn diff_focus_key(state: &mut State, layout: &Layout, key: KeyEvent) {
+fn diff_focus_key(state: &mut State, layout: &Layout, key: KeyEvent) {
     let Screen { patch, nav, .. } = screen_mut(state.tab, &mut state.opened, &mut state.work);
     let range = layout.range.clone();
     let picked = diff_key(nav, key, layout.height, range, &patch.lines, &patch.rows);
@@ -372,7 +372,7 @@ pub(super) fn diff_focus_key(state: &mut State, layout: &Layout, key: KeyEvent) 
     }
 }
 
-pub(super) fn list_key(
+fn list_key(
     nav: &mut Nav,
     code: KeyCode,
     tree: &[Entry],
@@ -416,7 +416,7 @@ pub(super) fn list_key(
     None
 }
 
-pub(super) fn toggle_stage(patch: &Patch, picked: &[usize]) -> io::Result<()> {
+fn toggle_stage(patch: &Patch, picked: &[usize]) -> io::Result<()> {
     for &f in picked
         .iter()
         .filter(|&&f| patch.stages[f] == Stage::Unmerged)
@@ -452,7 +452,7 @@ pub(super) fn toggle_stage(patch: &Patch, picked: &[usize]) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn diff_key(
+fn diff_key(
     nav: &mut Nav,
     key: KeyEvent,
     height: usize,
@@ -516,7 +516,7 @@ pub(super) fn diff_key(
     None
 }
 
-pub(super) fn picked_lines(nav: Nav, lines: &[diff::Line], rows: &[Row]) -> Vec<usize> {
+fn picked_lines(nav: Nav, lines: &[diff::Line], rows: &[Row]) -> Vec<usize> {
     let to_lines = |at: usize| -> Vec<usize> {
         if !nav.is_split {
             return vec![at];
@@ -556,7 +556,7 @@ pub(super) fn picked_lines(nav: Nav, lines: &[diff::Line], rows: &[Row]) -> Vec<
     (start..=end).collect()
 }
 
-pub(super) fn stage_lines(patch: &Patch, file: usize, picked: &[usize]) -> io::Result<()> {
+fn stage_lines(patch: &Patch, file: usize, picked: &[usize]) -> io::Result<()> {
     let path = file_path(&patch.lines, patch.files[file]);
     let reverse = match patch.stages[file] {
         Stage::Unmerged => return Err(io::Error::other("resolve conflicts first")),
@@ -573,7 +573,7 @@ pub(super) fn stage_lines(patch: &Patch, file: usize, picked: &[usize]) -> io::R
     }
 }
 
-pub(super) fn shift(tab: Tab, by: usize) -> Tab {
+fn shift(tab: Tab, by: usize) -> Tab {
     let at = TAGS
         .iter()
         .position(|(t, _)| *t == tab)
