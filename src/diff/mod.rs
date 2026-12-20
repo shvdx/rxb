@@ -96,6 +96,34 @@ fn job(doing: &'static str, done: &'static str, args: Vec<String>) -> Job {
     }
 }
 
+fn switch(branch: &Branch, branches: &[Branch]) -> Job {
+    job("switching", "switched", switch_args(branch, branches))
+}
+
+fn switch_args(branch: &Branch, branches: &[Branch]) -> Vec<String> {
+    let mut args = vec!["switch".to_owned(), "--quiet".to_owned()];
+    let remote = branch
+        .refname
+        .strip_prefix("refs/remotes/")
+        .and_then(|r| r.split_once('/'));
+
+    match remote {
+        None => args.push(branch.name.clone()),
+        Some((_, local)) => {
+            let refname = format!("refs/heads/{local}");
+
+            if branches.iter().any(|b| b.refname == refname) {
+                args.push(local.to_owned());
+            } else {
+                args.push("--track".to_owned());
+                args.push(branch.name.clone());
+            }
+        }
+    }
+
+    args
+}
+
 fn fetch_all() -> Job {
     job(
         "fetching",
@@ -432,6 +460,21 @@ fn hunk_start(text: &str) -> Option<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_branch_switches_to_existing_local_or_tracks() {
+        let all = parse_branches(
+            "*\0refs/heads/main\n \0refs/heads/feat\n \
+             \0refs/remotes/origin/feat\n \0refs/remotes/origin/new",
+        );
+
+        assert_eq!(switch_args(&all[0], &all), ["switch", "--quiet", "main"]);
+        assert_eq!(switch_args(&all[2], &all), ["switch", "--quiet", "feat"]);
+        assert_eq!(
+            switch_args(&all[3], &all),
+            ["switch", "--quiet", "--track", "origin/new"]
+        );
+    }
 
     #[test]
     fn branches_skip_remote_head_and_mark_current() {

@@ -39,6 +39,19 @@ const TAGS: [(Tab, &str); 4] = [
     (Tab::Stash, "Stash"),
 ];
 
+const BRANCH_HINTS: &[&str] = &[
+    "j/k",
+    "space switch",
+    "/ find",
+    "l/h fold",
+    "r reload",
+    "f/p/P sync",
+    "c commit",
+    ": cmd",
+    "? help",
+    "q quit",
+];
+
 const LIST_HINTS: &[&str] = &[
     "j/k",
     "enter open",
@@ -79,6 +92,7 @@ const COMMIT_HINTS: &[&str] = &[
     "j/k",
     "enter open",
     "h/l panes",
+    "space switch",
     "/ find",
     "r reload",
     "f/p/P sync",
@@ -116,6 +130,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("enter / l", "open file, toggle folder"),
             ("h", "fold folder, go to parent"),
             ("space", "stage / unstage file or folder"),
+            ("space", "switch branch (branches section)"),
             ("\\", "hide / show tree"),
             ("s", "split / inline diff"),
             ("esc", "clear find"),
@@ -140,6 +155,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("j / k", "move"),
             ("enter", "open commit, load branch"),
             ("h / l", "branches / log"),
+            ("space", "switch to branch (branch pane)"),
             ("\\", "hide / show branches"),
             ("esc", "close commit, clear find"),
         ],
@@ -200,6 +216,12 @@ impl Prompt {
         history.at = self.at;
         history.top = self.top;
     }
+}
+
+enum Act {
+    Stay,
+    Open,
+    Switch(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -490,6 +512,7 @@ fn event_loop(
     let mut help = false;
     let mut output: Option<Output> = None;
     let mut command: Option<String> = None;
+    let mut on_branches = false;
     let mut drawn: Vec<(usize, Rect)> = Vec::new();
     let mut drag = Drag::Idle;
     let mut history = History::new(commits, &branches);
@@ -560,10 +583,21 @@ fn event_loop(
         let height = (size.height as usize).saturating_sub(2 + head_rows);
         let width = (size.width as usize).saturating_sub(2);
         let list_cols = if nav.show_tree {
-            list_width(patch, width)
+            let branch_cols = if tab == Tab::Diff {
+                branch_width_of(&history)
+            } else {
+                0
+            };
+
+            list_width(patch, branch_cols, width)
         } else {
             0
         };
+        let in_branches = tab == Tab::Diff
+            && nav.show_tree
+            && nav.focus == Focus::List
+            && !history.tree.is_empty()
+            && (on_branches || files.is_empty());
         let view_width = width.saturating_sub(list_cols);
 
         let range = file_range(lines.len(), rows, files, nav.selected, nav.is_split);
@@ -591,6 +625,7 @@ fn event_loop(
                 _ if help => HELP_HINTS,
                 _ if prompt.is_some() => PROMPT_HINTS,
                 (true, _) => COMMIT_HINTS,
+                (false, Focus::List) if in_branches => BRANCH_HINTS,
                 (false, Focus::List) => LIST_HINTS,
                 (false, Focus::Diff) => DIFF_HINTS,
             };
@@ -633,9 +668,10 @@ fn event_loop(
             }
 
             let query = super::find::query();
-            let target = prompt
-                .as_ref()
-                .map_or(target_of(in_log, history.focus, nav.focus), |p| p.target);
+            let target = prompt.as_ref().map_or(
+                target_of(in_log, in_branches, history.focus, nav.focus),
+                |p| p.target,
+            );
             let is_searchable = matches!(tab, Tab::Diff | Tab::Commits);
 
             if is_searchable && (prompt.is_some() || !query.is_empty()) {
@@ -703,7 +739,9 @@ fn event_loop(
                 ..body
             };
 
-            draw_files(f, list, patch, collapsed, *nav);
+            let branch_part = (tab == Tab::Diff).then_some((&history, &branches[..], in_branches));
+
+            draw_files(f, list, patch, collapsed, *nav, branch_part);
 
             let visible = nav.top..range.end;
             drawn = if nav.is_split {
@@ -957,7 +995,7 @@ fn event_loop(
         }
 
         if in_log && key.code == KeyCode::Char('/') {
-            let target = target_of(true, history.focus, nav.focus);
+            let target = target_of(true, false, history.focus, nav.focus);
 
             prompt = Some(Prompt::new(target, *nav, &history));
             continue;
@@ -965,7 +1003,7 @@ fn event_loop(
 
         if in_log {
             match history_key(&mut history, key.code, &branches) {
-                Ok(true) => {
+                Ok(Act::Open) => {
                     if let Some(commit) = history.commits.get(history.at) {
                         match open_commit(commit) {
                             Ok(screen) => opened = Some(screen),
@@ -973,7 +1011,10 @@ fn event_loop(
                         }
                     }
                 }
-                Ok(false) => {}
+                Ok(Act::Switch(b)) => {
+                    notice = start_switch(&mut job, &mut history, &branches, b);
+                }
+                Ok(Act::Stay) => {}
                 Err(err) => notice = Some(failure(&err)),
             }
 
@@ -989,7 +1030,7 @@ fn event_loop(
             continue;
         }
 
-        if matches!(tab, Tab::Prs | Tab::Stash) || files.is_empty() {
+        if matches!(tab, Tab::Prs | Tab::Stash) {
             continue;
         }
 
@@ -1003,10 +1044,44 @@ fn event_loop(
             continue;
         }
 
-        if key.code == KeyCode::Char('/') {
-            let target = target_of(false, history.focus, nav.focus);
+        if key.code == KeyCode::Char('/') && (in_branches || !files.is_empty()) {
+            let target = target_of(false, in_branches, history.focus, nav.focus);
 
             prompt = Some(Prompt::new(target, *nav, &history));
+            continue;
+        }
+
+        if in_branches {
+            on_branches = true;
+
+            let row = history.tree[history.entry].file;
+            let is_top = visible(&history.tree, &history.collapsed).first() == Some(&history.entry);
+            let files_shown = visible(tree, collapsed);
+
+            match (key.code, row) {
+                (KeyCode::Char('k') | KeyCode::Up, _) if is_top && !files_shown.is_empty() => {
+                    on_branches = false;
+                    pick(nav, tree, files_shown[files_shown.len() - 1]);
+                }
+                (KeyCode::Char('g') | KeyCode::Home, _) if !files_shown.is_empty() => {
+                    on_branches = false;
+                    pick(nav, tree, files_shown[0]);
+                }
+                (KeyCode::Char(' ') | KeyCode::Enter, Some(b)) => {
+                    notice = start_switch(&mut job, &mut history, &branches, b);
+                }
+                (KeyCode::Char('l'), Some(_)) => {}
+                (code, _) => {
+                    if let Err(err) = branch_key(&mut history, code, &branches) {
+                        notice = Some(failure(&err));
+                    }
+                }
+            }
+
+            continue;
+        }
+
+        if files.is_empty() {
             continue;
         }
 
@@ -1018,6 +1093,24 @@ fn event_loop(
 
         match nav.focus {
             Focus::List => {
+                let shown = visible(tree, collapsed);
+                let branch_rows = visible(&history.tree, &history.collapsed);
+                let to_branches = match key.code {
+                    KeyCode::Char('j') | KeyCode::Down if shown.last() == Some(&nav.entry) => {
+                        branch_rows.first()
+                    }
+                    KeyCode::Char('G') | KeyCode::End => branch_rows.last(),
+                    _ => None,
+                };
+
+                if tab == Tab::Diff
+                    && let Some(&entry) = to_branches
+                {
+                    on_branches = true;
+                    history.entry = entry;
+                    continue;
+                }
+
                 let picked = list_key(nav, key.code, tree, collapsed, rows);
 
                 if let Some(picked) = picked
@@ -1408,7 +1501,7 @@ fn tabs_title(active: Tab) -> Line<'static> {
     Line::from(spans)
 }
 
-fn history_key(history: &mut History, code: KeyCode, branches: &[Branch]) -> io::Result<bool> {
+fn history_key(history: &mut History, code: KeyCode, branches: &[Branch]) -> io::Result<Act> {
     if code == KeyCode::Char('\\') {
         history.show_branches = !history.show_branches;
         history.focus = if history.show_branches {
@@ -1416,12 +1509,12 @@ fn history_key(history: &mut History, code: KeyCode, branches: &[Branch]) -> io:
         } else {
             Pane::Commits
         };
-        return Ok(false);
+        return Ok(Act::Stay);
     }
 
     match history.focus {
         Pane::Commits => match code {
-            KeyCode::Enter => return Ok(true),
+            KeyCode::Enter => return Ok(Act::Open),
             KeyCode::Char('n') | KeyCode::Char('N') => {
                 let query = super::find::query();
                 let hit = |k: usize| commit_hit(&history.commits[k], &query);
@@ -1437,15 +1530,23 @@ fn history_key(history: &mut History, code: KeyCode, branches: &[Branch]) -> io:
             }
             _ => history.at = commit_key(history.at, code, history.commits.len()),
         },
-        Pane::Branches => branch_key(history, code, branches)?,
+        Pane::Branches => {
+            if let Some(branch) = branch_key(history, code, branches)? {
+                return Ok(Act::Switch(branch));
+            }
+        }
     }
 
-    Ok(false)
+    Ok(Act::Stay)
 }
 
-fn branch_key(history: &mut History, code: KeyCode, branches: &[Branch]) -> io::Result<()> {
+fn branch_key(
+    history: &mut History,
+    code: KeyCode,
+    branches: &[Branch],
+) -> io::Result<Option<usize>> {
     if history.tree.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
 
     let shown = visible(&history.tree, &history.collapsed);
@@ -1469,6 +1570,7 @@ fn branch_key(history: &mut History, code: KeyCode, branches: &[Branch]) -> io::
         KeyCode::Enter if entry.file.is_none() => {
             history.collapsed[history.entry] = !history.collapsed[history.entry]
         }
+        KeyCode::Char(' ') => return Ok(entry.file),
         KeyCode::Char('l') if entry.file.is_none() => history.collapsed[history.entry] = false,
         KeyCode::Enter | KeyCode::Char('l') => {
             if let Some(branch) = entry.file {
@@ -1495,7 +1597,7 @@ fn branch_key(history: &mut History, code: KeyCode, branches: &[Branch]) -> io::
         _ => {}
     }
 
-    Ok(())
+    Ok(None)
 }
 
 fn branch_label(entry: &Entry, is_shown: bool, is_head: bool, is_collapsed: bool) -> Line<'_> {
@@ -1554,24 +1656,38 @@ fn draw_branches(frame: &mut Frame, area: Rect, history: &History, branches: &[B
     frame.render_widget(block, area);
 
     let shown = visible(&history.tree, &history.collapsed);
-    let at = shown.iter().position(|&k| k == history.entry).unwrap_or(0);
-    let first = at.saturating_sub((inner.height as usize).saturating_sub(1));
+    let has_cursor = history.focus == Pane::Branches;
 
-    for (y, &k) in (inner.y..inner.bottom()).zip(shown.iter().skip(first)) {
+    draw_branch_rows(frame, inner, history, branches, &shown, has_cursor, true);
+}
+
+fn draw_branch_rows(
+    frame: &mut Frame,
+    area: Rect,
+    history: &History,
+    branches: &[Branch],
+    shown: &[usize],
+    has_cursor: bool,
+    marks_shown: bool,
+) {
+    let at = shown.iter().position(|&k| k == history.entry).unwrap_or(0);
+    let first = at.saturating_sub((area.height as usize).saturating_sub(1));
+
+    for (y, &k) in (area.y..area.bottom()).zip(shown.iter().skip(first)) {
         let rect = Rect {
             y,
             height: 1,
-            ..inner
+            ..area
         };
 
         let entry = &history.tree[k];
-        let is_shown = entry.file.is_some() && entry.file == history.branch;
+        let is_shown = marks_shown && entry.file.is_some() && entry.file == history.branch;
         let is_head = entry.file.is_some_and(|b| branches[b].is_head);
         let label = branch_label(entry, is_shown, is_head, history.collapsed[k]);
 
         frame.render_widget(label, rect);
 
-        if k == history.entry && history.focus == Pane::Branches {
+        if k == history.entry && has_cursor {
             tint(frame, rect, palette::tints().select);
         }
     }
@@ -1644,6 +1760,12 @@ fn failure(err: &io::Error) -> String {
         .to_owned()
 }
 
+fn row_id(entry: &Entry, branches: &[Branch]) -> (usize, String, Option<String>) {
+    let refname = entry.file.map(|b| branches[b].refname.clone());
+
+    (entry.depth, entry.name.clone(), refname)
+}
+
 fn reload_all(
     work: &mut Screen,
     history: &mut History,
@@ -1652,9 +1774,33 @@ fn reload_all(
     reload_work(work, true)?;
 
     let shown = history.branch.map(|b| branches[b].refname.clone());
+    let cursor = history.tree.get(history.entry).map(|e| row_id(e, branches));
+    let folded: Vec<_> = history
+        .tree
+        .iter()
+        .zip(&history.collapsed)
+        .filter(|&(_, &is_folded)| is_folded)
+        .map(|(e, _)| row_id(e, branches))
+        .collect();
 
     *branches = super::branches()?;
-    history.set_branches(branches, shown.as_deref());
+
+    let head = branches
+        .iter()
+        .find(|b| b.is_head)
+        .map(|b| b.refname.clone());
+
+    history.set_branches(branches, shown.or(head).as_deref());
+
+    for (k, entry) in history.tree.iter().enumerate() {
+        let id = row_id(entry, branches);
+
+        history.collapsed[k] = folded.contains(&id);
+
+        if cursor.as_ref() == Some(&id) {
+            history.entry = k;
+        }
+    }
 
     let rev = history
         .branch
@@ -1906,15 +2052,25 @@ fn entry_label<'a>(
     Line::from(spans)
 }
 
-fn list_width(patch: &Patch, width: usize) -> usize {
+fn list_width(patch: &Patch, branch_cols: usize, width: usize) -> usize {
     let widest = patch
         .tree
         .iter()
         .map(|e| entry_label(e, patch, false, false).width())
         .max()
-        .unwrap_or(0);
+        .unwrap_or(0)
+        .max(branch_cols);
 
     pane_width(widest, width)
+}
+
+fn branch_width_of(history: &History) -> usize {
+    history
+        .tree
+        .iter()
+        .map(|e| branch_label(e, false, false, false).width())
+        .max()
+        .unwrap_or(0)
 }
 
 fn pane_width(widest: usize, width: usize) -> usize {
@@ -1927,7 +2083,14 @@ fn pane_width(widest: usize, width: usize) -> usize {
         .min(width / 3)
 }
 
-fn draw_files(frame: &mut Frame, area: Rect, patch: &Patch, collapsed: &[bool], nav: Nav) {
+fn draw_files(
+    frame: &mut Frame,
+    area: Rect,
+    patch: &Patch,
+    collapsed: &[bool],
+    nav: Nav,
+    branch_part: Option<(&History, &[Branch], bool)>,
+) {
     if area.width == 0 {
         return;
     }
@@ -1942,42 +2105,126 @@ fn draw_files(frame: &mut Frame, area: Rect, patch: &Patch, collapsed: &[bool], 
     let shown = visible(&patch.tree, collapsed);
     let split = shown.partition_point(|&k| k < patch.staged_at);
     let (changes, staged) = shown.split_at(split);
+    let branch_rows = branch_part.map_or(Vec::new(), |(history, ..)| {
+        visible(&history.tree, &history.collapsed)
+    });
+    let in_branches = branch_part.is_some_and(|(.., in_branches)| in_branches);
+    let has_cursor = nav.focus == Focus::List;
 
-    if staged.is_empty() {
-        draw_entries(frame, inner, patch, collapsed, nav, changes);
-        return;
+    let section = |rows: usize, above: usize| -> u16 {
+        if rows == 0 {
+            0
+        } else {
+            rows as u16 + 1 + u16::from(above > 0)
+        }
+    };
+
+    let heights = section_heights(
+        inner.height,
+        [
+            changes.len() as u16,
+            section(staged.len(), changes.len()),
+            section(branch_rows.len(), changes.len() + staged.len()),
+        ],
+    );
+
+    let changes_area = Rect {
+        height: heights[0],
+        ..inner
+    };
+    let staged_area = Rect {
+        y: changes_area.bottom(),
+        height: heights[1],
+        ..inner
+    };
+    let branch_area = Rect {
+        y: staged_area.bottom(),
+        height: heights[2],
+        ..inner
+    };
+
+    let file_cursor = has_cursor && !in_branches;
+    let staged_list = draw_band(frame, staged_area, " Staged", !changes.is_empty());
+
+    draw_entries(
+        frame,
+        changes_area,
+        patch,
+        collapsed,
+        nav,
+        changes,
+        file_cursor,
+    );
+    draw_entries(
+        frame,
+        staged_list,
+        patch,
+        collapsed,
+        nav,
+        staged,
+        file_cursor,
+    );
+
+    if let Some((history, branches, _)) = branch_part {
+        let has_above = !shown.is_empty();
+        let list = draw_band(frame, branch_area, " Branches", has_above);
+        let branch_cursor = has_cursor && in_branches;
+
+        draw_branch_rows(
+            frame,
+            list,
+            history,
+            branches,
+            &branch_rows,
+            branch_cursor,
+            false,
+        );
+    }
+}
+
+fn section_heights(height: u16, needs: [u16; 3]) -> [u16; 3] {
+    if needs.iter().sum::<u16>() <= height {
+        return needs;
     }
 
-    let low_min = (staged.len() as u16 + 2)
-        .min(inner.height / 2)
-        .max(3)
-        .min(inner.height);
+    let cap = (height / 3).max(3);
+    let mut out = needs.map(|need| need.min(cap));
+    let mut spare = height.saturating_sub(out.iter().sum());
 
-    let top = Rect {
-        height: (changes.len() as u16).min(inner.height - low_min),
-        ..inner
+    for k in 0..3 {
+        let more = (needs[k] - out[k]).min(spare);
+
+        out[k] += more;
+        spare -= more;
+    }
+
+    out[0] = out[0].min(height);
+    out[1] = out[1].min(height - out[0]);
+    out[2] = out[2].min(height - out[0] - out[1]);
+    out
+}
+
+fn draw_band(frame: &mut Frame, area: Rect, title: &str, has_above: bool) -> Rect {
+    if area.height == 0 {
+        return area;
+    }
+
+    let gap = u16::from(has_above && area.height >= 3);
+    let header = Rect {
+        y: area.y + gap,
+        height: 1,
+        ..area
     };
-
-    let gap = u16::from(inner.height - top.height >= 3);
-
-    let low = Rect {
-        y: inner.y + top.height + gap,
-        height: inner.height - top.height - gap,
-        ..inner
-    };
-
     let band = Style::new().bg(palette::tints().band).fg(Color::Reset);
-    let header = Rect { height: 1, ..low };
-    let low_inner = Rect {
-        y: low.y + 1,
-        height: low.height.saturating_sub(1),
-        ..low
-    };
 
     frame.buffer_mut().set_style(header, band);
-    frame.render_widget(Line::styled(" Staged", band), header);
-    draw_entries(frame, top, patch, collapsed, nav, changes);
-    draw_entries(frame, low_inner, patch, collapsed, nav, staged);
+    frame.render_widget(Line::styled(title.to_owned(), band), header);
+
+    Rect {
+        y: header.bottom(),
+        height: area.height - gap - 1,
+        ..area
+    }
 }
 
 fn draw_entries(
@@ -1987,6 +2234,7 @@ fn draw_entries(
     collapsed: &[bool],
     nav: Nav,
     part: &[usize],
+    has_cursor: bool,
 ) {
     let at = part.iter().position(|&k| k == nav.entry);
     let first = at.map_or(0, |at| {
@@ -2006,7 +2254,7 @@ fn draw_entries(
 
         frame.render_widget(label, rect);
 
-        if k == nav.entry && nav.focus == Focus::List {
+        if k == nav.entry && has_cursor {
             tint(frame, rect, palette::tints().select);
         }
     }
@@ -2548,8 +2796,9 @@ fn status(
     )
 }
 
-fn target_of(in_log: bool, pane: Pane, focus: Focus) -> Target {
+fn target_of(in_log: bool, in_branches: bool, pane: Pane, focus: Focus) -> Target {
     match (in_log, pane, focus) {
+        _ if in_branches => Target::Branches,
         (true, Pane::Branches, _) => Target::Branches,
         (true, Pane::Commits, _) => Target::Log,
         (false, _, Focus::List) => Target::Files,
@@ -2778,6 +3027,27 @@ fn draw_help(frame: &mut Frame, is_open: bool) {
             },
         );
     }
+}
+
+fn start_switch(
+    job: &mut Option<Job>,
+    history: &mut History,
+    branches: &[Branch],
+    b: usize,
+) -> Option<String> {
+    if branches[b].is_head {
+        return Some(format!("already on {}", branches[b].name));
+    }
+
+    if let Some(running) = job {
+        return Some(format!("busy: {}…", running.doing));
+    }
+
+    *job = Some(super::switch(&branches[b], branches));
+    history.branch = None;
+    history.at = 0;
+    history.top = 0;
+    None
 }
 
 fn suspend(terminal: &mut DefaultTerminal, line: &str) -> io::Result<String> {
@@ -3437,7 +3707,16 @@ mod tests {
         let mut terminal = ratatui::Terminal::new(backend).expect("test terminal");
 
         terminal
-            .draw(|f| draw_files(f, f.area(), &screen.patch, &screen.collapsed, screen.nav))
+            .draw(|f| {
+                draw_files(
+                    f,
+                    f.area(),
+                    &screen.patch,
+                    &screen.collapsed,
+                    screen.nav,
+                    None,
+                )
+            })
             .expect("draw");
 
         let buffer = terminal.backend().buffer();
@@ -3449,6 +3728,58 @@ mod tests {
         assert!(row(4).starts_with(" Staged "));
         assert!((0..29).all(|x| buffer[(x, 4)].bg == palette::tints().band));
         assert!(row(6).contains("a.rs"));
+    }
+
+    #[test]
+    fn sections_get_their_rows_then_share_a_short_pane() {
+        assert_eq!(section_heights(20, [3, 4, 5]), [3, 4, 5]);
+        assert_eq!(section_heights(20, [30, 4, 10]), [10, 4, 6]);
+        assert_eq!(section_heights(4, [5, 4, 5]), [3, 1, 0]);
+    }
+
+    #[test]
+    fn branches_band_sits_below_staged() {
+        let file = |p: &str| super::super::Line::File(p.into());
+        let add = || super::super::Line::Add {
+            new: 1,
+            line: "x".into(),
+        };
+
+        let patch = Patch::work(vec![
+            (Stage::Staged, vec![file("a.rs"), add()]),
+            (Stage::Unstaged, vec![file("b.rs"), add()]),
+            (Stage::Untracked, Vec::new()),
+        ]);
+        let screen = Screen::new(patch);
+        let branches = super::super::parse_branches("*\0refs/heads/main\n \0refs/heads/feat");
+        let history = History::new(Vec::new(), &branches);
+        let part = Some((&history, &branches[..], false));
+
+        let backend = ratatui::backend::TestBackend::new(30, 12);
+        let mut terminal = ratatui::Terminal::new(backend).expect("test terminal");
+
+        terminal
+            .draw(|f| {
+                draw_files(
+                    f,
+                    f.area(),
+                    &screen.patch,
+                    &screen.collapsed,
+                    screen.nav,
+                    part,
+                )
+            })
+            .expect("draw");
+
+        let buffer = terminal.backend().buffer();
+        let row = |y: u16| -> String { (0..30).map(|x| buffer[(x, y)].symbol()).collect() };
+
+        assert!(row(0).contains("b.rs"));
+        assert!(row(2).starts_with(" Staged "));
+        assert!(row(3).contains("a.rs"));
+        assert!(row(5).starts_with(" Branches "));
+        assert!(row(6).contains("feat") || row(6).contains("main"));
+        assert!(row(7).contains("feat") || row(7).contains("main"));
     }
 
     #[test]
