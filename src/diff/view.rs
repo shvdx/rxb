@@ -450,7 +450,7 @@ impl Screen {
             top: 0,
             cursor: 0,
             anchor: None,
-            is_split: true,
+            is_split: false,
             show_tree: true,
             center: false,
         };
