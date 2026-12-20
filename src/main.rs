@@ -17,6 +17,8 @@ enum Commands {
     Diff {
         #[arg(long)]
         staged: bool,
+        #[arg(long, short, value_enum, default_value_t = diff::Tab::Diff)]
+        tab: diff::Tab,
         target: Option<String>,
     },
     Upgrade,
@@ -28,8 +30,8 @@ fn main() {
     match args.commands {
         Commands::Browser => println!("browser"),
         Commands::Doc => println!("doc"),
-        Commands::Diff { .. } => {
-            if let Err(err) = diff::diff() {
+        Commands::Diff { tab, .. } => {
+            if let Err(err) = diff::diff(tab) {
                 eprintln!("rxb: {}", err)
             }
         }

@@ -16,6 +16,8 @@ mod syntax;
 mod tree;
 mod view;
 
+pub use view::Tab;
+
 #[derive(Debug)]
 pub enum Line {
     File(Arc<str>),
@@ -55,7 +57,7 @@ const UNTRACKED_MAX: usize = 200;
 const CONFLICT_CONTEXT: usize = 3;
 const COMMANDS_MAX: usize = 200;
 
-pub fn diff() -> io::Result<()> {
+pub fn diff(tab: Tab) -> io::Result<()> {
     let root = path::Path::new(".");
     let branches = branches()?;
     let missing = missing_remotes(&git::remotes(root)?, &branches);
@@ -72,7 +74,7 @@ pub fn diff() -> io::Result<()> {
         }
     });
 
-    view::run(work()?, log("HEAD")?, branches, fetched)
+    view::run(tab, work()?, log("HEAD")?, branches, fetched)
 }
 
 pub enum Feed {
@@ -527,7 +529,6 @@ pub struct Detail {
     date: String,
     body: String,
     pr: Option<u32>,
-    branches: Vec<String>,
 }
 
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -543,16 +544,11 @@ fn commit_detail(commit: &Commit) -> io::Result<Detail> {
     let root = path::Path::new(".");
     let out = git::show(root, &commit.sha)?;
     let (date, body) = out.split_once('\0').unwrap_or((&out, ""));
-    let branches = git::containing(root, &commit.sha)?
-        .lines()
-        .map(str::to_owned)
-        .collect();
 
     Ok(Detail {
         date: date.to_owned(),
         body: body.trim().to_owned(),
         pr: pr_number(&commit.subject),
-        branches,
     })
 }
 

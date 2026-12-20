@@ -24,8 +24,8 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::{Branch, Commit, Detail, Job, Stage, palette, tree::Entry};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Tab {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum Tab {
     Diff,
     Commits,
     Prs,
@@ -540,11 +540,17 @@ struct State {
 }
 
 impl State {
-    fn new(patch: Patch, commits: Vec<Commit>, branches: Vec<Branch>, job: Option<Job>) -> State {
+    fn new(
+        tab: Tab,
+        patch: Patch,
+        commits: Vec<Commit>,
+        branches: Vec<Branch>,
+        job: Option<Job>,
+    ) -> State {
         State {
             work: Screen::new(patch),
             opened: None,
-            tab: Tab::Diff,
+            tab,
             history: History::new(commits, &branches),
             branches,
             job,
@@ -648,6 +654,7 @@ fn split_rows(lines: &[super::Line]) -> Vec<Row> {
 }
 
 pub fn run(
+    tab: Tab,
     work: Vec<(Stage, Vec<super::Line>)>,
     commits: Vec<Commit>,
     branches: Vec<Branch>,
@@ -657,7 +664,7 @@ pub fn run(
     palette::load();
 
     let patch = Patch::work(work);
-    let result = event_loop(&mut terminal, patch, commits, branches, job);
+    let result = event_loop(&mut terminal, tab, patch, commits, branches, job);
     let released = mouse(false);
     ratatui::restore();
     result.and(released)
@@ -665,12 +672,13 @@ pub fn run(
 
 fn event_loop(
     terminal: &mut DefaultTerminal,
+    tab: Tab,
     patch: Patch,
     commits: Vec<Commit>,
     branches: Vec<Branch>,
     job: Option<Job>,
 ) -> io::Result<()> {
-    let mut state = State::new(patch, commits, branches, job);
+    let mut state = State::new(tab, patch, commits, branches, job);
     let mut stamp = super::stamp().ok();
     let mut input_at = Instant::now();
     let mut checked_at = Instant::now();
@@ -2290,7 +2298,15 @@ fn draw_branches(frame: &mut Frame, area: Rect, history: &History, branches: &[B
     let shown = history.rows();
     let cursor = (history.focus == Pane::Branches).then_some(palette::tints().branch_select);
 
-    draw_branch_rows(frame, inner, history, branches, &shown, cursor, true);
+    draw_branch_rows(
+        frame,
+        inner,
+        history,
+        branches,
+        &shown,
+        cursor,
+        history.branch,
+    );
 }
 
 fn draw_branch_rows(
@@ -2300,7 +2316,7 @@ fn draw_branch_rows(
     branches: &[Branch],
     shown: &[usize],
     cursor: Option<Color>,
-    marks_shown: bool,
+    marked: Option<usize>,
 ) {
     let at = shown.iter().position(|&k| k == history.entry).unwrap_or(0);
     let first = at.saturating_sub((area.height as usize).saturating_sub(1));
@@ -2315,7 +2331,7 @@ fn draw_branch_rows(
         let entry = &history.tree[k];
         let is_marked = match cursor {
             Some(_) => k == history.entry,
-            None => marks_shown && entry.file.is_some() && entry.file == history.branch,
+            None => entry.file.is_some() && entry.file == marked,
         };
         let is_head = entry.file.is_some_and(|b| branches[b].is_head);
         let label = branch_label(entry, is_marked, is_head, history.collapsed[k]);
@@ -2531,21 +2547,11 @@ fn commit_head(commit: &Commit, detail: &Detail, files: &[FileStat]) -> Vec<Line
     let added: u32 = files.iter().map(|f| f.added).sum();
     let removed: u32 = files.iter().map(|f| f.removed).sum();
     let muted = Style::new().fg(palette::tints().muted);
-    let branch = format!("{}{}", contained(&detail.branches), tags(&commit.refs));
 
-    let mut out = vec![
-        Line::styled(
-            format!(" {}", commit.subject),
-            Style::new().add_modifier(Modifier::BOLD),
-        ),
-        Line::from(vec![
-            Span::raw(" "),
-            Span::styled(sha, Style::new().fg(Color::Yellow)),
-            Span::styled(" · ", muted),
-            Span::styled(commit.author.clone(), Style::new().fg(Color::Blue)),
-            Span::styled(pr, Style::new().fg(Color::Magenta)),
-        ]),
-    ];
+    let mut out = vec![Line::styled(
+        format!(" {}", commit.subject),
+        Style::new().add_modifier(Modifier::BOLD),
+    )];
 
     if !detail.body.is_empty() {
         let body: Vec<&str> = detail.body.lines().collect();
@@ -2562,10 +2568,18 @@ fn commit_head(commit: &Commit, detail: &Detail, files: &[FileStat]) -> Vec<Line
 
     out.push(Line::raw(""));
     out.push(Line::from(vec![
+        Span::raw(" "),
+        Span::styled(sha, Style::new().fg(Color::Yellow)),
+        Span::styled(" · ", muted),
+        Span::styled(commit.author.clone(), Style::new().fg(Color::Blue)),
+    ]));
+    out.push(Line::from(vec![
         Span::raw(format!(" {}", detail.date)),
         Span::styled(format!(" · {}", commit.age), muted),
-        Span::styled(branch, Style::new().fg(Color::Magenta)),
+        Span::styled(pr, Style::new().fg(Color::Magenta)),
+        Span::styled(tags(&commit.refs), Style::new().fg(Color::Magenta)),
     ]));
+    out.push(Line::raw(""));
     out.push(Line::from(vec![
         Span::raw(format!(" {} files changed  ", files.len())),
         Span::styled(format!("+{added}"), Style::new().fg(Color::Green)),
@@ -2741,23 +2755,6 @@ fn tags(refs: &str) -> String {
     }
 }
 
-fn contained(branches: &[String]) -> String {
-    const SHOWN_MAX: usize = 3;
-
-    if branches.is_empty() {
-        return String::new();
-    }
-
-    let shown = branches[..branches.len().min(SHOWN_MAX)].join(", ");
-    let more = branches.len().saturating_sub(SHOWN_MAX);
-
-    if more > 0 {
-        format!(" · in {shown} +{more}")
-    } else {
-        format!(" · in {shown}")
-    }
-}
-
 fn draw_head(frame: &mut Frame, area: Rect, head: &[Line<'static>]) {
     if area.height == 0 {
         return;
@@ -2788,7 +2785,7 @@ fn draw_head(frame: &mut Frame, area: Rect, head: &[Line<'static>]) {
 }
 
 fn head_picks(len: usize, room: usize) -> Vec<Option<usize>> {
-    const TAIL: usize = 2;
+    const TAIL: usize = 3;
 
     if len <= room || room <= TAIL + 1 {
         return (0..len.min(room)).map(Some).collect();
@@ -3029,6 +3026,7 @@ fn draw_files(
         let has_above = !shown.is_empty();
         let list = draw_band(frame, areas[3], " Branches", tints.branch_band, has_above);
         let branch_cursor = has_cursor && in_branches;
+        let head = branches.iter().position(|b| b.is_head);
 
         draw_branch_rows(
             frame,
@@ -3037,7 +3035,7 @@ fn draw_files(
             branches,
             &branch_rows,
             branch_cursor.then_some(tints.branch_select),
-            false,
+            head,
         );
     }
 }
@@ -3593,19 +3591,23 @@ fn mark_cursor(
 
         tint(frame, area, bg);
 
-        let number = Rect {
-            height: 1,
-            width: gutter.min(area.width),
-            ..area
-        };
+        let has_numbers = line.is_some_and(|i| code(&lines[i]).is_some());
 
-        frame.buffer_mut().set_style(
-            number,
-            Style::new()
-                .fg(Color::Reset)
-                .add_modifier(Modifier::BOLD)
-                .remove_modifier(Modifier::DIM),
-        );
+        if has_numbers {
+            let number = Rect {
+                height: 1,
+                width: gutter.min(area.width),
+                ..area
+            };
+
+            frame.buffer_mut().set_style(
+                number,
+                Style::new()
+                    .fg(Color::Reset)
+                    .add_modifier(Modifier::BOLD)
+                    .remove_modifier(Modifier::DIM),
+            );
+        }
     }
 }
 
@@ -4810,13 +4812,13 @@ mod tests {
     }
 
     #[test]
-    fn long_head_keeps_its_last_two_lines() {
+    fn long_head_keeps_its_last_three_lines() {
         assert_eq!(head_picks(4, 6), [Some(0), Some(1), Some(2), Some(3)]);
         assert_eq!(
             head_picks(9, 6),
-            [Some(0), Some(1), Some(2), None, Some(7), Some(8)]
+            [Some(0), Some(1), None, Some(6), Some(7), Some(8)]
         );
-        assert_eq!(head_picks(9, 3), [Some(0), Some(1), Some(2)]);
+        assert_eq!(head_picks(9, 4), [Some(0), Some(1), Some(2), Some(3)]);
     }
 
     #[test]
@@ -4831,12 +4833,7 @@ mod tests {
     }
 
     #[test]
-    fn header_lists_three_branches_then_appends_tags() {
-        let names = |n: usize| -> Vec<String> { (0..n).map(|k| format!("b{k}")).collect() };
-
-        assert_eq!(contained(&[]), "");
-        assert_eq!(contained(&names(2)), " · in b0, b1");
-        assert_eq!(contained(&names(5)), " · in b0, b1, b2 +2");
+    fn header_lists_only_tags_from_refs() {
         assert_eq!(
             tags("HEAD -> main, tag: v0.1.1, origin/main"),
             " · tag: v0.1.1"
