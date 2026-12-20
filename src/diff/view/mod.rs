@@ -10,7 +10,9 @@ mod search;
 
 use std::{
     io::{self, Write},
+    mem,
     ops::{Range, RangeInclusive},
+    process::ExitStatus,
     time::{Duration, Instant},
 };
 
@@ -23,7 +25,10 @@ use ratatui::{
             KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
         },
         execute,
-        terminal::{Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
+        terminal::{
+            Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode,
+            enable_raw_mode,
+        },
     },
     layout::{Position, Rect, Size},
     style::{Color, Modifier, Style, Stylize},
@@ -521,6 +526,15 @@ fn finish_job(state: &mut State) -> io::Result<()> {
     Ok(())
 }
 
+fn exit_label(status: &io::Result<ExitStatus>) -> String {
+    match status {
+        Ok(code) => code
+            .code()
+            .map_or_else(|| "killed".to_owned(), |n| format!("exit {n}")),
+        Err(_) => "did not start".to_owned(),
+    }
+}
+
 fn drain_job(
     running: &mut Job,
     mut output: Option<&mut Output>,
@@ -770,6 +784,14 @@ fn tab_spots(area: Rect) -> Vec<(Rect, Spot)> {
     spots
 }
 
+fn row_rect(area: Rect, y: u16) -> Rect {
+    Rect {
+        y,
+        height: 1,
+        ..area
+    }
+}
+
 fn log_status(history: &History, notice: Option<&str>) -> Line<'static> {
     let note = notice.map_or(String::new(), |n| format!(" · {n}"));
 
@@ -898,6 +920,50 @@ fn mouse(capture: bool) -> io::Result<()> {
         execute!(io::stdout(), EnableMouseCapture)
     } else {
         execute!(io::stdout(), DisableMouseCapture)
+    }
+}
+
+fn suspend<F>(terminal: &mut DefaultTerminal, title: Option<&str>, run: F) -> io::Result<String>
+where
+    F: FnOnce() -> io::Result<ExitStatus>,
+{
+    let mut out = io::stdout();
+
+    execute!(out, DisableMouseCapture, LeaveAlternateScreen)?;
+    disable_raw_mode()?;
+
+    if let Some(title) = title {
+        writeln!(out, "$ {title}")?;
+    }
+
+    let note = match run() {
+        Ok(status) if status.success() => "done".to_owned(),
+        Ok(status) => status.to_string(),
+        Err(err) => err.to_string(),
+    };
+
+    enable_raw_mode()?;
+
+    if title.is_some() {
+        write!(out, "\n[{note}] press any key to return")?;
+        out.flush()?;
+        wait_key()?;
+        write!(out, "\r\n")?;
+    }
+
+    execute!(out, EnterAlternateScreen, Clear(ClearType::All))?;
+    *terminal = DefaultTerminal::new(CrosstermBackend::new(io::stdout()))?;
+
+    Ok(note)
+}
+
+fn wait_key() -> io::Result<()> {
+    loop {
+        if let Event::Key(key) = event::read()?
+            && key.kind == KeyEventKind::Press
+        {
+            return Ok(());
+        }
     }
 }
 

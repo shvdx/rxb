@@ -401,6 +401,43 @@ fn edit_file(terminal: &mut DefaultTerminal, state: &mut State) -> io::Result<St
     }
 }
 
+fn line_at(rows: &[Row], nav: Nav) -> usize {
+    if !nav.is_split {
+        return nav.cursor;
+    }
+
+    match rows[nav.cursor] {
+        Row::Wide(i) => i,
+        Row::Pair(old, new) => new.or(old).unwrap_or(0),
+    }
+}
+
+fn edit_line(patch: &Patch, file: usize, at: Option<usize>) -> Option<u32> {
+    let range = file_range(patch.lines.len(), &patch.rows, &patch.files, file, false);
+    let start = at.unwrap_or(range.start).clamp(range.start, range.end);
+    let body = &patch.lines[start..range.end];
+
+    let is_conflict = patch.stages.get(file) == Some(&Stage::Unmerged);
+    let changed = |line: &diff::Line| match line {
+        diff::Line::Add { new, .. } => Some(*new),
+        diff::Line::Del { old, .. } if is_conflict => Some(*old),
+        _ => None,
+    };
+
+    if at.is_none()
+        && let Some(line) = body.iter().find_map(changed)
+    {
+        return Some(line);
+    }
+
+    let any = |line: &diff::Line| match line {
+        diff::Line::Same { new, .. } => Some(*new),
+        _ => changed(line),
+    };
+
+    body.iter().find_map(any)
+}
+
 fn take_conflict_side(state: &mut State, side: char) -> String {
     let Screen { patch, nav, .. } = &state.work;
     let picked = match nav.focus {
@@ -700,4 +737,24 @@ fn shift(tab: Tab, by: usize) -> Tab {
         .expect("tab listed");
 
     TAGS[(at + by) % TAGS.len()].0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edit_opens_on_the_first_change_or_the_cursor() {
+        let conflict = diff::conflict_lines("z.txt", "a\n<<<<<<< x\no\n=======\nt\n>>>>>>> y\nb");
+        let patch = Patch::work(vec![
+            (Stage::Unmerged, conflict),
+            (Stage::Staged, Vec::new()),
+            (Stage::Unstaged, Vec::new()),
+            (Stage::Untracked, Vec::new()),
+        ]);
+
+        assert_eq!(edit_line(&patch, 0, None), Some(3));
+        assert_eq!(edit_line(&patch, 0, Some(0)), Some(1));
+        assert_eq!(edit_line(&patch, 0, Some(5)), Some(7));
+    }
 }
