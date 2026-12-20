@@ -19,32 +19,27 @@ pub(super) fn draw_screen(
         height: layout.head_rows as u16,
         ..area
     };
-
     let body = Rect {
         y: area.y + layout.head_rows as u16,
         height: area.height.saturating_sub(layout.head_rows as u16),
         ..area
     };
-
-    draw_head(frame, head_area, head);
-
     let list = Rect {
         width: layout.list_cols as u16,
         ..body
     };
-
     let view = Rect {
         x: body.x + layout.list_cols as u16,
         width: layout.view_width as u16,
         ..body
     };
-
     let branch_part = (state.tab == Tab::Diff).then_some((
         &state.history,
         &state.branches[..],
         layout.in_branches,
     ));
 
+    draw_head(frame, head_area, head);
     spots.push((list, Spot::Files));
     spots.push((view, Spot::View));
     draw_files(frame, list, patch, collapsed, nav, branch_part, spots);
@@ -71,228 +66,6 @@ pub(super) fn draw_screen(
     drawn
 }
 
-pub(super) fn tint(frame: &mut Frame, area: Rect, bg: Color) {
-    let found = palette::tints().found;
-    let buffer = frame.buffer_mut();
-    let area = area.intersection(buffer.area);
-
-    for y in area.top()..area.bottom() {
-        for x in area.left()..area.right() {
-            let cell = &mut buffer[(x, y)];
-
-            if cell.bg != found {
-                cell.set_bg(bg);
-            }
-        }
-    }
-}
-
-fn mark_cursor(
-    frame: &mut Frame,
-    view: Rect,
-    lines: &[diff::Line],
-    rows: &[Row],
-    nav: Nav,
-    drawn: &[(usize, Rect)],
-) {
-    let Some(&(_, rect)) = drawn.iter().find(|(at, _)| *at == nav.cursor) else {
-        return;
-    };
-
-    let halves = match (nav.is_split, rows.get(nav.cursor)) {
-        (true, Some(&Row::Pair(old, new))) => {
-            let (left_cols, right_cols) = split_widths(view.width as usize);
-
-            let left = Rect {
-                width: left_cols as u16,
-                ..rect
-            };
-
-            let right = Rect {
-                x: rect.x + left_cols as u16 + 1,
-                width: right_cols as u16,
-                ..rect
-            };
-
-            vec![(left, old, 4), (right, new, 4)]
-        }
-        (true, Some(&Row::Wide(i))) => vec![(rect, Some(i), 9)],
-        _ => vec![(rect, Some(nav.cursor), 9)],
-    };
-
-    for (area, line, gutter) in halves {
-        let bg = line.map_or(palette::tints().select, |i| cursor_bg(&lines[i]));
-
-        tint(frame, area, bg);
-
-        let has_numbers = line.is_some_and(|i| code(&lines[i]).is_some());
-
-        if has_numbers {
-            let number = Rect {
-                height: 1,
-                width: gutter.min(area.width),
-                ..area
-            };
-
-            frame.buffer_mut().set_style(
-                number,
-                Style::new().fg(Color::Reset).add_modifier(Modifier::BOLD),
-            );
-        }
-    }
-}
-
-fn cursor_bg(line: &diff::Line) -> Color {
-    let tints = palette::tints();
-
-    match line {
-        diff::Line::Add { .. } => tints.add_mark,
-        diff::Line::Del { .. } => tints.del_mark,
-        _ => tints.select,
-    }
-}
-
-fn grow(drawn: &mut [(usize, Rect)], y: u16) {
-    if let Some((_, rect)) = drawn.last_mut() {
-        rect.height = y - rect.y;
-    }
-}
-
-fn draw_split(
-    frame: &mut Frame,
-    area: Rect,
-    lines: &[diff::Line],
-    marks: &[Vec<Range<usize>>],
-    colors: &[Vec<(Range<usize>, Color)>],
-    rows: &[Row],
-    visible: Range<usize>,
-) -> Vec<(usize, Rect)> {
-    let (left_cols, right_cols) = split_widths(area.width as usize);
-    let mut drawn = Vec::new();
-    let mut y = area.y;
-
-    for at in visible {
-        if y < area.bottom() {
-            drawn.push((
-                at,
-                Rect {
-                    y,
-                    height: 1,
-                    ..area
-                },
-            ));
-        }
-
-        match rows[at] {
-            Row::Wide(i) => {
-                for line in row(&lines[i], &marks[i], &colors[i], area.width as usize) {
-                    if y >= area.bottom() {
-                        return drawn;
-                    }
-
-                    let full = Rect {
-                        y,
-                        height: 1,
-                        ..area
-                    };
-
-                    frame.render_widget(line, full);
-                    y += 1;
-                    grow(&mut drawn, y);
-                }
-            }
-            Row::Pair(old, new) => {
-                let left = old.map_or_else(Vec::new, |i| {
-                    side(&lines[i], &marks[i], &colors[i], true, left_cols)
-                });
-                let right = new.map_or_else(Vec::new, |i| {
-                    side(&lines[i], &marks[i], &colors[i], false, right_cols)
-                });
-
-                for k in 0..left.len().max(right.len()) {
-                    if y >= area.bottom() {
-                        return drawn;
-                    }
-
-                    let full = Rect {
-                        y,
-                        height: 1,
-                        ..area
-                    };
-
-                    let left_rect = Rect {
-                        width: left_cols as u16,
-                        ..full
-                    };
-
-                    let divider = Rect {
-                        x: area.x + left_cols as u16,
-                        width: 1.min(area.width - left_cols as u16),
-                        ..full
-                    };
-
-                    let right_rect = Rect {
-                        x: area.x + left_cols as u16 + 1,
-                        width: right_cols as u16,
-                        ..full
-                    };
-
-                    frame.render_widget(
-                        Span::styled("│", Style::new().fg(palette::tints().rule)),
-                        divider,
-                    );
-
-                    if let Some(line) = left.get(k) {
-                        frame.render_widget(line, left_rect);
-                    }
-
-                    if let Some(line) = right.get(k) {
-                        frame.render_widget(line, right_rect);
-                    }
-
-                    y += 1;
-                    grow(&mut drawn, y);
-                }
-            }
-        }
-    }
-
-    drawn
-}
-
-pub(super) fn side<'a>(
-    line: &'a diff::Line,
-    marks: &[Range<usize>],
-    colors: &[(Range<usize>, Color)],
-    is_old: bool,
-    cols: usize,
-) -> Vec<Line<'a>> {
-    let (n, mark, text, marks, style) = match line {
-        diff::Line::Same { old, new, line } => {
-            let n = if is_old { *old } else { *new };
-            (n, ' ', line.as_ref(), &[][..], Style::new())
-        }
-
-        diff::Line::Add { new, line } => (
-            *new,
-            '▌',
-            line.as_ref(),
-            marks,
-            Style::new().fg(Color::Green).bg(palette::tints().add),
-        ),
-        diff::Line::Del { old, line } => (
-            *old,
-            '▌',
-            line.as_ref(),
-            marks,
-            Style::new().fg(Color::Red).bg(palette::tints().del),
-        ),
-        _ => unreachable!("pair holds content lines"),
-    };
-
-    wrapped(format!("{n:>4} "), mark, text, marks, colors, style, cols)
-}
-
 pub(super) fn draw(
     frame: &mut Frame,
     area: Rect,
@@ -305,35 +78,40 @@ pub(super) fn draw(
     let mut y = area.y;
 
     for i in visible {
-        if y < area.bottom() {
-            drawn.push((
-                i,
-                Rect {
-                    y,
-                    height: 1,
-                    ..area
-                },
-            ));
+        if y >= area.bottom() {
+            break;
         }
 
-        for line in row(&lines[i], &marks[i], &colors[i], area.width as usize) {
-            if y >= area.bottom() {
-                return drawn;
-            }
+        let shown = row(&lines[i], &marks[i], &colors[i], area.width as usize);
+        let used = draw_lines(frame, area, y, shown);
 
-            let full = Rect {
+        drawn.push((
+            i,
+            Rect {
                 y,
-                height: 1,
+                height: used,
                 ..area
-            };
-
-            frame.render_widget(line, full);
-            y += 1;
-            grow(&mut drawn, y);
-        }
+            },
+        ));
+        y += used;
     }
 
     drawn
+}
+
+fn draw_lines(frame: &mut Frame, area: Rect, top: u16, lines: Vec<Line>) -> u16 {
+    let mut y = top;
+
+    for line in lines {
+        if y >= area.bottom() {
+            break;
+        }
+
+        frame.render_widget(line, row_rect(area, y));
+        y += 1;
+    }
+
+    y - top
 }
 
 pub(super) fn row<'a>(
@@ -389,7 +167,9 @@ pub(super) fn row<'a>(
 }
 
 fn gutter(old: Option<u32>, new: Option<u32>) -> String {
-    let num = |n: Option<u32>| n.map_or_else(|| "    ".to_owned(), |n| format!("{n:>4}"));
+    let num = |number: Option<u32>| {
+        number.map_or_else(|| "    ".to_owned(), |number| format!("{number:>4}"))
+    };
 
     format!("{} {} ", num(old), num(new))
 }
@@ -434,6 +214,7 @@ fn breaks(text: &str, cols: usize) -> Vec<Range<usize>> {
 
     for (i, c) in text.char_indices() {
         let width = c.width().unwrap_or(0);
+
         if used + width > cols && used > 0 {
             out.push(start..i);
             (start, used) = (i, 0);
@@ -443,6 +224,7 @@ fn breaks(text: &str, cols: usize) -> Vec<Range<usize>> {
     }
 
     out.push(start..text.len());
+
     out
 }
 
@@ -463,9 +245,9 @@ pub(super) fn split<'a>(
     let found = diff::find::ranges(text);
     let mut cuts: Vec<usize> = colors
         .iter()
-        .map(|(r, _)| r.start)
-        .chain(marks.iter().flat_map(|r| [r.start, r.end]))
-        .chain(found.iter().flat_map(|r| [r.start, r.end]))
+        .map(|(span, _)| span.start)
+        .chain(marks.iter().flat_map(|mark| [mark.start, mark.end]))
+        .chain(found.iter().flat_map(|hit| [hit.start, hit.end]))
         .filter(|at| window.contains(at))
         .chain([window.start, window.end])
         .collect();
@@ -474,15 +256,15 @@ pub(super) fn split<'a>(
     cuts.dedup();
 
     cuts.windows(2)
-        .map(|w| {
-            let piece = &text[w[0]..w[1]];
-
-            let style = if found.iter().any(|f| f.contains(&w[0])) {
+        .map(|pair| {
+            let (start, end) = (pair[0], pair[1]);
+            let piece = &text[start..end];
+            let style = if found.iter().any(|hit| hit.contains(&start)) {
                 Style {
                     bg: Some(palette::tints().found),
                     ..style
                 }
-            } else if marks.iter().any(|m| m.contains(&w[0])) {
+            } else if marks.iter().any(|mark| mark.contains(&start)) {
                 Style {
                     bg: palette::tints().mark(style.bg),
                     ..style
@@ -491,7 +273,7 @@ pub(super) fn split<'a>(
                 style
             };
 
-            match colors.iter().find(|(r, _)| r.contains(&w[0])) {
+            match colors.iter().find(|(span, _)| span.contains(&start)) {
                 Some((_, Color::Indexed(diff::syntax::COMMENT))) => {
                     Span::styled(piece, style.fg(palette::tints().muted))
                 }
@@ -500,4 +282,219 @@ pub(super) fn split<'a>(
             }
         })
         .collect()
+}
+
+fn draw_split(
+    frame: &mut Frame,
+    area: Rect,
+    lines: &[diff::Line],
+    marks: &[Vec<Range<usize>>],
+    colors: &[Vec<(Range<usize>, Color)>],
+    rows: &[Row],
+    visible: Range<usize>,
+) -> Vec<(usize, Rect)> {
+    let (left_cols, right_cols) = split_widths(area.width as usize);
+    let mut drawn = Vec::new();
+    let mut y = area.y;
+
+    for at in visible {
+        if y >= area.bottom() {
+            break;
+        }
+
+        let used = match rows[at] {
+            Row::Wide(i) => {
+                let shown = row(&lines[i], &marks[i], &colors[i], area.width as usize);
+
+                draw_lines(frame, area, y, shown)
+            }
+            Row::Pair(old, new) => {
+                let left = old.map_or_else(Vec::new, |i| {
+                    side(&lines[i], &marks[i], &colors[i], true, left_cols)
+                });
+                let right = new.map_or_else(Vec::new, |i| {
+                    side(&lines[i], &marks[i], &colors[i], false, right_cols)
+                });
+
+                draw_pair(frame, area, y, left_cols, left, right)
+            }
+        };
+
+        drawn.push((
+            at,
+            Rect {
+                y,
+                height: used,
+                ..area
+            },
+        ));
+        y += used;
+    }
+
+    drawn
+}
+
+fn draw_pair(
+    frame: &mut Frame,
+    area: Rect,
+    top: u16,
+    left_cols: usize,
+    left: Vec<Line>,
+    right: Vec<Line>,
+) -> u16 {
+    let divider = Span::styled("│", Style::new().fg(palette::tints().rule));
+    let left_width = left_cols as u16;
+    let mut left = left.into_iter();
+    let mut right = right.into_iter();
+    let mut y = top;
+
+    while y < area.bottom() {
+        let (old, new) = (left.next(), right.next());
+
+        if old.is_none() && new.is_none() {
+            break;
+        }
+
+        let full = row_rect(area, y);
+        let old_rect = Rect {
+            width: left_width,
+            ..full
+        };
+        let divider_rect = Rect {
+            x: area.x + left_width,
+            width: 1.min(area.width - left_width),
+            ..full
+        };
+        let new_rect = Rect {
+            x: area.x + left_width + 1,
+            width: area.width.saturating_sub(left_width + 1),
+            ..full
+        };
+
+        frame.render_widget(divider.clone(), divider_rect);
+
+        if let Some(line) = old {
+            frame.render_widget(line, old_rect);
+        }
+
+        if let Some(line) = new {
+            frame.render_widget(line, new_rect);
+        }
+
+        y += 1;
+    }
+
+    y - top
+}
+
+pub(super) fn side<'a>(
+    line: &'a diff::Line,
+    marks: &[Range<usize>],
+    colors: &[(Range<usize>, Color)],
+    is_old: bool,
+    cols: usize,
+) -> Vec<Line<'a>> {
+    let (n, mark, text, marks, style) = match line {
+        diff::Line::Same { old, new, line } => {
+            let n = if is_old { *old } else { *new };
+
+            (n, ' ', line.as_ref(), &[][..], Style::new())
+        }
+        diff::Line::Add { new, line } => (
+            *new,
+            '▌',
+            line.as_ref(),
+            marks,
+            Style::new().fg(Color::Green).bg(palette::tints().add),
+        ),
+        diff::Line::Del { old, line } => (
+            *old,
+            '▌',
+            line.as_ref(),
+            marks,
+            Style::new().fg(Color::Red).bg(palette::tints().del),
+        ),
+        _ => unreachable!("pair holds content lines"),
+    };
+
+    wrapped(format!("{n:>4} "), mark, text, marks, colors, style, cols)
+}
+
+fn mark_cursor(
+    frame: &mut Frame,
+    view: Rect,
+    lines: &[diff::Line],
+    rows: &[Row],
+    nav: Nav,
+    drawn: &[(usize, Rect)],
+) {
+    let Some(&(_, rect)) = drawn.iter().find(|(at, _)| *at == nav.cursor) else {
+        return;
+    };
+
+    let halves = match (nav.is_split, rows.get(nav.cursor)) {
+        (true, Some(&Row::Pair(old, new))) => {
+            let (left_cols, right_cols) = split_widths(view.width as usize);
+            let left = Rect {
+                width: left_cols as u16,
+                ..rect
+            };
+            let right = Rect {
+                x: rect.x + left_cols as u16 + 1,
+                width: right_cols as u16,
+                ..rect
+            };
+
+            vec![(left, old, 4), (right, new, 4)]
+        }
+        (true, Some(&Row::Wide(i))) => vec![(rect, Some(i), 9)],
+        _ => vec![(rect, Some(nav.cursor), 9)],
+    };
+
+    for (area, line, gutter) in halves {
+        let bg = line.map_or(palette::tints().select, |i| cursor_bg(&lines[i]));
+
+        tint(frame, area, bg);
+
+        let has_numbers = line.is_some_and(|i| code(&lines[i]).is_some());
+
+        if has_numbers {
+            let number = Rect {
+                height: 1,
+                width: gutter.min(area.width),
+                ..area
+            };
+
+            frame.buffer_mut().set_style(
+                number,
+                Style::new().fg(Color::Reset).add_modifier(Modifier::BOLD),
+            );
+        }
+    }
+}
+
+fn cursor_bg(line: &diff::Line) -> Color {
+    let tints = palette::tints();
+
+    match line {
+        diff::Line::Add { .. } => tints.add_mark,
+        diff::Line::Del { .. } => tints.del_mark,
+        _ => tints.select,
+    }
+}
+
+pub(super) fn tint(frame: &mut Frame, area: Rect, bg: Color) {
+    let found = palette::tints().found;
+    let buffer = frame.buffer_mut();
+    let area = area.intersection(buffer.area);
+
+    for y in area.top()..area.bottom() {
+        for x in area.left()..area.right() {
+            let cell = &mut buffer[(x, y)];
+
+            if cell.bg != found {
+                cell.set_bg(bg);
+            }
+        }
+    }
 }
