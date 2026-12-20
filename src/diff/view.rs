@@ -2290,7 +2290,15 @@ fn draw_branches(frame: &mut Frame, area: Rect, history: &History, branches: &[B
     let shown = history.rows();
     let cursor = (history.focus == Pane::Branches).then_some(palette::tints().branch_select);
 
-    draw_branch_rows(frame, inner, history, branches, &shown, cursor, true);
+    draw_branch_rows(
+        frame,
+        inner,
+        history,
+        branches,
+        &shown,
+        cursor,
+        history.branch,
+    );
 }
 
 fn draw_branch_rows(
@@ -2300,7 +2308,7 @@ fn draw_branch_rows(
     branches: &[Branch],
     shown: &[usize],
     cursor: Option<Color>,
-    marks_shown: bool,
+    marked: Option<usize>,
 ) {
     let at = shown.iter().position(|&k| k == history.entry).unwrap_or(0);
     let first = at.saturating_sub((area.height as usize).saturating_sub(1));
@@ -2315,7 +2323,7 @@ fn draw_branch_rows(
         let entry = &history.tree[k];
         let is_marked = match cursor {
             Some(_) => k == history.entry,
-            None => marks_shown && entry.file.is_some() && entry.file == history.branch,
+            None => entry.file.is_some() && entry.file == marked,
         };
         let is_head = entry.file.is_some_and(|b| branches[b].is_head);
         let label = branch_label(entry, is_marked, is_head, history.collapsed[k]);
@@ -3010,6 +3018,7 @@ fn draw_files(
         let has_above = !shown.is_empty();
         let list = draw_band(frame, areas[3], " Branches", tints.branch_band, has_above);
         let branch_cursor = has_cursor && in_branches;
+        let head = branches.iter().position(|b| b.is_head);
 
         draw_branch_rows(
             frame,
@@ -3018,7 +3027,7 @@ fn draw_files(
             branches,
             &branch_rows,
             branch_cursor.then_some(tints.branch_select),
-            false,
+            head,
         );
     }
 }
