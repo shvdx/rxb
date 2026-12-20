@@ -1,0 +1,970 @@
+mod branches;
+mod commits;
+mod copy;
+mod diff_tab;
+mod keys;
+mod popups;
+mod render;
+mod screen;
+mod search;
+
+use std::{
+    io::{self, Write},
+    ops::{Range, RangeInclusive},
+    time::{Duration, Instant},
+};
+
+use ratatui::{
+    DefaultTerminal, Frame,
+    backend::CrosstermBackend,
+    crossterm::{
+        event::{
+            self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
+            KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+        },
+        execute,
+        terminal::{Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
+    },
+    layout::{Position, Rect, Size},
+    style::{Color, Modifier, Style, Stylize},
+    text::{Line, Span},
+    widgets::{Block, BorderType, Borders},
+};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+use super::{Branch, Commit, Detail, Job, Stage, palette, tree::Entry};
+use crate::diff;
+
+use branches::*;
+use commits::*;
+use copy::*;
+use diff_tab::*;
+use keys::*;
+use popups::*;
+use render::*;
+use screen::*;
+use search::*;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum Tab {
+    Diff,
+    Commits,
+    Prs,
+    Stash,
+}
+
+const TAGS: [(Tab, &str); 4] = [
+    (Tab::Diff, "Diff"),
+    (Tab::Commits, "Commits"),
+    (Tab::Prs, "PRs"),
+    (Tab::Stash, "Stash"),
+];
+
+const CONFLICT_HINTS: &[&str] = &[
+    "j/k",
+    "o ours",
+    "t theirs",
+    "space resolved",
+    "e edit",
+    "s split",
+    "/ find",
+    "? help",
+    "q quit",
+];
+
+const BRANCH_HINTS: &[&str] = &[
+    "j/k",
+    "space switch",
+    "/ find",
+    "r reload",
+    "f/p/P sync",
+    "c commit",
+    ": cmd",
+    "? help",
+    "q quit",
+];
+
+const LIST_HINTS: &[&str] = &[
+    "j/k",
+    "enter open",
+    "space stage",
+    "/ find",
+    "r reload",
+    "f/p/P sync",
+    "l/h fold",
+    "\\ tree",
+    "s split",
+    "tab tabs",
+    "b branches",
+    "e edit",
+    "c commit",
+    ": cmd",
+    "? help",
+    "q quit",
+];
+
+const DIFF_HINTS: &[&str] = &[
+    "j/k",
+    "]/[ change",
+    "space stage",
+    "/ find",
+    "V/y copy",
+    "r reload",
+    "f/p/P sync",
+    "^d/^u",
+    "gg/G",
+    "\\ tree",
+    "s split",
+    "esc files",
+    "b branches",
+    "e edit",
+    "c commit",
+    ": cmd",
+    "? help",
+    "q quit",
+];
+
+const COMMIT_HINTS: &[&str] = &[
+    "j/k",
+    "enter open",
+    "h/l panes",
+    "space switch",
+    "/ find",
+    "r reload",
+    "f/p/P sync",
+    "\\ branches",
+    "tab tabs",
+    "c commit",
+    ": cmd",
+    "? help",
+    "q quit",
+];
+
+const HELP_HINTS: &[&str] = &["esc close"];
+const OUTPUT_HINTS: &[&str] = &["j/k scroll", "y copy all", "esc close"];
+
+const HELP: &[(&str, &[(&str, &str)])] = &[
+    (
+        "anywhere",
+        &[
+            ("tab / S-tab", "switch tab"),
+            ("r", "reload changes, branches, log"),
+            ("f / p / P", "fetch / pull / push"),
+            ("/", "find in the focused pane"),
+            ("n / N", "next / previous match"),
+            ("b", "jump to the branches"),
+            ("e", "edit the file in git's editor (diff tab)"),
+            ("c", "commit staged changes, or a merge"),
+            (":", "run a shell command"),
+            ("?", "this help"),
+            ("q", "quit"),
+        ],
+    ),
+    (
+        "file tree",
+        &[
+            ("j / k", "move"),
+            ("gg / G", "top / bottom"),
+            ("enter / l", "open file, toggle folder"),
+            ("h", "fold folder, go to parent"),
+            ("space", "stage / unstage file or folder"),
+            ("space", "switch branch (branches section)"),
+            ("\\", "hide / show tree"),
+            ("s", "split / inline diff"),
+            ("esc", "clear find"),
+        ],
+    ),
+    (
+        "diff",
+        &[
+            ("j / k", "move"),
+            ("^d / ^u  ^f / ^b", "half page / page"),
+            ("gg / G", "top / bottom"),
+            ("] / [", "next / previous change"),
+            ("space", "stage / unstage change or selection"),
+            ("V", "select lines"),
+            ("y", "copy code"),
+            ("esc", "clear selection, find; back to files"),
+        ],
+    ),
+    (
+        "commits",
+        &[
+            ("j / k", "move"),
+            ("enter", "open commit, load branch"),
+            ("h / l", "branches / log"),
+            ("space", "switch to branch (branch pane)"),
+            ("\\", "hide / show branches"),
+            ("esc", "close commit, clear find"),
+        ],
+    ),
+    (
+        "conflicts",
+        &[
+            ("o", "take ours for the file or folder"),
+            ("t", "take theirs for the file or folder"),
+            ("space", "mark resolved once no markers are left"),
+            ("s", "ours | theirs side by side"),
+        ],
+    ),
+    (
+        "mouse",
+        &[("drag", "select and copy a diff"), ("wheel", "scroll")],
+    ),
+    (
+        "git output",
+        &[("j / k", "scroll"), ("y", "copy all"), ("esc", "close")],
+    ),
+];
+
+const IDLE_RELOAD: Duration = Duration::from_secs(5);
+
+const PANE_COLS_MIN: usize = 24;
+const PANE_COLS_MAX: usize = 40;
+const _: () = assert!(PANE_COLS_MIN <= PANE_COLS_MAX);
+
+const PROMPT_HINTS: &[&str] = &["enter keep", "esc cancel"];
+const COMMAND_HINTS: &[&str] = &["tab/↑ older", "↓ newer", "enter run", "esc cancel"];
+const COMMAND_ROWS_MAX: usize = 8;
+
+enum Act {
+    Stay,
+    Open,
+    Switch(usize),
+}
+
+enum Flow {
+    Quit,
+    Done,
+    Pass,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Pane {
+    Branches,
+    Commits,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Focus {
+    List,
+    Diff,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Drag {
+    Idle,
+    Held,
+    Released,
+}
+
+struct State {
+    work: Screen,
+    opened: Option<Screen>,
+    tab: Tab,
+    history: History,
+    branches: Vec<Branch>,
+    job: Option<Job>,
+    notice: Option<String>,
+    prompt: Option<Prompt>,
+    command: Option<CommandLine>,
+    commands: Vec<String>,
+    output: Option<Output>,
+    drawn: Vec<(usize, Rect)>,
+    drag: Drag,
+    help: bool,
+    pending_g: bool,
+    on_branches: bool,
+    reloading: bool,
+}
+
+impl State {
+    fn new(
+        tab: Tab,
+        patch: Patch,
+        commits: Vec<Commit>,
+        branches: Vec<Branch>,
+        job: Option<Job>,
+    ) -> State {
+        State {
+            work: Screen::new(patch),
+            opened: None,
+            tab,
+            history: History::new(commits, &branches),
+            branches,
+            job,
+            notice: None,
+            prompt: None,
+            command: None,
+            commands: super::load_commands(),
+            output: None,
+            drawn: Vec::new(),
+            drag: Drag::Idle,
+            help: false,
+            pending_g: false,
+            on_branches: false,
+            reloading: false,
+        }
+    }
+}
+
+struct Layout {
+    in_log: bool,
+    in_branches: bool,
+    head_rows: usize,
+    height: usize,
+    list_cols: usize,
+    view_width: usize,
+    range: Range<usize>,
+}
+
+pub fn run(
+    tab: Tab,
+    work: Vec<(Stage, Vec<super::Line>)>,
+    commits: Vec<Commit>,
+    branches: Vec<Branch>,
+    job: Option<Job>,
+) -> io::Result<()> {
+    let mut terminal = ratatui::init();
+    palette::load();
+
+    let patch = Patch::work(work);
+    let result = event_loop(&mut terminal, tab, patch, commits, branches, job);
+    let released = mouse(false);
+    ratatui::restore();
+    result.and(released)
+}
+
+fn event_loop(
+    terminal: &mut DefaultTerminal,
+    tab: Tab,
+    patch: Patch,
+    commits: Vec<Commit>,
+    branches: Vec<Branch>,
+    job: Option<Job>,
+) -> io::Result<()> {
+    let mut state = State::new(tab, patch, commits, branches, job);
+    let mut stamp = super::stamp().ok();
+    let mut input_at = Instant::now();
+    let mut checked_at = Instant::now();
+
+    state.history.sync = super::ahead_behind();
+    mouse(true)?;
+
+    loop {
+        finish_job(&mut state)?;
+
+        let layout = layout(&mut state, terminal.size()?);
+
+        terminal.draw(|f| draw_frame(f, &mut state, &layout))?;
+
+        if state.reloading {
+            reload_now(&mut state);
+            continue;
+        }
+
+        let tick = if state.job.is_some() {
+            Duration::from_millis(100)
+        } else {
+            Duration::from_secs(1)
+        };
+
+        if !event::poll(tick)? {
+            if state.job.is_none() {
+                palette::reload();
+            }
+
+            if is_quiet(&state)
+                && input_at.elapsed() >= IDLE_RELOAD
+                && checked_at.elapsed() >= IDLE_RELOAD
+            {
+                checked_at = Instant::now();
+                reload_if_changed(&mut state, &mut stamp);
+            }
+
+            continue;
+        }
+
+        input_at = Instant::now();
+
+        let key = match event::read()? {
+            Event::Key(key) => key,
+            Event::Mouse(event) => {
+                on_mouse(&mut state, &layout, event)?;
+                continue;
+            }
+            _ => continue,
+        };
+
+        if key.kind != KeyEventKind::Press {
+            continue;
+        }
+
+        if let Flow::Quit = on_key(terminal, &mut state, &layout, key)? {
+            return Ok(());
+        }
+    }
+}
+
+fn reload_now(state: &mut State) {
+    state.reloading = false;
+    state.notice = Some(
+        match reload_all(&mut state.work, &mut state.history, &mut state.branches) {
+            Ok(()) => "reloaded".to_owned(),
+            Err(err) => failure(&err),
+        },
+    );
+}
+
+fn reload_if_changed(state: &mut State, stamp: &mut Option<u64>) {
+    let now = super::stamp().ok();
+
+    if now.is_some() && now != *stamp {
+        *stamp = now;
+        _ = reload_all(&mut state.work, &mut state.history, &mut state.branches);
+    }
+}
+
+fn current(state: &State) -> &Screen {
+    match (state.tab, &state.opened) {
+        (Tab::Commits, Some(screen)) => screen,
+        _ => &state.work,
+    }
+}
+
+fn screen_mut<'a>(
+    tab: Tab,
+    opened: &'a mut Option<Screen>,
+    work: &'a mut Screen,
+) -> &'a mut Screen {
+    match (tab, opened.as_mut()) {
+        (Tab::Commits, Some(screen)) => screen,
+        _ => work,
+    }
+}
+
+fn is_quiet(state: &State) -> bool {
+    state.output.is_none()
+        && state.command.is_none()
+        && state.prompt.is_none()
+        && !state.help
+        && current(state).nav.anchor.is_none()
+        && state.drag == Drag::Idle
+}
+
+fn finish_job(state: &mut State) -> io::Result<()> {
+    let output = state.output.as_mut();
+    let finished = state
+        .job
+        .as_mut()
+        .and_then(|running| drain_job(running, output));
+
+    let Some(status) = finished else {
+        return Ok(());
+    };
+
+    let running = state.job.take().expect("finished job is running");
+    let exit = exit_label(&status);
+    let title = running.title.unwrap_or_default();
+    let note = match &status {
+        Ok(code) if code.success() => running.done.to_owned(),
+        Ok(_) => failure(&io::Error::other(running.text.clone())),
+        Err(err) => err.to_string(),
+    };
+
+    state.notice = Some(format!("{exit} · {note}"));
+
+    if running.is_live {
+        if let Some(open) = state.output.as_mut()
+            && open.is_live
+        {
+            open.title = format!("{title} · {exit}");
+        }
+    } else if !title.is_empty() && !running.text.is_empty() {
+        state.output = Some(Output {
+            title: format!("{title} · {exit}"),
+            text: running.text,
+            top: 0,
+            follow: false,
+            is_live: false,
+        });
+        mouse(false)?;
+    }
+
+    if let Err(err) = reload_all(&mut state.work, &mut state.history, &mut state.branches) {
+        state.notice = Some(failure(&err));
+    }
+
+    Ok(())
+}
+
+fn drain_job(
+    running: &mut Job,
+    mut output: Option<&mut Output>,
+) -> Option<io::Result<std::process::ExitStatus>> {
+    while let Ok(feed) = running.receiver.try_recv() {
+        match feed {
+            super::Feed::Text(chunk) => {
+                if let Some(open) = output.as_deref_mut()
+                    && running.is_live
+                    && open.is_live
+                {
+                    open.text.push_str(&chunk);
+                }
+
+                running.text.push_str(&chunk);
+            }
+            super::Feed::Done(status) => return Some(status),
+        }
+    }
+
+    None
+}
+
+fn layout(state: &mut State, size: Size) -> Layout {
+    let tab = state.tab;
+    let in_log = tab == Tab::Commits && state.opened.is_none();
+
+    state.history.local_only = tab == Tab::Diff;
+
+    let Screen {
+        patch, nav, head, ..
+    } = screen_mut(tab, &mut state.opened, &mut state.work);
+    let Patch {
+        lines,
+        marks,
+        colors,
+        rows,
+        files,
+        ..
+    } = &*patch;
+
+    let head_rows = if head.is_empty() {
+        0
+    } else {
+        head.len().min(size.height as usize / 3) + 1
+    };
+    let height = (size.height as usize).saturating_sub(2 + head_rows);
+    let width = (size.width as usize).saturating_sub(2);
+    let list_cols = if nav.show_tree {
+        let branch_cols = (tab == Tab::Diff).then(|| branch_width_of(&state.history));
+
+        list_width(patch, branch_cols.unwrap_or(0), width)
+    } else {
+        0
+    };
+    let in_branches = tab == Tab::Diff
+        && nav.show_tree
+        && nav.focus == Focus::List
+        && !state.history.rows().is_empty()
+        && (state.on_branches || files.is_empty());
+    let view_width = width.saturating_sub(list_cols);
+
+    let range = file_range(lines.len(), rows, files, nav.selected, nav.is_split);
+    let is_split = nav.is_split;
+
+    settle(nav, range.clone(), height, |at| {
+        if is_split {
+            pair_height(lines, marks, colors, rows[at], view_width)
+        } else {
+            row(&lines[at], &marks[at], &colors[at], view_width).len()
+        }
+    });
+
+    let at = state.history.at;
+
+    state.history.top = state
+        .history
+        .top
+        .min(at)
+        .max((at + 1).saturating_sub(height));
+
+    Layout {
+        in_log,
+        in_branches,
+        head_rows,
+        height,
+        list_cols,
+        view_width,
+        range,
+    }
+}
+
+fn draw_frame(frame: &mut Frame, state: &mut State, layout: &Layout) {
+    let block = frame_block(state, layout, frame.area().width);
+    let body = block.inner(frame.area());
+
+    frame.render_widget(block, frame.area());
+    state.drawn.clear();
+
+    if layout.in_log {
+        draw_log(frame, body, &state.history, &state.branches);
+    } else if matches!(state.tab, Tab::Prs | Tab::Stash) {
+        draw_placeholder(frame, body, state.tab);
+    } else {
+        state.drawn = draw_screen(frame, body, state, layout);
+    }
+
+    draw_help(frame, state.help);
+    draw_command(frame, state.command.as_ref(), &state.commands);
+    draw_output(frame, state.output.as_mut());
+}
+
+fn frame_block(state: &State, layout: &Layout, width: u16) -> Block<'static> {
+    let Screen {
+        patch,
+        nav,
+        collapsed,
+        ..
+    } = current(state);
+    let status_line = status_bar(state, layout);
+    let room = (width as usize).saturating_sub(status_line.width() + 3);
+
+    let mut frame_block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(palette::tints().rule))
+        .title(tabs_title(state.tab))
+        .title_bottom(status_line);
+
+    if let Some(hints) = hint_line(hints_of(state, layout), room) {
+        frame_block = frame_block.title_bottom(hints);
+    }
+
+    let query = super::find::query();
+    let target = state.prompt.as_ref().map_or(
+        target_of(
+            layout.in_log,
+            layout.in_branches,
+            state.history.focus,
+            nav.focus,
+        ),
+        |p| p.target,
+    );
+    let is_searchable = matches!(state.tab, Tab::Diff | Tab::Commits);
+
+    if is_searchable && (state.prompt.is_some() || !query.is_empty()) {
+        let count = search_count(target, patch, collapsed, *nav, &state.history, &query);
+
+        frame_block = frame_block.title(find_title(&query, state.prompt.is_some(), &count));
+    }
+
+    frame_block
+}
+
+fn hints_of(state: &State, layout: &Layout) -> &'static [&'static str] {
+    let Screen { patch, nav, .. } = current(state);
+    let is_conflict =
+        state.tab == Tab::Diff && patch.stages.get(nav.selected) == Some(&Stage::Unmerged);
+
+    match (layout.in_log, nav.focus) {
+        _ if state.output.is_some() => OUTPUT_HINTS,
+        _ if state.command.is_some() => COMMAND_HINTS,
+        _ if state.help => HELP_HINTS,
+        _ if state.prompt.is_some() => PROMPT_HINTS,
+        (true, _) => COMMIT_HINTS,
+        (false, Focus::List) if layout.in_branches => BRANCH_HINTS,
+        (false, _) if is_conflict => CONFLICT_HINTS,
+        (false, Focus::List) => LIST_HINTS,
+        (false, Focus::Diff) => DIFF_HINTS,
+    }
+}
+
+fn status_bar(state: &State, layout: &Layout) -> Line<'static> {
+    let Screen { patch, nav, .. } = current(state);
+    let busy = if state.reloading {
+        Some("reloading…".to_owned())
+    } else {
+        state
+            .job
+            .as_ref()
+            .map(|running| format!("{}…", running.doing))
+    };
+    let note = match (busy, &state.notice) {
+        (Some(busy), Some(notice)) => Some(format!("{busy} · {notice}")),
+        (busy, notice) => busy.or_else(|| notice.clone()),
+    };
+
+    let mut status_line = if layout.in_log {
+        log_status(&state.history, note.as_deref())
+    } else {
+        status(
+            &patch.lines,
+            &patch.rows,
+            &patch.files,
+            *nav,
+            note.as_deref(),
+        )
+    };
+
+    if matches!(state.tab, Tab::Diff | Tab::Commits) {
+        status_line
+            .spans
+            .splice(0..0, head_spans(&state.branches, state.history.sync));
+    }
+
+    status_line.patch_style(Style::new().fg(Color::Reset))
+}
+
+fn tabs_title(active: Tab) -> Line<'static> {
+    let bands = palette::tints().tab_bands;
+    let mut spans = vec![Span::raw(" ")];
+
+    for (&(tab, name), (bg, text)) in TAGS.iter().zip(bands) {
+        let style = if tab == active {
+            Style::new().fg(text).bg(bg).add_modifier(Modifier::BOLD)
+        } else {
+            Style::new().fg(Color::Reset)
+        };
+
+        spans.push(Span::styled(format!(" {name} "), style));
+        spans.push(Span::raw(" "));
+    }
+
+    Line::from(spans)
+}
+
+fn log_status(history: &History, notice: Option<&str>) -> Line<'static> {
+    let note = notice.map_or(String::new(), |n| format!(" · {n}"));
+
+    Line::from(format!(
+        " commit {}/{}{note} ",
+        history.at + 1,
+        history.commits.len()
+    ))
+}
+
+fn head_spans(branches: &[Branch], sync: Option<(u32, u32)>) -> Vec<Span<'static>> {
+    let name = branches
+        .iter()
+        .find(|b| b.is_head)
+        .map_or("HEAD", |b| b.name.as_str());
+
+    let mut spans = vec![Span::raw(" "), branch_pill(name)];
+
+    if let Some((ahead, behind)) = sync {
+        spans.push(Span::raw(format!(" ↑{ahead} ↓{behind}")));
+    }
+
+    spans.push(Span::raw(" ·"));
+    spans
+}
+
+fn branch_pill(name: &str) -> Span<'static> {
+    let (bg, text) = palette::tints().branch_band;
+    let style = Style::new().fg(text).bg(bg).add_modifier(Modifier::BOLD);
+
+    Span::styled(format!(" {name} "), style)
+}
+
+fn failure(err: &io::Error) -> String {
+    let text = err.to_string();
+    let is_cause = |line: &&str| {
+        let line = line.trim_start();
+
+        line.starts_with("fatal:")
+            || line.starts_with("error:")
+            || line.starts_with("! [")
+            || line.starts_with("CONFLICT")
+    };
+
+    text.lines()
+        .find(is_cause)
+        .or(text.lines().last())
+        .unwrap_or("git failed")
+        .trim()
+        .to_owned()
+}
+
+fn row_id(entry: &Entry, branches: &[Branch]) -> (usize, String, Option<String>) {
+    let refname = entry.file.map(|b| branches[b].refname.clone());
+
+    (entry.depth, entry.name.clone(), refname)
+}
+
+fn reload_all(
+    work: &mut Screen,
+    history: &mut History,
+    branches: &mut Vec<Branch>,
+) -> io::Result<()> {
+    reload_work(work, true)?;
+
+    let shown = history.branch.map(|b| branches[b].refname.clone());
+    let cursor = history.tree.get(history.entry).map(|e| row_id(e, branches));
+    let folded: Vec<_> = history
+        .tree
+        .iter()
+        .zip(&history.collapsed)
+        .filter(|&(_, &is_folded)| is_folded)
+        .map(|(e, _)| row_id(e, branches))
+        .collect();
+
+    *branches = super::branches()?;
+
+    let head = branches
+        .iter()
+        .find(|b| b.is_head)
+        .map(|b| b.refname.clone());
+
+    history.set_branches(branches, shown.or(head).as_deref());
+
+    for (k, entry) in history.tree.iter().enumerate() {
+        let id = row_id(entry, branches);
+
+        history.collapsed[k] = folded.contains(&id);
+
+        if cursor.as_ref() == Some(&id) {
+            history.entry = k;
+        }
+    }
+
+    let at = history.at;
+
+    let rev = history
+        .branch
+        .map_or_else(|| "HEAD".to_owned(), |b| branches[b].refname.clone());
+
+    history.commits = super::log(&rev)?;
+    history.at = at.min(history.commits.len().saturating_sub(1));
+    history.sync = super::ahead_behind();
+    Ok(())
+}
+
+fn draw_placeholder(frame: &mut Frame, area: Rect, tab: Tab) {
+    let name = TAGS.iter().find(|(t, _)| *t == tab).expect("tab listed").1;
+
+    let middle = Rect {
+        y: area.y + area.height / 2,
+        height: 1.min(area.height),
+        ..area
+    };
+
+    let text = Line::styled(
+        format!("{name}: not built yet"),
+        Style::new().fg(palette::tints().muted),
+    );
+
+    frame.render_widget(text.centered(), middle);
+}
+
+fn mouse(capture: bool) -> io::Result<()> {
+    if capture {
+        execute!(io::stdout(), EnableMouseCapture)
+    } else {
+        execute!(io::stdout(), DisableMouseCapture)
+    }
+}
+
+fn status(
+    lines: &[super::Line],
+    rows: &[Row],
+    files: &[FileStat],
+    nav: Nav,
+    notice: Option<&str>,
+) -> Line<'static> {
+    let note = notice.map_or(String::new(), |n| format!(" · {n}"));
+
+    let Some(&stat) = files.get(nav.selected) else {
+        return Line::from(format!(" no changes{note} "));
+    };
+
+    let start = stat.line;
+    let end = files.get(nav.selected + 1).map_or(lines.len(), |f| f.line);
+    let line = if nav.is_split {
+        rows.get(nav.cursor).map_or(start, |r| r.focus_line())
+    } else {
+        nav.cursor
+    };
+
+    let starts_change = |i: usize| is_change(&lines[i]) && !is_change(&lines[i - 1]);
+    let changes = (start + 1..end).filter(|&i| starts_change(i)).count();
+    let change = (start + 1..=line.min(end - 1))
+        .filter(|&i| starts_change(i))
+        .count();
+
+    let number = match &lines[line] {
+        super::Line::Same { new, .. } | super::Line::Add { new, .. } => format!(" · L{new}"),
+        super::Line::Del { old, .. } => format!(" · L{old}"),
+        _ => String::new(),
+    };
+
+    Line::styled(
+        format!(
+            " file {}/{} · change {change}/{changes}{number}{note} ",
+            nav.selected + 1,
+            files.len(),
+        ),
+        Style::new(),
+    )
+}
+
+fn hint_line(hints: &[&str], room: usize) -> Option<Line<'static>> {
+    let (last, rest) = hints.split_last()?;
+    let mut text = String::from(" ");
+
+    for hint in rest {
+        if text.len() + hint.len() + 2 + last.len() + 1 > room {
+            break;
+        }
+
+        text.push_str(hint);
+        text.push_str("  ");
+    }
+
+    text.push_str(last);
+    text.push(' ');
+
+    if text.len() > room {
+        return None;
+    }
+
+    let muted = Style::new().fg(palette::tints().muted);
+
+    Some(Line::from(Span::styled(text, muted)).right_aligned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failure_shows_the_line_that_says_why() {
+        let err = |text: &str| io::Error::other(text.to_owned());
+
+        assert_eq!(
+            failure(&err("To /tmp/o.git\n \
+                 ! [rejected]        main -> main (fetch first)\n\
+                 error: failed to push")),
+            "! [rejected]        main -> main (fetch first)"
+        );
+        assert_eq!(
+            failure(&err("hint: x\nfatal: no upstream")),
+            "fatal: no upstream"
+        );
+        assert_eq!(
+            failure(&err(
+                "Auto-merging f.txt\nCONFLICT (content): Merge conflict in f.txt"
+            )),
+            "CONFLICT (content): Merge conflict in f.txt"
+        );
+        assert_eq!(failure(&err("plain message")), "plain message");
+        assert_eq!(
+            failure(&err("hi\nls: nope: No such file or directory")),
+            "ls: nope: No such file or directory"
+        );
+    }
+
+    #[test]
+    fn hints_fill_the_room_and_keep_the_last_one() {
+        let hints = ["j/k", "space stage", "/ find", "q quit"];
+        let text = |room: usize| hint_line(&hints, room).map(|line| line.to_string());
+
+        assert_eq!(
+            text(100).as_deref(),
+            Some(" j/k  space stage  / find  q quit ")
+        );
+        assert_eq!(text(26).as_deref(), Some(" j/k  space stage  q quit "));
+        assert_eq!(text(13).as_deref(), Some(" j/k  q quit "));
+        assert_eq!(text(8).as_deref(), Some(" q quit "));
+        assert_eq!(text(7), None);
+    }
+}
