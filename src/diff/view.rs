@@ -2596,9 +2596,8 @@ fn trailer_start(body: &[&str]) -> usize {
         .rposition(|l| l.trim().is_empty())
         .map_or(0, |k| k + 1);
     let is_trailer = |line: &&str| {
-        line.split_once(": ").is_some_and(|(key, _)| {
-            !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-        })
+        line.split_once(": ")
+            .is_some_and(|(key, _)| is_trailer_key(key))
     };
 
     if start < body.len() && body[start..].iter().all(is_trailer) {
@@ -2606,6 +2605,14 @@ fn trailer_start(body: &[&str]) -> usize {
     } else {
         body.len()
     }
+}
+
+const TRAILER_WORDS: [&str; 4] = ["Closes", "Fixes", "Refs", "Resolves"];
+
+fn is_trailer_key(key: &str) -> bool {
+    let is_word = !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+
+    is_word && (key.contains('-') || TRAILER_WORDS.contains(&key))
 }
 
 type Cell = (&'static str, &'static str, usize);
@@ -4833,6 +4840,8 @@ mod tests {
             4
         );
         assert_eq!(trailer_start(&["plain body"]), 1);
+        assert_eq!(trailer_start(&["ci: code owners for every path"]), 1);
+        assert_eq!(trailer_start(&["why", "", "Fixes: #4"]), 2);
     }
 
     #[test]
