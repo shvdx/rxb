@@ -45,12 +45,14 @@ pub struct Branch {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
+    Unmerged,
     Staged,
     Unstaged,
     Untracked,
 }
 
 const UNTRACKED_MAX: usize = 200;
+const CONFLICT_CONTEXT: usize = 3;
 
 pub fn diff() -> io::Result<()> {
     let root = path::Path::new(".");
@@ -160,7 +162,16 @@ fn work() -> io::Result<Vec<(Stage, Vec<Line>)>> {
         untracked.push('\n');
     }
 
+    let mut conflicts = Vec::new();
+
+    for path in git::unmerged(root)?.lines() {
+        let text = fs::read_to_string(path).unwrap_or_default();
+
+        conflicts.extend(conflict_lines(path, &text));
+    }
+
     Ok(vec![
+        (Stage::Unmerged, conflicts),
         (Stage::Staged, parse(&git::diff(root, ["--cached"])?)),
         (Stage::Unstaged, parse(&git::diff(root, None::<&str>)?)),
         (Stage::Untracked, parse(&untracked)),
@@ -184,6 +195,66 @@ fn stamp() -> io::Result<u64> {
     }
 
     Ok(hasher.finish())
+}
+
+fn conflict_lines(path: &str, text: &str) -> Vec<Line> {
+    let rows: Vec<&str> = text.lines().collect();
+    let number = |k: usize| k as u32 + 1;
+    let same = |k: usize| Line::Same {
+        old: number(k),
+        new: number(k),
+        line: rows[k].into(),
+    };
+    let mut out = vec![Line::File(path.into())];
+    let mut shown = 0;
+    let mut k = 0;
+
+    while k < rows.len() {
+        if !rows[k].starts_with("<<<<<<<") {
+            k += 1;
+            continue;
+        }
+
+        let start = k;
+        let Some(mid) = (start..rows.len()).find(|&i| rows[i].starts_with("=======")) else {
+            break;
+        };
+        let Some(end) = (mid..rows.len()).find(|&i| rows[i].starts_with(">>>>>>>")) else {
+            break;
+        };
+        let ours_end = (start..mid)
+            .find(|&i| rows[i].starts_with("|||||||"))
+            .unwrap_or(mid);
+        let next = (end + 1..rows.len())
+            .find(|&i| rows[i].starts_with("<<<<<<<"))
+            .unwrap_or(rows.len());
+
+        out.push(Line::Hunk(
+            format!("@@ {} ⇄ {} @@", rows[start], rows[end]).into(),
+        ));
+        out.extend((start.saturating_sub(CONFLICT_CONTEXT).max(shown)..start).map(same));
+
+        out.extend((start + 1..ours_end).map(|i| Line::Del {
+            old: number(i),
+            line: rows[i].into(),
+        }));
+        out.extend((mid + 1..end).map(|i| Line::Add {
+            new: number(i),
+            line: rows[i].into(),
+        }));
+
+        shown = (end + 1 + CONFLICT_CONTEXT).min(next);
+        out.extend((end + 1..shown).map(same));
+        k = end + 1;
+    }
+
+    if out.len() == 1 {
+        out.push(Line::Note(
+            "no conflict markers: binary, or deleted on one side".into(),
+        ));
+    }
+
+    out
 }
 
 fn stage(paths: &[&str]) -> io::Result<()> {
@@ -404,6 +475,11 @@ fn parse(patch: &str) -> Vec<Line> {
             continue;
         }
 
+        if text.starts_with("diff ") {
+            in_hunk = false;
+            continue;
+        }
+
         if let Some((o, n)) = hunk_start(text) {
             in_hunk = true;
             (old, new) = (o, n);
@@ -593,6 +669,51 @@ mod tests {
         assert_eq!(pr_number("Merge pull request #7 from x/y"), Some(7));
         assert_eq!(pr_number("fix #12 crash"), None);
         assert_eq!(pr_number("note (#abc)"), None);
+    }
+
+    #[test]
+    fn conflict_lines_split_ours_and_theirs() {
+        let text = "a\nb\n<<<<<<< HEAD\nours\n||||||| base\nold\n=======\ntheirs\n\
+                    >>>>>>> feat\nc\n<<<<<<< HEAD\nx\n=======\ny\n>>>>>>> feat\nd";
+        let lines = conflict_lines("f.txt", text);
+        let kinds: Vec<String> = lines
+            .iter()
+            .map(|l| match l {
+                Line::File(p) => format!("F {p}"),
+                Line::Hunk(h) => format!("H {h}"),
+                Line::Same { old, line, .. } => format!("= {old} {line}"),
+                Line::Del { old, line } => format!("- {old} {line}"),
+                Line::Add { new, line } => format!("+ {new} {line}"),
+                Line::Note(n) => format!("N {n}"),
+            })
+            .collect();
+
+        assert_eq!(
+            kinds,
+            [
+                "F f.txt",
+                "H @@ <<<<<<< HEAD ⇄ >>>>>>> feat @@",
+                "= 1 a",
+                "= 2 b",
+                "- 4 ours",
+                "+ 8 theirs",
+                "= 10 c",
+                "H @@ <<<<<<< HEAD ⇄ >>>>>>> feat @@",
+                "- 12 x",
+                "+ 14 y",
+                "= 16 d",
+            ]
+        );
+        assert!(matches!(conflict_lines("bin", "")[1], Line::Note(_)));
+    }
+
+    #[test]
+    fn combined_diff_does_not_leak_into_the_previous_file() {
+        let patch = "diff --git a/a.txt b/a.txt\n@@ -1 +1 @@\n-x\n+y\n\
+                     diff --cc f.txt\n@@@ -1,1 -1,1 +1,5 @@@\n++<<<<<<< HEAD\n";
+        let lines = parse(patch);
+
+        assert_eq!(lines.len(), 4);
     }
 
     #[test]

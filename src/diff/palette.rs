@@ -13,7 +13,9 @@ pub struct Tints {
     pub del_mark: Color,
     pub select: Color,
     pub found: Color,
-    pub band: Color,
+    pub conflict_band: (Color, Color),
+    pub staged_band: (Color, Color),
+    pub branch_band: (Color, Color),
     pub accent: Color,
     pub accent_text: Color,
 }
@@ -35,7 +37,9 @@ const FALLBACK: Tints = Tints {
     del_mark: Color::Rgb(0x6e, 0x2c, 0x33),
     select: Color::Rgb(0x1e, 0x2e, 0x4a),
     found: Color::Rgb(0x4a, 0x40, 0x12),
-    band: Color::Rgb(0x2a, 0x2a, 0x2a),
+    conflict_band: (Color::Red, Color::Reset),
+    staged_band: (Color::Green, Color::Reset),
+    branch_band: (Color::Magenta, Color::Reset),
     accent: Color::Reset,
     accent_text: Color::Reset,
 };
@@ -72,7 +76,9 @@ pub fn tints() -> Tints {
 
 fn query() -> Option<Tints> {
     let reply = tty::ask(
-        b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]12;?\x1b\\\x1b]4;1;?\x1b\\\x1b]4;2;?\x1b\\\x1b]4;4;?\x1b\\\x1b]4;3;?\x1b\\\x1b[c",
+        b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]12;?\x1b\\\
+          \x1b]4;1;?\x1b\\\x1b]4;2;?\x1b\\\x1b]4;4;?\x1b\\\x1b]4;3;?\x1b\\\
+          \x1b]4;5;?\x1b\\\x1b[c",
     )?;
 
     let fg = rgb(&reply, "]10;")?;
@@ -81,6 +87,7 @@ fn query() -> Option<Tints> {
     let green = rgb(&reply, "]4;2;")?;
     let blue = rgb(&reply, "]4;4;")?;
     let yellow = rgb(&reply, "]4;3;")?;
+    let magenta = rgb(&reply, "]4;5;").unwrap_or(blue);
     let cursor = rgb(&reply, "]12;");
     let is_light = luminance(bg) > luminance(fg);
 
@@ -91,10 +98,18 @@ fn query() -> Option<Tints> {
         del_mark: mix(bg, red, 2, 5),
         select: mix(bg, blue, if is_light { 1 } else { 2 }, 5),
         found: mix(bg, yellow, 2, 5),
-        band: mix(bg, fg, 1, 8),
+        conflict_band: solid(red, fg, bg),
+        staged_band: solid(green, fg, bg),
+        branch_band: solid(magenta, fg, bg),
         accent: cursor.map_or(Color::Reset, |(r, g, b)| Color::Rgb(r, g, b)),
         accent_text: cursor.map_or(Color::Reset, |c| readable_on(c, fg, bg)),
     })
+}
+
+fn solid(color: (u8, u8, u8), fg: (u8, u8, u8), bg: (u8, u8, u8)) -> (Color, Color) {
+    let (r, g, b) = color;
+
+    (Color::Rgb(r, g, b), readable_on(color, fg, bg))
 }
 
 fn rgb(reply: &str, key: &str) -> Option<(u8, u8, u8)> {

@@ -27,6 +27,14 @@ where
     })
 }
 
+pub fn unmerged(root: &Path) -> io::Result<String> {
+    git(&[0], |cmd| {
+        cmd.arg("-C")
+            .arg(root)
+            .args(["diff", "--name-only", "--diff-filter=U"])
+    })
+}
+
 pub fn untracked(root: &Path) -> io::Result<String> {
     git(&[0], |cmd| {
         cmd.arg("-C")
