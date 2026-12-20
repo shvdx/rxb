@@ -39,6 +39,17 @@ const TAGS: [(Tab, &str); 4] = [
     (Tab::Stash, "Stash"),
 ];
 
+const CONFLICT_HINTS: &[&str] = &[
+    "j/k",
+    "o ours",
+    "t theirs",
+    "space resolved",
+    "s split",
+    "/ find",
+    "? help",
+    "q quit",
+];
+
 const BRANCH_HINTS: &[&str] = &[
     "j/k",
     "space switch",
@@ -158,6 +169,15 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("space", "switch to branch (branch pane)"),
             ("\\", "hide / show branches"),
             ("esc", "close commit, clear find"),
+        ],
+    ),
+    (
+        "conflicts",
+        &[
+            ("o", "take ours for the file or folder"),
+            ("t", "take theirs for the file or folder"),
+            ("space", "mark resolved once no markers are left"),
+            ("s", "ours | theirs side by side"),
         ],
     ),
     (
@@ -645,6 +665,8 @@ fn event_loop(
         drawn.clear();
 
         terminal.draw(|f| {
+            let is_conflict =
+                tab == Tab::Diff && patch.stages.get(nav.selected) == Some(&Stage::Unmerged);
             let hints = match (in_log, nav.focus) {
                 _ if output.is_some() => OUTPUT_HINTS,
                 _ if command.is_some() => COMMAND_HINTS,
@@ -652,6 +674,7 @@ fn event_loop(
                 _ if prompt.is_some() => PROMPT_HINTS,
                 (true, _) => COMMIT_HINTS,
                 (false, Focus::List) if in_branches => BRANCH_HINTS,
+                (false, _) if is_conflict => CONFLICT_HINTS,
                 (false, Focus::List) => LIST_HINTS,
                 (false, Focus::Diff) => DIFF_HINTS,
             };
@@ -1123,6 +1146,34 @@ fn event_loop(
             continue;
         }
 
+        if tab == Tab::Diff
+            && let KeyCode::Char(side @ ('o' | 't')) = key.code
+        {
+            let picked = match nav.focus {
+                Focus::List => files_under(tree, nav.entry),
+                Focus::Diff => vec![nav.selected],
+            };
+            let paths: Vec<&str> = picked
+                .iter()
+                .filter(|&&f| patch.stages.get(f) == Some(&Stage::Unmerged))
+                .map(|&f| file_path(lines, files[f]))
+                .collect();
+            let name = if side == 'o' { "ours" } else { "theirs" };
+
+            notice = Some(if paths.is_empty() {
+                "no conflicts here".to_owned()
+            } else {
+                let count = paths.len();
+                let taken = super::take_side(&paths, side == 'o');
+
+                match taken.and(reload_work(&mut work, false)) {
+                    Ok(()) => format!("took {name}: {count} file(s)"),
+                    Err(err) => failure(&err),
+                }
+            });
+            continue;
+        }
+
         match nav.focus {
             Focus::List => {
                 let shown = visible(tree, collapsed);
@@ -1272,8 +1323,18 @@ fn part_tree(lines: &[super::Line], files: &[FileStat], mut picked: Vec<usize>) 
 }
 
 fn toggle_stage(patch: &Patch, picked: &[usize]) -> io::Result<()> {
-    if picked.iter().any(|&f| patch.stages[f] == Stage::Unmerged) {
-        return Err(io::Error::other("resolve conflicts first"));
+    for &f in picked
+        .iter()
+        .filter(|&&f| patch.stages[f] == Stage::Unmerged)
+    {
+        let path = file_path(&patch.lines, patch.files[f]);
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+
+        if super::has_markers(&text) {
+            return Err(io::Error::other(format!(
+                "{path} still has conflict markers"
+            )));
+        }
     }
 
     let (staged, rest): (Vec<usize>, Vec<usize>) = picked
@@ -3819,7 +3880,6 @@ mod tests {
         assert_eq!(names, ["z.txt", "a.rs", "s.rs"]);
         assert_eq!((patch.changes_at, patch.staged_at), (1, 2));
         assert_eq!(label.spans[2].content, "! ");
-        assert!(toggle_stage(&patch, &[patch.tree[0].file.unwrap()]).is_err());
     }
 
     #[test]

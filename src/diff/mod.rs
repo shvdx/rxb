@@ -197,6 +197,18 @@ fn stamp() -> io::Result<u64> {
     Ok(hasher.finish())
 }
 
+fn take_side(paths: &[&str], ours: bool) -> io::Result<()> {
+    let root = path::Path::new(".");
+
+    git::checkout_side(root, paths, ours)?;
+    git::stage(root, paths).map(drop)
+}
+
+fn has_markers(text: &str) -> bool {
+    text.lines()
+        .any(|l| l.starts_with("<<<<<<<") || l.starts_with(">>>>>>>"))
+}
+
 fn conflict_lines(path: &str, text: &str) -> Vec<Line> {
     let rows: Vec<&str> = text.lines().collect();
     let number = |k: usize| k as u32 + 1;
@@ -669,6 +681,13 @@ mod tests {
         assert_eq!(pr_number("Merge pull request #7 from x/y"), Some(7));
         assert_eq!(pr_number("fix #12 crash"), None);
         assert_eq!(pr_number("note (#abc)"), None);
+    }
+
+    #[test]
+    fn markers_need_the_angle_lines() {
+        assert!(has_markers("a\n<<<<<<< HEAD\nb"));
+        assert!(has_markers(">>>>>>> feat"));
+        assert!(!has_markers("Title\n=======\ntext"));
     }
 
     #[test]

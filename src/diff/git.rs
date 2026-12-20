@@ -71,6 +71,17 @@ pub fn stage(root: &Path, paths: &[&str]) -> io::Result<String> {
     })
 }
 
+pub fn checkout_side(root: &Path, paths: &[&str], ours: bool) -> io::Result<String> {
+    let side = if ours { "--ours" } else { "--theirs" };
+
+    git(&[0], |cmd| {
+        cmd.arg("-C")
+            .arg(root)
+            .args(["--literal-pathspecs", "checkout", side, "--"])
+            .args(paths)
+    })
+}
+
 pub fn unstage(root: &Path, paths: &[&str]) -> io::Result<String> {
     git(&[0], |cmd| {
         cmd.arg("-C")
