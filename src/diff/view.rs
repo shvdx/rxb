@@ -2422,10 +2422,11 @@ fn reload_all(
         }
     }
 
+    let at = history.at;
+
     let rev = history
         .branch
         .map_or_else(|| "HEAD".to_owned(), |b| branches[b].refname.clone());
-    let at = history.at;
 
     history.commits = super::log(&rev)?;
     history.at = at.min(history.commits.len().saturating_sub(1));
@@ -2446,6 +2447,8 @@ fn commit_key(at: usize, code: KeyCode, count: usize) -> usize {
 }
 
 fn draw_commits(frame: &mut Frame, area: Rect, commits: &[Commit], top: usize, at: usize) {
+    let graph = graph_rows(commits);
+    let graph_cols = graph.iter().map(Vec::len).max().unwrap_or(0);
     let age_cols = commits.iter().map(|c| c.age.len()).max().unwrap_or(0);
     let author_cols = commits
         .iter()
@@ -2471,6 +2474,16 @@ fn draw_commits(frame: &mut Frame, area: Rect, commits: &[Commit], top: usize, a
         spans.push(Span::raw("  "));
         spans.extend(lit(&author, Style::new().fg(Color::Blue)));
         spans.push(Span::raw("  "));
+
+        for &(glyph, fill, lane) in &graph[k] {
+            let style = Style::new().fg(LANE_COLORS[lane % LANE_COLORS.len()]);
+
+            spans.push(Span::styled(glyph, style));
+            spans.push(Span::styled(fill, style));
+        }
+
+        spans.push(Span::raw("  ".repeat(graph_cols - graph[k].len())));
+        spans.push(Span::raw(" "));
 
         let used: usize = spans.iter().map(Span::width).sum();
         let room = (area.width as usize).saturating_sub(used + 1);
@@ -2569,6 +2582,104 @@ fn trailer_start(body: &[&str]) -> usize {
     } else {
         body.len()
     }
+}
+
+type Cell = (&'static str, &'static str, usize);
+
+const LANES_MAX: usize = 12;
+const LANE_COLORS: [Color; 6] = [
+    Color::Blue,
+    Color::Magenta,
+    Color::Green,
+    Color::Yellow,
+    Color::Cyan,
+    Color::Red,
+];
+
+fn graph_rows(commits: &[Commit]) -> Vec<Vec<Cell>> {
+    let mut lanes: Vec<Option<&str>> = Vec::new();
+    let mut out = Vec::with_capacity(commits.len());
+
+    for commit in commits {
+        let sha = Some(commit.sha.as_str());
+        let col = match lanes.iter().position(|l| *l == sha) {
+            Some(col) => col,
+            None => free_lane(&mut lanes),
+        };
+        let merging: Vec<usize> = (0..lanes.len())
+            .filter(|&i| i != col && lanes[i] == sha)
+            .collect();
+
+        for &i in &merging {
+            lanes[i] = None;
+        }
+
+        lanes[col] = commit.parents.first().map(String::as_str);
+
+        let mut joined = Vec::new();
+
+        for parent in commit.parents.iter().skip(1) {
+            match lanes.iter().position(|l| *l == Some(parent.as_str())) {
+                Some(i) => joined.push((i, false)),
+                None => {
+                    let i = free_lane(&mut lanes);
+
+                    lanes[i] = Some(parent);
+                    joined.push((i, true));
+                }
+            }
+        }
+
+        out.push(graph_cells(&lanes, col, &merging, &joined));
+
+        while lanes.last() == Some(&None) {
+            lanes.pop();
+        }
+    }
+
+    out
+}
+
+fn free_lane(lanes: &mut Vec<Option<&str>>) -> usize {
+    match lanes.iter().position(Option::is_none) {
+        Some(i) => i,
+        None => {
+            lanes.push(None);
+            lanes.len() - 1
+        }
+    }
+}
+
+fn graph_cells(
+    lanes: &[Option<&str>],
+    col: usize,
+    merging: &[usize],
+    joined: &[(usize, bool)],
+) -> Vec<Cell> {
+    let edges = merging.iter().chain(joined.iter().map(|(i, _)| i));
+    let low = edges.clone().copied().chain([col]).min().unwrap_or(col);
+    let high = edges.copied().chain([col]).max().unwrap_or(col);
+
+    (0..lanes.len().min(LANES_MAX))
+        .map(|i| {
+            let joint = joined.iter().find(|&&(j, _)| j == i);
+            let glyph = match joint {
+                _ if i == col => "●",
+                _ if merging.contains(&i) && i > col => "╯",
+                _ if merging.contains(&i) => "╰",
+                Some((_, true)) if i > col => "╮",
+                Some((_, true)) => "╭",
+                Some(_) if i > col => "┤",
+                Some(_) => "├",
+                None if lanes[i].is_some() => "│",
+                None if low < i && i < high => "─",
+                None => " ",
+            };
+            let fill = if low <= i && i < high { "─" } else { " " };
+
+            (glyph, fill, i)
+        })
+        .collect()
 }
 
 fn refs_label(refs: &str, cols: usize) -> String {
@@ -4716,6 +4827,34 @@ mod tests {
         );
         assert_eq!(tags("tag: v2, tag: v1"), " · tag: v2, v1");
         assert_eq!(tags("main"), "");
+    }
+
+    #[test]
+    fn graph_opens_a_lane_at_a_merge_and_closes_it_at_the_base() {
+        let commit = |sha: &str, parents: &[&str]| Commit {
+            sha: sha.to_owned(),
+            parents: parents.iter().map(|p| p.to_string()).collect(),
+            author: String::new(),
+            age: String::new(),
+            refs: String::new(),
+            subject: String::new(),
+        };
+        let commits = [
+            commit("m", &["a", "b"]),
+            commit("b", &["a"]),
+            commit("c", &["a"]),
+            commit("a", &[]),
+        ];
+        let text = |row: &[Cell]| -> String {
+            row.iter()
+                .flat_map(|&(glyph, fill, _)| [glyph, fill])
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        };
+        let rows: Vec<String> = graph_rows(&commits).iter().map(|r| text(r)).collect();
+
+        assert_eq!(rows, ["●─╮", "│ ●", "│ │ ●", "●─╯─╯"]);
     }
 
     #[test]
