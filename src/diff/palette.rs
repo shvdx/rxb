@@ -21,8 +21,7 @@ pub struct Tints {
     pub conflict_band: (Color, Color),
     pub staged_band: (Color, Color),
     pub branch_band: (Color, Color),
-    pub accent: Color,
-    pub accent_text: Color,
+    pub tab_bands: [(Color, Color); 4],
 }
 
 impl Tints {
@@ -50,8 +49,12 @@ const FALLBACK: Tints = Tints {
     conflict_band: (Color::Red, Color::Reset),
     staged_band: (Color::Green, Color::Reset),
     branch_band: (Color::Magenta, Color::Reset),
-    accent: Color::Reset,
-    accent_text: Color::Reset,
+    tab_bands: [
+        (Color::Green, Color::Reset),
+        (Color::Yellow, Color::Reset),
+        (Color::Blue, Color::Reset),
+        (Color::Magenta, Color::Reset),
+    ],
 };
 
 static TINTS: RwLock<Tints> = RwLock::new(FALLBACK);
@@ -86,7 +89,7 @@ pub fn tints() -> Tints {
 
 fn query() -> Option<Tints> {
     let reply = tty::ask(
-        b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\x1b]12;?\x1b\\\
+        b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\
           \x1b]4;1;?\x1b\\\x1b]4;2;?\x1b\\\x1b]4;4;?\x1b\\\x1b]4;3;?\x1b\\\
           \x1b]4;5;?\x1b\\\x1b[c",
     )?;
@@ -98,7 +101,6 @@ fn query() -> Option<Tints> {
     let blue = rgb(&reply, "]4;4;")?;
     let yellow = rgb(&reply, "]4;3;")?;
     let magenta = rgb(&reply, "]4;5;").unwrap_or(blue);
-    let cursor = rgb(&reply, "]12;");
     let is_light = luminance(bg) > luminance(fg);
     let pick = if is_light { 1 } else { 2 };
 
@@ -117,8 +119,12 @@ fn query() -> Option<Tints> {
         conflict_band: solid(red, fg, bg),
         staged_band: solid(green, fg, bg),
         branch_band: solid(magenta, fg, bg),
-        accent: cursor.map_or(Color::Reset, |(r, g, b)| Color::Rgb(r, g, b)),
-        accent_text: cursor.map_or(Color::Reset, |c| readable_on(c, fg, bg)),
+        tab_bands: [
+            solid(green, fg, bg),
+            solid(yellow, fg, bg),
+            solid(blue, fg, bg),
+            solid(magenta, fg, bg),
+        ],
     })
 }
 
@@ -265,7 +271,7 @@ mod tests {
     }
 
     #[test]
-    fn accent_text_picks_the_higher_contrast_side() {
+    fn band_text_picks_the_higher_contrast_side() {
         let light_fg = (0x1a, 0x1a, 0x1a);
         let light_bg = (0xfa, 0xfa, 0xfa);
         assert_eq!(

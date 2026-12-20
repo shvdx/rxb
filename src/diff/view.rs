@@ -1733,25 +1733,13 @@ fn shift(tab: Tab, by: usize) -> Tab {
     TAGS[(at + by) % TAGS.len()].0
 }
 
-fn active_tab() -> Style {
-    let tints = palette::tints();
-
-    if tints.accent == Color::Reset {
-        return Style::new().add_modifier(Modifier::BOLD | Modifier::REVERSED);
-    }
-
-    Style::new()
-        .fg(tints.accent_text)
-        .bg(tints.accent)
-        .add_modifier(Modifier::BOLD)
-}
-
 fn tabs_title(active: Tab) -> Line<'static> {
+    let bands = palette::tints().tab_bands;
     let mut spans = vec![Span::raw(" ")];
 
-    for &(tab, name) in &TAGS {
+    for (&(tab, name), (bg, text)) in TAGS.iter().zip(bands) {
         let style = if tab == active {
-            active_tab()
+            Style::new().fg(text).bg(bg).add_modifier(Modifier::BOLD)
         } else {
             Style::new().fg(Color::Reset)
         };
