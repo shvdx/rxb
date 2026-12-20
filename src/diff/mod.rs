@@ -29,7 +29,7 @@ pub enum Line {
 #[derive(Debug)]
 pub struct Commit {
     sha: String,
-    parent: Option<String>,
+    parents: Vec<String>,
     author: String,
     age: String,
     refs: String,
@@ -533,7 +533,7 @@ pub struct Detail {
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 fn commit_lines(commit: &Commit) -> io::Result<Vec<Line>> {
-    let parent = commit.parent.as_deref().unwrap_or(EMPTY_TREE);
+    let parent = commit.parents.first().map_or(EMPTY_TREE, String::as_str);
     let patch = git::diff(path::Path::new("."), [parent, commit.sha.as_str()])?;
 
     Ok(parse(&patch))
@@ -543,13 +543,10 @@ fn commit_detail(commit: &Commit) -> io::Result<Detail> {
     let root = path::Path::new(".");
     let out = git::show(root, &commit.sha)?;
     let (date, body) = out.split_once('\0').unwrap_or((&out, ""));
-    let branches = if commit.refs.is_empty() {
-        let out = git::containing(root, &commit.sha)?;
-
-        out.lines().map(str::to_owned).collect()
-    } else {
-        Vec::new()
-    };
+    let branches = git::containing(root, &commit.sha)?
+        .lines()
+        .map(str::to_owned)
+        .collect();
 
     Ok(Detail {
         date: date.to_owned(),
@@ -576,12 +573,12 @@ fn parse_log(log: &str) -> Vec<Commit> {
 
             Some(Commit {
                 sha: fields.next()?.to_owned(),
-                parent: fields
+                parents: fields
                     .next()?
                     .split(' ')
-                    .next()
                     .filter(|p| !p.is_empty())
-                    .map(Into::into),
+                    .map(Into::into)
+                    .collect(),
                 author: fields.next()?.to_owned(),
                 age: fields.next()?.to_owned(),
                 refs: fields.next()?.to_owned(),
@@ -881,15 +878,15 @@ mod tests {
     }
 
     #[test]
-    fn log_keeps_first_parent_and_whole_subject() {
+    fn log_keeps_every_parent_and_whole_subject() {
         let log = "a1\0p1 p2\0Ann\x002 days ago\0HEAD -> main\0merge: x \0 y\n\
                    b2\0\0Bo\x001 year ago\0\0init\nbroken";
         let commits = parse_log(log);
 
         assert_eq!(commits.len(), 2);
-        assert_eq!(commits[0].parent.as_deref(), Some("p1"));
+        assert_eq!(commits[0].parents, ["p1", "p2"]);
         assert_eq!(commits[0].subject, "merge: x \0 y");
-        assert_eq!(commits[1].parent, None);
+        assert!(commits[1].parents.is_empty());
         assert_eq!(commits[1].author, "Bo");
         assert_eq!(commits[0].refs, "HEAD -> main");
         assert_eq!(commits[1].refs, "");

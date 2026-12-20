@@ -128,6 +128,7 @@ pub fn log(root: &Path, rev: &str, limit: u32) -> io::Result<String> {
             .args([
                 "log",
                 "--no-color",
+                "--date-order",
                 "--format=%H%x00%P%x00%an%x00%ar%x00%D%x00%s",
             ])
             .arg(format!("-n{limit}"))

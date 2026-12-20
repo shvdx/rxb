@@ -20,7 +20,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, BorderType, Borders},
 };
-use unicode_width::UnicodeWidthChar;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::{Branch, Commit, Detail, Job, Stage, palette, tree::Entry};
 
@@ -1012,7 +1012,7 @@ fn status_bar(state: &State, layout: &Layout) -> Line<'static> {
     };
 
     let mut status_line = if layout.in_log {
-        log_status(&state.history, &state.branches, note.as_deref())
+        log_status(&state.history, note.as_deref())
     } else {
         status(
             &patch.lines,
@@ -1023,7 +1023,7 @@ fn status_bar(state: &State, layout: &Layout) -> Line<'static> {
         )
     };
 
-    if state.tab == Tab::Diff {
+    if matches!(state.tab, Tab::Diff | Tab::Commits) {
         status_line
             .spans
             .splice(0..0, head_spans(&state.branches, state.history.sync));
@@ -2155,10 +2155,24 @@ fn history_key(history: &mut History, code: KeyCode, branches: &[Branch]) -> io:
             if let Some(branch) = branch_key(history, code, branches)? {
                 return Ok(Act::Switch(branch));
             }
+
+            if let Some(b) = history.tree.get(history.entry).and_then(|e| e.file)
+                && history.branch != Some(b)
+            {
+                show_branch(history, branches, b)?;
+            }
         }
     }
 
     Ok(Act::Stay)
+}
+
+fn show_branch(history: &mut History, branches: &[Branch], b: usize) -> io::Result<()> {
+    history.commits = super::log(&branches[b].refname)?;
+    history.branch = Some(b);
+    history.at = 0;
+    history.top = 0;
+    Ok(())
 }
 
 fn branch_key(
@@ -2195,10 +2209,7 @@ fn branch_key(
         KeyCode::Char('l') if entry.file.is_none() => history.collapsed[history.entry] = false,
         KeyCode::Enter | KeyCode::Char('l') => {
             if let Some(branch) = entry.file {
-                history.commits = super::log(&branches[branch].refname)?;
-                history.branch = Some(branch);
-                history.at = 0;
-                history.top = 0;
+                show_branch(history, branches, branch)?;
                 history.focus = Pane::Commits;
             }
         }
@@ -2319,24 +2330,14 @@ fn draw_branch_rows(
     }
 }
 
-fn log_status(history: &History, branches: &[Branch], notice: Option<&str>) -> Line<'static> {
-    let name = history.branch.map_or("HEAD", |b| branches[b].name.as_str());
-    let is_head = history.branch.is_some_and(|b| branches[b].is_head);
-    let sync = match history.sync {
-        Some((ahead, behind)) if is_head => format!(" ↑{ahead} ↓{behind}"),
-        _ => String::new(),
-    };
+fn log_status(history: &History, notice: Option<&str>) -> Line<'static> {
     let note = notice.map_or(String::new(), |n| format!(" · {n}"));
 
-    Line::from(vec![
-        Span::raw(" "),
-        branch_pill(name),
-        Span::raw(format!(
-            "{sync} · commit {}/{}{note} ",
-            history.at + 1,
-            history.commits.len()
-        )),
-    ])
+    Line::from(format!(
+        " commit {}/{}{note} ",
+        history.at + 1,
+        history.commits.len()
+    ))
 }
 
 fn head_spans(branches: &[Branch], sync: Option<(u32, u32)>) -> Vec<Span<'static>> {
@@ -2432,10 +2433,11 @@ fn reload_all(
         }
     }
 
+    let at = history.at;
+
     let rev = history
         .branch
         .map_or_else(|| "HEAD".to_owned(), |b| branches[b].refname.clone());
-    let at = history.at;
 
     history.commits = super::log(&rev)?;
     history.at = at.min(history.commits.len().saturating_sub(1));
@@ -2456,6 +2458,8 @@ fn commit_key(at: usize, code: KeyCode, count: usize) -> usize {
 }
 
 fn draw_commits(frame: &mut Frame, area: Rect, commits: &[Commit], top: usize, at: usize) {
+    let graph = graph_rows(commits);
+    let graph_cols = graph.iter().map(Vec::len).max().unwrap_or(0);
     let age_cols = commits.iter().map(|c| c.age.len()).max().unwrap_or(0);
     let author_cols = commits
         .iter()
@@ -2470,12 +2474,6 @@ fn draw_commits(frame: &mut Frame, area: Rect, commits: &[Commit], top: usize, a
         let sha = commit.sha.get(..7).unwrap_or(&commit.sha);
 
         let author = format!("{:<author_cols$.author_cols$}", commit.author);
-        let refs = if commit.refs.is_empty() {
-            String::new()
-        } else {
-            format!("({}) ", commit.refs)
-        };
-
         let mut spans = vec![Span::raw(" ")];
 
         spans.extend(lit(sha, Style::new().fg(Color::Yellow)));
@@ -2487,18 +2485,39 @@ fn draw_commits(frame: &mut Frame, area: Rect, commits: &[Commit], top: usize, a
         spans.push(Span::raw("  "));
         spans.extend(lit(&author, Style::new().fg(Color::Blue)));
         spans.push(Span::raw("  "));
-        spans.extend(lit(&refs, Style::new().fg(Color::Magenta)));
-        spans.extend(lit(&commit.subject, Style::new()));
 
-        let line = Line::from(spans);
+        for &(glyph, fill, lane) in &graph[k] {
+            let style = Style::new().fg(LANE_COLORS[lane % LANE_COLORS.len()]);
+
+            spans.push(Span::styled(glyph, style));
+            spans.push(Span::styled(fill, style));
+        }
+
+        spans.push(Span::raw(" ".repeat(2 * (graph_cols - graph[k].len()) + 1)));
+
+        let used: usize = spans.iter().map(Span::width).sum();
+        let room = (area.width as usize).saturating_sub(used + 1);
+        let refs = refs_label(&commit.refs, room / 2);
+        let gap = if refs.is_empty() { 0 } else { 1 };
+        let subject = clip(&commit.subject, room.saturating_sub(refs.width() + gap));
+
+        spans.extend(lit(subject, Style::new()));
 
         let rect = Rect {
             y,
             height: 1,
             ..area
         };
+        let refs_rect = Rect {
+            width: rect.width.saturating_sub(1),
+            ..rect
+        };
 
-        frame.render_widget(line, rect);
+        frame.render_widget(Line::from(spans), rect);
+        frame.render_widget(
+            Line::from(lit(&refs, Style::new().fg(Color::Magenta))).right_aligned(),
+            refs_rect,
+        );
 
         if k == at {
             tint(frame, rect, palette::tints().select);
@@ -2512,11 +2531,7 @@ fn commit_head(commit: &Commit, detail: &Detail, files: &[FileStat]) -> Vec<Line
     let added: u32 = files.iter().map(|f| f.added).sum();
     let removed: u32 = files.iter().map(|f| f.removed).sum();
     let muted = Style::new().fg(palette::tints().muted);
-    let branch = if commit.refs.is_empty() {
-        contained(&detail.branches)
-    } else {
-        format!(" · {}", commit.refs)
-    };
+    let branch = format!("{}{}", contained(&detail.branches), tags(&commit.refs));
 
     let mut out = vec![
         Line::styled(
@@ -2576,6 +2591,153 @@ fn trailer_start(body: &[&str]) -> usize {
         start
     } else {
         body.len()
+    }
+}
+
+type Cell = (&'static str, &'static str, usize);
+
+const LANES_MAX: usize = 12;
+const LANE_COLORS: [Color; 6] = [
+    Color::Blue,
+    Color::Magenta,
+    Color::Green,
+    Color::Yellow,
+    Color::Cyan,
+    Color::Red,
+];
+
+fn graph_rows(commits: &[Commit]) -> Vec<Vec<Cell>> {
+    let mut lanes: Vec<Option<&str>> = Vec::new();
+    let mut out = Vec::with_capacity(commits.len());
+
+    for commit in commits {
+        let sha = Some(commit.sha.as_str());
+        let col = match lanes.iter().position(|l| *l == sha) {
+            Some(col) => col,
+            None => free_lane(&mut lanes),
+        };
+        let merging: Vec<usize> = (0..lanes.len())
+            .filter(|&i| i != col && lanes[i] == sha)
+            .collect();
+
+        for &i in &merging {
+            lanes[i] = None;
+        }
+
+        lanes[col] = commit.parents.first().map(String::as_str);
+
+        let mut joined = Vec::new();
+
+        for parent in commit.parents.iter().skip(1) {
+            match lanes.iter().position(|l| *l == Some(parent.as_str())) {
+                Some(i) => joined.push((i, false)),
+                None => {
+                    let i = free_lane(&mut lanes);
+
+                    lanes[i] = Some(parent);
+                    joined.push((i, true));
+                }
+            }
+        }
+
+        out.push(graph_cells(&lanes, col, &merging, &joined));
+
+        while lanes.last() == Some(&None) {
+            lanes.pop();
+        }
+    }
+
+    out
+}
+
+fn free_lane(lanes: &mut Vec<Option<&str>>) -> usize {
+    match lanes.iter().position(Option::is_none) {
+        Some(i) => i,
+        None => {
+            lanes.push(None);
+            lanes.len() - 1
+        }
+    }
+}
+
+fn graph_cells(
+    lanes: &[Option<&str>],
+    col: usize,
+    merging: &[usize],
+    joined: &[(usize, bool)],
+) -> Vec<Cell> {
+    let edges = merging.iter().chain(joined.iter().map(|(i, _)| i));
+    let low = edges.clone().fold(col, |low, &i| low.min(i));
+    let high = edges.fold(col, |high, &i| high.max(i));
+
+    (0..lanes.len().min(LANES_MAX))
+        .map(|i| {
+            let joint = joined.iter().find(|&&(j, _)| j == i);
+            let glyph = if i == col {
+                "●"
+            } else if merging.contains(&i) {
+                if i > col { "╯" } else { "╰" }
+            } else if let Some(&(_, is_new)) = joint {
+                match (is_new, i > col) {
+                    (true, true) => "╮",
+                    (true, false) => "╭",
+                    (false, true) => "┤",
+                    (false, false) => "├",
+                }
+            } else if lanes[i].is_some() {
+                "│"
+            } else if low < i && i < high {
+                "─"
+            } else {
+                " "
+            };
+            let fill = if low <= i && i < high { "─" } else { " " };
+
+            (glyph, fill, i)
+        })
+        .collect()
+}
+
+fn refs_label(refs: &str, cols: usize) -> String {
+    const COLS_MIN: usize = 4;
+
+    if refs.is_empty() || cols < COLS_MIN {
+        return String::new();
+    }
+
+    let full = format!("({refs})");
+
+    if full.width() <= cols {
+        full
+    } else {
+        format!("({}…)", clip(refs, cols - 3))
+    }
+}
+
+fn clip(text: &str, cols: usize) -> &str {
+    let mut used = 0;
+
+    for (i, c) in text.char_indices() {
+        used += c.width().unwrap_or(0);
+
+        if used > cols {
+            return &text[..i];
+        }
+    }
+
+    text
+}
+
+fn tags(refs: &str) -> String {
+    let tags: Vec<&str> = refs
+        .split(", ")
+        .filter_map(|r| r.strip_prefix("tag: "))
+        .collect();
+
+    if tags.is_empty() {
+        String::new()
+    } else {
+        format!(" · tag: {}", tags.join(", "))
     }
 }
 
@@ -4669,12 +4831,56 @@ mod tests {
     }
 
     #[test]
-    fn contained_lists_three_then_counts_the_rest() {
+    fn header_lists_three_branches_then_appends_tags() {
         let names = |n: usize| -> Vec<String> { (0..n).map(|k| format!("b{k}")).collect() };
 
         assert_eq!(contained(&[]), "");
         assert_eq!(contained(&names(2)), " · in b0, b1");
         assert_eq!(contained(&names(5)), " · in b0, b1, b2 +2");
+        assert_eq!(
+            tags("HEAD -> main, tag: v0.1.1, origin/main"),
+            " · tag: v0.1.1"
+        );
+        assert_eq!(tags("tag: v2, tag: v1"), " · tag: v2, v1");
+        assert_eq!(tags("main"), "");
+    }
+
+    #[test]
+    fn graph_opens_a_lane_at_a_merge_and_closes_it_at_the_base() {
+        let commit = |sha: &str, parents: &[&str]| Commit {
+            sha: sha.to_owned(),
+            parents: parents.iter().map(|p| p.to_string()).collect(),
+            author: String::new(),
+            age: String::new(),
+            refs: String::new(),
+            subject: String::new(),
+        };
+        let commits = [
+            commit("m", &["a", "b"]),
+            commit("b", &["a"]),
+            commit("c", &["a"]),
+            commit("a", &[]),
+        ];
+        let text = |row: &[Cell]| -> String {
+            row.iter()
+                .flat_map(|&(glyph, fill, _)| [glyph, fill])
+                .collect::<String>()
+                .trim_end()
+                .to_owned()
+        };
+        let rows: Vec<String> = graph_rows(&commits).iter().map(|r| text(r)).collect();
+
+        assert_eq!(rows, ["●─╮", "│ ●", "│ │ ●", "●─╯─╯"]);
+    }
+
+    #[test]
+    fn refs_stay_whole_or_get_cut_with_an_ellipsis() {
+        assert_eq!(refs_label("main", 20), "(main)");
+        assert_eq!(refs_label("HEAD -> main, origin/main", 12), "(HEAD -> m…)");
+        assert_eq!(refs_label("main", 3), "");
+        assert_eq!(refs_label("", 20), "");
+        assert_eq!(clip("héllo", 2), "hé");
+        assert_eq!(clip("日本語", 3), "日");
     }
 
     #[test]
