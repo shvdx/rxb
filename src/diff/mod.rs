@@ -9,9 +9,9 @@ use std::{
     thread,
 };
 
+mod emphasis;
 mod find;
 mod git;
-mod myers;
 mod palette;
 mod syntax;
 mod tree;

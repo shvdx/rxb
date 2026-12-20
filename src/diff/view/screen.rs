@@ -56,7 +56,7 @@ impl Patch {
     }
 
     pub(super) fn new(lines: Vec<diff::Line>) -> Patch {
-        let marks = diff::myers::emphasis(&lines);
+        let marks = diff::emphasis::marks(&lines);
         let rows = split_rows(&lines);
         let colors = diff::syntax::colors(&lines);
         let files = file_stats(&lines);
