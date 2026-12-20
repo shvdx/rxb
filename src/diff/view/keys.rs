@@ -7,9 +7,13 @@ pub(super) fn on_mouse(state: &mut State, layout: &Layout, event: MouseEvent) ->
 
     let spot = spot_at(&state.spots, event.column, event.row);
 
-    match event.kind {
-        MouseEventKind::ScrollDown => wheel(state, layout, spot, true),
-        MouseEventKind::ScrollUp => wheel(state, layout, spot, false),
+    match (event.kind, spot) {
+        (MouseEventKind::ScrollDown, _) => wheel(state, layout, spot, true),
+        (MouseEventKind::ScrollUp, _) => wheel(state, layout, spot, false),
+        (
+            MouseEventKind::Down(MouseButton::Left),
+            Some(spot @ (Spot::Tab(_) | Spot::File(_) | Spot::Branch(_) | Spot::Commit(_))),
+        ) => click(state, layout, spot),
         _ => drag(state, layout, event),
     }
 }
@@ -36,8 +40,8 @@ fn wheel(state: &mut State, layout: &Layout, spot: Option<Spot>, down: bool) -> 
             &mut screen_mut(state.tab, &mut state.opened, &mut state.work).nav,
             down,
         ),
-        Some(Spot::Log) => scroll_log(&mut state.history, layout.height, down),
-        Some(Spot::Files) => {
+        Some(Spot::Log | Spot::Commit(_)) => scroll_log(&mut state.history, layout.height, down),
+        Some(Spot::Files | Spot::File(_)) => {
             let Screen {
                 patch,
                 nav,
@@ -51,18 +55,65 @@ fn wheel(state: &mut State, layout: &Layout, spot: Option<Spot>, down: bool) -> 
                 list_key(nav, step, &patch.tree, collapsed, &patch.rows);
             }
         }
-        Some(Spot::Branches) if layout.in_log => {
+        Some(Spot::Branches | Spot::Branch(_)) if layout.in_log => {
             state.history.focus = Pane::Branches;
             history_key(&mut state.history, step, &state.branches)?;
         }
-        Some(Spot::Branches) if !state.history.rows().is_empty() => {
+        Some(Spot::Branches | Spot::Branch(_)) if !state.history.rows().is_empty() => {
             state.work.nav.focus = Focus::List;
             branches_key(state, step);
         }
-        Some(Spot::Branches) | None => {}
+        Some(Spot::Tab(_) | Spot::Branches | Spot::Branch(_)) | None => {}
     }
 
     Ok(())
+}
+
+fn click(state: &mut State, layout: &Layout, spot: Spot) -> io::Result<()> {
+    match spot {
+        Spot::Tab(tab) => state.tab = tab,
+        Spot::File(k) => {
+            let Screen {
+                patch,
+                nav,
+                collapsed,
+                ..
+            } = screen_mut(state.tab, &mut state.opened, &mut state.work);
+
+            if patch.tree[k].file.is_none() {
+                collapsed[k] = !collapsed[k];
+            }
+
+            state.on_branches = false;
+            nav.focus = Focus::List;
+            pick(nav, &patch.tree, k);
+        }
+        Spot::Branch(k) if layout.in_log => {
+            state.history.focus = Pane::Branches;
+            pick_branch(&mut state.history, k);
+            follow_branch(&mut state.history, &state.branches)?;
+        }
+        Spot::Branch(k) => {
+            state.on_branches = true;
+            state.work.nav.focus = Focus::List;
+            pick_branch(&mut state.history, k);
+        }
+        Spot::Commit(k) => {
+            state.history.focus = Pane::Commits;
+            state.history.at = k;
+        }
+        Spot::View | Spot::Files | Spot::Branches | Spot::Log => {}
+    }
+
+    Ok(())
+}
+
+fn pick_branch(history: &mut History, k: usize) {
+    if history.tree[k].file.is_none() {
+        history.collapsed[k] = !history.collapsed[k];
+    }
+
+    history.entry = k;
 }
 
 fn drag(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Result<()> {

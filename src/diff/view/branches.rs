@@ -207,9 +207,14 @@ pub(super) fn branch_width(tree: &[Entry], width: usize) -> usize {
     pane_width(widest, width)
 }
 
-pub(super) fn draw_branches(frame: &mut Frame, area: Rect, history: &History, branches: &[Branch]) {
+pub(super) fn draw_branches(
+    frame: &mut Frame,
+    area: Rect,
+    history: &History,
+    branches: &[Branch],
+) -> Vec<(Rect, Spot)> {
     if area.width == 0 {
-        return;
+        return Vec::new();
     }
 
     let block = Block::new()
@@ -230,7 +235,7 @@ pub(super) fn draw_branches(frame: &mut Frame, area: Rect, history: &History, br
         &shown,
         cursor,
         history.branch,
-    );
+    )
 }
 
 pub(super) fn draw_branch_rows(
@@ -241,9 +246,10 @@ pub(super) fn draw_branch_rows(
     shown: &[usize],
     cursor: Option<Color>,
     marked: Option<usize>,
-) {
+) -> Vec<(Rect, Spot)> {
     let at = shown.iter().position(|&k| k == history.entry).unwrap_or(0);
     let first = at.saturating_sub((area.height as usize).saturating_sub(1));
+    let mut rows = Vec::new();
 
     for (y, &k) in (area.y..area.bottom()).zip(shown.iter().skip(first)) {
         let rect = Rect {
@@ -267,7 +273,11 @@ pub(super) fn draw_branch_rows(
         {
             tint(frame, rect, color);
         }
+
+        rows.push((rect, Spot::Branch(k)));
     }
+
+    rows
 }
 
 pub(super) fn branch_width_of(history: &History) -> usize {

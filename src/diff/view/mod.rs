@@ -261,10 +261,14 @@ enum Drag {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Spot {
+    Tab(Tab),
     View,
     Files,
+    File(usize),
     Branches,
+    Branch(usize),
     Log,
+    Commit(usize),
 }
 
 struct State {
@@ -607,7 +611,7 @@ fn draw_frame(frame: &mut Frame, state: &mut State, layout: &Layout) {
 
     frame.render_widget(block, frame.area());
     state.drawn.clear();
-    state.spots.clear();
+    state.spots = tab_spots(frame.area());
 
     if layout.in_log {
         draw_log(
@@ -623,7 +627,7 @@ fn draw_frame(frame: &mut Frame, state: &mut State, layout: &Layout) {
         let mut spots = Vec::new();
 
         state.drawn = draw_screen(frame, body, state, layout, &mut spots);
-        state.spots = spots;
+        state.spots.extend(spots);
     }
 
     draw_help(frame, state.help);
@@ -742,6 +746,20 @@ fn tabs_title(active: Tab) -> Line<'static> {
     }
 
     Line::from(spans)
+}
+
+fn tab_spots(area: Rect) -> Vec<(Rect, Spot)> {
+    let mut x = area.x + 2;
+    let mut spots = Vec::new();
+
+    for &(tab, name) in TAGS.iter() {
+        let width = name.width() as u16 + 2;
+
+        spots.push((Rect::new(x, area.y, width, 1), Spot::Tab(tab)));
+        x += width + 1;
+    }
+
+    spots
 }
 
 fn log_status(history: &History, notice: Option<&str>) -> Line<'static> {
@@ -946,6 +964,31 @@ fn hint_line(hints: &[&str], room: usize) -> Option<Line<'static>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tab_spots_sit_on_their_titles() {
+        let backend = ratatui::backend::TestBackend::new(60, 3);
+        let mut terminal = ratatui::Terminal::new(backend).expect("test terminal");
+        let title = |f: &mut Frame| {
+            f.render_widget(Block::bordered().title(tabs_title(Tab::Commits)), f.area())
+        };
+
+        terminal.draw(title).expect("draw");
+
+        let buffer = terminal.backend().buffer();
+        let spots = tab_spots(Rect::new(0, 0, 60, 3));
+
+        assert_eq!(spots.len(), TAGS.len());
+
+        for ((rect, spot), &(tab, name)) in spots.iter().zip(TAGS.iter()) {
+            let text: String = (rect.x..rect.right())
+                .map(|x| buffer[(x, rect.y)].symbol())
+                .collect();
+
+            assert_eq!(*spot, Spot::Tab(tab));
+            assert_eq!(text, format!(" {name} "));
+        }
+    }
 
     #[test]
     fn failure_shows_the_line_that_says_why() {

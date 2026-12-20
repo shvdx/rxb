@@ -96,8 +96,14 @@ pub(super) fn draw_log(
 
     spots.push((pane, Spot::Branches));
     spots.push((log, Spot::Log));
-    draw_branches(frame, pane, history, branches);
-    draw_commits(frame, log, &history.commits, history.top, history.at);
+    spots.extend(draw_branches(frame, pane, history, branches));
+    spots.extend(draw_commits(
+        frame,
+        log,
+        &history.commits,
+        history.top,
+        history.at,
+    ));
 }
 
 pub(super) fn log_key(state: &mut State, code: KeyCode) {
@@ -224,7 +230,13 @@ fn commit_key(at: usize, code: KeyCode, count: usize) -> usize {
     }
 }
 
-fn draw_commits(frame: &mut Frame, area: Rect, commits: &[Commit], top: usize, at: usize) {
+fn draw_commits(
+    frame: &mut Frame,
+    area: Rect,
+    commits: &[Commit],
+    top: usize,
+    at: usize,
+) -> Vec<(Rect, Spot)> {
     let graph = graph_rows(commits);
     let graph_cols = graph.iter().map(Vec::len).max().unwrap_or(0);
     let age_cols = commits.iter().map(|c| c.age.len()).max().unwrap_or(0);
@@ -236,6 +248,7 @@ fn draw_commits(frame: &mut Frame, area: Rect, commits: &[Commit], top: usize, a
         .min(20);
 
     let shown = commits.iter().enumerate().skip(top);
+    let mut rows = Vec::new();
 
     for (y, (k, commit)) in (area.y..area.bottom()).zip(shown) {
         let sha = commit.sha.get(..7).unwrap_or(&commit.sha);
@@ -289,7 +302,11 @@ fn draw_commits(frame: &mut Frame, area: Rect, commits: &[Commit], top: usize, a
         if k == at {
             tint(frame, rect, palette::tints().select);
         }
+
+        rows.push((rect, Spot::Commit(k)));
     }
+
+    rows
 }
 
 fn commit_head(commit: &Commit, detail: &Detail, files: &[FileStat]) -> Vec<Line<'static>> {
