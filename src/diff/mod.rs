@@ -63,7 +63,7 @@ pub fn diff() -> io::Result<()> {
 
         Job {
             title: None,
-            ..job("fetching", "fetched", args)
+            ..git_job("fetching", "fetched", args)
         }
     });
 
@@ -77,25 +77,43 @@ pub struct Job {
     pub receiver: mpsc::Receiver<io::Result<String>>,
 }
 
-fn job(doing: &'static str, done: &'static str, args: Vec<String>) -> Job {
+fn job<F>(doing: &'static str, done: &'static str, title: String, work: F) -> Job
+where
+    F: FnOnce() -> io::Result<String> + Send + 'static,
+{
     let (sender, receiver) = mpsc::channel();
-    let title = Some(format!("git {}", args.join(" ")));
 
     thread::spawn(move || {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let _ = sender.send(git::sync(path::Path::new("."), &args));
+        let _ = sender.send(work());
     });
 
     Job {
         doing,
         done,
-        title,
+        title: Some(title),
         receiver,
     }
 }
 
+fn git_job(doing: &'static str, done: &'static str, args: Vec<String>) -> Job {
+    let title = format!("git {}", args.join(" "));
+
+    job(doing, done, title, move || {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        git::sync(path::Path::new("."), &args)
+    })
+}
+
+fn command(line: String) -> Job {
+    let title = format!("$ {line}");
+
+    job("running", "done", title, move || {
+        git::shell(path::Path::new("."), &line)
+    })
+}
+
 fn fetch_all() -> Job {
-    job(
+    git_job(
         "fetching",
         "fetched",
         ["fetch", "--all", "--prune"].map(String::from).to_vec(),
@@ -103,11 +121,11 @@ fn fetch_all() -> Job {
 }
 
 fn pull() -> Job {
-    job("pulling", "pulled", ["pull"].map(String::from).to_vec())
+    git_job("pulling", "pulled", ["pull"].map(String::from).to_vec())
 }
 
 fn push() -> Job {
-    job("pushing", "pushed", ["push"].map(String::from).to_vec())
+    git_job("pushing", "pushed", ["push"].map(String::from).to_vec())
 }
 
 fn ahead_behind() -> Option<(u32, u32)> {

@@ -48,6 +48,7 @@ const LIST_HINTS: &[&str] = &[
     "\\ tree",
     "s split",
     "tab tabs",
+    ": cmd",
     "? help",
     "q quit",
 ];
@@ -65,6 +66,7 @@ const DIFF_HINTS: &[&str] = &[
     "\\ tree",
     "s split",
     "esc files",
+    ": cmd",
     "? help",
     "q quit",
 ];
@@ -78,6 +80,7 @@ const COMMIT_HINTS: &[&str] = &[
     "f/p/P sync",
     "\\ branches",
     "tab tabs",
+    ": cmd",
     "? help",
     "q quit",
 ];
@@ -94,6 +97,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("f / p / P", "fetch / pull / push"),
             ("/", "find in the focused pane"),
             ("n / N", "next / previous match"),
+            (":", "run a shell command"),
             ("?", "this help"),
             ("q", "quit"),
         ],
@@ -149,6 +153,7 @@ const PANE_COLS_MAX: usize = 40;
 const _: () = assert!(PANE_COLS_MIN <= PANE_COLS_MAX);
 
 const PROMPT_HINTS: &[&str] = &["enter keep", "esc cancel"];
+const COMMAND_HINTS: &[&str] = &["enter run", "esc cancel"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Target {
@@ -476,6 +481,7 @@ fn event_loop(
     let mut prompt: Option<Prompt> = None;
     let mut help = false;
     let mut output: Option<Output> = None;
+    let mut command: Option<String> = None;
     let mut drawn: Vec<(usize, Rect)> = Vec::new();
     let mut drag = Drag::Idle;
     let mut history = History::new(commits, &branches);
@@ -569,6 +575,7 @@ fn event_loop(
         terminal.draw(|f| {
             let hints = match (in_log, nav.focus) {
                 _ if output.is_some() => OUTPUT_HINTS,
+                _ if command.is_some() => COMMAND_HINTS,
                 _ if help => HELP_HINTS,
                 _ if prompt.is_some() => PROMPT_HINTS,
                 (true, _) => COMMIT_HINTS,
@@ -582,13 +589,19 @@ fn event_loop(
                 (busy, notice) => busy.or_else(|| notice.clone()),
             };
 
-            let mut status_line = if in_log {
+            let mut status_line = if let Some(typed) = &command {
+                Line::from(vec![
+                    Span::raw(" :"),
+                    Span::styled(typed.clone(), Style::new().add_modifier(Modifier::BOLD)),
+                    Span::raw("▏ "),
+                ])
+            } else if in_log {
                 log_status(&history, &branches, note.as_deref())
             } else {
                 status(lines, rows, files, *nav, note.as_deref())
             };
 
-            if tab == Tab::Diff {
+            if tab == Tab::Diff && command.is_none() {
                 status_line
                     .spans
                     .splice(0..0, head_spans(&branches, history.sync));
@@ -696,8 +709,17 @@ fn event_loop(
             draw_output(f, output.as_mut());
         })?;
 
-        if !event::poll(Duration::from_secs(1))? {
-            palette::reload();
+        let tick = if job.is_some() {
+            Duration::from_millis(100)
+        } else {
+            Duration::from_secs(1)
+        };
+
+        if !event::poll(tick)? {
+            if job.is_none() {
+                palette::reload();
+            }
+
             continue;
         }
 
@@ -786,6 +808,25 @@ fn event_loop(
             continue;
         }
 
+        if let Some(typed) = command.as_mut() {
+            match key.code {
+                KeyCode::Char(c) => typed.push(c),
+                KeyCode::Backspace if !typed.is_empty() => _ = typed.pop(),
+                KeyCode::Enter if typed.trim().is_empty() => command = None,
+                KeyCode::Enter => {
+                    if let Some(running) = &job {
+                        notice = Some(format!("busy: {}…", running.doing));
+                    } else {
+                        job = command.take().map(super::command);
+                    }
+                }
+                KeyCode::Esc | KeyCode::Backspace => command = None,
+                _ => {}
+            }
+
+            continue;
+        }
+
         if let Some(open) = output.as_mut() {
             match key.code {
                 KeyCode::Char('j') | KeyCode::Down => open.top += 1,
@@ -822,6 +863,10 @@ fn event_loop(
             KeyCode::Char('q') => return Ok(()),
             KeyCode::Char('?') => {
                 help = true;
+                continue;
+            }
+            KeyCode::Char(':') => {
+                command = Some(String::new());
                 continue;
             }
             KeyCode::Char('r') if !ctrl => {
@@ -1543,7 +1588,7 @@ fn failure(err: &io::Error) -> String {
 
     text.lines()
         .find(is_cause)
-        .or(text.lines().next())
+        .or(text.lines().last())
         .unwrap_or("git failed")
         .trim()
         .to_owned()
@@ -3344,6 +3389,10 @@ mod tests {
             "CONFLICT (content): Merge conflict in f.txt"
         );
         assert_eq!(failure(&err("plain message")), "plain message");
+        assert_eq!(
+            failure(&err("hi\nls: nope: No such file or directory")),
+            "ls: nope: No such file or directory"
+        );
     }
 
     #[test]
