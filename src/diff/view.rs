@@ -2062,6 +2062,7 @@ fn commit_head(commit: &Commit, detail: &Detail, files: &[FileStat]) -> Vec<Line
                 format!(" · {}", commit.age),
                 Style::new().add_modifier(Modifier::DIM),
             ),
+            Span::styled(contained(&detail.branches), Style::new().fg(Color::Magenta)),
         ]),
         Line::from(vec![
             Span::raw(" "),
@@ -2086,6 +2087,23 @@ fn commit_head(commit: &Commit, detail: &Detail, files: &[FileStat]) -> Vec<Line
     ]));
 
     out
+}
+
+fn contained(branches: &[String]) -> String {
+    const SHOWN_MAX: usize = 3;
+
+    if branches.is_empty() {
+        return String::new();
+    }
+
+    let shown = branches[..branches.len().min(SHOWN_MAX)].join(", ");
+    let more = branches.len().saturating_sub(SHOWN_MAX);
+
+    if more > 0 {
+        format!(" · in {shown} +{more}")
+    } else {
+        format!(" · in {shown}")
+    }
 }
 
 fn draw_head(frame: &mut Frame, area: Rect, head: &[Line<'static>]) {
@@ -4024,6 +4042,15 @@ mod tests {
         assert_eq!(edit_line(&patch, 0, None), Some(3));
         assert_eq!(edit_line(&patch, 0, Some(0)), Some(1));
         assert_eq!(edit_line(&patch, 0, Some(5)), Some(7));
+    }
+
+    #[test]
+    fn contained_lists_three_then_counts_the_rest() {
+        let names = |n: usize| -> Vec<String> { (0..n).map(|k| format!("b{k}")).collect() };
+
+        assert_eq!(contained(&[]), "");
+        assert_eq!(contained(&names(2)), " · in b0, b1");
+        assert_eq!(contained(&names(5)), " · in b0, b1, b2 +2");
     }
 
     #[test]
