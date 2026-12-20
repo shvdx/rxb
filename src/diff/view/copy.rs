@@ -1,5 +1,8 @@
 use super::*;
 
+const BASE64_DIGITS: &[u8; 64] =
+    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
 pub(super) fn selection(nav: Nav) -> Option<RangeInclusive<usize>> {
     nav.anchor
         .map(|anchor| anchor.min(nav.cursor)..=anchor.max(nav.cursor))
@@ -88,6 +91,7 @@ pub(super) fn copy_picked(
     }
 
     copy(&text)?;
+
     Ok(Some(text.matches('\n').count()))
 }
 
@@ -96,10 +100,10 @@ fn yank_text(
     split_rows: Option<&[Row]>,
     picked: RangeInclusive<usize>,
 ) -> String {
-    let mut at: Vec<usize> = match split_rows {
+    let mut indexes: Vec<usize> = match split_rows {
         Some(rows) => rows[picked]
             .iter()
-            .flat_map(|r| match *r {
+            .flat_map(|row| match *row {
                 Row::Wide(i) => [Some(i), None],
                 Row::Pair(old, new) => [old, new],
             })
@@ -108,16 +112,16 @@ fn yank_text(
         None => picked.collect(),
     };
 
-    at.sort_unstable();
-    at.dedup();
+    indexes.sort_unstable();
+    indexes.dedup();
 
-    let has_new = at
+    let has_new = indexes
         .iter()
         .any(|&i| matches!(lines[i], diff::Line::Same { .. } | diff::Line::Add { .. }));
 
     let mut out = String::new();
 
-    for i in at {
+    for i in indexes {
         let text = match &lines[i] {
             diff::Line::Same { line, .. } | diff::Line::Add { line, .. } if has_new => line,
             diff::Line::Del { line, .. } if !has_new => line,
@@ -135,21 +139,20 @@ pub(super) fn copy(text: &str) -> io::Result<()> {
     let mut out = io::stdout();
 
     write!(out, "\x1b]52;c;{}\x07", base64(text.as_bytes()))?;
+
     out.flush()
 }
 
 fn base64(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
 
     for chunk in bytes.chunks(3) {
         let byte = |k: usize| chunk.get(k).copied().unwrap_or(0) as u32;
-        let n = byte(0) << 16 | byte(1) << 8 | byte(2);
+        let bits = byte(0) << 16 | byte(1) << 8 | byte(2);
 
         for k in 0..4 {
             if k <= chunk.len() {
-                out.push(DIGITS[(n >> (18 - 6 * k) & 63) as usize] as char);
+                out.push(BASE64_DIGITS[(bits >> (18 - 6 * k) & 63) as usize] as char);
             } else {
                 out.push('=');
             }
@@ -157,6 +160,7 @@ fn base64(bytes: &[u8]) -> String {
     }
 
     assert_eq!(out.len(), bytes.len().div_ceil(3) * 4);
+
     out
 }
 
