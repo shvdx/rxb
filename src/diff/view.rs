@@ -1893,9 +1893,12 @@ fn draw_branch_rows(
         };
 
         let entry = &history.tree[k];
-        let is_shown = marks_shown && entry.file.is_some() && entry.file == history.branch;
+        let is_marked = match cursor {
+            Some(_) => k == history.entry,
+            None => marks_shown && entry.file.is_some() && entry.file == history.branch,
+        };
         let is_head = entry.file.is_some_and(|b| branches[b].is_head);
-        let label = branch_label(entry, is_shown, is_head, history.collapsed[k]);
+        let label = branch_label(entry, is_marked, is_head, history.collapsed[k]);
 
         frame.render_widget(label, rect);
 
