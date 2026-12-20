@@ -53,6 +53,7 @@ pub enum Stage {
 
 const UNTRACKED_MAX: usize = 200;
 const CONFLICT_CONTEXT: usize = 3;
+const COMMANDS_MAX: usize = 200;
 
 pub fn diff() -> io::Result<()> {
     let root = path::Path::new(".");
@@ -163,6 +164,56 @@ fn with_jump(editor: &str, line: Option<u32>) -> String {
         (Some(n), Some("vi" | "vim" | "nvim" | "nano" | "emacs")) => format!("{editor} +{n}"),
         _ => editor.to_owned(),
     }
+}
+
+fn commands_path() -> Option<path::PathBuf> {
+    let state = std::env::var_os("XDG_STATE_HOME")
+        .map(path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| path::Path::new(&h).join(".local/state")))
+        .or_else(|| std::env::var_os("LOCALAPPDATA").map(path::PathBuf::from))?;
+
+    Some(state.join("rxb").join("history"))
+}
+
+fn load_commands() -> Vec<String> {
+    let text = commands_path().and_then(|p| fs::read_to_string(p).ok());
+
+    text.map_or(Vec::new(), |t| {
+        t.lines()
+            .filter(|l| !l.is_empty())
+            .map(str::to_owned)
+            .collect()
+    })
+}
+
+fn remember(list: &mut Vec<String>, line: &str) {
+    list.retain(|l| l != line);
+    list.push(line.to_owned());
+
+    let extra = list.len().saturating_sub(COMMANDS_MAX);
+
+    list.drain(..extra);
+    assert!(list.len() <= COMMANDS_MAX);
+}
+
+fn save_command(line: &str) -> io::Result<Vec<String>> {
+    let mut list = load_commands();
+
+    remember(&mut list, line);
+
+    let Some(path) = commands_path() else {
+        return Ok(list);
+    };
+
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+
+    let temp = path.with_extension("tmp");
+
+    fs::write(&temp, list.join("\n") + "\n")?;
+    fs::rename(&temp, &path)?;
+    Ok(list)
 }
 
 fn is_merging() -> bool {
@@ -725,6 +776,21 @@ mod tests {
         );
         assert_eq!(with_jump("code --wait", Some(3)), "code --wait");
         assert_eq!(with_jump("vi", None), "vi");
+    }
+
+    #[test]
+    fn remember_moves_repeats_to_the_end_and_caps() {
+        let mut list: Vec<String> = ["a", "b", "c"].map(String::from).to_vec();
+
+        remember(&mut list, "a");
+        assert_eq!(list, ["b", "c", "a"]);
+
+        let mut long: Vec<String> = (0..COMMANDS_MAX).map(|k| k.to_string()).collect();
+
+        remember(&mut long, "new");
+        assert_eq!(long.len(), COMMANDS_MAX);
+        assert_eq!(long[0], "1");
+        assert_eq!(long[COMMANDS_MAX - 1], "new");
     }
 
     #[test]

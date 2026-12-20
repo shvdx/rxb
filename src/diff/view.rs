@@ -201,7 +201,8 @@ const PANE_COLS_MAX: usize = 40;
 const _: () = assert!(PANE_COLS_MIN <= PANE_COLS_MAX);
 
 const PROMPT_HINTS: &[&str] = &["enter keep", "esc cancel"];
-const COMMAND_HINTS: &[&str] = &["enter run", "esc cancel"];
+const COMMAND_HINTS: &[&str] = &["↑/↓ history", "enter run", "esc cancel"];
+const COMMAND_ROWS_MAX: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Target {
@@ -265,6 +266,11 @@ enum Drag {
     Idle,
     Held,
     Released,
+}
+
+struct CommandLine {
+    typed: String,
+    pick: Option<usize>,
 }
 
 struct Output {
@@ -559,7 +565,8 @@ fn event_loop(
     let mut prompt: Option<Prompt> = None;
     let mut help = false;
     let mut output: Option<Output> = None;
-    let mut command: Option<String> = None;
+    let mut command: Option<CommandLine> = None;
+    let mut commands = super::load_commands();
     let mut on_branches = false;
     let mut drawn: Vec<(usize, Rect)> = Vec::new();
     let mut drag = Drag::Idle;
@@ -689,19 +696,13 @@ fn event_loop(
                 (busy, notice) => busy.or_else(|| notice.clone()),
             };
 
-            let mut status_line = if let Some(typed) = &command {
-                Line::from(vec![
-                    Span::raw(" :"),
-                    Span::styled(typed.clone(), Style::new().add_modifier(Modifier::BOLD)),
-                    Span::raw("▏ "),
-                ])
-            } else if in_log {
+            let mut status_line = if in_log {
                 log_status(&history, &branches, note.as_deref())
             } else {
                 status(lines, rows, files, *nav, note.as_deref())
             };
 
-            if tab == Tab::Diff && command.is_none() {
+            if tab == Tab::Diff {
                 status_line
                     .spans
                     .splice(0..0, head_spans(&branches, history.sync));
@@ -757,6 +758,7 @@ fn event_loop(
                 draw_branches(f, pane, &history, &branches);
                 draw_commits(f, log, &history.commits, history.top, history.at);
                 draw_help(f, help);
+                draw_command(f, command.as_ref(), &commands);
                 draw_output(f, output.as_mut());
                 return;
             }
@@ -764,6 +766,7 @@ fn event_loop(
             if matches!(tab, Tab::Prs | Tab::Stash) {
                 draw_placeholder(f, body, tab);
                 draw_help(f, help);
+                draw_command(f, command.as_ref(), &commands);
                 draw_output(f, output.as_mut());
                 return;
             }
@@ -809,6 +812,7 @@ fn event_loop(
             }
 
             draw_help(f, help);
+            draw_command(f, command.as_ref(), &commands);
             draw_output(f, output.as_mut());
         })?;
 
@@ -942,13 +946,36 @@ fn event_loop(
             continue;
         }
 
-        if let Some(typed) = command.as_mut() {
+        if let Some(open) = command.as_mut() {
+            let newest = |pick: usize| commands[commands.len() - 1 - pick].clone();
+
             match key.code {
-                KeyCode::Char(c) => typed.push(c),
-                KeyCode::Backspace if !typed.is_empty() => _ = typed.pop(),
-                KeyCode::Enter if typed.trim().is_empty() => command = None,
+                KeyCode::Char(c) => {
+                    open.typed.push(c);
+                    open.pick = None;
+                }
+                KeyCode::Backspace if !open.typed.is_empty() => {
+                    open.typed.pop();
+                    open.pick = None;
+                }
+                KeyCode::Up if !commands.is_empty() => {
+                    let pick = open.pick.map_or(0, |p| (p + 1).min(commands.len() - 1));
+
+                    open.pick = Some(pick);
+                    open.typed = newest(pick);
+                }
+                KeyCode::Down => {
+                    open.pick = open.pick.and_then(|p| p.checked_sub(1));
+                    open.typed = open.pick.map_or(String::new(), newest);
+                }
+                KeyCode::Enter if open.typed.trim().is_empty() => command = None,
                 KeyCode::Enter => {
-                    let line = command.take().unwrap_or_default();
+                    let line = command.take().map(|c| c.typed).unwrap_or_default();
+
+                    match super::save_command(&line) {
+                        Ok(list) => commands = list,
+                        Err(_) => super::remember(&mut commands, &line),
+                    }
 
                     notice = Some(suspend(terminal, Some(&line), || super::shell(&line))?);
                     mouse(true)?;
@@ -1003,7 +1030,10 @@ fn event_loop(
                 continue;
             }
             KeyCode::Char(':') => {
-                command = Some(String::new());
+                command = Some(CommandLine {
+                    typed: String::new(),
+                    pick: None,
+                });
                 continue;
             }
             KeyCode::Char('r') if !ctrl => {
@@ -3326,6 +3356,61 @@ fn edit_line(patch: &Patch, file: usize, at: Option<usize>) -> Option<u32> {
     }
 
     body.iter().find_map(any)
+}
+
+fn draw_command(frame: &mut Frame, command: Option<&CommandLine>, commands: &[String]) {
+    let Some(command) = command else {
+        return;
+    };
+
+    let area = frame.area();
+    let rows = commands.len().min(COMMAND_ROWS_MAX);
+    let width = 60.min(area.width.saturating_sub(4));
+    let height = (rows as u16 + 3).min(area.height.saturating_sub(2));
+
+    let popup = Rect {
+        x: area.x + (area.width - width) / 2,
+        y: area.y + (area.height - height) / 2,
+        width,
+        height,
+    };
+
+    let text = Style::new().fg(Color::Reset);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().fg(palette::tints().rule))
+        .title(Line::styled(" run ", text));
+    let inner = block.inner(popup);
+    let line = |y: u16| Rect {
+        y,
+        height: 1,
+        ..inner
+    };
+
+    frame.render_widget(ratatui::widgets::Clear, popup);
+    frame.render_widget(block, popup);
+    frame.render_widget(
+        Line::from(vec![
+            Span::styled(" :", text),
+            Span::styled(command.typed.clone(), text.add_modifier(Modifier::BOLD)),
+            Span::styled("▏", text),
+        ]),
+        line(inner.y),
+    );
+
+    let first = command.pick.map_or(0, |p| (p + 1).saturating_sub(rows));
+    let newest = commands.iter().rev().enumerate().skip(first);
+
+    for (y, (k, past)) in (inner.y + 1..inner.bottom()).zip(newest) {
+        frame.render_widget(
+            Line::styled(format!("  {past}"), text.add_modifier(Modifier::DIM)),
+            line(y),
+        );
+
+        if command.pick == Some(k) {
+            tint(frame, line(y), palette::tints().select);
+        }
+    }
 }
 
 fn draw_output(frame: &mut Frame, output: Option<&mut Output>) {
