@@ -2066,49 +2066,51 @@ fn draw_commits(frame: &mut Frame, area: Rect, commits: &[Commit], top: usize, a
     }
 }
 
-fn refs_span(refs: &str) -> Span<'static> {
-    if refs.is_empty() {
-        return Span::raw("");
-    }
-
-    Span::styled(format!("({refs}) "), Style::new().fg(Color::Magenta))
-}
-
 fn commit_head(commit: &Commit, detail: &Detail, files: &[FileStat]) -> Vec<Line<'static>> {
     let sha = commit.sha.get(..7).unwrap_or(&commit.sha).to_owned();
-    let pr = detail.pr.map_or(String::new(), |n| format!("#{n}  "));
+    let pr = detail.pr.map_or(String::new(), |n| format!(" · #{n}"));
     let added: u32 = files.iter().map(|f| f.added).sum();
     let removed: u32 = files.iter().map(|f| f.removed).sum();
+    let muted = Style::new().fg(palette::tints().muted);
+    let branch = if commit.refs.is_empty() {
+        contained(&detail.branches)
+    } else {
+        format!(" · {}", commit.refs)
+    };
 
     let mut out = vec![
+        Line::styled(
+            format!(" {}", commit.subject),
+            Style::new().add_modifier(Modifier::BOLD),
+        ),
         Line::from(vec![
             Span::raw(" "),
             Span::styled(sha, Style::new().fg(Color::Yellow)),
-            Span::raw("  "),
-            Span::styled(pr, Style::new().fg(Color::Magenta)),
+            Span::styled(" · ", muted),
             Span::styled(commit.author.clone(), Style::new().fg(Color::Blue)),
-            Span::raw(format!("  {}", detail.date)),
-            Span::styled(
-                format!(" · {}", commit.age),
-                Style::new().add_modifier(Modifier::DIM),
-            ),
-            Span::styled(contained(&detail.branches), Style::new().fg(Color::Magenta)),
-        ]),
-        Line::from(vec![
-            Span::raw(" "),
-            refs_span(&commit.refs),
-            Span::styled(
-                commit.subject.clone(),
-                Style::new().add_modifier(Modifier::BOLD),
-            ),
+            Span::styled(pr, Style::new().fg(Color::Magenta)),
         ]),
     ];
 
     if !detail.body.is_empty() {
+        let body: Vec<&str> = detail.body.lines().collect();
+        let trailers = trailer_start(&body);
+
         out.push(Line::raw(""));
-        out.extend(detail.body.lines().map(|l| Line::raw(format!(" {l}"))));
+
+        for (k, line) in body.iter().enumerate() {
+            let style = if k >= trailers { muted } else { Style::new() };
+
+            out.push(Line::styled(format!(" {line}"), style));
+        }
     }
 
+    out.push(Line::raw(""));
+    out.push(Line::from(vec![
+        Span::raw(format!(" {}", detail.date)),
+        Span::styled(format!(" · {}", commit.age), muted),
+        Span::styled(branch, Style::new().fg(Color::Magenta)),
+    ]));
     out.push(Line::from(vec![
         Span::raw(format!(" {} files changed  ", files.len())),
         Span::styled(format!("+{added}"), Style::new().fg(Color::Green)),
@@ -2117,6 +2119,24 @@ fn commit_head(commit: &Commit, detail: &Detail, files: &[FileStat]) -> Vec<Line
     ]));
 
     out
+}
+
+fn trailer_start(body: &[&str]) -> usize {
+    let start = body
+        .iter()
+        .rposition(|l| l.trim().is_empty())
+        .map_or(0, |k| k + 1);
+    let is_trailer = |line: &&str| {
+        line.split_once(": ").is_some_and(|(key, _)| {
+            !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
+    };
+
+    if start < body.len() && body[start..].iter().all(is_trailer) {
+        start
+    } else {
+        body.len()
+    }
 }
 
 fn contained(branches: &[String]) -> String {
@@ -2148,9 +2168,14 @@ fn draw_head(frame: &mut Frame, area: Rect, head: &[Line<'static>]) {
 
     frame.render_widget(block, area);
 
-    for (y, line) in (inner.y..inner.bottom()).zip(head) {
+    let picks = head_picks(head.len(), inner.height as usize);
+    let more = Line::styled(" …", Style::new().fg(palette::tints().muted));
+
+    for (y, pick) in (inner.y..inner.bottom()).zip(picks) {
+        let line = pick.map_or_else(|| more.clone(), |k| head[k].clone());
+
         frame.render_widget(
-            line.clone(),
+            line,
             Rect {
                 y,
                 height: 1,
@@ -2158,6 +2183,22 @@ fn draw_head(frame: &mut Frame, area: Rect, head: &[Line<'static>]) {
             },
         );
     }
+}
+
+fn head_picks(len: usize, room: usize) -> Vec<Option<usize>> {
+    const TAIL: usize = 2;
+
+    if len <= room || room <= TAIL + 1 {
+        return (0..len.min(room)).map(Some).collect();
+    }
+
+    let top = room - TAIL - 1;
+    let mut out: Vec<Option<usize>> = (0..top).map(Some).collect();
+
+    out.push(None);
+    out.extend((len - TAIL..len).map(Some));
+    assert_eq!(out.len(), room);
+    out
 }
 
 fn draw_placeholder(frame: &mut Frame, area: Rect, tab: Tab) {
@@ -4129,6 +4170,27 @@ mod tests {
         assert_eq!(edit_line(&patch, 0, None), Some(3));
         assert_eq!(edit_line(&patch, 0, Some(0)), Some(1));
         assert_eq!(edit_line(&patch, 0, Some(5)), Some(7));
+    }
+
+    #[test]
+    fn long_head_keeps_its_last_two_lines() {
+        assert_eq!(head_picks(4, 6), [Some(0), Some(1), Some(2), Some(3)]);
+        assert_eq!(
+            head_picks(9, 6),
+            [Some(0), Some(1), Some(2), None, Some(7), Some(8)]
+        );
+        assert_eq!(head_picks(9, 3), [Some(0), Some(1), Some(2)]);
+    }
+
+    #[test]
+    fn trailers_are_the_last_paragraph_of_key_value_lines() {
+        assert_eq!(trailer_start(&["Signed-off-by: A <a@x>"]), 0);
+        assert_eq!(trailer_start(&["why", "", "Co-authored-by: B <b@x>"]), 2);
+        assert_eq!(
+            trailer_start(&["why", "", "note: not a trailer list", "more"]),
+            4
+        );
+        assert_eq!(trailer_start(&["plain body"]), 1);
     }
 
     #[test]
