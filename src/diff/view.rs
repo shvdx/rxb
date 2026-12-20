@@ -1012,7 +1012,7 @@ fn status_bar(state: &State, layout: &Layout) -> Line<'static> {
     };
 
     let mut status_line = if layout.in_log {
-        log_status(&state.history, &state.branches, note.as_deref())
+        log_status(&state.history, note.as_deref())
     } else {
         status(
             &patch.lines,
@@ -1023,7 +1023,7 @@ fn status_bar(state: &State, layout: &Layout) -> Line<'static> {
         )
     };
 
-    if state.tab == Tab::Diff {
+    if matches!(state.tab, Tab::Diff | Tab::Commits) {
         status_line
             .spans
             .splice(0..0, head_spans(&state.branches, state.history.sync));
@@ -2319,24 +2319,14 @@ fn draw_branch_rows(
     }
 }
 
-fn log_status(history: &History, branches: &[Branch], notice: Option<&str>) -> Line<'static> {
-    let name = history.branch.map_or("HEAD", |b| branches[b].name.as_str());
-    let is_head = history.branch.is_some_and(|b| branches[b].is_head);
-    let sync = match history.sync {
-        Some((ahead, behind)) if is_head => format!(" ↑{ahead} ↓{behind}"),
-        _ => String::new(),
-    };
+fn log_status(history: &History, notice: Option<&str>) -> Line<'static> {
     let note = notice.map_or(String::new(), |n| format!(" · {n}"));
 
-    Line::from(vec![
-        Span::raw(" "),
-        branch_pill(name),
-        Span::raw(format!(
-            "{sync} · commit {}/{}{note} ",
-            history.at + 1,
-            history.commits.len()
-        )),
-    ])
+    Line::from(format!(
+        " commit {}/{}{note} ",
+        history.at + 1,
+        history.commits.len()
+    ))
 }
 
 fn head_spans(branches: &[Branch], sync: Option<(u32, u32)>) -> Vec<Span<'static>> {
