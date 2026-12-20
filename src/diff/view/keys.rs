@@ -1,25 +1,76 @@
 use super::*;
 
 pub(super) fn on_mouse(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Result<()> {
-    let tab = state.tab;
-
-    if layout.in_log {
-        let history = &mut state.history;
-        let count = history.commits.len();
-
-        history.at = match event.kind {
-            MouseEventKind::ScrollDown => (history.at + 3).min(count.saturating_sub(1)),
-            MouseEventKind::ScrollUp => history.at.saturating_sub(3),
-            _ => history.at,
-        };
+    if state.help || state.command.is_some() {
         return Ok(());
     }
 
-    if !matches!(tab, Tab::Diff | Tab::Commits) {
+    let spot = spot_at(&state.spots, event.column, event.row);
+
+    match event.kind {
+        MouseEventKind::ScrollDown => wheel(state, layout, spot, true),
+        MouseEventKind::ScrollUp => wheel(state, layout, spot, false),
+        _ => drag(state, layout, event),
+    }
+}
+
+fn spot_at(spots: &[(Rect, Spot)], column: u16, row: u16) -> Option<Spot> {
+    let at = Position::new(column, row);
+
+    spots
+        .iter()
+        .rev()
+        .find(|(rect, _)| rect.contains(at))
+        .map(|&(_, spot)| spot)
+}
+
+fn wheel(state: &mut State, layout: &Layout, spot: Option<Spot>, down: bool) -> io::Result<()> {
+    let step = if down {
+        KeyCode::Char('j')
+    } else {
+        KeyCode::Char('k')
+    };
+
+    match spot {
+        Some(Spot::View) => scroll_view(
+            &mut screen_mut(state.tab, &mut state.opened, &mut state.work).nav,
+            down,
+        ),
+        Some(Spot::Log) => scroll_log(&mut state.history, layout.height, down),
+        Some(Spot::Files) => {
+            let Screen {
+                patch,
+                nav,
+                collapsed,
+                ..
+            } = screen_mut(state.tab, &mut state.opened, &mut state.work);
+
+            if !visible(&patch.tree, collapsed).is_empty() {
+                state.on_branches = false;
+                nav.focus = Focus::List;
+                list_key(nav, step, &patch.tree, collapsed, &patch.rows);
+            }
+        }
+        Some(Spot::Branches) if layout.in_log => {
+            state.history.focus = Pane::Branches;
+            history_key(&mut state.history, step, &state.branches)?;
+        }
+        Some(Spot::Branches) if !state.history.rows().is_empty() => {
+            state.work.nav.focus = Focus::List;
+            branches_key(state, step);
+        }
+        Some(Spot::Branches) | None => {}
+    }
+
+    Ok(())
+}
+
+fn drag(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Result<()> {
+    if layout.in_log || !matches!(state.tab, Tab::Diff | Tab::Commits) {
         return Ok(());
     }
 
-    let Screen { patch, nav, .. } = screen_mut(tab, &mut state.opened, &mut state.work);
+    let Screen { patch, nav, .. } = screen_mut(state.tab, &mut state.opened, &mut state.work);
 
     if mouse_drag(nav, &mut state.drag, event, &state.drawn) {
         let copied = copy_picked(&patch.lines, &patch.rows, *nav)?;

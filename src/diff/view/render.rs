@@ -5,6 +5,7 @@ pub(super) fn draw_screen(
     area: Rect,
     state: &State,
     layout: &Layout,
+    spots: &mut Vec<(Rect, Spot)>,
 ) -> Vec<(usize, Rect)> {
     let Screen {
         patch,
@@ -44,7 +45,9 @@ pub(super) fn draw_screen(
         layout.in_branches,
     ));
 
-    draw_files(frame, list, patch, collapsed, nav, branch_part);
+    spots.push((list, Spot::Files));
+    spots.push((view, Spot::View));
+    draw_files(frame, list, patch, collapsed, nav, branch_part, spots);
 
     let Patch {
         lines,

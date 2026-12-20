@@ -54,16 +54,6 @@ pub(super) fn mouse_drag(
             *drag = Drag::Released;
             true
         }
-        MouseEventKind::ScrollDown => {
-            nav.focus = Focus::Diff;
-            nav.cursor += 3;
-            false
-        }
-        MouseEventKind::ScrollUp => {
-            nav.focus = Focus::Diff;
-            nav.cursor = nav.cursor.saturating_sub(3);
-            false
-        }
         _ => false,
     }
 }

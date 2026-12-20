@@ -215,6 +215,7 @@ pub(super) fn draw_files(
     collapsed: &[bool],
     nav: Nav,
     branch_part: Option<(&History, &[Branch], bool)>,
+    spots: &mut Vec<(Rect, Spot)>,
 ) {
     if area.width == 0 {
         return;
@@ -285,6 +286,8 @@ pub(super) fn draw_files(
     }
 
     if let Some((history, branches, _)) = branch_part {
+        spots.push((areas[3], Spot::Branches));
+
         let has_above = !shown.is_empty();
         let list = draw_band(frame, areas[3], " Branches", tints.branch_band, has_above);
         let branch_cursor = has_cursor && in_branches;
@@ -476,6 +479,7 @@ mod tests {
                     &screen.collapsed,
                     screen.nav,
                     None,
+                    &mut Vec::new(),
                 )
             })
             .expect("draw");
@@ -551,6 +555,7 @@ mod tests {
                     &screen.collapsed,
                     screen.nav,
                     part,
+                    &mut Vec::new(),
                 )
             })
             .expect("draw");

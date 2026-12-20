@@ -70,7 +70,13 @@ impl History {
     }
 }
 
-pub(super) fn draw_log(frame: &mut Frame, area: Rect, history: &History, branches: &[Branch]) {
+pub(super) fn draw_log(
+    frame: &mut Frame,
+    area: Rect,
+    history: &History,
+    branches: &[Branch],
+    spots: &mut Vec<(Rect, Spot)>,
+) {
     let pane_cols = if history.show_branches {
         branch_width(&history.tree, area.width as usize)
     } else {
@@ -88,6 +94,8 @@ pub(super) fn draw_log(frame: &mut Frame, area: Rect, history: &History, branche
         ..area
     };
 
+    spots.push((pane, Spot::Branches));
+    spots.push((log, Spot::Log));
     draw_branches(frame, pane, history, branches);
     draw_commits(frame, log, &history.commits, history.top, history.at);
 }
@@ -118,7 +126,11 @@ pub(super) fn log_key(state: &mut State, code: KeyCode) {
     }
 }
 
-fn history_key(history: &mut History, code: KeyCode, branches: &[Branch]) -> io::Result<Act> {
+pub(super) fn history_key(
+    history: &mut History,
+    code: KeyCode,
+    branches: &[Branch],
+) -> io::Result<Act> {
     if code == KeyCode::Char('\\') {
         history.show_branches = !history.show_branches;
         history.focus = if history.show_branches {
@@ -167,6 +179,20 @@ pub(super) fn follow_branch(history: &mut History, branches: &[Branch]) -> io::R
     }
 
     Ok(())
+}
+
+pub(super) fn scroll_log(history: &mut History, height: usize, down: bool) {
+    let top_max = history.commits.len().saturating_sub(height);
+
+    history.top = if down {
+        (history.top + WHEEL_ROWS).min(top_max)
+    } else {
+        history.top.saturating_sub(WHEEL_ROWS)
+    };
+
+    let bottom = (history.top + height).saturating_sub(1).max(history.top);
+
+    history.at = history.at.clamp(history.top, bottom);
 }
 
 pub(super) fn show_branch(history: &mut History, branches: &[Branch], b: usize) -> io::Result<()> {

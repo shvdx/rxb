@@ -218,6 +218,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
 ];
 
 const IDLE_RELOAD: Duration = Duration::from_secs(5);
+const WHEEL_ROWS: usize = 3;
 
 const PANE_COLS_MIN: usize = 24;
 const PANE_COLS_MAX: usize = 40;
@@ -258,6 +259,14 @@ enum Drag {
     Released,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Spot {
+    View,
+    Files,
+    Branches,
+    Log,
+}
+
 struct State {
     work: Screen,
     opened: Option<Screen>,
@@ -271,6 +280,7 @@ struct State {
     commands: Vec<String>,
     output: Option<Output>,
     drawn: Vec<(usize, Rect)>,
+    spots: Vec<(Rect, Spot)>,
     drag: Drag,
     help: bool,
     pending_g: bool,
@@ -299,6 +309,7 @@ impl State {
             commands: super::load_commands(),
             output: None,
             drawn: Vec::new(),
+            spots: Vec::new(),
             drag: Drag::Idle,
             help: false,
             pending_g: false,
@@ -596,13 +607,23 @@ fn draw_frame(frame: &mut Frame, state: &mut State, layout: &Layout) {
 
     frame.render_widget(block, frame.area());
     state.drawn.clear();
+    state.spots.clear();
 
     if layout.in_log {
-        draw_log(frame, body, &state.history, &state.branches);
+        draw_log(
+            frame,
+            body,
+            &state.history,
+            &state.branches,
+            &mut state.spots,
+        );
     } else if matches!(state.tab, Tab::Prs | Tab::Stash) {
         draw_placeholder(frame, body, state.tab);
     } else {
-        state.drawn = draw_screen(frame, body, state, layout);
+        let mut spots = Vec::new();
+
+        state.drawn = draw_screen(frame, body, state, layout, &mut spots);
+        state.spots = spots;
     }
 
     draw_help(frame, state.help);
