@@ -88,7 +88,11 @@ fn branch_label(entry: &Entry, is_shown: bool, is_head: bool, is_collapsed: bool
         return Line::from(spans);
     }
 
-    let mut style = Style::new().fg(Color::Magenta);
+    let mut style = Style::new();
+
+    if is_shown {
+        style = style.fg(Color::Magenta);
+    }
 
     if is_head {
         style = style.add_modifier(Modifier::BOLD);
