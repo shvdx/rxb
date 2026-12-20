@@ -38,7 +38,7 @@ pub fn colors(lines: &[super::Line]) -> Vec<Vec<(Range<usize>, Color)>> {
                     out[i] = paint(old, line, &syntaxes);
                 }
             }
-            super::Line::Note(_) => {}
+            super::Line::Rename(_) | super::Line::Note(_) => {}
         }
     }
 

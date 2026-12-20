@@ -377,6 +377,10 @@ pub(super) fn row<'a>(
             Style::new().fg(Color::Red).bg(palette::tints().del),
             cols,
         ),
+        diff::Line::Rename(from) => vec![Line::styled(
+            format!("renamed from {from}"),
+            Style::new().fg(palette::tints().muted),
+        )],
         diff::Line::Note(text) => vec![Line::styled(
             text.as_ref(),
             Style::new().add_modifier(Modifier::DIM),
