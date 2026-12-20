@@ -575,6 +575,7 @@ fn event_loop(
     let mut on_branches = false;
     let mut drawn: Vec<(usize, Rect)> = Vec::new();
     let mut drag = Drag::Idle;
+    let mut reloading = false;
     let mut history = History::new(commits, &branches);
 
     let mut stamp = super::stamp().ok();
@@ -725,7 +726,11 @@ fn event_loop(
                 (false, Focus::Diff) => DIFF_HINTS,
             };
 
-            let busy = job.as_ref().map(|running| format!("{}…", running.doing));
+            let busy = if reloading {
+                Some("reloading…".to_owned())
+            } else {
+                job.as_ref().map(|running| format!("{}…", running.doing))
+            };
             let note = match (busy, &notice) {
                 (Some(busy), Some(notice)) => Some(format!("{busy} · {notice}")),
                 (busy, notice) => busy.or_else(|| notice.clone()),
@@ -850,6 +855,15 @@ fn event_loop(
             draw_command(f, command.as_ref(), &commands);
             draw_output(f, output.as_mut());
         })?;
+
+        if reloading {
+            reloading = false;
+            notice = Some(match reload_all(&mut work, &mut history, &mut branches) {
+                Ok(()) => "reloaded".to_owned(),
+                Err(err) => failure(&err),
+            });
+            continue;
+        }
 
         let tick = if job.is_some() {
             Duration::from_millis(100)
@@ -1077,10 +1091,7 @@ fn event_loop(
                 continue;
             }
             KeyCode::Char('r') if !ctrl => {
-                if let Err(err) = reload_all(&mut work, &mut history, &mut branches) {
-                    notice = Some(failure(&err));
-                }
-
+                reloading = true;
                 continue;
             }
             KeyCode::Char('b') if !ctrl && tab == Tab::Diff => {
