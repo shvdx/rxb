@@ -12,6 +12,9 @@ pub struct Tints {
     pub add_mark: Color,
     pub del_mark: Color,
     pub select: Color,
+    pub conflict_select: Color,
+    pub staged_select: Color,
+    pub branch_select: Color,
     pub found: Color,
     pub conflict_band: (Color, Color),
     pub staged_band: (Color, Color),
@@ -36,6 +39,9 @@ const FALLBACK: Tints = Tints {
     add_mark: Color::Rgb(0x2a, 0x5c, 0x40),
     del_mark: Color::Rgb(0x6e, 0x2c, 0x33),
     select: Color::Rgb(0x1e, 0x2e, 0x4a),
+    conflict_select: Color::Rgb(0x4a, 0x1e, 0x22),
+    staged_select: Color::Rgb(0x1c, 0x40, 0x2c),
+    branch_select: Color::Rgb(0x3e, 0x22, 0x48),
     found: Color::Rgb(0x4a, 0x40, 0x12),
     conflict_band: (Color::Red, Color::Reset),
     staged_band: (Color::Green, Color::Reset),
@@ -90,13 +96,17 @@ fn query() -> Option<Tints> {
     let magenta = rgb(&reply, "]4;5;").unwrap_or(blue);
     let cursor = rgb(&reply, "]12;");
     let is_light = luminance(bg) > luminance(fg);
+    let pick = if is_light { 1 } else { 2 };
 
     Some(Tints {
         add: mix(bg, green, 1, 5),
         del: mix(bg, red, 1, 5),
         add_mark: mix(bg, green, 2, 5),
         del_mark: mix(bg, red, 2, 5),
-        select: mix(bg, blue, if is_light { 1 } else { 2 }, 5),
+        select: mix(bg, blue, pick, 5),
+        conflict_select: mix(bg, red, pick, 5),
+        staged_select: mix(bg, green, pick, 5),
+        branch_select: mix(bg, magenta, pick, 5),
         found: mix(bg, yellow, 2, 5),
         conflict_band: solid(red, fg, bg),
         staged_band: solid(green, fg, bg),

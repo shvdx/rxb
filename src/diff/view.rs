@@ -1762,7 +1762,7 @@ fn branch_label(entry: &Entry, is_shown: bool, is_head: bool, is_collapsed: bool
     let marker = if is_shown { "▌" } else { " " };
 
     let mut spans = vec![
-        Span::styled(marker, Style::new().fg(Color::Blue)),
+        Span::styled(marker, Style::new().fg(Color::Magenta)),
         Span::raw("  ".repeat(entry.depth)),
     ];
 
@@ -1814,9 +1814,9 @@ fn draw_branches(frame: &mut Frame, area: Rect, history: &History, branches: &[B
     frame.render_widget(block, area);
 
     let shown = history.rows();
-    let has_cursor = history.focus == Pane::Branches;
+    let cursor = (history.focus == Pane::Branches).then_some(palette::tints().branch_select);
 
-    draw_branch_rows(frame, inner, history, branches, &shown, has_cursor, true);
+    draw_branch_rows(frame, inner, history, branches, &shown, cursor, true);
 }
 
 fn draw_branch_rows(
@@ -1825,7 +1825,7 @@ fn draw_branch_rows(
     history: &History,
     branches: &[Branch],
     shown: &[usize],
-    has_cursor: bool,
+    cursor: Option<Color>,
     marks_shown: bool,
 ) {
     let at = shown.iter().position(|&k| k == history.entry).unwrap_or(0);
@@ -1845,8 +1845,10 @@ fn draw_branch_rows(
 
         frame.render_widget(label, rect);
 
-        if k == history.entry && has_cursor {
-            tint(frame, rect, palette::tints().select);
+        if k == history.entry
+            && let Some(color) = cursor
+        {
+            tint(frame, rect, color);
         }
     }
 }
@@ -2161,9 +2163,14 @@ fn entry_label<'a>(
     is_collapsed: bool,
 ) -> Line<'a> {
     let marker = if is_current { "▌" } else { " " };
+    let marker_color = match entry.file.and_then(|f| patch.stages.get(f)) {
+        Some(Stage::Unmerged) => Color::Red,
+        Some(Stage::Staged) => Color::Green,
+        _ => Color::Blue,
+    };
 
     let mut spans = vec![
-        Span::styled(marker, Style::new().fg(Color::Blue)),
+        Span::styled(marker, Style::new().fg(marker_color)),
         Span::raw("  ".repeat(entry.depth)),
     ];
 
@@ -2316,12 +2323,14 @@ fn draw_files(
     };
     let staged_list = draw_band(frame, areas[2], " Staged", tints.staged_band, staged_at > 0);
 
-    for (area, part) in [
-        (conflict_list, conflicts),
-        (changes_list, changes),
-        (staged_list, staged),
+    for (area, part, color) in [
+        (conflict_list, conflicts, tints.conflict_select),
+        (changes_list, changes, tints.select),
+        (staged_list, staged, tints.staged_select),
     ] {
-        draw_entries(frame, area, patch, collapsed, nav, part, file_cursor);
+        let cursor = file_cursor.then_some(color);
+
+        draw_entries(frame, area, patch, collapsed, nav, part, cursor);
     }
 
     if let Some((history, branches, _)) = branch_part {
@@ -2335,7 +2344,7 @@ fn draw_files(
             history,
             branches,
             &branch_rows,
-            branch_cursor,
+            branch_cursor.then_some(tints.branch_select),
             false,
         );
     }
@@ -2403,7 +2412,7 @@ fn draw_entries(
     collapsed: &[bool],
     nav: Nav,
     part: &[usize],
-    has_cursor: bool,
+    cursor: Option<Color>,
 ) {
     let at = part.iter().position(|&k| k == nav.entry);
     let first = at.map_or(0, |at| {
@@ -2423,8 +2432,10 @@ fn draw_entries(
 
         frame.render_widget(label, rect);
 
-        if k == nav.entry && has_cursor {
-            tint(frame, rect, palette::tints().select);
+        if k == nav.entry
+            && let Some(color) = cursor
+        {
+            tint(frame, rect, color);
         }
     }
 }
