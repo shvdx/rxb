@@ -146,6 +146,29 @@ fn shell(line: &str) -> io::Result<process::ExitStatus> {
     git::shell(path::Path::new("."), line)
 }
 
+fn edit(path: &str, line: Option<u32>) -> io::Result<process::ExitStatus> {
+    let root = path::Path::new(".");
+    let editor = git::editor(root)?;
+
+    git::edit(root, &with_jump(&editor, line), path)
+}
+
+fn with_jump(editor: &str, line: Option<u32>) -> String {
+    let program = editor.split_whitespace().next().unwrap_or("");
+    let name = path::Path::new(program)
+        .file_name()
+        .and_then(|n| n.to_str());
+
+    match (line, name) {
+        (Some(n), Some("vi" | "vim" | "nvim" | "nano" | "emacs")) => format!("{editor} +{n}"),
+        _ => editor.to_owned(),
+    }
+}
+
+fn is_merging() -> bool {
+    git::is_merging(path::Path::new("."))
+}
+
 fn ahead_behind() -> Option<(u32, u32)> {
     let out = git::ahead_behind(path::Path::new(".")).ok()?;
     let (behind, ahead) = out.split_once('\t')?;
@@ -681,6 +704,17 @@ mod tests {
         assert_eq!(pr_number("Merge pull request #7 from x/y"), Some(7));
         assert_eq!(pr_number("fix #12 crash"), None);
         assert_eq!(pr_number("note (#abc)"), None);
+    }
+
+    #[test]
+    fn jump_flag_only_for_editors_that_take_it() {
+        assert_eq!(with_jump("vim", Some(7)), "vim +7");
+        assert_eq!(
+            with_jump("/usr/bin/nvim -p", Some(3)),
+            "/usr/bin/nvim -p +3"
+        );
+        assert_eq!(with_jump("code --wait", Some(3)), "code --wait");
+        assert_eq!(with_jump("vi", None), "vi");
     }
 
     #[test]

@@ -195,6 +195,32 @@ pub fn sync(root: &Path, args: &[&str]) -> io::Result<String> {
     }
 }
 
+pub fn editor(root: &Path) -> io::Result<String> {
+    git(&[0], |cmd| {
+        cmd.arg("-C").arg(root).args(["var", "GIT_EDITOR"])
+    })
+}
+
+pub fn edit(root: &Path, editor: &str, path: &str) -> io::Result<process::ExitStatus> {
+    let mut cmd = process::Command::new("sh");
+
+    cmd.current_dir(root)
+        .arg("-c")
+        .arg(format!("{editor} \"$1\""))
+        .arg("rxb-edit")
+        .arg(path);
+    attached(&mut cmd)
+}
+
+pub fn is_merging(root: &Path) -> bool {
+    git(&[0], |cmd| {
+        cmd.arg("-C")
+            .arg(root)
+            .args(["rev-parse", "-q", "--verify", "MERGE_HEAD"])
+    })
+    .is_ok()
+}
+
 pub fn shell(root: &Path, line: &str) -> io::Result<process::ExitStatus> {
     let program = std::env::var_os("SHELL").unwrap_or_else(|| "sh".into());
     let mut cmd = process::Command::new(program);

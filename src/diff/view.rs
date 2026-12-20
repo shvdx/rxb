@@ -44,6 +44,7 @@ const CONFLICT_HINTS: &[&str] = &[
     "o ours",
     "t theirs",
     "space resolved",
+    "e edit",
     "s split",
     "/ find",
     "? help",
@@ -74,6 +75,7 @@ const LIST_HINTS: &[&str] = &[
     "\\ tree",
     "s split",
     "tab tabs",
+    "e edit",
     "c commit",
     ": cmd",
     "? help",
@@ -93,6 +95,7 @@ const DIFF_HINTS: &[&str] = &[
     "\\ tree",
     "s split",
     "esc files",
+    "e edit",
     "c commit",
     ": cmd",
     "? help",
@@ -127,7 +130,8 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("f / p / P", "fetch / pull / push"),
             ("/", "find in the focused pane"),
             ("n / N", "next / previous match"),
-            ("c", "commit staged changes"),
+            ("e", "edit the file in git's editor (diff tab)"),
+            ("c", "commit staged changes, or a merge"),
             (":", "run a shell command"),
             ("?", "this help"),
             ("q", "quit"),
@@ -936,7 +940,7 @@ fn event_loop(
                 KeyCode::Enter => {
                     let line = command.take().unwrap_or_default();
 
-                    notice = Some(suspend(terminal, &line)?);
+                    notice = Some(suspend(terminal, Some(&line), || super::shell(&line))?);
                     mouse(tab == Tab::Diff)?;
 
                     if let Err(err) = reload_all(&mut work, &mut history, &mut branches) {
@@ -1000,8 +1004,14 @@ fn event_loop(
                 continue;
             }
             KeyCode::Char('c') if !ctrl => {
-                if work.patch.stages.contains(&Stage::Staged) {
-                    notice = Some(suspend(terminal, "git commit")?);
+                let stages = &work.patch.stages;
+
+                if stages.contains(&Stage::Unmerged) {
+                    notice = Some("resolve conflicts first".to_owned());
+                } else if stages.contains(&Stage::Staged) || super::is_merging() {
+                    let line = "git commit";
+
+                    notice = Some(suspend(terminal, Some(line), || super::shell(line))?);
                     mouse(tab == Tab::Diff)?;
 
                     if let Err(err) = reload_all(&mut work, &mut history, &mut branches) {
@@ -1143,6 +1153,33 @@ fn event_loop(
         if nav.focus == Focus::Diff && key.code == KeyCode::Char('y') {
             notice = copy_picked(lines, rows, *nav)?.map(|n| format!("copied {n} lines"));
             nav.anchor = None;
+            continue;
+        }
+
+        if tab == Tab::Diff && key.code == KeyCode::Char('e') {
+            let file = match nav.focus {
+                Focus::List => tree[nav.entry].file,
+                Focus::Diff => Some(nav.selected),
+            };
+
+            notice = Some(match file {
+                None => "pick a file".to_owned(),
+                Some(f) => {
+                    let at = (nav.focus == Focus::Diff).then(|| line_at(rows, *nav));
+                    let jump = edit_line(patch, f, at);
+                    let path = file_path(lines, files[f]).to_owned();
+                    let note = suspend(terminal, None, || super::edit(&path, jump))?;
+
+                    mouse(true)?;
+                    _ = reload_all(&mut work, &mut history, &mut branches);
+
+                    if note == "done" {
+                        format!("edited {path}")
+                    } else {
+                        note
+                    }
+                }
+            });
             continue;
         }
 
@@ -3172,35 +3209,82 @@ fn start_switch(
     None
 }
 
-fn suspend(terminal: &mut DefaultTerminal, line: &str) -> io::Result<String> {
+fn suspend<F>(terminal: &mut DefaultTerminal, title: Option<&str>, run: F) -> io::Result<String>
+where
+    F: FnOnce() -> io::Result<std::process::ExitStatus>,
+{
     let mut out = io::stdout();
 
     execute!(out, DisableMouseCapture, LeaveAlternateScreen)?;
     ratatui::crossterm::terminal::disable_raw_mode()?;
-    writeln!(out, "$ {line}")?;
 
-    let note = match super::shell(line) {
+    if let Some(title) = title {
+        writeln!(out, "$ {title}")?;
+    }
+
+    let note = match run() {
         Ok(status) if status.success() => "done".to_owned(),
         Ok(status) => status.to_string(),
         Err(err) => err.to_string(),
     };
 
-    write!(out, "\n[{note}] press any key to return")?;
-    out.flush()?;
     ratatui::crossterm::terminal::enable_raw_mode()?;
 
+    if title.is_some() {
+        write!(out, "\n[{note}] press any key to return")?;
+        out.flush()?;
+        wait_key()?;
+        write!(out, "\r\n")?;
+    }
+
+    execute!(out, EnterAlternateScreen, Clear(ClearType::All))?;
+    *terminal = DefaultTerminal::new(CrosstermBackend::new(io::stdout()))?;
+    Ok(note)
+}
+
+fn wait_key() -> io::Result<()> {
     loop {
         if let Event::Key(key) = event::read()?
             && key.kind == KeyEventKind::Press
         {
-            break;
+            return Ok(());
         }
     }
+}
 
-    write!(out, "\r\n")?;
-    execute!(out, EnterAlternateScreen, Clear(ClearType::All))?;
-    *terminal = DefaultTerminal::new(CrosstermBackend::new(io::stdout()))?;
-    Ok(note)
+fn line_at(rows: &[Row], nav: Nav) -> usize {
+    if !nav.is_split {
+        return nav.cursor;
+    }
+
+    match rows[nav.cursor] {
+        Row::Wide(i) => i,
+        Row::Pair(old, new) => new.or(old).unwrap_or(0),
+    }
+}
+
+fn edit_line(patch: &Patch, file: usize, at: Option<usize>) -> Option<u32> {
+    let range = file_range(patch.lines.len(), &patch.rows, &patch.files, file, false);
+    let start = at.unwrap_or(range.start).clamp(range.start, range.end);
+    let is_conflict = patch.stages.get(file) == Some(&Stage::Unmerged);
+    let changed = |line: &super::Line| match line {
+        super::Line::Add { new, .. } => Some(*new),
+        super::Line::Del { old, .. } if is_conflict => Some(*old),
+        _ => None,
+    };
+    let any = |line: &super::Line| match line {
+        super::Line::Same { new, .. } => Some(*new),
+        _ => changed(line),
+    };
+    let body = &patch.lines[start..range.end];
+
+    if at.is_none()
+        && let Some(line) = body.iter().find_map(changed)
+    {
+        return Some(line);
+    }
+
+    body.iter().find_map(any)
 }
 
 fn draw_output(frame: &mut Frame, output: Option<&mut Output>) {
@@ -3903,6 +3987,22 @@ mod tests {
         assert_eq!(local.len(), 3);
         assert!(!local.contains(&"origin".to_owned()));
         assert!(local.contains(&"x".to_owned()));
+    }
+
+    #[test]
+    fn edit_opens_on_the_first_change_or_the_cursor() {
+        let conflict =
+            super::super::conflict_lines("z.txt", "a\n<<<<<<< x\no\n=======\nt\n>>>>>>> y\nb");
+        let patch = Patch::work(vec![
+            (Stage::Unmerged, conflict),
+            (Stage::Staged, Vec::new()),
+            (Stage::Unstaged, Vec::new()),
+            (Stage::Untracked, Vec::new()),
+        ]);
+
+        assert_eq!(edit_line(&patch, 0, None), Some(3));
+        assert_eq!(edit_line(&patch, 0, Some(0)), Some(1));
+        assert_eq!(edit_line(&patch, 0, Some(5)), Some(7));
     }
 
     #[test]
