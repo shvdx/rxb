@@ -3,6 +3,7 @@ use ratatui::widgets::Clear;
 use super::*;
 
 const COMMAND_COLS: u16 = 60;
+const COMMAND_ROWS_MAX: usize = 8;
 const OUTPUT_LIVE_COLS: u16 = 100;
 const OUTPUT_LIVE_ROWS: u16 = 16;
 
@@ -118,13 +119,15 @@ pub(super) fn command_key(
             command.pick = None;
         }
         KeyCode::Up | KeyCode::Tab if !commands.is_empty() => {
-            let pick = command.pick.map_or(0, |p| (p + 1).min(commands.len() - 1));
+            let pick = command
+                .pick
+                .map_or(0, |pick| (pick + 1).min(commands.len() - 1));
 
             command.pick = Some(pick);
             command.typed = newest(pick);
         }
         KeyCode::Down | KeyCode::BackTab => {
-            command.pick = command.pick.and_then(|p| p.checked_sub(1));
+            command.pick = command.pick.and_then(|pick| pick.checked_sub(1));
             command.typed = command.pick.map_or(String::new(), newest);
         }
         KeyCode::Enter if command.typed.trim().is_empty() => state.command = None,
@@ -171,7 +174,9 @@ pub(super) fn draw_command(frame: &mut Frame, command: Option<&CommandLine>, com
         Span::styled(command.typed.clone(), text.add_modifier(Modifier::BOLD)),
         Span::styled("▏", text),
     ]);
-    let first = command.pick.map_or(0, |p| (p + 1).saturating_sub(rows));
+    let first = command
+        .pick
+        .map_or(0, |pick| (pick + 1).saturating_sub(rows));
     let newest = commands.iter().rev().enumerate().skip(first);
 
     let inner = draw_popup(frame, centered(area, width, height), "run");
@@ -258,7 +263,7 @@ fn widest(output: &Output) -> usize {
     let longest = output
         .text
         .lines()
-        .map(|l| Line::raw(latest(l)).width())
+        .map(|line| Line::raw(latest(line)).width())
         .max()
         .unwrap_or(0);
 

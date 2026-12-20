@@ -1,5 +1,8 @@
 use super::*;
 
+const PANE_COLS_MIN: usize = 24;
+const PANE_COLS_MAX: usize = 40;
+const _: () = assert!(PANE_COLS_MIN <= PANE_COLS_MAX);
 const SECTION_BANDS: [u16; 4] = [1, 0, 1, 1];
 
 pub(super) fn sections_tree(
@@ -56,8 +59,8 @@ pub(super) fn files_under(tree: &[Entry], entry: usize) -> Vec<usize> {
 
     tree[entry + 1..]
         .iter()
-        .take_while(|e| e.depth > depth)
-        .filter_map(|e| e.file)
+        .take_while(|entry| entry.depth > depth)
+        .filter_map(|entry| entry.file)
         .collect()
 }
 
@@ -93,7 +96,7 @@ pub(super) fn reload_work(work: &mut Screen, keep_file: bool) -> io::Result<()> 
         .flatten();
 
     if let Some(file) = same
-        && let Some(entry) = tree.iter().position(|e| e.file == Some(file))
+        && let Some(entry) = tree.iter().position(|entry| entry.file == Some(file))
     {
         work.nav.entry = entry;
         work.nav.selected = file;
@@ -299,7 +302,7 @@ fn draw_branch_section(
         palette::tints().branch_band,
         has_above,
     );
-    let head = branches.iter().position(|b| b.is_head);
+    let head = branches.iter().position(|branch| branch.is_head);
     let mut spots = vec![(area, Spot::Branches)];
 
     spots.extend(draw_branch_rows(
