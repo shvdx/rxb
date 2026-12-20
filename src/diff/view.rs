@@ -20,7 +20,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, BorderType, Borders},
 };
-use unicode_width::UnicodeWidthChar;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::{Branch, Commit, Detail, Job, Stage, palette, tree::Entry};
 
@@ -2460,12 +2460,6 @@ fn draw_commits(frame: &mut Frame, area: Rect, commits: &[Commit], top: usize, a
         let sha = commit.sha.get(..7).unwrap_or(&commit.sha);
 
         let author = format!("{:<author_cols$.author_cols$}", commit.author);
-        let refs = if commit.refs.is_empty() {
-            String::new()
-        } else {
-            format!("({}) ", commit.refs)
-        };
-
         let mut spans = vec![Span::raw(" ")];
 
         spans.extend(lit(sha, Style::new().fg(Color::Yellow)));
@@ -2477,18 +2471,30 @@ fn draw_commits(frame: &mut Frame, area: Rect, commits: &[Commit], top: usize, a
         spans.push(Span::raw("  "));
         spans.extend(lit(&author, Style::new().fg(Color::Blue)));
         spans.push(Span::raw("  "));
-        spans.extend(lit(&refs, Style::new().fg(Color::Magenta)));
-        spans.extend(lit(&commit.subject, Style::new()));
 
-        let line = Line::from(spans);
+        let used: usize = spans.iter().map(Span::width).sum();
+        let room = (area.width as usize).saturating_sub(used + 1);
+        let refs = refs_label(&commit.refs, room / 2);
+        let gap = if refs.is_empty() { 0 } else { 1 };
+        let subject = clip(&commit.subject, room.saturating_sub(refs.width() + gap));
+
+        spans.extend(lit(subject, Style::new()));
 
         let rect = Rect {
             y,
             height: 1,
             ..area
         };
+        let refs_rect = Rect {
+            width: rect.width.saturating_sub(1),
+            ..rect
+        };
 
-        frame.render_widget(line, rect);
+        frame.render_widget(Line::from(spans), rect);
+        frame.render_widget(
+            Line::from(lit(&refs, Style::new().fg(Color::Magenta))).right_aligned(),
+            refs_rect,
+        );
 
         if k == at {
             tint(frame, rect, palette::tints().select);
@@ -2563,6 +2569,36 @@ fn trailer_start(body: &[&str]) -> usize {
     } else {
         body.len()
     }
+}
+
+fn refs_label(refs: &str, cols: usize) -> String {
+    const COLS_MIN: usize = 4;
+
+    if refs.is_empty() || cols < COLS_MIN {
+        return String::new();
+    }
+
+    let full = format!("({refs})");
+
+    if full.width() <= cols {
+        full
+    } else {
+        format!("({}…)", clip(refs, cols - 3))
+    }
+}
+
+fn clip(text: &str, cols: usize) -> &str {
+    let mut used = 0;
+
+    for (i, c) in text.char_indices() {
+        used += c.width().unwrap_or(0);
+
+        if used > cols {
+            return &text[..i];
+        }
+    }
+
+    text
 }
 
 fn tags(refs: &str) -> String {
@@ -4680,6 +4716,16 @@ mod tests {
         );
         assert_eq!(tags("tag: v2, tag: v1"), " · tag: v2, v1");
         assert_eq!(tags("main"), "");
+    }
+
+    #[test]
+    fn refs_stay_whole_or_get_cut_with_an_ellipsis() {
+        assert_eq!(refs_label("main", 20), "(main)");
+        assert_eq!(refs_label("HEAD -> main, origin/main", 12), "(HEAD -> m…)");
+        assert_eq!(refs_label("main", 3), "");
+        assert_eq!(refs_label("", 20), "");
+        assert_eq!(clip("héllo", 2), "hé");
+        assert_eq!(clip("日本語", 3), "日");
     }
 
     #[test]
