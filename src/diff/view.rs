@@ -383,7 +383,7 @@ impl History {
             collapsed: Vec::new(),
             entry: 0,
             branch: None,
-            focus: Pane::Commits,
+            focus: Pane::Branches,
             show_branches: true,
             sync: None,
             is_local: Vec::new(),
