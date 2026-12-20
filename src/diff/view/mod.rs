@@ -209,7 +209,15 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "mouse",
-        &[("drag", "select and copy a diff"), ("wheel", "scroll")],
+        &[
+            ("click", "pick a tab, file, folder, branch or commit"),
+            ("drag", "select and copy a diff"),
+            ("wheel", "scroll the pane under the pointer"),
+            (
+                "shift drag",
+                "terminal's own text select (option in some terminals)",
+            ),
+        ],
     ),
     (
         "git output",
