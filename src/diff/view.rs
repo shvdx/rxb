@@ -186,7 +186,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
     ),
     (
         "mouse",
-        &[("drag", "select and copy (diff tab)"), ("wheel", "scroll")],
+        &[("drag", "select and copy a diff"), ("wheel", "scroll")],
     ),
     (
         "git output",
@@ -850,7 +850,17 @@ fn event_loop(
         let key = match event::read()? {
             Event::Key(key) => key,
             Event::Mouse(event) => {
-                if tab == Tab::Diff && mouse_drag(nav, &mut drag, event, &drawn) {
+                let count = history.commits.len();
+
+                if in_log {
+                    history.at = match event.kind {
+                        MouseEventKind::ScrollDown => (history.at + 3).min(count.saturating_sub(1)),
+                        MouseEventKind::ScrollUp => history.at.saturating_sub(3),
+                        _ => history.at,
+                    };
+                } else if matches!(tab, Tab::Diff | Tab::Commits)
+                    && mouse_drag(nav, &mut drag, event, &drawn)
+                {
                     notice = copy_picked(lines, rows, *nav)?.map(|n| format!("copied {n} lines"));
                 }
 
@@ -941,7 +951,7 @@ fn event_loop(
                     let line = command.take().unwrap_or_default();
 
                     notice = Some(suspend(terminal, Some(&line), || super::shell(&line))?);
-                    mouse(tab == Tab::Diff)?;
+                    mouse(true)?;
 
                     if let Err(err) = reload_all(&mut work, &mut history, &mut branches) {
                         notice = Some(failure(&err));
@@ -964,7 +974,7 @@ fn event_loop(
                 }
                 KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter => {
                     output = None;
-                    mouse(tab == Tab::Diff)?;
+                    mouse(true)?;
                 }
                 _ => {}
             }
@@ -1012,7 +1022,7 @@ fn event_loop(
                     let line = "git commit";
 
                     notice = Some(suspend(terminal, Some(line), || super::shell(line))?);
-                    mouse(tab == Tab::Diff)?;
+                    mouse(true)?;
 
                     if let Err(err) = reload_all(&mut work, &mut history, &mut branches) {
                         notice = Some(failure(&err));
@@ -1042,12 +1052,12 @@ fn event_loop(
             }
             KeyCode::Tab => {
                 tab = shift(tab, 1);
-                mouse(tab == Tab::Diff)?;
+                mouse(true)?;
                 continue;
             }
             KeyCode::BackTab => {
                 tab = shift(tab, TAGS.len() - 1);
-                mouse(tab == Tab::Diff)?;
+                mouse(true)?;
                 continue;
             }
             _ => {}
