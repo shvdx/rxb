@@ -148,43 +148,18 @@ pub fn remotes(root: &Path) -> io::Result<String> {
 }
 
 pub fn sync(root: &Path, args: &[&str]) -> io::Result<String> {
-    merged(
-        process::Command::new("git")
-            .env("GIT_PAGER", "cat")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_MERGE_AUTOEDIT", "no")
-            .arg("-C")
-            .arg(root)
-            .args(args),
-        "git: ",
-    )
-}
-
-pub fn shell(root: &Path, line: &str) -> io::Result<String> {
-    let program = std::env::var_os("SHELL").unwrap_or_else(|| "sh".into());
-
-    merged(
-        process::Command::new(program)
-            .env("GIT_PAGER", "cat")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .env("GIT_MERGE_AUTOEDIT", "no")
-            .current_dir(root)
-            .arg("-c")
-            .arg(line),
-        "",
-    )
-}
-
-fn merged(cmd: &mut process::Command, label: &str) -> io::Result<String> {
     let (mut reader, writer) = io::pipe()?;
-    let mut child = detach(cmd)
+    let mut child = detach(&mut process::Command::new("git"))
+        .env("GIT_PAGER", "cat")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_MERGE_AUTOEDIT", "no")
+        .arg("-C")
+        .arg(root)
+        .args(args)
         .stdin(process::Stdio::null())
         .stdout(writer.try_clone()?)
         .stderr(writer)
         .spawn()?;
-
-    cmd.stdout(process::Stdio::null())
-        .stderr(process::Stdio::null());
 
     let mut out = Vec::new();
     reader.read_to_end(&mut out)?;
@@ -195,10 +170,18 @@ fn merged(cmd: &mut process::Command, label: &str) -> io::Result<String> {
     if status.success() {
         Ok(text)
     } else if text.is_empty() {
-        Err(io::Error::other(format!("{label}{status}")))
+        Err(io::Error::other(format!("git: {status}")))
     } else {
         Err(io::Error::other(text))
     }
+}
+
+pub fn shell(root: &Path, line: &str) -> io::Result<process::ExitStatus> {
+    let program = std::env::var_os("SHELL").unwrap_or_else(|| "sh".into());
+    let mut cmd = process::Command::new(program);
+
+    cmd.current_dir(root).arg("-c").arg(line);
+    attached(&mut cmd)
 }
 
 pub fn ahead_behind(root: &Path) -> io::Result<String> {
@@ -207,6 +190,28 @@ pub fn ahead_behind(root: &Path) -> io::Result<String> {
             .arg(root)
             .args(["rev-list", "--left-right", "--count", "@{upstream}...HEAD"])
     })
+}
+
+#[cfg(unix)]
+fn attached(cmd: &mut process::Command) -> io::Result<process::ExitStatus> {
+    use std::os::unix::process::CommandExt;
+
+    let before = unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
+    let status = unsafe {
+        cmd.pre_exec(|| {
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+            Ok(())
+        })
+    }
+    .status();
+
+    unsafe { libc::signal(libc::SIGINT, before) };
+    status
+}
+
+#[cfg(not(unix))]
+fn attached(cmd: &mut process::Command) -> io::Result<process::ExitStatus> {
+    cmd.status()
 }
 
 #[cfg(unix)]

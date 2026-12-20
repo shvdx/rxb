@@ -6,12 +6,14 @@ use std::{
 
 use ratatui::{
     DefaultTerminal, Frame,
+    backend::CrosstermBackend,
     crossterm::{
         event::{
             self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
             KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
         },
         execute,
+        terminal::{Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
     },
     layout::{Position, Rect},
     style::{Color, Modifier, Style, Stylize},
@@ -48,6 +50,7 @@ const LIST_HINTS: &[&str] = &[
     "\\ tree",
     "s split",
     "tab tabs",
+    "c commit",
     ": cmd",
     "? help",
     "q quit",
@@ -66,6 +69,7 @@ const DIFF_HINTS: &[&str] = &[
     "\\ tree",
     "s split",
     "esc files",
+    "c commit",
     ": cmd",
     "? help",
     "q quit",
@@ -80,6 +84,7 @@ const COMMIT_HINTS: &[&str] = &[
     "f/p/P sync",
     "\\ branches",
     "tab tabs",
+    "c commit",
     ": cmd",
     "? help",
     "q quit",
@@ -97,6 +102,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("f / p / P", "fetch / pull / push"),
             ("/", "find in the focused pane"),
             ("n / N", "next / previous match"),
+            ("c", "commit staged changes"),
             (":", "run a shell command"),
             ("?", "this help"),
             ("q", "quit"),
@@ -814,10 +820,13 @@ fn event_loop(
                 KeyCode::Backspace if !typed.is_empty() => _ = typed.pop(),
                 KeyCode::Enter if typed.trim().is_empty() => command = None,
                 KeyCode::Enter => {
-                    if let Some(running) = &job {
-                        notice = Some(format!("busy: {}…", running.doing));
-                    } else {
-                        job = command.take().map(super::command);
+                    let line = command.take().unwrap_or_default();
+
+                    notice = Some(suspend(terminal, &line)?);
+                    mouse(tab == Tab::Diff)?;
+
+                    if let Err(err) = reload_all(&mut work, &mut history, &mut branches) {
+                        notice = Some(failure(&err));
                     }
                 }
                 KeyCode::Esc | KeyCode::Backspace => command = None,
@@ -872,6 +881,20 @@ fn event_loop(
             KeyCode::Char('r') if !ctrl => {
                 if let Err(err) = reload_all(&mut work, &mut history, &mut branches) {
                     notice = Some(failure(&err));
+                }
+
+                continue;
+            }
+            KeyCode::Char('c') if !ctrl => {
+                if work.patch.stages.contains(&Stage::Staged) {
+                    notice = Some(suspend(terminal, "git commit")?);
+                    mouse(tab == Tab::Diff)?;
+
+                    if let Err(err) = reload_all(&mut work, &mut history, &mut branches) {
+                        notice = Some(failure(&err));
+                    }
+                } else {
+                    notice = Some("nothing staged".to_owned());
                 }
 
                 continue;
@@ -2723,6 +2746,37 @@ fn draw_help(frame: &mut Frame, is_open: bool) {
             },
         );
     }
+}
+
+fn suspend(terminal: &mut DefaultTerminal, line: &str) -> io::Result<String> {
+    let mut out = io::stdout();
+
+    execute!(out, DisableMouseCapture, LeaveAlternateScreen)?;
+    ratatui::crossterm::terminal::disable_raw_mode()?;
+    writeln!(out, "$ {line}")?;
+
+    let note = match super::shell(line) {
+        Ok(status) if status.success() => "done".to_owned(),
+        Ok(status) => status.to_string(),
+        Err(err) => err.to_string(),
+    };
+
+    write!(out, "\n[{note}] press any key to return")?;
+    out.flush()?;
+    ratatui::crossterm::terminal::enable_raw_mode()?;
+
+    loop {
+        if let Event::Key(key) = event::read()?
+            && key.kind == KeyEventKind::Press
+        {
+            break;
+        }
+    }
+
+    write!(out, "\r\n")?;
+    execute!(out, EnterAlternateScreen, Clear(ClearType::All))?;
+    *terminal = DefaultTerminal::new(CrosstermBackend::new(io::stdout()))?;
+    Ok(note)
 }
 
 fn draw_output(frame: &mut Frame, output: Option<&mut Output>) {

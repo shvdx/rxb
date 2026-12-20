@@ -1,5 +1,5 @@
 use std::{
-    io, path,
+    io, path, process,
     sync::{Arc, mpsc},
     thread,
 };
@@ -63,7 +63,7 @@ pub fn diff() -> io::Result<()> {
 
         Job {
             title: None,
-            ..git_job("fetching", "fetched", args)
+            ..job("fetching", "fetched", args)
         }
     });
 
@@ -77,43 +77,25 @@ pub struct Job {
     pub receiver: mpsc::Receiver<io::Result<String>>,
 }
 
-fn job<F>(doing: &'static str, done: &'static str, title: String, work: F) -> Job
-where
-    F: FnOnce() -> io::Result<String> + Send + 'static,
-{
+fn job(doing: &'static str, done: &'static str, args: Vec<String>) -> Job {
     let (sender, receiver) = mpsc::channel();
+    let title = Some(format!("git {}", args.join(" ")));
 
     thread::spawn(move || {
-        let _ = sender.send(work());
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let _ = sender.send(git::sync(path::Path::new("."), &args));
     });
 
     Job {
         doing,
         done,
-        title: Some(title),
+        title,
         receiver,
     }
 }
 
-fn git_job(doing: &'static str, done: &'static str, args: Vec<String>) -> Job {
-    let title = format!("git {}", args.join(" "));
-
-    job(doing, done, title, move || {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        git::sync(path::Path::new("."), &args)
-    })
-}
-
-fn command(line: String) -> Job {
-    let title = format!("$ {line}");
-
-    job("running", "done", title, move || {
-        git::shell(path::Path::new("."), &line)
-    })
-}
-
 fn fetch_all() -> Job {
-    git_job(
+    job(
         "fetching",
         "fetched",
         ["fetch", "--all", "--prune"].map(String::from).to_vec(),
@@ -121,11 +103,15 @@ fn fetch_all() -> Job {
 }
 
 fn pull() -> Job {
-    git_job("pulling", "pulled", ["pull"].map(String::from).to_vec())
+    job("pulling", "pulled", ["pull"].map(String::from).to_vec())
 }
 
 fn push() -> Job {
-    git_job("pushing", "pushed", ["push"].map(String::from).to_vec())
+    job("pushing", "pushed", ["push"].map(String::from).to_vec())
+}
+
+fn shell(line: &str) -> io::Result<process::ExitStatus> {
+    git::shell(path::Path::new("."), line)
 }
 
 fn ahead_behind() -> Option<(u32, u32)> {
