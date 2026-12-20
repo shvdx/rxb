@@ -16,6 +16,8 @@ mod syntax;
 mod tree;
 mod view;
 
+pub use view::Tab;
+
 #[derive(Debug)]
 pub enum Line {
     File(Arc<str>),
@@ -55,7 +57,7 @@ const UNTRACKED_MAX: usize = 200;
 const CONFLICT_CONTEXT: usize = 3;
 const COMMANDS_MAX: usize = 200;
 
-pub fn diff() -> io::Result<()> {
+pub fn diff(tab: Tab) -> io::Result<()> {
     let root = path::Path::new(".");
     let branches = branches()?;
     let missing = missing_remotes(&git::remotes(root)?, &branches);
@@ -72,7 +74,7 @@ pub fn diff() -> io::Result<()> {
         }
     });
 
-    view::run(work()?, log("HEAD")?, branches, fetched)
+    view::run(tab, work()?, log("HEAD")?, branches, fetched)
 }
 
 pub enum Feed {

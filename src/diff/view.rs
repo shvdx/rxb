@@ -24,8 +24,8 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::{Branch, Commit, Detail, Job, Stage, palette, tree::Entry};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Tab {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum Tab {
     Diff,
     Commits,
     Prs,
@@ -540,11 +540,17 @@ struct State {
 }
 
 impl State {
-    fn new(patch: Patch, commits: Vec<Commit>, branches: Vec<Branch>, job: Option<Job>) -> State {
+    fn new(
+        tab: Tab,
+        patch: Patch,
+        commits: Vec<Commit>,
+        branches: Vec<Branch>,
+        job: Option<Job>,
+    ) -> State {
         State {
             work: Screen::new(patch),
             opened: None,
-            tab: Tab::Diff,
+            tab,
             history: History::new(commits, &branches),
             branches,
             job,
@@ -648,6 +654,7 @@ fn split_rows(lines: &[super::Line]) -> Vec<Row> {
 }
 
 pub fn run(
+    tab: Tab,
     work: Vec<(Stage, Vec<super::Line>)>,
     commits: Vec<Commit>,
     branches: Vec<Branch>,
@@ -657,7 +664,7 @@ pub fn run(
     palette::load();
 
     let patch = Patch::work(work);
-    let result = event_loop(&mut terminal, patch, commits, branches, job);
+    let result = event_loop(&mut terminal, tab, patch, commits, branches, job);
     let released = mouse(false);
     ratatui::restore();
     result.and(released)
@@ -665,12 +672,13 @@ pub fn run(
 
 fn event_loop(
     terminal: &mut DefaultTerminal,
+    tab: Tab,
     patch: Patch,
     commits: Vec<Commit>,
     branches: Vec<Branch>,
     job: Option<Job>,
 ) -> io::Result<()> {
-    let mut state = State::new(patch, commits, branches, job);
+    let mut state = State::new(tab, patch, commits, branches, job);
     let mut stamp = super::stamp().ok();
     let mut input_at = Instant::now();
     let mut checked_at = Instant::now();
