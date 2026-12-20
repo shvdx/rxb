@@ -1,12 +1,13 @@
 use std::{
-    fs,
+    env, fs,
     hash::{DefaultHasher, Hash, Hasher},
-    io, path, process,
+    io,
+    ops::Range,
+    path::{Path, PathBuf},
+    process,
     sync::{Arc, mpsc},
     thread,
 };
-
-use crate::diff::Line::Note;
 
 mod find;
 mod git;
@@ -18,6 +19,12 @@ mod view;
 
 pub use view::Tab;
 
+const UNTRACKED_MAX: usize = 200;
+const CONFLICT_CONTEXT: usize = 3;
+const COMMANDS_MAX: usize = 200;
+const LOG_MAX: u32 = 500;
+const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
 #[derive(Debug)]
 pub enum Line {
     File(Arc<str>),
@@ -27,6 +34,14 @@ pub enum Line {
     Add { new: u32, line: Arc<str> },
     Del { old: u32, line: Arc<str> },
     Note(Arc<str>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    Unmerged,
+    Staged,
+    Unstaged,
+    Untracked,
 }
 
 #[derive(Debug)]
@@ -46,36 +61,11 @@ pub struct Branch {
     is_head: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Stage {
-    Unmerged,
-    Staged,
-    Unstaged,
-    Untracked,
-}
-
-const UNTRACKED_MAX: usize = 200;
-const CONFLICT_CONTEXT: usize = 3;
-const COMMANDS_MAX: usize = 200;
-
-pub fn diff(tab: Tab) -> io::Result<()> {
-    let root = path::Path::new(".");
-    let branches = branches()?;
-    let missing = missing_remotes(&git::remotes(root)?, &branches);
-    let fetched = (!missing.is_empty()).then(|| {
-        let mut args = ["fetch", "--quiet", "--no-write-fetch-head", "--multiple"]
-            .map(String::from)
-            .to_vec();
-
-        args.extend(missing);
-
-        Job {
-            title: None,
-            ..job("fetching", "fetched", args, false)
-        }
-    });
-
-    view::run(tab, work()?, log("HEAD")?, branches, fetched)
+#[derive(Debug)]
+pub struct Detail {
+    date: String,
+    body: String,
+    pr: Option<u32>,
 }
 
 pub enum Feed {
@@ -92,181 +82,97 @@ pub struct Job {
     pub receiver: mpsc::Receiver<Feed>,
 }
 
-fn job(doing: &'static str, done: &'static str, args: Vec<String>, is_live: bool) -> Job {
-    let (sender, receiver) = mpsc::channel();
-    let shown: Vec<&str> = args
-        .iter()
-        .map(String::as_str)
-        .filter(|&arg| arg != "--progress")
-        .collect();
-    let title = Some(format!("git {}", shown.join(" ")));
+pub fn diff(tab: Tab) -> io::Result<()> {
+    let branches = branches()?;
+    let missing = missing_remotes(&git::remotes(root())?, &branches);
+    let fetched = (!missing.is_empty()).then(|| {
+        let mut args = ["fetch", "--quiet", "--no-write-fetch-head", "--multiple"]
+            .map(String::from)
+            .to_vec();
 
-    thread::spawn(move || {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let text = |chunk: &str| _ = sender.send(Feed::Text(chunk.to_owned()));
-        let status = git::sync(path::Path::new("."), &args, text);
+        args.extend(missing);
 
-        let _ = sender.send(Feed::Done(status));
+        Job {
+            title: None,
+            ..job("fetching", "fetched", args, false)
+        }
     });
 
-    Job {
-        doing,
-        done,
-        title,
-        is_live,
-        text: String::new(),
-        receiver,
-    }
+    view::run(tab, work()?, log("HEAD")?, branches, fetched)
 }
 
-fn switch(branch: &Branch, branches: &[Branch]) -> Job {
-    job(
-        "switching",
-        "switched",
-        switch_args(branch, branches),
-        false,
-    )
+fn root() -> &'static Path {
+    Path::new(".")
 }
 
-fn switch_args(branch: &Branch, branches: &[Branch]) -> Vec<String> {
-    let mut args = vec!["switch".to_owned(), "--quiet".to_owned()];
-    let remote = branch
-        .refname
-        .strip_prefix("refs/remotes/")
-        .and_then(|r| r.split_once('/'));
+fn missing_remotes(remotes: &str, branches: &[Branch]) -> Vec<String> {
+    remotes
+        .lines()
+        .filter(|remote| {
+            let prefix = format!("refs/remotes/{remote}/");
 
-    match remote {
-        None => args.push(branch.name.clone()),
-        Some((_, local)) => {
-            let refname = format!("refs/heads/{local}");
+            !branches
+                .iter()
+                .any(|branch| branch.refname.starts_with(&prefix))
+        })
+        .map(Into::into)
+        .collect()
+}
 
-            if branches.iter().any(|b| b.refname == refname) {
-                args.push(local.to_owned());
-            } else {
-                args.push("--track".to_owned());
-                args.push(branch.name.clone());
+fn branches() -> io::Result<Vec<Branch>> {
+    Ok(parse_branches(&git::branches(root())?))
+}
+
+fn parse_branches(out: &str) -> Vec<Branch> {
+    out.lines()
+        .filter_map(|row| {
+            let (head, refname) = row.split_once('\0')?;
+
+            if refname.ends_with("/HEAD") {
+                return None;
             }
-        }
-    }
 
-    args
+            let name = refname
+                .strip_prefix("refs/heads/")
+                .or_else(|| refname.strip_prefix("refs/remotes/"))?;
+
+            Some(Branch {
+                name: name.to_owned(),
+                refname: refname.to_owned(),
+                is_head: head == "*",
+            })
+        })
+        .collect()
 }
 
-fn fetch_all() -> Job {
-    job(
-        "fetching",
-        "fetched",
-        ["fetch", "--all", "--prune", "--progress"]
-            .map(String::from)
-            .to_vec(),
-        true,
-    )
+fn log(rev: &str) -> io::Result<Vec<Commit>> {
+    Ok(parse_log(&git::log(root(), rev, LOG_MAX)?))
 }
 
-fn pull() -> Job {
-    job(
-        "pulling",
-        "pulled",
-        ["pull", "--progress"].map(String::from).to_vec(),
-        true,
-    )
-}
+fn parse_log(log: &str) -> Vec<Commit> {
+    log.lines()
+        .filter_map(|row| {
+            let mut fields = row.splitn(6, '\0');
 
-fn push() -> Job {
-    job(
-        "pushing",
-        "pushed",
-        ["push", "--progress"].map(String::from).to_vec(),
-        true,
-    )
-}
-
-fn shell(line: &str) -> io::Result<process::ExitStatus> {
-    git::shell(path::Path::new("."), line)
-}
-
-fn edit(path: &str, line: Option<u32>) -> io::Result<process::ExitStatus> {
-    let root = path::Path::new(".");
-    let editor = git::editor(root)?;
-
-    git::edit(root, &with_jump(&editor, line), path)
-}
-
-fn with_jump(editor: &str, line: Option<u32>) -> String {
-    let program = editor.split_whitespace().next().unwrap_or("");
-    let name = path::Path::new(program)
-        .file_name()
-        .and_then(|n| n.to_str());
-
-    match (line, name) {
-        (Some(n), Some("vi" | "vim" | "nvim" | "nano" | "emacs")) => format!("{editor} +{n}"),
-        _ => editor.to_owned(),
-    }
-}
-
-fn commands_path() -> Option<path::PathBuf> {
-    let state = std::env::var_os("XDG_STATE_HOME")
-        .map(path::PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| path::Path::new(&h).join(".local/state")))
-        .or_else(|| std::env::var_os("LOCALAPPDATA").map(path::PathBuf::from))?;
-
-    Some(state.join("rxb").join("history"))
-}
-
-fn load_commands() -> Vec<String> {
-    let text = commands_path().and_then(|p| fs::read_to_string(p).ok());
-
-    text.map_or(Vec::new(), |t| {
-        t.lines()
-            .filter(|l| !l.is_empty())
-            .map(str::to_owned)
-            .collect()
-    })
-}
-
-fn remember(list: &mut Vec<String>, line: &str) {
-    list.retain(|l| l != line);
-    list.push(line.to_owned());
-
-    let extra = list.len().saturating_sub(COMMANDS_MAX);
-
-    list.drain(..extra);
-    assert!(list.len() <= COMMANDS_MAX);
-}
-
-fn save_command(line: &str) -> io::Result<Vec<String>> {
-    let mut list = load_commands();
-
-    remember(&mut list, line);
-
-    let Some(path) = commands_path() else {
-        return Ok(list);
-    };
-
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-
-    let temp = path.with_extension("tmp");
-
-    fs::write(&temp, list.join("\n") + "\n")?;
-    fs::rename(&temp, &path)?;
-    Ok(list)
-}
-
-fn is_merging() -> bool {
-    git::is_merging(path::Path::new("."))
-}
-
-fn ahead_behind() -> Option<(u32, u32)> {
-    let out = git::ahead_behind(path::Path::new(".")).ok()?;
-    let (behind, ahead) = out.split_once('\t')?;
-
-    Some((ahead.parse().ok()?, behind.parse().ok()?))
+            Some(Commit {
+                sha: fields.next()?.to_owned(),
+                parents: fields
+                    .next()?
+                    .split(' ')
+                    .filter(|parent| !parent.is_empty())
+                    .map(Into::into)
+                    .collect(),
+                author: fields.next()?.to_owned(),
+                age: fields.next()?.to_owned(),
+                refs: fields.next()?.to_owned(),
+                subject: fields.next()?.to_owned(),
+            })
+        })
+        .collect()
 }
 
 fn work() -> io::Result<Vec<(Stage, Vec<Line>)>> {
-    let root = path::Path::new(".");
+    let root = root();
     let mut untracked = String::new();
 
     for path in git::untracked(root)?.lines().take(UNTRACKED_MAX) {
@@ -290,37 +196,6 @@ fn work() -> io::Result<Vec<(Stage, Vec<Line>)>> {
     ])
 }
 
-fn stamp() -> io::Result<u64> {
-    let root = path::Path::new(".");
-    let mut hasher = DefaultHasher::new();
-
-    git::diff(root, ["--cached"])?.hash(&mut hasher);
-    git::diff(root, None::<&str>)?.hash(&mut hasher);
-    git::refs(root)?.hash(&mut hasher);
-
-    for path in git::untracked(root)?.lines().take(UNTRACKED_MAX) {
-        let meta = fs::metadata(path).ok();
-
-        path.hash(&mut hasher);
-        meta.as_ref().map(fs::Metadata::len).hash(&mut hasher);
-        meta.and_then(|m| m.modified().ok()).hash(&mut hasher);
-    }
-
-    Ok(hasher.finish())
-}
-
-fn take_side(paths: &[&str], ours: bool) -> io::Result<()> {
-    let root = path::Path::new(".");
-
-    git::checkout_side(root, paths, ours)?;
-    git::stage(root, paths).map(drop)
-}
-
-fn has_markers(text: &str) -> bool {
-    text.lines()
-        .any(|l| l.starts_with("<<<<<<<") || l.starts_with(">>>>>>>"))
-}
-
 fn conflict_lines(path: &str, text: &str) -> Vec<Line> {
     let rows: Vec<&str> = text.lines().collect();
     let number = |k: usize| k as u32 + 1;
@@ -329,6 +204,7 @@ fn conflict_lines(path: &str, text: &str) -> Vec<Line> {
         new: number(k),
         line: rows[k].into(),
     };
+
     let mut out = vec![Line::File(path.into())];
     let mut shown = 0;
     let mut k = 0;
@@ -381,210 +257,6 @@ fn conflict_lines(path: &str, text: &str) -> Vec<Line> {
     out
 }
 
-fn stage(paths: &[&str]) -> io::Result<()> {
-    git::stage(path::Path::new("."), paths).map(drop)
-}
-
-fn unstage(paths: &[&str]) -> io::Result<()> {
-    git::unstage(path::Path::new("."), paths).map(drop)
-}
-
-fn apply_cached(patch: &str, reverse: bool) -> io::Result<()> {
-    git::apply_cached(path::Path::new("."), patch, reverse)
-}
-
-fn partial_patch(
-    path: &str,
-    lines: &[Line],
-    file: std::ops::Range<usize>,
-    picked: &[usize],
-    reverse: bool,
-) -> Option<String> {
-    let heads: Vec<usize> = file
-        .clone()
-        .filter(|&i| matches!(lines[i], Line::Hunk(_)))
-        .collect();
-
-    let mut out = format!("diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n");
-    let mut delta: i64 = 0;
-    let mut kept_any = false;
-
-    for (k, &head) in heads.iter().enumerate() {
-        let end = heads.get(k + 1).copied().unwrap_or(file.end);
-        let body = head + 1..end;
-
-        let is_change = |i: usize| matches!(lines[i], Line::Add { .. } | Line::Del { .. });
-
-        if !body.clone().any(|i| picked.contains(&i) && is_change(i)) {
-            continue;
-        }
-
-        let Line::Hunk(text) = &lines[head] else {
-            unreachable!("heads hold hunk lines");
-        };
-        let (old, new) = hunk_start(text)?;
-
-        let mut hunk = String::new();
-        let (mut old_count, mut new_count) = (0u32, 0u32);
-        let mut kept = false;
-
-        for i in body {
-            let is_picked = picked.contains(&i);
-            let (mark, text) = match &lines[i] {
-                Line::Same { line, .. } => (Some(' '), line),
-                Line::Add { line, .. } if is_picked => (Some('+'), line),
-                Line::Del { line, .. } if is_picked => (Some('-'), line),
-                Line::Add { line, .. } => (reverse.then_some(' '), line),
-                Line::Del { line, .. } => ((!reverse).then_some(' '), line),
-                Line::Note(note) => {
-                    if kept {
-                        hunk.push_str(note);
-                        hunk.push('\n');
-                    }
-
-                    continue;
-                }
-                Line::File(_) | Line::Rename(_) | Line::Hunk(_) => continue,
-            };
-
-            kept = mark.is_some();
-
-            let Some(mark) = mark else {
-                continue;
-            };
-
-            match mark {
-                '+' => new_count += 1,
-                '-' => old_count += 1,
-                _ => {
-                    old_count += 1;
-                    new_count += 1;
-                }
-            }
-
-            hunk.push(mark);
-            hunk.push_str(text);
-            hunk.push('\n');
-        }
-
-        let (old, new) = if reverse {
-            (i64::from(new) - delta, i64::from(new))
-        } else {
-            (i64::from(old), i64::from(old) + delta)
-        };
-
-        out.push_str(&format!(
-            "@@ -{old},{old_count} +{new},{new_count} @@\n{hunk}"
-        ));
-        delta += i64::from(new_count) - i64::from(old_count);
-        kept_any = true;
-    }
-
-    kept_any.then_some(out)
-}
-
-fn missing_remotes(remotes: &str, branches: &[Branch]) -> Vec<String> {
-    remotes
-        .lines()
-        .filter(|remote| {
-            let prefix = format!("refs/remotes/{remote}/");
-
-            !branches.iter().any(|b| b.refname.starts_with(&prefix))
-        })
-        .map(Into::into)
-        .collect()
-}
-
-fn log(rev: &str) -> io::Result<Vec<Commit>> {
-    Ok(parse_log(&git::log(path::Path::new("."), rev, 500)?))
-}
-
-fn branches() -> io::Result<Vec<Branch>> {
-    Ok(parse_branches(&git::branches(path::Path::new("."))?))
-}
-
-fn parse_branches(out: &str) -> Vec<Branch> {
-    out.lines()
-        .filter_map(|row| {
-            let (head, refname) = row.split_once('\0')?;
-
-            if refname.ends_with("/HEAD") {
-                return None;
-            }
-
-            let name = refname
-                .strip_prefix("refs/heads/")
-                .or_else(|| refname.strip_prefix("refs/remotes/"))?;
-
-            Some(Branch {
-                name: name.to_owned(),
-                refname: refname.to_owned(),
-                is_head: head == "*",
-            })
-        })
-        .collect()
-}
-
-#[derive(Debug)]
-pub struct Detail {
-    date: String,
-    body: String,
-    pr: Option<u32>,
-}
-
-const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-
-fn commit_lines(commit: &Commit) -> io::Result<Vec<Line>> {
-    let parent = commit.parents.first().map_or(EMPTY_TREE, String::as_str);
-    let patch = git::diff(path::Path::new("."), [parent, commit.sha.as_str()])?;
-
-    Ok(parse(&patch))
-}
-
-fn commit_detail(commit: &Commit) -> io::Result<Detail> {
-    let root = path::Path::new(".");
-    let out = git::show(root, &commit.sha)?;
-    let (date, body) = out.split_once('\0').unwrap_or((&out, ""));
-
-    Ok(Detail {
-        date: date.to_owned(),
-        body: body.trim().to_owned(),
-        pr: pr_number(&commit.subject),
-    })
-}
-
-fn pr_number(subject: &str) -> Option<u32> {
-    let digits = if let Some(rest) = subject.strip_prefix("Merge pull request #") {
-        rest.split(' ').next()?
-    } else {
-        subject.trim_end().strip_suffix(')')?.rsplit_once("(#")?.1
-    };
-
-    digits.parse().ok()
-}
-
-fn parse_log(log: &str) -> Vec<Commit> {
-    log.lines()
-        .filter_map(|row| {
-            let mut fields = row.splitn(6, '\0');
-
-            Some(Commit {
-                sha: fields.next()?.to_owned(),
-                parents: fields
-                    .next()?
-                    .split(' ')
-                    .filter(|p| !p.is_empty())
-                    .map(Into::into)
-                    .collect(),
-                author: fields.next()?.to_owned(),
-                age: fields.next()?.to_owned(),
-                refs: fields.next()?.to_owned(),
-                subject: fields.next()?.to_owned(),
-            })
-        })
-        .collect()
-}
-
 fn parse(patch: &str) -> Vec<Line> {
     let mut out = Vec::new();
     let mut in_hunk = false;
@@ -594,9 +266,9 @@ fn parse(patch: &str) -> Vec<Line> {
         if let Some(names) = text.strip_prefix("diff --git ") {
             in_hunk = false;
 
-            let path = names.rsplit_once(" b/").map_or(names, |(_, b)| b);
-            out.push(Line::File(path.into()));
+            let path = names.rsplit_once(" b/").map_or(names, |(_, new)| new);
 
+            out.push(Line::File(path.into()));
             continue;
         }
 
@@ -605,9 +277,9 @@ fn parse(patch: &str) -> Vec<Line> {
             continue;
         }
 
-        if let Some((o, n)) = hunk_start(text) {
+        if let Some(start) = hunk_start(text) {
             in_hunk = true;
-            (old, new) = (o, n);
+            (old, new) = start;
 
             out.push(Line::Hunk(text.into()));
             continue;
@@ -623,6 +295,7 @@ fn parse(patch: &str) -> Vec<Line> {
         }
 
         let body = text.get(1..).unwrap_or("");
+
         match text.as_bytes().first() {
             Some(b' ') | None => {
                 out.push(Line::Same {
@@ -646,7 +319,7 @@ fn parse(patch: &str) -> Vec<Line> {
                 });
                 new += 1;
             }
-            Some(b'\\') => out.push(Note(text.into())),
+            Some(b'\\') => out.push(Line::Note(text.into())),
             _ => {}
         }
     }
@@ -659,8 +332,354 @@ fn hunk_start(text: &str) -> Option<(u32, u32)> {
     let ranges = text.strip_prefix("@@ -")?.split(" @@").next()?;
     let (old, new) = ranges.split_once(" +")?;
 
-    let start = |r: &str| -> Option<u32> { r.split(',').next()?.parse().ok() };
+    let start = |range: &str| -> Option<u32> { range.split(',').next()?.parse().ok() };
+
     Some((start(old)?, start(new)?))
+}
+
+fn job(doing: &'static str, done: &'static str, args: Vec<String>, is_live: bool) -> Job {
+    let (sender, receiver) = mpsc::channel();
+    let shown: Vec<&str> = args
+        .iter()
+        .map(String::as_str)
+        .filter(|&arg| arg != "--progress")
+        .collect();
+    let title = Some(format!("git {}", shown.join(" ")));
+
+    thread::spawn(move || {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let text = |chunk: &str| _ = sender.send(Feed::Text(chunk.to_owned()));
+        let status = git::sync(root(), &args, text);
+
+        _ = sender.send(Feed::Done(status));
+    });
+
+    Job {
+        doing,
+        done,
+        title,
+        is_live,
+        text: String::new(),
+        receiver,
+    }
+}
+
+fn stamp() -> io::Result<u64> {
+    let root = root();
+    let mut hasher = DefaultHasher::new();
+
+    git::diff(root, ["--cached"])?.hash(&mut hasher);
+    git::diff(root, None::<&str>)?.hash(&mut hasher);
+    git::refs(root)?.hash(&mut hasher);
+
+    for path in git::untracked(root)?.lines().take(UNTRACKED_MAX) {
+        let meta = fs::metadata(path).ok();
+
+        path.hash(&mut hasher);
+        meta.as_ref().map(fs::Metadata::len).hash(&mut hasher);
+        meta.and_then(|meta| meta.modified().ok()).hash(&mut hasher);
+    }
+
+    Ok(hasher.finish())
+}
+
+fn commit_lines(commit: &Commit) -> io::Result<Vec<Line>> {
+    let parent = commit.parents.first().map_or(EMPTY_TREE, String::as_str);
+    let patch = git::diff(root(), [parent, commit.sha.as_str()])?;
+
+    Ok(parse(&patch))
+}
+
+fn commit_detail(commit: &Commit) -> io::Result<Detail> {
+    let out = git::show(root(), &commit.sha)?;
+    let (date, body) = out.split_once('\0').unwrap_or((&out, ""));
+
+    Ok(Detail {
+        date: date.to_owned(),
+        body: body.trim().to_owned(),
+        pr: pr_number(&commit.subject),
+    })
+}
+
+fn pr_number(subject: &str) -> Option<u32> {
+    let digits = if let Some(rest) = subject.strip_prefix("Merge pull request #") {
+        rest.split(' ').next()?
+    } else {
+        subject.trim_end().strip_suffix(')')?.rsplit_once("(#")?.1
+    };
+
+    digits.parse().ok()
+}
+
+fn switch(branch: &Branch, branches: &[Branch]) -> Job {
+    job(
+        "switching",
+        "switched",
+        switch_args(branch, branches),
+        false,
+    )
+}
+
+fn switch_args(branch: &Branch, branches: &[Branch]) -> Vec<String> {
+    let mut args = vec!["switch".to_owned(), "--quiet".to_owned()];
+    let remote = branch
+        .refname
+        .strip_prefix("refs/remotes/")
+        .and_then(|rest| rest.split_once('/'));
+
+    match remote {
+        None => args.push(branch.name.clone()),
+        Some((_, local)) => {
+            let refname = format!("refs/heads/{local}");
+
+            if branches.iter().any(|other| other.refname == refname) {
+                args.push(local.to_owned());
+            } else {
+                args.push("--track".to_owned());
+                args.push(branch.name.clone());
+            }
+        }
+    }
+
+    args
+}
+
+fn fetch_all() -> Job {
+    job(
+        "fetching",
+        "fetched",
+        ["fetch", "--all", "--prune", "--progress"]
+            .map(String::from)
+            .to_vec(),
+        true,
+    )
+}
+
+fn pull() -> Job {
+    job(
+        "pulling",
+        "pulled",
+        ["pull", "--progress"].map(String::from).to_vec(),
+        true,
+    )
+}
+
+fn push() -> Job {
+    job(
+        "pushing",
+        "pushed",
+        ["push", "--progress"].map(String::from).to_vec(),
+        true,
+    )
+}
+
+fn shell(line: &str) -> io::Result<process::ExitStatus> {
+    git::shell(root(), line)
+}
+
+fn edit(path: &str, line: Option<u32>) -> io::Result<process::ExitStatus> {
+    let editor = git::editor(root())?;
+
+    git::edit(root(), &with_jump(&editor, line), path)
+}
+
+fn with_jump(editor: &str, line: Option<u32>) -> String {
+    let program = editor.split_whitespace().next().unwrap_or("");
+    let name = Path::new(program)
+        .file_name()
+        .and_then(|name| name.to_str());
+
+    match (line, name) {
+        (Some(line), Some("vi" | "vim" | "nvim" | "nano" | "emacs")) => {
+            format!("{editor} +{line}")
+        }
+        _ => editor.to_owned(),
+    }
+}
+
+fn load_commands() -> Vec<String> {
+    let text = commands_path().and_then(|path| fs::read_to_string(path).ok());
+
+    text.map_or(Vec::new(), |text| {
+        text.lines()
+            .filter(|line| !line.is_empty())
+            .map(str::to_owned)
+            .collect()
+    })
+}
+
+fn commands_path() -> Option<PathBuf> {
+    let state = env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|home| Path::new(&home).join(".local/state")))
+        .or_else(|| env::var_os("LOCALAPPDATA").map(PathBuf::from))?;
+
+    Some(state.join("rxb").join("history"))
+}
+
+fn save_command(line: &str) -> io::Result<Vec<String>> {
+    let mut list = load_commands();
+
+    remember(&mut list, line);
+
+    let Some(path) = commands_path() else {
+        return Ok(list);
+    };
+
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+
+    let temp = path.with_extension("tmp");
+
+    fs::write(&temp, list.join("\n") + "\n")?;
+    fs::rename(&temp, &path)?;
+
+    Ok(list)
+}
+
+fn remember(list: &mut Vec<String>, line: &str) {
+    list.retain(|kept| kept != line);
+    list.push(line.to_owned());
+
+    let extra = list.len().saturating_sub(COMMANDS_MAX);
+
+    list.drain(..extra);
+    assert!(list.len() <= COMMANDS_MAX);
+}
+
+fn is_merging() -> bool {
+    git::is_merging(root())
+}
+
+fn ahead_behind() -> Option<(u32, u32)> {
+    let out = git::ahead_behind(root()).ok()?;
+    let (behind, ahead) = out.split_once('\t')?;
+
+    Some((ahead.parse().ok()?, behind.parse().ok()?))
+}
+
+fn take_side(paths: &[&str], ours: bool) -> io::Result<()> {
+    let root = root();
+
+    git::checkout_side(root, paths, ours)?;
+    git::stage(root, paths).map(drop)
+}
+
+fn has_markers(text: &str) -> bool {
+    text.lines()
+        .any(|line| line.starts_with("<<<<<<<") || line.starts_with(">>>>>>>"))
+}
+
+fn stage(paths: &[&str]) -> io::Result<()> {
+    git::stage(root(), paths).map(drop)
+}
+
+fn unstage(paths: &[&str]) -> io::Result<()> {
+    git::unstage(root(), paths).map(drop)
+}
+
+fn apply_cached(patch: &str, reverse: bool) -> io::Result<()> {
+    git::apply_cached(root(), patch, reverse)
+}
+
+fn partial_patch(
+    path: &str,
+    lines: &[Line],
+    file: Range<usize>,
+    picked: &[usize],
+    reverse: bool,
+) -> Option<String> {
+    let heads: Vec<usize> = file
+        .clone()
+        .filter(|&i| matches!(lines[i], Line::Hunk(_)))
+        .collect();
+    let is_picked_change =
+        |i: usize| picked.contains(&i) && matches!(lines[i], Line::Add { .. } | Line::Del { .. });
+
+    let mut out = format!("diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n");
+    let mut delta: i64 = 0;
+    let mut kept_any = false;
+
+    for (k, &head) in heads.iter().enumerate() {
+        let end = heads.get(k + 1).copied().unwrap_or(file.end);
+        let body = head + 1..end;
+
+        if !body.clone().any(is_picked_change) {
+            continue;
+        }
+
+        let Line::Hunk(text) = &lines[head] else {
+            unreachable!("heads hold hunk lines");
+        };
+        let (old, new) = hunk_start(text)?;
+        let (hunk, old_count, new_count) = hunk_body(lines, body, picked, reverse);
+        let (old, new) = if reverse {
+            (i64::from(new) - delta, i64::from(new))
+        } else {
+            (i64::from(old), i64::from(old) + delta)
+        };
+
+        out.push_str(&format!(
+            "@@ -{old},{old_count} +{new},{new_count} @@\n{hunk}"
+        ));
+        delta += i64::from(new_count) - i64::from(old_count);
+        kept_any = true;
+    }
+
+    kept_any.then_some(out)
+}
+
+fn hunk_body(
+    lines: &[Line],
+    body: Range<usize>,
+    picked: &[usize],
+    reverse: bool,
+) -> (String, u32, u32) {
+    let mut hunk = String::new();
+    let (mut old_count, mut new_count) = (0u32, 0u32);
+    let mut kept = false;
+
+    for i in body {
+        let is_picked = picked.contains(&i);
+        let (mark, text) = match &lines[i] {
+            Line::Same { line, .. } => (Some(' '), line),
+            Line::Add { line, .. } if is_picked => (Some('+'), line),
+            Line::Del { line, .. } if is_picked => (Some('-'), line),
+            Line::Add { line, .. } => (reverse.then_some(' '), line),
+            Line::Del { line, .. } => ((!reverse).then_some(' '), line),
+            Line::Note(note) => {
+                if kept {
+                    hunk.push_str(note);
+                    hunk.push('\n');
+                }
+
+                continue;
+            }
+            Line::File(_) | Line::Rename(_) | Line::Hunk(_) => continue,
+        };
+
+        kept = mark.is_some();
+
+        let Some(mark) = mark else {
+            continue;
+        };
+
+        match mark {
+            '+' => new_count += 1,
+            '-' => old_count += 1,
+            _ => {
+                old_count += 1;
+                new_count += 1;
+            }
+        }
+
+        hunk.push(mark);
+        hunk.push_str(text);
+        hunk.push('\n');
+    }
+
+    (hunk, old_count, new_count)
 }
 
 #[cfg(test)]
