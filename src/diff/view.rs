@@ -3457,23 +3457,23 @@ fn draw_command(frame: &mut Frame, command: Option<&CommandLine>, commands: &[St
 
     frame.render_widget(ratatui::widgets::Clear, popup);
     frame.render_widget(block, popup);
+    let input_y = inner.bottom().saturating_sub(1);
+
     frame.render_widget(
         Line::from(vec![
             Span::styled(" :", text),
             Span::styled(command.typed.clone(), text.add_modifier(Modifier::BOLD)),
             Span::styled("▏", text),
         ]),
-        line(inner.y),
+        line(input_y),
     );
 
     let first = command.pick.map_or(0, |p| (p + 1).saturating_sub(rows));
     let newest = commands.iter().rev().enumerate().skip(first);
+    let muted = Style::new().fg(palette::tints().muted);
 
-    for (y, (k, past)) in (inner.y + 1..inner.bottom()).zip(newest) {
-        frame.render_widget(
-            Line::styled(format!("  {past}"), text.add_modifier(Modifier::DIM)),
-            line(y),
-        );
+    for (y, (k, past)) in (inner.y..input_y).rev().zip(newest) {
+        frame.render_widget(Line::styled(format!("  {past}"), muted), line(y));
 
         if command.pick == Some(k) {
             tint(frame, line(y), palette::tints().select);
