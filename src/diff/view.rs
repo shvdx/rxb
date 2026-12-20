@@ -55,7 +55,6 @@ const BRANCH_HINTS: &[&str] = &[
     "j/k",
     "space switch",
     "/ find",
-    "l/h fold",
     "r reload",
     "f/p/P sync",
     "c commit",
@@ -416,7 +415,7 @@ impl History {
     }
 
     fn set_branches(&mut self, branches: &[Branch], shown: Option<&str>) {
-        self.tree = super::tree::entries(branches.iter().map(|b| b.name.as_str()));
+        self.tree = branch_entries(branches);
         self.collapsed = vec![false; self.tree.len()];
         self.is_local = (0..self.tree.len())
             .map(|k| {
@@ -432,6 +431,55 @@ impl History {
             .position(|e| e.file.is_some() && e.file == self.branch)
             .unwrap_or(0);
     }
+}
+
+fn branch_entries(branches: &[Branch]) -> Vec<Entry> {
+    let mut out = Vec::new();
+    let mut remotes: Vec<&str> = Vec::new();
+
+    for (k, branch) in branches.iter().enumerate() {
+        match remote_split(branch) {
+            Some((remote, _)) => {
+                if !remotes.contains(&remote) {
+                    remotes.push(remote);
+                }
+            }
+            None => out.push(Entry {
+                depth: 0,
+                name: branch.name.clone(),
+                file: Some(k),
+            }),
+        }
+    }
+
+    for remote in remotes {
+        out.push(Entry {
+            depth: 0,
+            name: remote.to_owned(),
+            file: None,
+        });
+
+        for (k, branch) in branches.iter().enumerate() {
+            if let Some((owner, name)) = remote_split(branch)
+                && owner == remote
+            {
+                out.push(Entry {
+                    depth: 1,
+                    name: name.to_owned(),
+                    file: Some(k),
+                });
+            }
+        }
+    }
+
+    out
+}
+
+fn remote_split(branch: &Branch) -> Option<(&str, &str)> {
+    branch
+        .refname
+        .strip_prefix("refs/remotes/")
+        .and_then(|rest| rest.split_once('/'))
 }
 
 struct Screen {
@@ -4564,7 +4612,7 @@ mod tests {
     }
 
     #[test]
-    fn diff_tab_rows_keep_only_local_branches() {
+    fn local_branches_are_flat_and_remotes_fold_by_remote() {
         let branches = super::super::parse_branches(
             "*\0refs/heads/main\n \0refs/heads/feat/x\n \0refs/remotes/origin/main",
         );
@@ -4575,15 +4623,12 @@ mod tests {
             rows.iter().map(|&k| history.tree[k].name.clone()).collect()
         };
 
-        assert_eq!(names(&history).len(), 5);
+        assert_eq!(names(&history), ["main", "feat/x", "origin", "main"]);
+        assert_eq!(history.tree[3].depth, 1);
 
         history.local_only = true;
 
-        let local = names(&history);
-
-        assert_eq!(local.len(), 3);
-        assert!(!local.contains(&"origin".to_owned()));
-        assert!(local.contains(&"x".to_owned()));
+        assert_eq!(names(&history), ["main", "feat/x"]);
     }
 
     #[test]
