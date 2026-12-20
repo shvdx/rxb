@@ -1,6 +1,6 @@
 use std::{
     env, io,
-    process::{self, Stdio},
+    process::{Command, Stdio},
 };
 
 const REPO: &str = "https://github.com/shvdx/rxb";
@@ -20,7 +20,7 @@ pub fn upgrade() -> io::Result<()> {
 
     println!("rxb {current} -> {latest}");
 
-    let status = process::Command::new("sh")
+    let status = Command::new("sh")
         .arg("-c")
         .arg(format!("curl -fsSL {INSTALL} | sh"))
         .env("RXB_INSTALL_DIR", dir)
@@ -37,7 +37,7 @@ pub fn upgrade() -> io::Result<()> {
 }
 
 fn latest() -> io::Result<String> {
-    let output = process::Command::new("curl")
+    let output = Command::new("curl")
         .args(["-fsSLI", "-o", "/dev/null", "-w", "%{url_effective}"])
         .arg(format!("{REPO}/releases/latest"))
         .stdin(Stdio::null())
@@ -56,8 +56,9 @@ fn latest() -> io::Result<String> {
 }
 
 fn is_newer(latest: &str, current: &str) -> bool {
-    let parse = |v: &str| -> Option<[u32; 3]> {
-        let mut parts = v.split('.').map(|p| p.parse().ok());
+    let parse = |version: &str| -> Option<[u32; 3]> {
+        let mut parts = version.split('.').map(|part| part.parse().ok());
+
         Some([parts.next()??, parts.next()??, parts.next()??])
     };
 
