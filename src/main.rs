@@ -15,11 +15,8 @@ enum Commands {
     Browser,
     Doc,
     Diff {
-        #[arg(long)]
-        staged: bool,
         #[arg(long, short, value_enum, default_value_t = diff::Tab::Diff)]
         tab: diff::Tab,
-        target: Option<String>,
     },
     Upgrade,
 }
@@ -30,9 +27,9 @@ fn main() {
     match args.commands {
         Commands::Browser => println!("browser"),
         Commands::Doc => println!("doc"),
-        Commands::Diff { tab, .. } => {
+        Commands::Diff { tab } => {
             if let Err(err) = diff::diff(tab) {
-                eprintln!("rxb: {}", err);
+                eprintln!("rxb: {err}");
                 std::process::exit(1);
             }
         }
