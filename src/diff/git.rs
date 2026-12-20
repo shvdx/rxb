@@ -184,6 +184,17 @@ pub fn shell(root: &Path, line: &str) -> io::Result<process::ExitStatus> {
     attached(&mut cmd)
 }
 
+pub fn refs(root: &Path) -> io::Result<String> {
+    git(&[0], |cmd| {
+        cmd.arg("-C").arg(root).args([
+            "for-each-ref",
+            "--format=%(HEAD)%(objectname)%(refname)",
+            "refs/heads",
+            "refs/remotes",
+        ])
+    })
+}
+
 pub fn ahead_behind(root: &Path) -> io::Result<String> {
     git(&[0], |cmd| {
         cmd.arg("-C")

@@ -1,4 +1,6 @@
 use std::{
+    fs,
+    hash::{DefaultHasher, Hash, Hasher},
     io, path, process,
     sync::{Arc, mpsc},
     thread,
@@ -135,6 +137,25 @@ fn work() -> io::Result<Vec<(Stage, Vec<Line>)>> {
         (Stage::Unstaged, parse(&git::diff(root, None::<&str>)?)),
         (Stage::Untracked, parse(&untracked)),
     ])
+}
+
+fn stamp() -> io::Result<u64> {
+    let root = path::Path::new(".");
+    let mut hasher = DefaultHasher::new();
+
+    git::diff(root, ["--cached"])?.hash(&mut hasher);
+    git::diff(root, None::<&str>)?.hash(&mut hasher);
+    git::refs(root)?.hash(&mut hasher);
+
+    for path in git::untracked(root)?.lines().take(UNTRACKED_MAX) {
+        let meta = fs::metadata(path).ok();
+
+        path.hash(&mut hasher);
+        meta.as_ref().map(fs::Metadata::len).hash(&mut hasher);
+        meta.and_then(|m| m.modified().ok()).hash(&mut hasher);
+    }
+
+    Ok(hasher.finish())
 }
 
 fn stage(paths: &[&str]) -> io::Result<()> {

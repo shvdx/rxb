@@ -1,7 +1,7 @@
 use std::{
     io::{self, Write},
     ops::{Range, RangeInclusive},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use ratatui::{
@@ -153,6 +153,8 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         &[("j / k", "scroll"), ("y", "copy all"), ("esc", "close")],
     ),
 ];
+
+const IDLE_RELOAD: Duration = Duration::from_secs(5);
 
 const PANE_COLS_MIN: usize = 24;
 const PANE_COLS_MAX: usize = 40;
@@ -492,6 +494,10 @@ fn event_loop(
     let mut drag = Drag::Idle;
     let mut history = History::new(commits, &branches);
 
+    let mut stamp = super::stamp().ok();
+    let mut input_at = Instant::now();
+    let mut checked_at = Instant::now();
+
     history.sync = super::ahead_behind();
     mouse(true)?;
 
@@ -726,8 +732,29 @@ fn event_loop(
                 palette::reload();
             }
 
+            let is_quiet = output.is_none()
+                && command.is_none()
+                && prompt.is_none()
+                && !help
+                && nav.anchor.is_none()
+                && drag == Drag::Idle;
+
+            if is_quiet && input_at.elapsed() >= IDLE_RELOAD && checked_at.elapsed() >= IDLE_RELOAD
+            {
+                checked_at = Instant::now();
+
+                let now = super::stamp().ok();
+
+                if now.is_some() && now != stamp {
+                    stamp = now;
+                    _ = reload_all(&mut work, &mut history, &mut branches);
+                }
+            }
+
             continue;
         }
+
+        input_at = Instant::now();
 
         let key = match event::read()? {
             Event::Key(key) => key,
