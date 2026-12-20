@@ -712,7 +712,7 @@ fn event_loop(
 
             let mut frame_block = Block::bordered()
                 .border_type(BorderType::Rounded)
-                .border_style(Style::new().fg(Color::DarkGray))
+                .border_style(Style::new().fg(palette::tints().rule))
                 .title(tabs_title(tab))
                 .title_bottom(status_line);
 
@@ -1649,7 +1649,7 @@ fn tabs_title(active: Tab) -> Line<'static> {
         let style = if tab == active {
             active_tab()
         } else {
-            Style::new().fg(Color::Reset).add_modifier(Modifier::DIM)
+            Style::new().fg(Color::Reset)
         };
 
         spans.push(Span::styled(format!(" {name} "), style));
@@ -1808,7 +1808,7 @@ fn draw_branches(frame: &mut Frame, area: Rect, history: &History, branches: &[B
 
     let block = Block::new()
         .borders(Borders::RIGHT)
-        .border_style(Style::new().fg(Color::DarkGray));
+        .border_style(Style::new().fg(palette::tints().rule));
     let inner = block.inner(area);
 
     frame.render_widget(block, area);
@@ -2113,7 +2113,7 @@ fn draw_head(frame: &mut Frame, area: Rect, head: &[Line<'static>]) {
 
     let block = Block::new()
         .borders(Borders::BOTTOM)
-        .border_style(Style::new().fg(Color::DarkGray));
+        .border_style(Style::new().fg(palette::tints().rule));
     let inner = block.inner(area);
 
     frame.render_widget(block, area);
@@ -2141,7 +2141,7 @@ fn draw_placeholder(frame: &mut Frame, area: Rect, tab: Tab) {
 
     let text = Line::styled(
         format!("{name}: not built yet"),
-        Style::new().fg(Color::DarkGray),
+        Style::new().fg(palette::tints().muted),
     );
 
     frame.render_widget(text.centered(), middle);
@@ -2289,7 +2289,7 @@ fn draw_files(
 
     let list_block = Block::new()
         .borders(Borders::RIGHT)
-        .border_style(Style::new().fg(Color::DarkGray));
+        .border_style(Style::new().fg(palette::tints().rule));
 
     let inner = list_block.inner(area);
     frame.render_widget(list_block, area);
@@ -3160,7 +3160,9 @@ fn hint_line(hints: &[&str], room: usize) -> Option<Line<'static>> {
         return None;
     }
 
-    Some(Line::styled(text, Style::new().fg(Color::DarkGray)).right_aligned())
+    let muted = Style::new().fg(palette::tints().muted);
+
+    Some(Line::from(Span::styled(text, muted)).right_aligned())
 }
 
 fn draw_help(frame: &mut Frame, is_open: bool) {
@@ -3208,7 +3210,7 @@ fn draw_help(frame: &mut Frame, is_open: bool) {
 
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(Color::DarkGray))
+        .border_style(Style::new().fg(palette::tints().rule))
         .title(Line::styled(" keys ", Style::new().fg(Color::Reset)));
     let inner = block.inner(popup);
 
@@ -3355,7 +3357,7 @@ fn draw_output(frame: &mut Frame, output: Option<&mut Output>) {
     let text = Style::new().fg(Color::Reset);
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(Color::DarkGray))
+        .border_style(Style::new().fg(palette::tints().rule))
         .title(Line::styled(format!(" {} ", output.title), text));
     let inner = block.inner(popup);
 
@@ -3492,7 +3494,7 @@ fn draw_split(
                     };
 
                     frame.render_widget(
-                        Span::styled("│", Style::new().fg(Color::DarkGray)),
+                        Span::styled("│", Style::new().fg(palette::tints().rule)),
                         divider,
                     );
 
