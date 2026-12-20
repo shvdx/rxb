@@ -11,7 +11,7 @@ mod search;
 use std::{
     fs,
     io::{self, Write},
-    mem,
+    iter, mem,
     ops::{Range, RangeInclusive},
     process::ExitStatus,
     time::{Duration, Instant},

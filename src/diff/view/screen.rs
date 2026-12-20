@@ -34,10 +34,10 @@ impl Patch {
         for (stage, part) in sections {
             let count = part
                 .iter()
-                .filter(|l| matches!(l, diff::Line::File(_)))
+                .filter(|line| matches!(line, diff::Line::File(_)))
                 .count();
 
-            stages.extend(std::iter::repeat_n(stage, count));
+            stages.extend(iter::repeat_n(stage, count));
             lines.extend(part);
         }
 
@@ -51,6 +51,7 @@ impl Patch {
         patch.stages = stages;
         patch.changes_at = changes_at;
         patch.staged_at = staged_at;
+
         patch
     }
 
@@ -59,7 +60,7 @@ impl Patch {
         let rows = split_rows(&lines);
         let colors = diff::syntax::colors(&lines);
         let files = file_stats(&lines);
-        let tree = diff::tree::entries(files.iter().map(|f| file_path(&lines, *f)));
+        let tree = diff::tree::entries(files.iter().map(|&stat| file_path(&lines, stat)));
 
         Patch {
             lines,
@@ -87,13 +88,12 @@ impl Screen {
         let entry = patch
             .tree
             .iter()
-            .position(|e| e.file.is_some())
+            .position(|entry| entry.file.is_some())
             .unwrap_or(0);
-
         let nav = Nav {
             focus: Focus::List,
             entry,
-            selected: patch.tree.get(entry).and_then(|e| e.file).unwrap_or(0),
+            selected: patch.tree.get(entry).and_then(|at| at.file).unwrap_or(0),
             top: 0,
             cursor: 0,
             anchor: None,
@@ -161,19 +161,23 @@ pub(super) fn split_rows(lines: &[diff::Line]) -> Vec<Row> {
             }
             diff::Line::Del { .. } | diff::Line::Add { .. } => {
                 let dels = i;
+
                 while i < lines.len() && matches!(lines[i], diff::Line::Del { .. }) {
                     i += 1;
                 }
 
                 let adds = i;
+
                 while i < lines.len() && matches!(lines[i], diff::Line::Add { .. }) {
                     i += 1;
                 }
 
                 let (del_count, add_count) = (adds - dels, i - adds);
+
                 for k in 0..del_count.max(add_count) {
                     let old = (k < del_count).then_some(dels + k);
                     let new = (k < add_count).then_some(adds + k);
+
                     out.push(Row::Pair(old, new));
                 }
             }
@@ -181,37 +185,6 @@ pub(super) fn split_rows(lines: &[diff::Line]) -> Vec<Row> {
                 out.push(Row::Wide(i));
                 i += 1;
             }
-        }
-    }
-
-    out
-}
-
-pub(super) fn pick(nav: &mut Nav, tree: &[Entry], entry: usize) {
-    nav.entry = entry;
-
-    if let Some(file) = tree[entry].file {
-        open(nav, file);
-    }
-}
-
-pub(super) fn visible(tree: &[Entry], collapsed: &[bool]) -> Vec<usize> {
-    let mut out = Vec::with_capacity(tree.len());
-    let mut hidden_below: Option<usize> = None;
-
-    for (k, entry) in tree.iter().enumerate() {
-        if let Some(depth) = hidden_below {
-            if entry.depth > depth {
-                continue;
-            }
-
-            hidden_below = None;
-        }
-
-        out.push(k);
-
-        if collapsed[k] {
-            hidden_below = Some(entry.depth);
         }
     }
 
@@ -265,14 +238,42 @@ pub(super) fn is_change(line: &diff::Line) -> bool {
     matches!(line, diff::Line::Add { .. } | diff::Line::Del { .. })
 }
 
-fn is_change_row(lines: &[diff::Line], split_rows: Option<&[Row]>, at: usize) -> bool {
-    match split_rows {
-        Some(rows) => match rows[at] {
-            Row::Pair(old, new) => old.or(new).is_some_and(|i| is_change(&lines[i])),
-            Row::Wide(_) => false,
-        },
-        None => is_change(&lines[at]),
+pub(super) fn visible(tree: &[Entry], collapsed: &[bool]) -> Vec<usize> {
+    let mut out = Vec::with_capacity(tree.len());
+    let mut hidden_below: Option<usize> = None;
+
+    for (k, entry) in tree.iter().enumerate() {
+        if let Some(depth) = hidden_below {
+            if entry.depth > depth {
+                continue;
+            }
+
+            hidden_below = None;
+        }
+
+        out.push(k);
+
+        if collapsed[k] {
+            hidden_below = Some(entry.depth);
+        }
     }
+
+    out
+}
+
+pub(super) fn pick(nav: &mut Nav, tree: &[Entry], entry: usize) {
+    nav.entry = entry;
+
+    if let Some(file) = tree[entry].file {
+        open(nav, file);
+    }
+}
+
+pub(super) fn open(nav: &mut Nav, file: usize) {
+    nav.selected = file;
+    nav.top = 0;
+    nav.cursor = 0;
+    nav.anchor = None;
 }
 
 pub(super) fn jump(
@@ -294,6 +295,16 @@ pub(super) fn jump(
     }
 }
 
+fn is_change_row(lines: &[diff::Line], split_rows: Option<&[Row]>, at: usize) -> bool {
+    match split_rows {
+        Some(rows) => match rows[at] {
+            Row::Pair(old, new) => old.or(new).is_some_and(|i| is_change(&lines[i])),
+            Row::Wide(_) => false,
+        },
+        None => is_change(&lines[at]),
+    }
+}
+
 pub(super) fn land(nav: &mut Nav, at: usize) {
     if at == nav.cursor {
         return;
@@ -303,22 +314,18 @@ pub(super) fn land(nav: &mut Nav, at: usize) {
     nav.center = true;
 }
 
-pub(super) fn open(nav: &mut Nav, file: usize) {
-    nav.selected = file;
-    nav.top = 0;
-    nav.cursor = 0;
-    nav.anchor = None;
-}
-
 pub(super) fn toggle_split(nav: &mut Nav, rows: &[Row]) {
     if nav.is_split {
         nav.top = rows[nav.top].first();
         nav.cursor = rows[nav.cursor].focus_line();
     } else {
-        nav.top = rows.iter().position(|r| r.first() >= nav.top).unwrap_or(0);
+        nav.top = rows
+            .iter()
+            .position(|row| row.first() >= nav.top)
+            .unwrap_or(0);
         nav.cursor = rows
             .iter()
-            .position(|r| r.contains(nav.cursor))
+            .position(|row| row.contains(nav.cursor))
             .unwrap_or(0);
     }
 
@@ -338,10 +345,11 @@ pub(super) fn file_range(
     };
 
     let start = stat.line;
-    let end = files.get(file + 1).map_or(line_count, |f| f.line);
+    let end = files.get(file + 1).map_or(line_count, |next| next.line);
 
     if is_split {
-        rows.partition_point(|r| r.first() < start)..rows.partition_point(|r| r.first() < end)
+        rows.partition_point(|row| row.first() < start)
+            ..rows.partition_point(|row| row.first() < end)
     } else {
         start..end
     }
@@ -388,6 +396,7 @@ pub(super) fn settle(
 
     for at in (nav.top..=nav.cursor).rev() {
         used += row_height(at);
+
         if used > height {
             break;
         }
@@ -396,31 +405,6 @@ pub(super) fn settle(
     }
 
     nav.top = fits;
-}
-
-pub(super) fn scroll_view(nav: &mut Nav, down: bool) {
-    nav.top = if down {
-        nav.top + WHEEL_ROWS
-    } else {
-        nav.top.saturating_sub(WHEEL_ROWS)
-    };
-    nav.keep_top = true;
-}
-
-fn last_shown(top: usize, end: usize, height: usize, row_height: impl Fn(usize) -> usize) -> usize {
-    let mut used = 0;
-    let mut last = top;
-
-    for at in top..end {
-        used += row_height(at);
-        if used > height {
-            break;
-        }
-
-        last = at;
-    }
-
-    last
 }
 
 fn centered_top(
@@ -434,6 +418,7 @@ fn centered_top(
 
     for at in (start..cursor).rev() {
         used += row_height(at);
+
         if used > height / 2 {
             break;
         }
@@ -449,12 +434,39 @@ fn last_top(range: Range<usize>, height: usize, row_height: impl Fn(usize) -> us
 
     for at in range.clone().rev() {
         used += row_height(at);
+
         if used > height {
             return (at + 1).min(range.end - 1);
         }
     }
 
     range.start
+}
+
+fn last_shown(top: usize, end: usize, height: usize, row_height: impl Fn(usize) -> usize) -> usize {
+    let mut used = 0;
+    let mut last = top;
+
+    for at in top..end {
+        used += row_height(at);
+
+        if used > height {
+            break;
+        }
+
+        last = at;
+    }
+
+    last
+}
+
+pub(super) fn scroll_view(nav: &mut Nav, down: bool) {
+    nav.top = if down {
+        nav.top + WHEEL_ROWS
+    } else {
+        nav.top.saturating_sub(WHEEL_ROWS)
+    };
+    nav.keep_top = true;
 }
 
 pub(super) fn split_widths(width: usize) -> (usize, usize) {
@@ -467,12 +479,12 @@ pub(super) fn pair_height(
     lines: &[diff::Line],
     marks: &[Vec<Range<usize>>],
     colors: &[Vec<(Range<usize>, Color)>],
-    rw: Row,
+    row: Row,
     width: usize,
 ) -> usize {
     let (left_cols, right_cols) = split_widths(width);
 
-    match rw {
+    match row {
         Row::Wide(_) => 1,
         Row::Pair(old, new) => {
             let left = old.map_or(0, |i| {
