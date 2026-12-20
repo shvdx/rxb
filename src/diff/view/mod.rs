@@ -9,6 +9,7 @@ mod screen;
 mod search;
 
 use std::{
+    fs,
     io::{self, Write},
     mem,
     ops::{Range, RangeInclusive},

@@ -1,5 +1,607 @@
 use super::*;
 
+pub(super) fn on_key(
+    terminal: &mut DefaultTerminal,
+    state: &mut State,
+    layout: &Layout,
+    key: KeyEvent,
+) -> io::Result<Flow> {
+    state.notice = None;
+
+    if state.drag == Drag::Released {
+        state.drag = Drag::Idle;
+        screen_mut(state.tab, &mut state.opened, &mut state.work)
+            .nav
+            .anchor = None;
+    }
+
+    if state.prompt.is_some() {
+        prompt_key(state, layout, key.code)?;
+        return Ok(Flow::Done);
+    }
+
+    if state.command.is_some() {
+        command_key(terminal, state, key.code)?;
+        return Ok(Flow::Done);
+    }
+
+    if state.output.is_some() {
+        output_key(state, key.code)?;
+        return Ok(Flow::Done);
+    }
+
+    if let Some(top) = state.help {
+        state.help = match key.code {
+            KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') => None,
+            KeyCode::Char('j') | KeyCode::Down => Some(top.saturating_add(1)),
+            KeyCode::Char('k') | KeyCode::Up => Some(top.saturating_sub(1)),
+            KeyCode::Char('g') | KeyCode::Home => Some(0),
+            KeyCode::Char('G') | KeyCode::End => Some(usize::MAX),
+            _ => Some(top),
+        };
+
+        return Ok(Flow::Done);
+    }
+
+    match global_key(terminal, state, layout, key)? {
+        Flow::Pass => {}
+        flow => return Ok(flow),
+    }
+
+    if layout.in_log {
+        log_key(state, key.code);
+    } else {
+        screen_key(terminal, state, layout, key)?;
+    }
+
+    Ok(Flow::Done)
+}
+
+fn global_key(
+    terminal: &mut DefaultTerminal,
+    state: &mut State,
+    layout: &Layout,
+    key: KeyEvent,
+) -> io::Result<Flow> {
+    let after_g = mem::take(&mut state.pending_g);
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+
+    match key.code {
+        KeyCode::Char('q') => return Ok(Flow::Quit),
+        KeyCode::Char('?') => state.help = Some(0),
+        KeyCode::Char(':') => {
+            state.command = Some(CommandLine {
+                typed: String::new(),
+                pick: None,
+            });
+        }
+        KeyCode::Char('r') if !ctrl => state.reloading = true,
+        KeyCode::Char('b') if !ctrl && state.tab == Tab::Diff => jump_to_branches(state),
+        KeyCode::Char('b') if !ctrl && layout.in_log => {
+            state.history.show_branches = true;
+            state.history.focus = Pane::Branches;
+        }
+        KeyCode::Char('c') if !ctrl => commit_staged(terminal, state)?,
+        KeyCode::Char(c @ ('f' | 'p' | 'P')) if !ctrl => start_sync(state, c)?,
+        KeyCode::Char('g') if !after_g => state.pending_g = true,
+        KeyCode::Tab => {
+            state.tab = shift(state.tab, 1);
+            mouse(true)?;
+        }
+        KeyCode::BackTab => {
+            state.tab = shift(state.tab, TAGS.len() - 1);
+            mouse(true)?;
+        }
+        _ => return Ok(Flow::Pass),
+    }
+
+    Ok(Flow::Done)
+}
+
+fn commit_staged(terminal: &mut DefaultTerminal, state: &mut State) -> io::Result<()> {
+    let stages = &state.work.patch.stages;
+
+    if stages.contains(&Stage::Unmerged) {
+        state.notice = Some("resolve conflicts first".to_owned());
+    } else if stages.contains(&Stage::Staged) || diff::is_merging() {
+        let line = "git commit";
+
+        state.notice = Some(suspend(terminal, Some(line), || diff::shell(line))?);
+        mouse(true)?;
+
+        if let Err(err) = reload_all(&mut state.work, &mut state.history, &mut state.branches) {
+            state.notice = Some(failure(&err));
+        }
+    } else {
+        state.notice = Some("nothing staged".to_owned());
+    }
+
+    Ok(())
+}
+
+fn start_sync(state: &mut State, key: char) -> io::Result<()> {
+    if let Some(running) = &state.job {
+        state.notice = Some(format!("busy: {}…", running.doing));
+        return Ok(());
+    }
+
+    let started = match key {
+        'f' => diff::fetch_all(),
+        'p' => diff::pull(),
+        _ => diff::push(),
+    };
+
+    if let Some(title) = &started.title {
+        state.output = Some(Output {
+            title: format!("{title} · running…"),
+            text: String::new(),
+            top: 0,
+            follow: true,
+            is_live: true,
+        });
+        mouse(false)?;
+    }
+
+    state.job = Some(started);
+
+    Ok(())
+}
+
+fn shift(tab: Tab, by: usize) -> Tab {
+    let at = TAGS
+        .iter()
+        .position(|(t, _)| *t == tab)
+        .expect("tab listed");
+
+    TAGS[(at + by) % TAGS.len()].0
+}
+
+fn screen_key(
+    terminal: &mut DefaultTerminal,
+    state: &mut State,
+    layout: &Layout,
+    key: KeyEvent,
+) -> io::Result<()> {
+    let tab = state.tab;
+    let code = key.code;
+    let nav = current(state).nav;
+
+    if tab == Tab::Commits
+        && nav.focus == Focus::List
+        && code == KeyCode::Esc
+        && diff::find::query().is_empty()
+    {
+        state.opened = None;
+        return Ok(());
+    }
+
+    if matches!(tab, Tab::Prs | Tab::Stash) {
+        return Ok(());
+    }
+
+    if code == KeyCode::Char('\\') {
+        toggle_tree(&mut screen_mut(tab, &mut state.opened, &mut state.work).nav);
+        return Ok(());
+    }
+
+    let has_files = !current(state).patch.files.is_empty();
+
+    if code == KeyCode::Char('/') && (layout.in_branches || has_files) {
+        let target = target_of(false, layout.in_branches, state.history.focus, nav.focus);
+
+        state.prompt = Some(Prompt::new(target, nav, &state.history));
+        return Ok(());
+    }
+
+    if layout.in_branches {
+        branches_key(state, code);
+        return Ok(());
+    }
+
+    if !has_files {
+        return Ok(());
+    }
+
+    if nav.focus == Focus::Diff && code == KeyCode::Char('y') {
+        return copy_lines(state);
+    }
+
+    if tab == Tab::Diff && code == KeyCode::Char('e') {
+        state.notice = Some(edit_file(terminal, state)?);
+        return Ok(());
+    }
+
+    if tab == Tab::Diff
+        && let KeyCode::Char(side @ ('o' | 't')) = code
+    {
+        state.notice = Some(take_conflict_side(state, side));
+        return Ok(());
+    }
+
+    match nav.focus {
+        Focus::List => list_focus_key(state, code),
+        Focus::Diff => diff_focus_key(state, layout, key),
+    }
+
+    Ok(())
+}
+
+fn toggle_tree(nav: &mut Nav) {
+    nav.show_tree = !nav.show_tree;
+    nav.focus = if nav.show_tree {
+        Focus::List
+    } else {
+        Focus::Diff
+    };
+}
+
+fn copy_lines(state: &mut State) -> io::Result<()> {
+    let Screen { patch, nav, .. } = screen_mut(state.tab, &mut state.opened, &mut state.work);
+    let copied = copy_picked(&patch.lines, &patch.rows, *nav)?;
+
+    state.notice = copied.map(|count| format!("copied {count} lines"));
+    nav.anchor = None;
+
+    Ok(())
+}
+
+fn edit_file(terminal: &mut DefaultTerminal, state: &mut State) -> io::Result<String> {
+    let Screen { patch, nav, .. } = &state.work;
+    let picked = match nav.focus {
+        Focus::List => patch.tree[nav.entry].file,
+        Focus::Diff => Some(nav.selected),
+    };
+
+    let Some(file) = picked else {
+        return Ok("pick a file".to_owned());
+    };
+
+    let at = (nav.focus == Focus::Diff).then(|| line_at(&patch.rows, *nav));
+    let jump = edit_line(patch, file, at);
+    let path = file_path(&patch.lines, patch.files[file]).to_owned();
+
+    let note = suspend(terminal, None, || diff::edit(&path, jump))?;
+
+    mouse(true)?;
+    _ = reload_all(&mut state.work, &mut state.history, &mut state.branches);
+
+    if note == "done" {
+        Ok(format!("edited {path}"))
+    } else {
+        Ok(note)
+    }
+}
+
+fn line_at(rows: &[Row], nav: Nav) -> usize {
+    if !nav.is_split {
+        return nav.cursor;
+    }
+
+    match rows[nav.cursor] {
+        Row::Wide(i) => i,
+        Row::Pair(old, new) => new.or(old).unwrap_or(0),
+    }
+}
+
+fn edit_line(patch: &Patch, file: usize, at: Option<usize>) -> Option<u32> {
+    let range = file_range(patch.lines.len(), &patch.rows, &patch.files, file, false);
+    let start = at.unwrap_or(range.start).clamp(range.start, range.end);
+    let body = &patch.lines[start..range.end];
+
+    let is_conflict = patch.stages.get(file) == Some(&Stage::Unmerged);
+    let changed = |line: &diff::Line| match line {
+        diff::Line::Add { new, .. } => Some(*new),
+        diff::Line::Del { old, .. } if is_conflict => Some(*old),
+        _ => None,
+    };
+
+    if at.is_none()
+        && let Some(line) = body.iter().find_map(changed)
+    {
+        return Some(line);
+    }
+
+    let any = |line: &diff::Line| match line {
+        diff::Line::Same { new, .. } => Some(*new),
+        _ => changed(line),
+    };
+
+    body.iter().find_map(any)
+}
+
+fn take_conflict_side(state: &mut State, side: char) -> String {
+    let Screen { patch, nav, .. } = &state.work;
+    let picked = match nav.focus {
+        Focus::List => files_under(&patch.tree, nav.entry),
+        Focus::Diff => vec![nav.selected],
+    };
+    let paths: Vec<&str> = picked
+        .iter()
+        .filter(|&&file| patch.stages.get(file) == Some(&Stage::Unmerged))
+        .map(|&file| file_path(&patch.lines, patch.files[file]))
+        .collect();
+
+    if paths.is_empty() {
+        return "no conflicts here".to_owned();
+    }
+
+    let name = if side == 'o' { "ours" } else { "theirs" };
+    let count = paths.len();
+    let taken = diff::take_side(&paths, side == 'o');
+
+    match taken.and(reload_work(&mut state.work, false)) {
+        Ok(()) => format!("took {name}: {count} file(s)"),
+        Err(err) => failure(&err),
+    }
+}
+
+fn list_focus_key(state: &mut State, code: KeyCode) {
+    let tab = state.tab;
+    let Screen {
+        patch,
+        nav,
+        collapsed,
+        ..
+    } = screen_mut(tab, &mut state.opened, &mut state.work);
+
+    let shown = visible(&patch.tree, collapsed);
+    let branch_rows = state.history.rows();
+    let to_branches = match code {
+        KeyCode::Char('j') | KeyCode::Down if shown.last() == Some(&nav.entry) => {
+            branch_rows.first()
+        }
+        KeyCode::Char('G') | KeyCode::End => branch_rows.last(),
+        _ => None,
+    };
+
+    if tab == Tab::Diff
+        && let Some(&entry) = to_branches
+    {
+        state.on_branches = true;
+        state.history.entry = entry;
+        return;
+    }
+
+    let picked = list_key(nav, code, &patch.tree, collapsed, &patch.rows);
+
+    if let Some(picked) = picked
+        && !patch.stages.is_empty()
+    {
+        let staged = toggle_stage(patch, &picked);
+        let reloaded = reload_work(&mut state.work, false);
+
+        if let Err(err) = staged.and(reloaded) {
+            state.notice = Some(failure(&err));
+        }
+    }
+}
+
+fn list_key(
+    nav: &mut Nav,
+    code: KeyCode,
+    tree: &[Entry],
+    collapsed: &mut [bool],
+    rows: &[Row],
+) -> Option<Vec<usize>> {
+    let shown = visible(tree, collapsed);
+    let at = shown.iter().position(|&k| k == nav.entry).unwrap_or(0);
+    let entry = &tree[nav.entry];
+
+    match code {
+        KeyCode::Char(' ') => return Some(files_under(tree, nav.entry)),
+        KeyCode::Char('j') | KeyCode::Down => pick(nav, tree, shown[(at + 1).min(shown.len() - 1)]),
+        KeyCode::Char('k') | KeyCode::Up => pick(nav, tree, shown[at.saturating_sub(1)]),
+        KeyCode::Char('g') | KeyCode::Home => pick(nav, tree, shown[0]),
+        KeyCode::Char('G') | KeyCode::End => pick(nav, tree, shown[shown.len() - 1]),
+        KeyCode::Enter if entry.file.is_none() => collapsed[nav.entry] = !collapsed[nav.entry],
+        KeyCode::Char('l') if entry.file.is_none() => collapsed[nav.entry] = false,
+        KeyCode::Enter | KeyCode::Char('l') => nav.focus = Focus::Diff,
+        KeyCode::Char('h') if entry.file.is_none() && !collapsed[nav.entry] => {
+            collapsed[nav.entry] = true
+        }
+        KeyCode::Char('h') => {
+            if let Some(parent) = (0..nav.entry).rev().find(|&k| tree[k].depth < entry.depth) {
+                pick(nav, tree, parent);
+            }
+        }
+        KeyCode::Char('n') | KeyCode::Char('N') => {
+            let query = diff::find::query();
+            let hit = |k: usize| name_hit(&tree[shown[k]], &query);
+
+            if let Some(k) = step(shown.len(), at, code == KeyCode::Char('n'), hit) {
+                pick(nav, tree, shown[k]);
+            }
+        }
+        KeyCode::Esc => diff::find::set(""),
+        KeyCode::Char('s') => toggle_split(nav, rows),
+        _ => {}
+    }
+
+    None
+}
+
+fn toggle_stage(patch: &Patch, picked: &[usize]) -> io::Result<()> {
+    for &file in picked
+        .iter()
+        .filter(|&&file| patch.stages[file] == Stage::Unmerged)
+    {
+        let path = file_path(&patch.lines, patch.files[file]);
+        let text = fs::read_to_string(path).unwrap_or_default();
+
+        if diff::has_markers(&text) {
+            return Err(io::Error::other(format!(
+                "{path} still has conflict markers"
+            )));
+        }
+    }
+
+    let (staged, rest): (Vec<usize>, Vec<usize>) = picked
+        .iter()
+        .partition(|&&file| patch.stages[file] == Stage::Staged);
+
+    let paths = |set: &[usize]| -> Vec<&str> {
+        set.iter()
+            .map(|&file| file_path(&patch.lines, patch.files[file]))
+            .collect()
+    };
+
+    if !rest.is_empty() {
+        diff::stage(&paths(&rest))?;
+    }
+
+    if !staged.is_empty() {
+        let mut paths = paths(&staged);
+
+        paths.extend(
+            staged
+                .iter()
+                .filter_map(|&file| renamed_from(&patch.lines, patch.files[file])),
+        );
+        diff::unstage(&paths)?;
+    }
+
+    Ok(())
+}
+
+fn diff_focus_key(state: &mut State, layout: &Layout, key: KeyEvent) {
+    let Screen { patch, nav, .. } = screen_mut(state.tab, &mut state.opened, &mut state.work);
+    let range = layout.range.clone();
+    let picked = diff_key(nav, key, layout.height, range, &patch.lines, &patch.rows);
+
+    if let Some(picked) = picked
+        && !picked.is_empty()
+        && !patch.stages.is_empty()
+    {
+        let staged = stage_lines(patch, nav.selected, &picked);
+        let reloaded = reload_work(&mut state.work, true);
+
+        if let Err(err) = staged.and(reloaded) {
+            state.notice = Some(failure(&err));
+        }
+    }
+}
+
+fn diff_key(
+    nav: &mut Nav,
+    key: KeyEvent,
+    height: usize,
+    range: Range<usize>,
+    lines: &[diff::Line],
+    rows: &[Row],
+) -> Option<Vec<usize>> {
+    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+    let split_rows = if nav.is_split { Some(rows) } else { None };
+
+    match key.code {
+        KeyCode::Char(' ') => return Some(picked_lines(*nav, lines, rows)),
+        KeyCode::Esc if nav.anchor.is_some() => nav.anchor = None,
+        KeyCode::Esc if !diff::find::query().is_empty() => diff::find::set(""),
+        KeyCode::Esc => {
+            nav.focus = Focus::List;
+            nav.show_tree = true;
+        }
+        KeyCode::Char('j') | KeyCode::Down => nav.cursor += 1,
+        KeyCode::Char('k') | KeyCode::Up => nav.cursor = nav.cursor.saturating_sub(1),
+        KeyCode::Char('d') if ctrl => nav.cursor += height / 2,
+        KeyCode::Char('u') if ctrl => nav.cursor = nav.cursor.saturating_sub(height / 2),
+        KeyCode::Char('f') if ctrl => nav.cursor += height,
+        KeyCode::PageDown => nav.cursor += height,
+        KeyCode::Char('b') if ctrl => nav.cursor = nav.cursor.saturating_sub(height),
+        KeyCode::PageUp => nav.cursor = nav.cursor.saturating_sub(height),
+        KeyCode::Char('g') | KeyCode::Home => nav.cursor = range.start,
+        KeyCode::Char('G') | KeyCode::End => nav.cursor = range.end,
+        KeyCode::Char(']') => land(nav, jump(lines, split_rows, nav.cursor, range, true)),
+        KeyCode::Char('[') => land(nav, jump(lines, split_rows, nav.cursor, range, false)),
+        KeyCode::Char('n') => {
+            let query = diff::find::query();
+
+            if let Some(at) = seek(lines, split_rows, range, nav.cursor + 1, true, &query) {
+                land(nav, at);
+            }
+        }
+        KeyCode::Char('N') => {
+            let query = diff::find::query();
+            let from = if nav.cursor > range.start {
+                nav.cursor - 1
+            } else {
+                range.end.saturating_sub(1)
+            };
+
+            if let Some(at) = seek(lines, split_rows, range, from, false, &query) {
+                land(nav, at);
+            }
+        }
+        KeyCode::Char('V') => {
+            nav.anchor = if nav.anchor.is_some() {
+                None
+            } else {
+                Some(nav.cursor)
+            }
+        }
+        KeyCode::Char('s') => toggle_split(nav, rows),
+        _ => {}
+    }
+
+    None
+}
+
+fn picked_lines(nav: Nav, lines: &[diff::Line], rows: &[Row]) -> Vec<usize> {
+    let to_lines = |at: usize| -> Vec<usize> {
+        if !nav.is_split {
+            return vec![at];
+        }
+
+        match rows[at] {
+            Row::Wide(i) => vec![i],
+            Row::Pair(old, new) => old.into_iter().chain(new).collect(),
+        }
+    };
+
+    if let Some(picked) = selection(nav) {
+        return picked
+            .flat_map(to_lines)
+            .filter(|&i| is_change(&lines[i]))
+            .collect();
+    }
+
+    let Some(seed) = to_lines(nav.cursor)
+        .into_iter()
+        .find(|&i| is_change(&lines[i]))
+    else {
+        return Vec::new();
+    };
+
+    let mut start = seed;
+    let mut end = seed;
+
+    while start > 0 && is_change(&lines[start - 1]) {
+        start -= 1;
+    }
+
+    while end + 1 < lines.len() && is_change(&lines[end + 1]) {
+        end += 1;
+    }
+
+    (start..=end).collect()
+}
+
+fn stage_lines(patch: &Patch, file: usize, picked: &[usize]) -> io::Result<()> {
+    let path = file_path(&patch.lines, patch.files[file]);
+    let reverse = match patch.stages[file] {
+        Stage::Unmerged => return Err(io::Error::other("resolve conflicts first")),
+        Stage::Untracked => return diff::stage(&[path]),
+        Stage::Staged => true,
+        Stage::Unstaged => false,
+    };
+
+    let range = file_range(patch.lines.len(), &patch.rows, &patch.files, file, false);
+
+    match diff::partial_patch(path, &patch.lines, range, picked, reverse) {
+        Some(text) => diff::apply_cached(&text, reverse),
+        None => Ok(()),
+    }
+}
+
 pub(super) fn on_mouse(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Result<()> {
     if let Some(top) = state.help.as_mut() {
         *top = match event.kind {
@@ -135,608 +737,10 @@ fn drag(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Result<()>
     if mouse_drag(nav, &mut state.drag, event, &state.drawn) {
         let copied = copy_picked(&patch.lines, &patch.rows, *nav)?;
 
-        state.notice = copied.map(|n| format!("copied {n} lines"));
+        state.notice = copied.map(|count| format!("copied {count} lines"));
     }
 
     Ok(())
-}
-
-pub(super) fn on_key(
-    terminal: &mut DefaultTerminal,
-    state: &mut State,
-    layout: &Layout,
-    key: KeyEvent,
-) -> io::Result<Flow> {
-    state.notice = None;
-
-    if state.drag == Drag::Released {
-        state.drag = Drag::Idle;
-        screen_mut(state.tab, &mut state.opened, &mut state.work)
-            .nav
-            .anchor = None;
-    }
-
-    if state.prompt.is_some() {
-        prompt_key(state, layout, key.code)?;
-        return Ok(Flow::Done);
-    }
-
-    if state.command.is_some() {
-        command_key(terminal, state, key.code)?;
-        return Ok(Flow::Done);
-    }
-
-    if state.output.is_some() {
-        output_key(state, key.code)?;
-        return Ok(Flow::Done);
-    }
-
-    if let Some(top) = state.help {
-        state.help = match key.code {
-            KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') => None,
-            KeyCode::Char('j') | KeyCode::Down => Some(top.saturating_add(1)),
-            KeyCode::Char('k') | KeyCode::Up => Some(top.saturating_sub(1)),
-            KeyCode::Char('g') | KeyCode::Home => Some(0),
-            KeyCode::Char('G') | KeyCode::End => Some(usize::MAX),
-            _ => Some(top),
-        };
-
-        return Ok(Flow::Done);
-    }
-
-    match global_key(terminal, state, layout, key)? {
-        Flow::Pass => {}
-        flow => return Ok(flow),
-    }
-
-    if layout.in_log {
-        log_key(state, key.code);
-    } else {
-        screen_key(terminal, state, layout, key)?;
-    }
-
-    Ok(Flow::Done)
-}
-
-fn global_key(
-    terminal: &mut DefaultTerminal,
-    state: &mut State,
-    layout: &Layout,
-    key: KeyEvent,
-) -> io::Result<Flow> {
-    let after_g = std::mem::take(&mut state.pending_g);
-    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-
-    match key.code {
-        KeyCode::Char('q') => return Ok(Flow::Quit),
-        KeyCode::Char('?') => state.help = Some(0),
-        KeyCode::Char(':') => {
-            state.command = Some(CommandLine {
-                typed: String::new(),
-                pick: None,
-            });
-        }
-        KeyCode::Char('r') if !ctrl => state.reloading = true,
-        KeyCode::Char('b') if !ctrl && state.tab == Tab::Diff => jump_to_branches(state),
-        KeyCode::Char('b') if !ctrl && layout.in_log => {
-            state.history.show_branches = true;
-            state.history.focus = Pane::Branches;
-        }
-        KeyCode::Char('c') if !ctrl => commit_staged(terminal, state)?,
-        KeyCode::Char(c @ ('f' | 'p' | 'P')) if !ctrl => start_sync(state, c)?,
-        KeyCode::Char('g') if !after_g => state.pending_g = true,
-        KeyCode::Tab => {
-            state.tab = shift(state.tab, 1);
-            mouse(true)?;
-        }
-        KeyCode::BackTab => {
-            state.tab = shift(state.tab, TAGS.len() - 1);
-            mouse(true)?;
-        }
-        _ => return Ok(Flow::Pass),
-    }
-
-    Ok(Flow::Done)
-}
-
-fn commit_staged(terminal: &mut DefaultTerminal, state: &mut State) -> io::Result<()> {
-    let stages = &state.work.patch.stages;
-
-    if stages.contains(&Stage::Unmerged) {
-        state.notice = Some("resolve conflicts first".to_owned());
-    } else if stages.contains(&Stage::Staged) || diff::is_merging() {
-        let line = "git commit";
-
-        state.notice = Some(suspend(terminal, Some(line), || diff::shell(line))?);
-        mouse(true)?;
-
-        if let Err(err) = reload_all(&mut state.work, &mut state.history, &mut state.branches) {
-            state.notice = Some(failure(&err));
-        }
-    } else {
-        state.notice = Some("nothing staged".to_owned());
-    }
-
-    Ok(())
-}
-
-fn start_sync(state: &mut State, key: char) -> io::Result<()> {
-    if let Some(running) = &state.job {
-        state.notice = Some(format!("busy: {}…", running.doing));
-    } else {
-        let started = match key {
-            'f' => diff::fetch_all(),
-            'p' => diff::pull(),
-            _ => diff::push(),
-        };
-
-        if let Some(title) = &started.title {
-            state.output = Some(Output {
-                title: format!("{title} · running…"),
-                text: String::new(),
-                top: 0,
-                follow: true,
-                is_live: true,
-            });
-            mouse(false)?;
-        }
-
-        state.job = Some(started);
-    }
-
-    Ok(())
-}
-
-fn screen_key(
-    terminal: &mut DefaultTerminal,
-    state: &mut State,
-    layout: &Layout,
-    key: KeyEvent,
-) -> io::Result<()> {
-    let tab = state.tab;
-    let code = key.code;
-    let nav = current(state).nav;
-
-    if tab == Tab::Commits
-        && nav.focus == Focus::List
-        && code == KeyCode::Esc
-        && diff::find::query().is_empty()
-    {
-        state.opened = None;
-        return Ok(());
-    }
-
-    if matches!(tab, Tab::Prs | Tab::Stash) {
-        return Ok(());
-    }
-
-    if code == KeyCode::Char('\\') {
-        toggle_tree(&mut screen_mut(tab, &mut state.opened, &mut state.work).nav);
-        return Ok(());
-    }
-
-    let has_files = !current(state).patch.files.is_empty();
-
-    if code == KeyCode::Char('/') && (layout.in_branches || has_files) {
-        let target = target_of(false, layout.in_branches, state.history.focus, nav.focus);
-
-        state.prompt = Some(Prompt::new(target, nav, &state.history));
-        return Ok(());
-    }
-
-    if layout.in_branches {
-        branches_key(state, code);
-        return Ok(());
-    }
-
-    if !has_files {
-        return Ok(());
-    }
-
-    if nav.focus == Focus::Diff && code == KeyCode::Char('y') {
-        return copy_lines(state);
-    }
-
-    if tab == Tab::Diff && code == KeyCode::Char('e') {
-        state.notice = Some(edit_file(terminal, state)?);
-        return Ok(());
-    }
-
-    if tab == Tab::Diff
-        && let KeyCode::Char(side @ ('o' | 't')) = code
-    {
-        state.notice = Some(take_conflict_side(state, side));
-        return Ok(());
-    }
-
-    match nav.focus {
-        Focus::List => list_focus_key(state, code),
-        Focus::Diff => diff_focus_key(state, layout, key),
-    }
-
-    Ok(())
-}
-
-fn toggle_tree(nav: &mut Nav) {
-    nav.show_tree = !nav.show_tree;
-    nav.focus = if nav.show_tree {
-        Focus::List
-    } else {
-        Focus::Diff
-    };
-}
-
-fn copy_lines(state: &mut State) -> io::Result<()> {
-    let Screen { patch, nav, .. } = screen_mut(state.tab, &mut state.opened, &mut state.work);
-    let copied = copy_picked(&patch.lines, &patch.rows, *nav)?;
-
-    state.notice = copied.map(|n| format!("copied {n} lines"));
-    nav.anchor = None;
-    Ok(())
-}
-
-fn edit_file(terminal: &mut DefaultTerminal, state: &mut State) -> io::Result<String> {
-    let Screen { patch, nav, .. } = &state.work;
-    let file = match nav.focus {
-        Focus::List => patch.tree[nav.entry].file,
-        Focus::Diff => Some(nav.selected),
-    };
-
-    let Some(f) = file else {
-        return Ok("pick a file".to_owned());
-    };
-
-    let at = (nav.focus == Focus::Diff).then(|| line_at(&patch.rows, *nav));
-    let jump = edit_line(patch, f, at);
-    let path = file_path(&patch.lines, patch.files[f]).to_owned();
-    let note = suspend(terminal, None, || diff::edit(&path, jump))?;
-
-    mouse(true)?;
-    _ = reload_all(&mut state.work, &mut state.history, &mut state.branches);
-
-    if note == "done" {
-        Ok(format!("edited {path}"))
-    } else {
-        Ok(note)
-    }
-}
-
-fn line_at(rows: &[Row], nav: Nav) -> usize {
-    if !nav.is_split {
-        return nav.cursor;
-    }
-
-    match rows[nav.cursor] {
-        Row::Wide(i) => i,
-        Row::Pair(old, new) => new.or(old).unwrap_or(0),
-    }
-}
-
-fn edit_line(patch: &Patch, file: usize, at: Option<usize>) -> Option<u32> {
-    let range = file_range(patch.lines.len(), &patch.rows, &patch.files, file, false);
-    let start = at.unwrap_or(range.start).clamp(range.start, range.end);
-    let body = &patch.lines[start..range.end];
-
-    let is_conflict = patch.stages.get(file) == Some(&Stage::Unmerged);
-    let changed = |line: &diff::Line| match line {
-        diff::Line::Add { new, .. } => Some(*new),
-        diff::Line::Del { old, .. } if is_conflict => Some(*old),
-        _ => None,
-    };
-
-    if at.is_none()
-        && let Some(line) = body.iter().find_map(changed)
-    {
-        return Some(line);
-    }
-
-    let any = |line: &diff::Line| match line {
-        diff::Line::Same { new, .. } => Some(*new),
-        _ => changed(line),
-    };
-
-    body.iter().find_map(any)
-}
-
-fn take_conflict_side(state: &mut State, side: char) -> String {
-    let Screen { patch, nav, .. } = &state.work;
-    let picked = match nav.focus {
-        Focus::List => files_under(&patch.tree, nav.entry),
-        Focus::Diff => vec![nav.selected],
-    };
-    let paths: Vec<&str> = picked
-        .iter()
-        .filter(|&&f| patch.stages.get(f) == Some(&Stage::Unmerged))
-        .map(|&f| file_path(&patch.lines, patch.files[f]))
-        .collect();
-    let name = if side == 'o' { "ours" } else { "theirs" };
-
-    if paths.is_empty() {
-        return "no conflicts here".to_owned();
-    }
-
-    let count = paths.len();
-    let taken = diff::take_side(&paths, side == 'o');
-
-    match taken.and(reload_work(&mut state.work, false)) {
-        Ok(()) => format!("took {name}: {count} file(s)"),
-        Err(err) => failure(&err),
-    }
-}
-
-fn list_focus_key(state: &mut State, code: KeyCode) {
-    let tab = state.tab;
-    let Screen {
-        patch,
-        nav,
-        collapsed,
-        ..
-    } = screen_mut(tab, &mut state.opened, &mut state.work);
-    let shown = visible(&patch.tree, collapsed);
-    let branch_rows = state.history.rows();
-    let to_branches = match code {
-        KeyCode::Char('j') | KeyCode::Down if shown.last() == Some(&nav.entry) => {
-            branch_rows.first()
-        }
-        KeyCode::Char('G') | KeyCode::End => branch_rows.last(),
-        _ => None,
-    };
-
-    if tab == Tab::Diff
-        && let Some(&entry) = to_branches
-    {
-        state.on_branches = true;
-        state.history.entry = entry;
-        return;
-    }
-
-    let picked = list_key(nav, code, &patch.tree, collapsed, &patch.rows);
-
-    if let Some(picked) = picked
-        && !patch.stages.is_empty()
-    {
-        let staged = toggle_stage(patch, &picked);
-        let reloaded = reload_work(&mut state.work, false);
-
-        if let Err(err) = staged.and(reloaded) {
-            state.notice = Some(failure(&err));
-        }
-    }
-}
-
-fn diff_focus_key(state: &mut State, layout: &Layout, key: KeyEvent) {
-    let Screen { patch, nav, .. } = screen_mut(state.tab, &mut state.opened, &mut state.work);
-    let range = layout.range.clone();
-    let picked = diff_key(nav, key, layout.height, range, &patch.lines, &patch.rows);
-
-    if let Some(picked) = picked
-        && !picked.is_empty()
-        && !patch.stages.is_empty()
-    {
-        let staged = stage_lines(patch, nav.selected, &picked);
-        let reloaded = reload_work(&mut state.work, true);
-
-        if let Err(err) = staged.and(reloaded) {
-            state.notice = Some(failure(&err));
-        }
-    }
-}
-
-fn list_key(
-    nav: &mut Nav,
-    code: KeyCode,
-    tree: &[Entry],
-    collapsed: &mut [bool],
-    rows: &[Row],
-) -> Option<Vec<usize>> {
-    let shown = visible(tree, collapsed);
-    let at = shown.iter().position(|&k| k == nav.entry).unwrap_or(0);
-    let entry = &tree[nav.entry];
-
-    match code {
-        KeyCode::Char(' ') => return Some(files_under(tree, nav.entry)),
-        KeyCode::Char('j') | KeyCode::Down => pick(nav, tree, shown[(at + 1).min(shown.len() - 1)]),
-        KeyCode::Char('k') | KeyCode::Up => pick(nav, tree, shown[at.saturating_sub(1)]),
-        KeyCode::Char('g') | KeyCode::Home => pick(nav, tree, shown[0]),
-        KeyCode::Char('G') | KeyCode::End => pick(nav, tree, shown[shown.len() - 1]),
-        KeyCode::Enter if entry.file.is_none() => collapsed[nav.entry] = !collapsed[nav.entry],
-        KeyCode::Char('l') if entry.file.is_none() => collapsed[nav.entry] = false,
-        KeyCode::Enter | KeyCode::Char('l') => nav.focus = Focus::Diff,
-        KeyCode::Char('h') if entry.file.is_none() && !collapsed[nav.entry] => {
-            collapsed[nav.entry] = true
-        }
-        KeyCode::Char('h') => {
-            if let Some(parent) = (0..nav.entry).rev().find(|&k| tree[k].depth < entry.depth) {
-                pick(nav, tree, parent);
-            }
-        }
-        KeyCode::Char('n') | KeyCode::Char('N') => {
-            let query = diff::find::query();
-            let hit = |k: usize| name_hit(&tree[shown[k]], &query);
-
-            if let Some(k) = step(shown.len(), at, code == KeyCode::Char('n'), hit) {
-                pick(nav, tree, shown[k]);
-            }
-        }
-        KeyCode::Esc => diff::find::set(""),
-        KeyCode::Char('s') => toggle_split(nav, rows),
-        _ => {}
-    }
-
-    None
-}
-
-fn toggle_stage(patch: &Patch, picked: &[usize]) -> io::Result<()> {
-    for &f in picked
-        .iter()
-        .filter(|&&f| patch.stages[f] == Stage::Unmerged)
-    {
-        let path = file_path(&patch.lines, patch.files[f]);
-        let text = std::fs::read_to_string(path).unwrap_or_default();
-
-        if diff::has_markers(&text) {
-            return Err(io::Error::other(format!(
-                "{path} still has conflict markers"
-            )));
-        }
-    }
-
-    let (staged, rest): (Vec<usize>, Vec<usize>) = picked
-        .iter()
-        .partition(|&&f| patch.stages[f] == Stage::Staged);
-
-    let paths = |set: &[usize]| -> Vec<&str> {
-        set.iter()
-            .map(|&f| file_path(&patch.lines, patch.files[f]))
-            .collect()
-    };
-
-    if !rest.is_empty() {
-        diff::stage(&paths(&rest))?;
-    }
-
-    if !staged.is_empty() {
-        let mut paths = paths(&staged);
-
-        paths.extend(
-            staged
-                .iter()
-                .filter_map(|&f| renamed_from(&patch.lines, patch.files[f])),
-        );
-        diff::unstage(&paths)?;
-    }
-
-    Ok(())
-}
-
-fn diff_key(
-    nav: &mut Nav,
-    key: KeyEvent,
-    height: usize,
-    range: Range<usize>,
-    lines: &[diff::Line],
-    rows: &[Row],
-) -> Option<Vec<usize>> {
-    let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-    let split_rows = if nav.is_split { Some(rows) } else { None };
-
-    match key.code {
-        KeyCode::Char(' ') => return Some(picked_lines(*nav, lines, rows)),
-        KeyCode::Esc if nav.anchor.is_some() => nav.anchor = None,
-        KeyCode::Esc if !diff::find::query().is_empty() => diff::find::set(""),
-        KeyCode::Esc => {
-            nav.focus = Focus::List;
-            nav.show_tree = true;
-        }
-        KeyCode::Char('j') | KeyCode::Down => nav.cursor += 1,
-        KeyCode::Char('k') | KeyCode::Up => nav.cursor = nav.cursor.saturating_sub(1),
-        KeyCode::Char('d') if ctrl => nav.cursor += height / 2,
-        KeyCode::Char('u') if ctrl => nav.cursor = nav.cursor.saturating_sub(height / 2),
-        KeyCode::Char('f') if ctrl => nav.cursor += height,
-        KeyCode::PageDown => nav.cursor += height,
-        KeyCode::Char('b') if ctrl => nav.cursor = nav.cursor.saturating_sub(height),
-        KeyCode::PageUp => nav.cursor = nav.cursor.saturating_sub(height),
-        KeyCode::Char('g') | KeyCode::Home => nav.cursor = range.start,
-        KeyCode::Char('G') | KeyCode::End => nav.cursor = range.end,
-        KeyCode::Char(']') => land(nav, jump(lines, split_rows, nav.cursor, range, true)),
-        KeyCode::Char('[') => land(nav, jump(lines, split_rows, nav.cursor, range, false)),
-        KeyCode::Char('n') => {
-            let query = diff::find::query();
-
-            if let Some(at) = seek(lines, split_rows, range, nav.cursor + 1, true, &query) {
-                land(nav, at);
-            }
-        }
-        KeyCode::Char('N') => {
-            let query = diff::find::query();
-            let from = if nav.cursor > range.start {
-                nav.cursor - 1
-            } else {
-                range.end.saturating_sub(1)
-            };
-
-            if let Some(at) = seek(lines, split_rows, range, from, false, &query) {
-                land(nav, at);
-            }
-        }
-        KeyCode::Char('V') => {
-            nav.anchor = if nav.anchor.is_some() {
-                None
-            } else {
-                Some(nav.cursor)
-            }
-        }
-        KeyCode::Char('s') => toggle_split(nav, rows),
-        _ => {}
-    }
-
-    None
-}
-
-fn picked_lines(nav: Nav, lines: &[diff::Line], rows: &[Row]) -> Vec<usize> {
-    let to_lines = |at: usize| -> Vec<usize> {
-        if !nav.is_split {
-            return vec![at];
-        }
-
-        match rows[at] {
-            Row::Wide(i) => vec![i],
-            Row::Pair(old, new) => old.into_iter().chain(new).collect(),
-        }
-    };
-
-    if let Some(picked) = selection(nav) {
-        return picked
-            .flat_map(to_lines)
-            .filter(|&i| is_change(&lines[i]))
-            .collect();
-    }
-
-    let Some(seed) = to_lines(nav.cursor)
-        .into_iter()
-        .find(|&i| is_change(&lines[i]))
-    else {
-        return Vec::new();
-    };
-
-    let mut start = seed;
-    let mut end = seed;
-
-    while start > 0 && is_change(&lines[start - 1]) {
-        start -= 1;
-    }
-
-    while end + 1 < lines.len() && is_change(&lines[end + 1]) {
-        end += 1;
-    }
-
-    (start..=end).collect()
-}
-
-fn stage_lines(patch: &Patch, file: usize, picked: &[usize]) -> io::Result<()> {
-    let path = file_path(&patch.lines, patch.files[file]);
-    let reverse = match patch.stages[file] {
-        Stage::Unmerged => return Err(io::Error::other("resolve conflicts first")),
-        Stage::Untracked => return diff::stage(&[path]),
-        Stage::Staged => true,
-        Stage::Unstaged => false,
-    };
-
-    let range = file_range(patch.lines.len(), &patch.rows, &patch.files, file, false);
-
-    match diff::partial_patch(path, &patch.lines, range, picked, reverse) {
-        Some(text) => diff::apply_cached(&text, reverse),
-        None => Ok(()),
-    }
-}
-
-fn shift(tab: Tab, by: usize) -> Tab {
-    let at = TAGS
-        .iter()
-        .position(|(t, _)| *t == tab)
-        .expect("tab listed");
-
-    TAGS[(at + by) % TAGS.len()].0
 }
 
 #[cfg(test)]
