@@ -80,6 +80,7 @@ pub fn reload() -> bool {
     let changed = *tints != fresh;
 
     *tints = fresh;
+
     changed
 }
 
@@ -128,12 +129,6 @@ fn query() -> Option<Tints> {
     })
 }
 
-fn solid(color: (u8, u8, u8), fg: (u8, u8, u8), bg: (u8, u8, u8)) -> (Color, Color) {
-    let (r, g, b) = color;
-
-    (Color::Rgb(r, g, b), readable_on(color, fg, bg))
-}
-
 fn rgb(reply: &str, key: &str) -> Option<(u8, u8, u8)> {
     let start = reply.find(key)? + key.len();
     let body = reply[start..].strip_prefix("rgb:")?;
@@ -154,22 +149,6 @@ fn channel(hex: &str) -> Option<u8> {
     Some((value * 255 / max) as u8)
 }
 
-fn readable_on(surface: (u8, u8, u8), fg: (u8, u8, u8), bg: (u8, u8, u8)) -> Color {
-    let (r, g, b) = if contrast(surface, fg) >= contrast(surface, bg) {
-        fg
-    } else {
-        bg
-    };
-
-    Color::Rgb(r, g, b)
-}
-
-fn contrast(a: (u8, u8, u8), b: (u8, u8, u8)) -> f32 {
-    let (la, lb) = (luminance(a), luminance(b));
-
-    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
-}
-
 fn luminance((r, g, b): (u8, u8, u8)) -> f32 {
     let linear = |c: u8| {
         let c = c as f32 / 255.0;
@@ -188,9 +167,32 @@ fn mix(bg: (u8, u8, u8), fg: (u8, u8, u8), part: u16, whole: u16) -> Color {
     assert!(whole > 0);
     assert!(part <= whole);
 
-    let blend = |b: u8, f: u8| ((b as u16 * (whole - part) + f as u16 * part) / whole) as u8;
+    let blend =
+        |back: u8, front: u8| ((back as u16 * (whole - part) + front as u16 * part) / whole) as u8;
 
     Color::Rgb(blend(bg.0, fg.0), blend(bg.1, fg.1), blend(bg.2, fg.2))
+}
+
+fn solid(color: (u8, u8, u8), fg: (u8, u8, u8), bg: (u8, u8, u8)) -> (Color, Color) {
+    let (r, g, b) = color;
+
+    (Color::Rgb(r, g, b), readable_on(color, fg, bg))
+}
+
+fn readable_on(surface: (u8, u8, u8), fg: (u8, u8, u8), bg: (u8, u8, u8)) -> Color {
+    let (r, g, b) = if contrast(surface, fg) >= contrast(surface, bg) {
+        fg
+    } else {
+        bg
+    };
+
+    Color::Rgb(r, g, b)
+}
+
+fn contrast(a: (u8, u8, u8), b: (u8, u8, u8)) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
 #[cfg(unix)]
@@ -210,6 +212,7 @@ mod tty {
             .write(true)
             .open("/dev/tty")
             .ok()?;
+
         tty.write_all(query).ok()?;
         tty.flush().ok()?;
 
@@ -224,22 +227,23 @@ mod tty {
                 return None;
             }
 
-            let n = tty.read(&mut chunk).ok()?;
+            let count = tty.read(&mut chunk).ok()?;
 
-            if n == 0 {
+            if count == 0 {
                 return None;
             }
 
-            reply.extend_from_slice(&chunk[..n]);
+            reply.extend_from_slice(&chunk[..count]);
         }
 
         String::from_utf8(reply).ok()
     }
 
     fn answered(reply: &[u8]) -> bool {
-        let Some(at) = reply.windows(3).position(|w| w == b"\x1b[?") else {
+        let Some(at) = reply.windows(3).position(|window| window == b"\x1b[?") else {
             return false;
         };
+
         reply[at..].contains(&b'c')
     }
 
