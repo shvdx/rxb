@@ -1,7 +1,5 @@
 use clap::{Parser, Subcommand};
 
-mod board;
-mod browser;
 mod diff;
 
 #[derive(Debug, Parser)]
