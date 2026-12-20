@@ -1,6 +1,7 @@
 use clap::{Parser, Subcommand};
 
 mod diff;
+mod upgrade;
 
 #[derive(Debug, Parser)]
 #[command(version, about, long_about = None)]
@@ -18,6 +19,7 @@ enum Commands {
         staged: bool,
         target: Option<String>,
     },
+    Upgrade,
 }
 
 fn main() {
@@ -29,6 +31,11 @@ fn main() {
         Commands::Diff { .. } => {
             if let Err(err) = diff::diff() {
                 eprintln!("rxb: {}", err)
+            }
+        }
+        Commands::Upgrade => {
+            if let Err(err) = upgrade::upgrade() {
+                eprintln!("rxb: {err}");
             }
         }
     }
