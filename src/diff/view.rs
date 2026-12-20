@@ -1959,7 +1959,7 @@ fn log_status(history: &History, branches: &[Branch], notice: Option<&str>) -> L
 
     Line::from(vec![
         Span::raw(" "),
-        Span::styled(name.to_owned(), Style::new().fg(Color::Magenta)),
+        branch_pill(name),
         Span::raw(format!(
             "{sync} · commit {}/{}{note} ",
             history.at + 1,
@@ -1974,10 +1974,7 @@ fn head_spans(branches: &[Branch], sync: Option<(u32, u32)>) -> Vec<Span<'static
         .find(|b| b.is_head)
         .map_or("HEAD", |b| b.name.as_str());
 
-    let mut spans = vec![
-        Span::raw(" "),
-        Span::styled(name.to_owned(), Style::new().fg(Color::Magenta)),
-    ];
+    let mut spans = vec![Span::raw(" "), branch_pill(name)];
 
     if let Some((ahead, behind)) = sync {
         spans.push(Span::raw(format!(" ↑{ahead} ↓{behind}")));
@@ -1985,6 +1982,13 @@ fn head_spans(branches: &[Branch], sync: Option<(u32, u32)>) -> Vec<Span<'static
 
     spans.push(Span::raw(" ·"));
     spans
+}
+
+fn branch_pill(name: &str) -> Span<'static> {
+    let (bg, text) = palette::tints().branch_band;
+    let style = Style::new().fg(text).bg(bg).add_modifier(Modifier::BOLD);
+
+    Span::styled(format!(" {name} "), style)
 }
 
 fn open_commit(commit: &Commit) -> io::Result<Screen> {
