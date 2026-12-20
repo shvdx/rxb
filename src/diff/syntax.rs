@@ -1,4 +1,4 @@
-use std::{ops::Range, path::Path};
+use std::{ops::Range, path::Path, sync::OnceLock};
 
 use ratatui::style::Color;
 use syntect::{
@@ -10,6 +10,8 @@ use syntect::{
 use super::Line;
 
 pub const COMMENT: u8 = 8;
+
+static SYNTAXES: OnceLock<SyntaxSet> = OnceLock::new();
 
 const PALETTE_RULES: [(&str, u8); 6] = [
     ("comment", COMMENT),
@@ -27,7 +29,7 @@ const PALETTE_RULES: [(&str, u8); 6] = [
 ];
 
 pub fn colors(lines: &[Line]) -> Vec<Vec<(Range<usize>, Color)>> {
-    let syntaxes = SyntaxSet::load_defaults_nonewlines();
+    let syntaxes = SYNTAXES.get_or_init(two_face::syntax::extra_no_newlines);
     let theme = &palette_theme();
 
     let mut out = vec![Vec::new(); lines.len()];
@@ -37,24 +39,24 @@ pub fn colors(lines: &[Line]) -> Vec<Vec<(Range<usize>, Color)>> {
     for (i, line) in lines.iter().enumerate() {
         match line {
             Line::File(path) => {
-                syntax = find(&syntaxes, path);
+                syntax = find(syntaxes, path);
                 state = None;
             }
             Line::Hunk(_) => state = syntax.map(|found| fresh(found, theme)),
             Line::Same { line, .. } => {
                 if let Some((old, new)) = &mut state {
-                    paint(old, line, &syntaxes);
-                    out[i] = paint(new, line, &syntaxes);
+                    paint(old, line, syntaxes);
+                    out[i] = paint(new, line, syntaxes);
                 }
             }
             Line::Add { line, .. } => {
                 if let Some((_, new)) = &mut state {
-                    out[i] = paint(new, line, &syntaxes);
+                    out[i] = paint(new, line, syntaxes);
                 }
             }
             Line::Del { line, .. } => {
                 if let Some((old, _)) = &mut state {
-                    out[i] = paint(old, line, &syntaxes);
+                    out[i] = paint(old, line, syntaxes);
                 }
             }
             Line::Rename(_) | Line::Note(_) => {}
@@ -135,5 +137,39 @@ fn palette_theme() -> Theme {
     Theme {
         scopes,
         ..Theme::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn languages_beyond_the_builtin_set_get_colors() {
+        let samples = [
+            ("a.kt", "fun main() { val x = 1 }"),
+            ("a.zig", "pub fn main() void {}"),
+            ("a.ts", "const x: number = 1;"),
+            ("a.swift", "let x = \"hi\""),
+            ("Dockerfile", "FROM rust:1 AS build"),
+            ("Cargo.toml", "name = \"rxb\""),
+        ];
+
+        for (path, code) in samples {
+            let lines = vec![
+                Line::File(path.into()),
+                Line::Hunk("@@ -0,0 +1 @@".into()),
+                Line::Add {
+                    new: 1,
+                    line: code.into(),
+                },
+            ];
+            let painted = colors(&lines);
+
+            assert!(
+                painted[2].iter().any(|(_, color)| *color != Color::Reset),
+                "{path} has no colors"
+            );
+        }
     }
 }
