@@ -40,9 +40,10 @@ impl Prompt {
 }
 
 pub(super) fn prompt_key(state: &mut State, layout: &Layout, code: KeyCode) -> io::Result<()> {
-    let Some(open) = state.prompt.as_mut() else {
+    let Some(prompt) = state.prompt.as_mut() else {
         return Ok(());
     };
+
     let Screen {
         patch,
         nav,
@@ -51,10 +52,10 @@ pub(super) fn prompt_key(state: &mut State, layout: &Layout, code: KeyCode) -> i
     } = screen_mut(state.tab, &mut state.opened, &mut state.work);
 
     match code {
-        KeyCode::Char(c) => open.typed.push(c),
-        KeyCode::Backspace if !open.typed.is_empty() => _ = open.typed.pop(),
+        KeyCode::Char(c) => prompt.typed.push(c),
+        KeyCode::Backspace if !prompt.typed.is_empty() => _ = prompt.typed.pop(),
         KeyCode::Enter => {
-            let target = open.target;
+            let target = prompt.target;
 
             state.prompt = None;
 
@@ -65,27 +66,24 @@ pub(super) fn prompt_key(state: &mut State, layout: &Layout, code: KeyCode) -> i
             return Ok(());
         }
         KeyCode::Esc | KeyCode::Backspace => {
-            diff::find::set(&open.before);
-            open.restore(nav, &mut state.history);
+            diff::find::set(&prompt.before);
+            prompt.restore(nav, &mut state.history);
             state.prompt = None;
             return Ok(());
         }
         _ => return Ok(()),
     }
 
-    diff::find::set(&open.typed);
-    open.restore(nav, &mut state.history);
-
-    let range = layout.range.clone();
-
+    diff::find::set(&prompt.typed);
+    prompt.restore(nav, &mut state.history);
     prompt_seek(
-        open.target,
-        &open.typed,
+        prompt.target,
+        &prompt.typed,
         patch,
         collapsed,
         nav,
         &mut state.history,
-        range,
+        layout.range.clone(),
     );
 
     Ok(())
@@ -142,18 +140,6 @@ fn prompt_seek(
     }
 }
 
-fn is_hit(lines: &[diff::Line], split_rows: Option<&[Row]>, at: usize, query: &str) -> bool {
-    let hit = |i: usize| code(&lines[i]).is_some_and(|t| !diff::find::matches(t, query).is_empty());
-
-    match split_rows {
-        Some(rows) => match rows[at] {
-            Row::Pair(old, new) => old.is_some_and(hit) || new.is_some_and(hit),
-            Row::Wide(_) => false,
-        },
-        None => hit(at),
-    }
-}
-
 pub(super) fn seek(
     lines: &[diff::Line],
     split_rows: Option<&[Row]>,
@@ -182,56 +168,17 @@ pub(super) fn seek(
     }
 }
 
-pub(super) fn target_of(in_log: bool, in_branches: bool, pane: Pane, focus: Focus) -> Target {
-    match (in_log, pane, focus) {
-        _ if in_branches => Target::Branches,
-        (true, Pane::Branches, _) => Target::Branches,
-        (true, Pane::Commits, _) => Target::Log,
-        (false, _, Focus::List) => Target::Files,
-        (false, _, Focus::Diff) => Target::Diff,
+fn is_hit(lines: &[diff::Line], split_rows: Option<&[Row]>, at: usize, query: &str) -> bool {
+    let hit =
+        |i: usize| code(&lines[i]).is_some_and(|text| !diff::find::matches(text, query).is_empty());
+
+    match split_rows {
+        Some(rows) => match rows[at] {
+            Row::Pair(old, new) => old.is_some_and(hit) || new.is_some_and(hit),
+            Row::Wide(_) => false,
+        },
+        None => hit(at),
     }
-}
-
-pub(super) fn search_count(
-    target: Target,
-    patch: &Patch,
-    collapsed: &[bool],
-    nav: Nav,
-    history: &History,
-    query: &str,
-) -> String {
-    match target {
-        Target::Diff => found_count(&patch.lines, &patch.rows, &patch.files, nav, query),
-        Target::Files => {
-            let shown = visible(&patch.tree, collapsed);
-            let at = shown.iter().position(|&k| k == nav.entry).unwrap_or(0);
-
-            tally(shown.len(), at, |k| name_hit(&patch.tree[shown[k]], query))
-        }
-        Target::Branches => {
-            let shown = history.rows();
-            let at = shown.iter().position(|&k| k == history.entry).unwrap_or(0);
-
-            tally(shown.len(), at, |k| {
-                name_hit(&history.tree[shown[k]], query)
-            })
-        }
-        Target::Log => tally(history.commits.len(), history.at, |k| {
-            commit_hit(&history.commits[k], query)
-        }),
-    }
-}
-
-fn tally(count: usize, at: usize, hit: impl Fn(usize) -> bool) -> String {
-    let total = (0..count).filter(|&k| hit(k)).count();
-
-    if total == 0 {
-        return "no match".to_owned();
-    }
-
-    let k = (0..=at.min(count - 1)).filter(|&k| hit(k)).count();
-
-    format!("{k}/{total}")
 }
 
 fn seek_list(
@@ -285,6 +232,92 @@ pub(super) fn commit_hit(commit: &Commit, query: &str) -> bool {
         .any(|text| !diff::find::matches(text, query).is_empty())
 }
 
+pub(super) fn target_of(in_log: bool, in_branches: bool, pane: Pane, focus: Focus) -> Target {
+    match (in_log, pane, focus) {
+        _ if in_branches => Target::Branches,
+        (true, Pane::Branches, _) => Target::Branches,
+        (true, Pane::Commits, _) => Target::Log,
+        (false, _, Focus::List) => Target::Files,
+        (false, _, Focus::Diff) => Target::Diff,
+    }
+}
+
+pub(super) fn search_count(
+    target: Target,
+    patch: &Patch,
+    collapsed: &[bool],
+    nav: Nav,
+    history: &History,
+    query: &str,
+) -> String {
+    match target {
+        Target::Diff => found_count(&patch.lines, &patch.rows, &patch.files, nav, query),
+        Target::Files => {
+            let shown = visible(&patch.tree, collapsed);
+            let at = shown.iter().position(|&k| k == nav.entry).unwrap_or(0);
+
+            tally(shown.len(), at, |k| name_hit(&patch.tree[shown[k]], query))
+        }
+        Target::Branches => {
+            let shown = history.rows();
+            let at = shown.iter().position(|&k| k == history.entry).unwrap_or(0);
+
+            tally(shown.len(), at, |k| {
+                name_hit(&history.tree[shown[k]], query)
+            })
+        }
+        Target::Log => tally(history.commits.len(), history.at, |k| {
+            commit_hit(&history.commits[k], query)
+        }),
+    }
+}
+
+fn found_count(
+    lines: &[diff::Line],
+    rows: &[Row],
+    files: &[FileStat],
+    nav: Nav,
+    query: &str,
+) -> String {
+    let split_rows = if nav.is_split { Some(rows) } else { None };
+    let range = file_range(lines.len(), rows, files, nav.selected, nav.is_split);
+    let hit = |at: &usize| is_hit(lines, split_rows, *at, query);
+    let total = range.clone().filter(hit).count();
+
+    if total == 0 {
+        return "no match".to_owned();
+    }
+
+    let upto = nav.cursor.min(range.end.saturating_sub(1));
+    let nth = (range.start..=upto).filter(hit).count();
+
+    format!("{nth}/{total}")
+}
+
+fn tally(count: usize, at: usize, hit: impl Fn(usize) -> bool) -> String {
+    let total = (0..count).filter(|&k| hit(k)).count();
+
+    if total == 0 {
+        return "no match".to_owned();
+    }
+
+    let nth = (0..=at.min(count - 1)).filter(|&k| hit(k)).count();
+
+    format!("{nth}/{total}")
+}
+
+pub(super) fn find_title(query: &str, is_typing: bool, count: &str) -> Line<'static> {
+    let text = Style::new().fg(Color::Reset);
+    let caret = if is_typing { "▏" } else { "" };
+
+    Line::from(vec![
+        Span::styled(" /", text),
+        Span::styled(query.to_owned(), text.add_modifier(Modifier::BOLD)),
+        Span::styled(format!("{caret}  {count} "), text),
+    ])
+    .right_aligned()
+}
+
 pub(super) fn lit(text: &str, style: Style) -> Vec<Span<'static>> {
     let found = diff::find::ranges(text);
     let hit = Style {
@@ -309,40 +342,6 @@ pub(super) fn lit(text: &str, style: Style) -> Vec<Span<'static>> {
     }
 
     out
-}
-
-fn found_count(
-    lines: &[diff::Line],
-    rows: &[Row],
-    files: &[FileStat],
-    nav: Nav,
-    query: &str,
-) -> String {
-    let split_rows = if nav.is_split { Some(rows) } else { None };
-    let range = file_range(lines.len(), rows, files, nav.selected, nav.is_split);
-    let hit = |at: &usize| is_hit(lines, split_rows, *at, query);
-    let total = range.clone().filter(hit).count();
-
-    if total == 0 {
-        return "no match".to_owned();
-    }
-
-    let upto = nav.cursor.min(range.end.saturating_sub(1));
-    let k = (range.start..=upto).filter(hit).count();
-
-    format!("{k}/{total}")
-}
-
-pub(super) fn find_title(query: &str, is_typing: bool, count: &str) -> Line<'static> {
-    let text = Style::new().fg(Color::Reset);
-    let caret = if is_typing { "▏" } else { "" };
-
-    Line::from(vec![
-        Span::styled(" /", text),
-        Span::styled(query.to_owned(), text.add_modifier(Modifier::BOLD)),
-        Span::styled(format!("{caret}  {count} "), text),
-    ])
-    .right_aligned()
 }
 
 #[cfg(test)]
