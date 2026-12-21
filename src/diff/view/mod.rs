@@ -336,6 +336,10 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
                 "c",
                 "overview: comment on the pull request; it posts right away",
             ),
+            (
+                "d d",
+                "overview: delete the pending comment under the cursor",
+            ),
             ("esc", "close the pull request"),
             ("r", "load pull requests again"),
         ],

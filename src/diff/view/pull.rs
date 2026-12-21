@@ -38,6 +38,7 @@ pub(super) struct Opened {
     submitting: Option<Receiver<io::Result<()>>>,
     commenting: Option<Receiver<io::Result<Vec<gh::Note>>>>,
     overview: OverviewNav,
+    deleting: Option<usize>,
 }
 
 struct PullView {
@@ -67,7 +68,8 @@ pub(super) enum PullFlow {
     Review(ReviewEvent),
     Reply(usize, String),
     Act(usize, ThreadAct),
-    Jump(usize),
+    Jump(OverviewItem),
+    Delete(usize),
     Converse(String),
     Notice(String),
 }
@@ -296,6 +298,7 @@ pub(super) fn open_pull(number: u32) -> Opened {
         submitting: None,
         commenting: None,
         overview: OverviewNav::default(),
+        deleting: None,
     }
 }
 
@@ -810,7 +813,14 @@ fn overview_page(view: &PullView, width: usize) -> (Vec<Line<'static>>, Vec<Page
 
     lines.push(Line::from(Span::styled(detail.url.clone(), muted)));
     lines.push(Line::raw(""));
-    lines.extend(pending_lines(view, width));
+
+    let top = (0..lines.len(), OverviewItem::Top);
+    let base = lines.len();
+    let (pending, drafts) = pending_lines(view, width);
+
+    lines.extend(pending);
+
+    let body_start = lines.len();
 
     if detail.body.is_empty() {
         lines.push(Line::from(Span::styled("no description", muted)));
@@ -833,27 +843,36 @@ fn overview_page(view: &PullView, width: usize) -> (Vec<Line<'static>>, Vec<Page
         lines.push(Line::raw(""));
     }
 
-    let top = (0..head_end, OverviewItem::Top);
-    let base = lines.len();
+    let drafts = shifted(drafts, base);
+    let body = (body_start..head_end, OverviewItem::Top);
     let (notes, items) = notes_lines(detail, width);
-    let items = items
-        .into_iter()
-        .map(|(range, item)| (range.start + base..range.end + base, item));
+    let items = shifted(items, lines.len());
 
     lines.extend(notes);
 
-    let items: Vec<PageItem> = iter::once(top).chain(items).collect();
+    let items: Vec<PageItem> = iter::once(top)
+        .chain(drafts)
+        .chain(iter::once(body))
+        .chain(items)
+        .collect();
 
     assert!(items.iter().all(|(range, _)| range.end <= lines.len()));
 
     (lines, items)
 }
 
-fn pending_lines(view: &PullView, width: usize) -> Vec<Line<'static>> {
+fn shifted(items: Vec<PageItem>, base: usize) -> impl Iterator<Item = PageItem> {
+    items
+        .into_iter()
+        .map(move |(range, item)| (range.start + base..range.end + base, item))
+}
+
+fn pending_lines(view: &PullView, width: usize) -> (Vec<Line<'static>>, Vec<PageItem>) {
     let muted = Style::new().fg(palette::tints().muted);
     let yellow = Style::new().fg(Color::Yellow);
 
     let mut lines = Vec::new();
+    let mut items = Vec::new();
 
     if let Some(error) = &view.drafts_error {
         lines.push(Line::styled(
@@ -864,7 +883,7 @@ fn pending_lines(view: &PullView, width: usize) -> Vec<Line<'static>> {
     }
 
     if view.drafts.is_empty() {
-        return lines;
+        return (lines, items);
     }
 
     lines.push(Line::styled(
@@ -872,11 +891,12 @@ fn pending_lines(view: &PullView, width: usize) -> Vec<Line<'static>> {
         yellow.add_modifier(Modifier::BOLD),
     ));
 
-    for draft in &view.drafts {
+    for (index, draft) in view.drafts.iter().enumerate() {
         let label = span_label(&draft_span(draft));
         let first = draft.body.lines().next().unwrap_or_default();
         let room = width.saturating_sub(label.width() + 4);
 
+        items.push((lines.len()..lines.len() + 1, OverviewItem::Draft(index)));
         lines.push(Line::from(vec![
             Span::raw("  "),
             Span::styled(label, muted),
@@ -886,7 +906,7 @@ fn pending_lines(view: &PullView, width: usize) -> Vec<Line<'static>> {
 
     lines.push(Line::raw(""));
 
-    lines
+    (lines, items)
 }
 
 fn plural(count: usize, noun: &str) -> String {
@@ -975,11 +995,7 @@ fn notes_lines(detail: &PrDetail, width: usize) -> (Vec<Line<'static>>, Vec<Page
             let (comments, spots) = review_comment_lines(detail, review, width);
 
             lines.extend(comments);
-            items.extend(
-                spots
-                    .into_iter()
-                    .map(|(range, item)| (range.start + base..range.end + base, item)),
-            );
+            items.extend(shifted(spots, base));
         }
 
         lines.push(Line::raw(""));
@@ -1347,28 +1363,61 @@ pub(super) fn pull_key(opened: &mut Opened, code: KeyCode) -> PullFlow {
         }
         PullTab::Overview => {
             let (_, items) = overview_page(view, opened.overview.cols);
+            let armed = opened.deleting.take();
 
             match overview_key(&mut opened.overview, &items, code) {
-                PullFlow::Jump(thread) => jump_to_thread(view, &mut opened.tab, thread),
+                PullFlow::Jump(item) => jump_to_item(view, &mut opened.tab, item),
+                PullFlow::Delete(draft) if armed == Some(draft) => delete_draft(view, draft),
+                PullFlow::Delete(draft) => {
+                    opened.deleting = Some(draft);
+                    PullFlow::Notice("d again deletes this pending comment".to_owned())
+                }
                 flow => flow,
             }
         }
     }
 }
 
-fn jump_to_thread(view: &mut PullView, tab: &mut usize, index: usize) -> PullFlow {
-    let notice = |text: &str| PullFlow::Notice(text.to_owned());
-    let thread = &view.detail.threads[index];
+fn delete_draft(view: &mut PullView, index: usize) -> PullFlow {
+    assert!(index < view.drafts.len());
 
-    if thread.is_outdated {
-        return notice("the comment's lines are outdated; it shows only here");
-    }
+    view.drafts.remove(index);
+    place_notes(view);
+
+    let saved = review::review_key(&view.detail.url)
+        .map_or(Ok(()), |key| review::save_drafts(&key, &view.drafts));
+
+    PullFlow::Notice(match saved {
+        Ok(()) => format!("pending comment deleted · {} pending", view.drafts.len()),
+        Err(err) => format!("pending comment deleted here, not on disk: {err}"),
+    })
+}
+
+fn jump_to_item(view: &mut PullView, tab: &mut usize, item: OverviewItem) -> PullFlow {
+    let notice = |text: &str| PullFlow::Notice(text.to_owned());
+    let (path, end) = match item {
+        OverviewItem::Comment(index) => {
+            let thread = &view.detail.threads[index];
+
+            if thread.is_outdated {
+                return notice("the comment's lines are outdated; it shows only here");
+            }
+
+            (thread.path.clone(), thread.end)
+        }
+        OverviewItem::Draft(index) => {
+            let draft = &view.drafts[index];
+
+            (draft.path.clone(), draft.end)
+        }
+        OverviewItem::Top | OverviewItem::Note => unreachable!("only comments jump"),
+    };
 
     let Some(screen) = view.screens[0].as_mut() else {
         return notice("the changes are not loaded");
     };
     let patch = &screen.patch;
-    let Some(at) = line_at(patch, &thread.path, thread.end) else {
+    let Some(at) = line_at(patch, &path, end) else {
         return notice("the comment's line is not in the diff");
     };
     let file = patch
@@ -1565,6 +1614,7 @@ mod tests {
             submitting: None,
             commenting: None,
             overview: OverviewNav::default(),
+            deleting: None,
         }
     }
 
@@ -1890,8 +1940,8 @@ mod tests {
         };
 
         assert_eq!(
-            keys(&mut opened, &[KeyCode::Char('j'), KeyCode::Char('j')]),
-            [PullFlow::Done, PullFlow::Done]
+            keys(&mut opened, &[KeyCode::Char('j'); 3]),
+            [PullFlow::Done, PullFlow::Done, PullFlow::Done]
         );
         assert_eq!(
             keys(&mut opened, &[KeyCode::Char('j'), KeyCode::Enter]),
@@ -1916,6 +1966,44 @@ mod tests {
             pull_key(&mut opened, KeyCode::Char('c')),
             PullFlow::Converse(converse_template(12))
         );
+    }
+
+    #[test]
+    fn d_twice_deletes_a_pending_comment_and_enter_goes_to_it() {
+        let patch = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n a\n-b\n+c\n d\n";
+        let draft = |line: u32, body: &str| Draft {
+            path: "f".to_owned(),
+            start: (Side::Right, line),
+            end: (Side::Right, line),
+            body: body.to_owned(),
+        };
+        let mut opened = opened();
+
+        land_pull(&mut opened, Ok((detail(12), patch.to_owned())));
+        opened.overview.cols = 60;
+        opened.overview.rows = 40;
+
+        let view = opened.view.as_mut().expect("view");
+
+        view.detail.url = String::new();
+        view.drafts = vec![draft(2, "why c"), draft(3, "and d")];
+
+        let armed = PullFlow::Notice("d again deletes this pending comment".to_owned());
+
+        assert_eq!(pull_key(&mut opened, KeyCode::Char('j')), PullFlow::Done);
+        assert_eq!(pull_key(&mut opened, KeyCode::Char('d')), armed);
+        assert_eq!(pull_key(&mut opened, KeyCode::Char('j')), PullFlow::Done);
+        assert_eq!(pull_key(&mut opened, KeyCode::Char('d')), armed);
+        assert_eq!(
+            pull_key(&mut opened, KeyCode::Char('d')),
+            PullFlow::Notice("pending comment deleted · 1 pending".to_owned())
+        );
+        assert_eq!(pull_key(&mut opened, KeyCode::Char('k')), PullFlow::Done);
+        assert_eq!(pull_key(&mut opened, KeyCode::Enter), PullFlow::Done);
+
+        let screen = opened.screen().expect("all changes");
+
+        assert_eq!(code(&screen.patch.lines[screen.nav.cursor]), Some("c"));
     }
 
     fn placed(view: &PullView) -> Vec<(&str, &str, &str, NoteKind)> {

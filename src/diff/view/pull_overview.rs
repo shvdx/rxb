@@ -9,6 +9,7 @@ pub(super) enum OverviewItem {
     Top,
     Note,
     Comment(usize),
+    Draft(usize),
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -39,9 +40,15 @@ pub(super) fn overview_key(nav: &mut OverviewNav, items: &[PageItem], code: KeyC
             nav.at = last;
             nav.top = shown_top(&ranges[last], usize::MAX, nav.rows);
         }
-        KeyCode::Enter => {
-            if let OverviewItem::Comment(thread) = items[nav.at].1 {
-                return PullFlow::Jump(thread);
+        KeyCode::Enter => match items[nav.at].1 {
+            item @ (OverviewItem::Comment(_) | OverviewItem::Draft(_)) => {
+                return PullFlow::Jump(item);
+            }
+            OverviewItem::Top | OverviewItem::Note => {}
+        },
+        KeyCode::Char('d') => {
+            if let OverviewItem::Draft(draft) = items[nav.at].1 {
+                return PullFlow::Delete(draft);
             }
         }
         KeyCode::Esc => return PullFlow::Close,
@@ -189,7 +196,7 @@ mod tests {
         );
         assert_eq!(
             overview_key(&mut nav, &items, KeyCode::Enter),
-            PullFlow::Jump(7)
+            PullFlow::Jump(OverviewItem::Comment(7))
         );
         assert_eq!(
             overview_key(&mut nav, &items, KeyCode::Char('k')),

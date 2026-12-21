@@ -569,7 +569,8 @@ fn pull_effect(
         | PullFlow::Done
         | PullFlow::Screen
         | PullFlow::Act(..)
-        | PullFlow::Jump(_) => {
+        | PullFlow::Jump(_)
+        | PullFlow::Delete(_) => {
             unreachable!("prs_key and pull_key handle these themselves")
         }
     })
