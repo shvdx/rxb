@@ -14,6 +14,8 @@ const BRANCH_COLS_MIN: usize = 4;
 
 const _: () = assert!(matches!(TAGS[PRS_BAND].0, Tab::Prs));
 
+type FilterRow<'a> = (&'a str, usize, bool);
+
 #[derive(Debug, Clone, Copy)]
 struct PullCols {
     number: usize,
@@ -26,8 +28,17 @@ pub(super) struct Pulls {
     status: PrState,
     author: Option<String>,
     at: usize,
+    top: usize,
+    filter: usize,
+    side: Side,
     load: Load,
     error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Filters,
+    List,
 }
 
 enum Load {
@@ -43,6 +54,9 @@ impl Pulls {
             status: PrState::Open,
             author: None,
             at: 0,
+            top: 0,
+            filter: 0,
+            side: Side::Filters,
             load: Load::Idle,
             error: None,
         }
@@ -86,6 +100,10 @@ impl Pulls {
 
         authors
     }
+
+    fn filter_count(&self) -> usize {
+        STATUSES.len() + 1 + self.authors().len()
+    }
 }
 
 pub(super) fn sync_pulls(pulls: &mut Pulls, tab: Tab) {
@@ -123,6 +141,11 @@ fn land_pulls(pulls: &mut Pulls, loaded: io::Result<Vec<Pr>>) {
         pulls.author = None;
     }
 
+    if pulls.author.is_none() && pulls.filter > STATUSES.len() {
+        pulls.filter = STATUSES.len();
+    }
+
+    pulls.filter = pulls.filter.min(pulls.filter_count() - 1);
     pulls.at = pulls.at.min(pulls.shown().len().saturating_sub(1));
 }
 
@@ -178,28 +201,57 @@ fn draw_filters(frame: &mut Frame, area: Rect, pulls: &Pulls, authors: &[(&str, 
         ..inner
     };
 
-    frame.render_widget(block, area);
-
-    for (y, &(state, name)) in (statuses.y..statuses.bottom()).zip(&STATUSES) {
-        let count = count_of(&pulls.prs, state);
-        let row = row_rect(statuses, y);
-
-        draw_filter_row(frame, row, name, count, state == pulls.status);
-    }
-
+    let rows = filter_rows(pulls, authors);
+    let cursor = (pulls.side == Side::Filters).then_some(pulls.filter);
+    let status_cursor = cursor.filter(|&k| k < STATUSES.len());
+    let author_cursor = cursor.and_then(|k| k.checked_sub(STATUSES.len()));
     let band = palette::tints().tab_bands[PRS_BAND];
-    let list = draw_band(frame, below, " Authors", band, true);
-    let all_count = count_of(&pulls.prs, pulls.status);
-    let all = ("All", all_count, pulls.author.is_none());
-    let picked = |name: &str| pulls.author.as_deref() == Some(name);
-    let rows = iter::once(all).chain(
-        authors
-            .iter()
-            .map(|&(name, count)| (name, count, picked(name))),
-    );
 
-    for (y, (name, count, is_picked)) in (list.y..list.bottom()).zip(rows) {
-        draw_filter_row(frame, row_rect(list, y), name, count, is_picked);
+    frame.render_widget(block, area);
+    draw_filter_rows(frame, statuses, &rows[..STATUSES.len()], status_cursor);
+
+    let list = draw_band(frame, below, " Authors", band, true);
+
+    draw_filter_rows(frame, list, &rows[STATUSES.len()..], author_cursor);
+}
+
+fn filter_rows<'a>(pulls: &'a Pulls, authors: &[(&'a str, usize)]) -> Vec<FilterRow<'a>> {
+    let statuses = STATUSES.iter().map(|&(state, name)| {
+        let count = count_of(&pulls.prs, state);
+
+        (name, count, state == pulls.status)
+    });
+    let all = (
+        "All",
+        count_of(&pulls.prs, pulls.status),
+        pulls.author.is_none(),
+    );
+    let picked = |name: &str| pulls.author.as_deref() == Some(name);
+    let authors = authors
+        .iter()
+        .map(|&(name, count)| (name, count, picked(name)));
+
+    let rows: Vec<FilterRow> = statuses.chain(iter::once(all)).chain(authors).collect();
+
+    assert_eq!(rows.len(), pulls.filter_count());
+
+    rows
+}
+
+fn draw_filter_rows(frame: &mut Frame, area: Rect, rows: &[FilterRow], cursor: Option<usize>) {
+    let at = cursor.unwrap_or(0);
+    let first = at.saturating_sub((area.height as usize).saturating_sub(1));
+    let select = palette::tints().select;
+    let shown = rows.iter().enumerate().skip(first);
+
+    for (y, (k, &(name, count, is_picked))) in (area.y..area.bottom()).zip(shown) {
+        let row = row_rect(area, y);
+
+        draw_filter_row(frame, row, name, count, is_picked);
+
+        if cursor == Some(k) {
+            tint(frame, row, select);
+        }
     }
 }
 
@@ -249,9 +301,8 @@ fn draw_pull_rows(frame: &mut Frame, area: Rect, pulls: &Pulls) {
             .unwrap_or(0)
             .min(AUTHOR_COLS_MAX),
     };
-    let first = pulls
-        .at
-        .saturating_sub((area.height as usize).saturating_sub(1));
+    let first = kept_top(pulls.top, pulls.at, area.height as usize);
+    let has_cursor = pulls.side == Side::List;
 
     for (y, (row, &k)) in (area.y..area.bottom()).zip(shown.iter().enumerate().skip(first)) {
         let rect = row_rect(area, y);
@@ -264,7 +315,7 @@ fn draw_pull_rows(frame: &mut Frame, area: Rect, pulls: &Pulls) {
         frame.render_widget(line, rect);
         frame.render_widget(branch.right_aligned(), branch_rect);
 
-        if row == pulls.at {
+        if has_cursor && row == pulls.at {
             tint(frame, rect, palette::tints().select);
         }
     }
@@ -357,6 +408,78 @@ pub(super) fn pulls_status(pulls: &Pulls, notice: Option<&str>) -> Line<'static>
     Line::from(format!(" pr {}/{count}{note} ", pulls.at + 1))
 }
 
+pub(super) fn pulls_key(pulls: &mut Pulls, code: KeyCode, height: usize) {
+    match (pulls.side, code) {
+        (Side::Filters, KeyCode::Char('l') | KeyCode::Right) => pulls.side = Side::List,
+        (Side::Filters, KeyCode::Enter) => pick_filter(pulls, pulls.filter),
+        (Side::List, KeyCode::Char('h') | KeyCode::Left) => pulls.side = Side::Filters,
+        (Side::Filters, code) => {
+            if let Some(filter) = moved(pulls.filter, pulls.filter_count(), code) {
+                pulls.filter = filter;
+            }
+        }
+        (Side::List, code) => {
+            if let Some(at) = moved(pulls.at, pulls.shown().len(), code) {
+                pulls.at = at;
+            }
+        }
+    }
+
+    pulls.top = kept_top(pulls.top, pulls.at, height);
+}
+
+fn moved(at: usize, count: usize, code: KeyCode) -> Option<usize> {
+    if count == 0 {
+        return None;
+    }
+
+    let last = count - 1;
+    let target = match code {
+        KeyCode::Char('j') | KeyCode::Down => (at + 1).min(last),
+        KeyCode::Char('k') | KeyCode::Up => at.saturating_sub(1).min(last),
+        KeyCode::Char('g') | KeyCode::Home => 0,
+        KeyCode::Char('G') | KeyCode::End => last,
+        _ => return None,
+    };
+
+    assert!(target < count);
+
+    Some(target)
+}
+
+fn pick_filter(pulls: &mut Pulls, filter: usize) {
+    assert!(filter < pulls.filter_count());
+
+    pulls.filter = filter;
+    pulls.at = 0;
+    pulls.top = 0;
+
+    if let Some(&(state, _)) = STATUSES.get(filter) {
+        pulls.status = state;
+
+        let author = pulls.author.as_deref();
+        let keeps =
+            author.is_some_and(|author| pulls.authors().iter().any(|&(name, _)| name == author));
+
+        if !keeps {
+            pulls.author = None;
+        }
+
+        return;
+    }
+
+    let authors = pulls.authors();
+    let author = (filter - STATUSES.len())
+        .checked_sub(1)
+        .map(|k| authors[k].0.to_owned());
+
+    pulls.author = author;
+}
+
+fn kept_top(top: usize, at: usize, height: usize) -> usize {
+    top.min(at).max((at + 1).saturating_sub(height))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -418,14 +541,125 @@ mod tests {
     }
 
     #[test]
+    fn moving_over_filters_waits_for_enter() {
+        let mut pulls = pulls();
+        let numbers = |pulls: &Pulls| -> Vec<u32> {
+            pulls.shown().iter().map(|&k| pulls.prs[k].number).collect()
+        };
+
+        pulls_key(&mut pulls, KeyCode::Char('j'), 10);
+
+        assert_eq!(pulls.filter, 1);
+        assert_eq!(pulls.status, PrState::Open);
+        assert_eq!(numbers(&pulls), [5, 3, 2]);
+
+        pulls_key(&mut pulls, KeyCode::Enter, 10);
+
+        assert_eq!(pulls.status, PrState::Merged);
+        assert_eq!(numbers(&pulls), [4]);
+
+        pulls_key(&mut pulls, KeyCode::Char('G'), 10);
+        pulls_key(&mut pulls, KeyCode::Enter, 10);
+
+        assert_eq!(pulls.filter, 4);
+        assert_eq!(pulls.status, PrState::Merged);
+        assert_eq!(pulls.author.as_deref(), Some("al"));
+        assert_eq!(numbers(&pulls), [4]);
+
+        pulls_key(&mut pulls, KeyCode::Char('g'), 10);
+        pulls_key(&mut pulls, KeyCode::Enter, 10);
+
+        assert_eq!(pulls.status, PrState::Open);
+        assert_eq!(pulls.author.as_deref(), Some("al"));
+        assert_eq!(numbers(&pulls), [3]);
+
+        pulls_key(&mut pulls, KeyCode::Char('G'), 10);
+        pulls_key(&mut pulls, KeyCode::Char('k'), 10);
+        pulls_key(&mut pulls, KeyCode::Enter, 10);
+
+        assert_eq!(pulls.author.as_deref(), Some("bo"));
+        assert_eq!(numbers(&pulls), [5, 2]);
+    }
+
+    #[test]
+    fn a_status_keeps_the_author_only_when_they_have_one_there() {
+        let mut pulls = pulls();
+
+        pick_filter(&mut pulls, 5);
+        pick_filter(&mut pulls, 1);
+
+        assert_eq!(pulls.author.as_deref(), Some("al"));
+
+        pick_filter(&mut pulls, 2);
+
+        assert_eq!(pulls.author, None);
+    }
+
+    #[test]
+    fn the_list_moves_only_once_focused_and_keeps_the_cursor_shown() {
+        let mut pulls = pulls();
+
+        pulls_key(&mut pulls, KeyCode::Char('l'), 2);
+        pulls_key(&mut pulls, KeyCode::Char('j'), 2);
+
+        assert_eq!(pulls.side, Side::List);
+        assert_eq!(pulls.status, PrState::Open);
+        assert_eq!(pulls.at, 1);
+
+        pulls_key(&mut pulls, KeyCode::Char('G'), 2);
+
+        assert_eq!(pulls.at, 2);
+        assert_eq!(pulls.top, 1);
+
+        pulls_key(&mut pulls, KeyCode::Char('j'), 2);
+        pulls_key(&mut pulls, KeyCode::Char('g'), 2);
+
+        assert_eq!(pulls.at, 0);
+        assert_eq!(pulls.top, 0);
+
+        pulls_key(&mut pulls, KeyCode::Char('h'), 2);
+
+        assert_eq!(pulls.side, Side::Filters);
+    }
+
+    #[test]
+    fn only_the_branch_and_counts_carry_their_color() {
+        let mut pulls = pulls();
+        let backend = ratatui::backend::TestBackend::new(120, 8);
+        let mut terminal = ratatui::Terminal::new(backend).expect("test terminal");
+
+        pulls.load = Load::Done;
+        terminal
+            .draw(|frame| draw_pulls(frame, frame.area(), &pulls))
+            .expect("draw");
+
+        let buffer = terminal.backend().buffer();
+        let row: String = (0..120).map(|x| buffer[(x, 0)].symbol()).collect();
+        let at = |text: &str| row.find(text).expect("text on the row") as u16;
+
+        assert_eq!(buffer[(at("title 5"), 0)].fg, Color::Reset);
+        assert_eq!(buffer[(at("branch/5"), 0)].fg, Color::Magenta);
+        assert_eq!(buffer[(at("Open"), 0)].fg, Color::Blue);
+    }
+
+    #[test]
+    fn an_empty_list_ignores_moves() {
+        assert_eq!(moved(0, 0, KeyCode::Char('j')), None);
+        assert_eq!(moved(4, 3, KeyCode::Char('k')), Some(2));
+        assert_eq!(moved(1, 3, KeyCode::Char('x')), None);
+    }
+
+    #[test]
     fn a_load_keeps_the_cursor_and_author_in_range() {
         let mut pulls = pulls();
 
         pulls.at = 2;
+        pulls.filter = 5;
         pulls.author = Some("gone".to_owned());
         land_pulls(&mut pulls, Ok(vec![pr(9, PrState::Open, "al")]));
 
         assert_eq!(pulls.author, None);
+        assert_eq!(pulls.filter, 3);
         assert_eq!(pulls.at, 0);
         assert!(!pulls.is_loading());
 

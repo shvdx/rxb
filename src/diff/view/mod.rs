@@ -150,7 +150,16 @@ const COMMIT_HINTS: &[&str] = &[
     "q quit",
 ];
 
-const PR_HINTS: &[&str] = &["r reload", "tab tabs", ": cmd", "? help", "q quit"];
+const PR_HINTS: &[&str] = &[
+    "j/k",
+    "enter apply",
+    "h/l panes",
+    "r reload",
+    "tab tabs",
+    ": cmd",
+    "? help",
+    "q quit",
+];
 const PROMPT_HINTS: &[&str] = &["enter keep", "esc cancel"];
 const COMMAND_HINTS: &[&str] = &["tab/↑ older", "↓ newer", "enter run", "esc cancel"];
 const HELP_HINTS: &[&str] = &["j/k scroll", "g/G top/bottom", "esc close"];
@@ -209,6 +218,16 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("space", "switch to branch (branch pane)"),
             ("\\", "hide / show branches"),
             ("esc", "close commit, clear find"),
+        ],
+    ),
+    (
+        "pull requests",
+        &[
+            ("j / k", "move"),
+            ("gg / G", "top / bottom"),
+            ("enter", "apply the status or author filter"),
+            ("h / l", "filters / list"),
+            ("r", "load pull requests again"),
         ],
     ),
     (

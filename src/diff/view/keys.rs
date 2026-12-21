@@ -50,6 +50,8 @@ pub(super) fn on_key(
 
     if layout.in_log {
         log_key(state, key.code);
+    } else if state.tab == Tab::Prs {
+        pulls_key(&mut state.pulls, key.code, layout.height);
     } else {
         screen_key(terminal, state, layout, key)?;
     }
@@ -175,7 +177,7 @@ fn screen_key(
         return Ok(());
     }
 
-    if matches!(tab, Tab::Prs | Tab::Stash) {
+    if tab == Tab::Stash {
         return Ok(());
     }
 
