@@ -39,8 +39,10 @@ A keyboard-first git view: stage changes down to single lines, browse commits wi
 branches, resolve conflicts, commit, fetch, pull and push. Run it inside a repository:
 
 ```sh
-rxb diff               # opens on the Diff tab
-rxb diff -t commits    # or start on another tab: diff, commits, prs, stash
+rxb diff                    # opens on the Diff tab
+rxb diff -t commits         # or start on another tab: diff, commits, prs, stash
+rxb diff pr 12              # opens pull request #12 on the PRs tab
+rxb diff pr 12 owner/repo   # any GitHub repo, no checkout needed; PRs is the only tab
 ```
 
 Press `?` for every key.
@@ -53,7 +55,23 @@ vim, nvim, nano and emacs open at the cursor's line).
 **Commits** shows the branches on the left, with remote branches folded under their remote, and
 the log of the selected branch with its graph on the right. `enter` opens a commit's diff.
 
-**PRs** and **Stash** are not built yet.
+**PRs** needs the [GitHub CLI](https://cli.github.com) (`gh`), logged in. The left pane has
+Open, Merged and Closed with the repo's totals, then the authors of the picked status. The list
+shows the newest 200, and its last row loads the next 200. `enter` opens a pull request with three
+tabs:
+
+- **Overview**: the description, pending review comments, and the conversation. Each review lists
+  its comments with the lines they were left on. `enter` on one opens Changes at that line.
+- **Checks**: workflow jobs. `enter` expands a job into its steps, or opens a step in the browser.
+- **Changes**: all changes, or one commit, then its files and diff. Lines with comments carry a
+  `●` and the comments sit under them. `enter` on such a line lets you reply (`r`) or resolve
+  (`x`).
+
+A review stays on your machine until you send it: `c` on diff lines adds a pending comment, and `R`
+sends them all as a comment, an approval or a request for changes. `c` in Overview comments on the
+pull request right away. `M` merges (merge, squash or rebase) or closes it, and asks before it does.
+
+**Stash** is not built yet.
 
 ### Keys
 
@@ -75,11 +93,26 @@ the log of the selected branch with its graph on the right. `enter` opens a comm
 | `r`                   | reload                                |
 | `q`                   | quit                                  |
 
+In a pull request:
+
+| Key                | Does                                            |
+| ------------------ | ----------------------------------------------- |
+| `1`-`3`, `h` / `l` | Overview, Checks, Changes                       |
+| `c`                | comment on diff lines; in Overview, on the PR   |
+| `R`                | send the review                                 |
+| `enter`            | on a commented line: reply (`r`), resolve (`x`) |
+| `d` `d`            | delete a pending comment in Overview            |
+| `Y`                | copy a link to the lines or file                |
+| `M`                | merge or close                                  |
+| `o`                | open in the browser                             |
+| `esc`              | back, then close                                |
+
 ### Mouse
 
-Click a tab, file, folder, branch or commit to pick it. The wheel scrolls the pane under the
-pointer. Dragging over the diff selects those lines and copies them. Hold `shift` (or `option` in
-some terminals) to use the terminal's own text selection.
+Click a tab, file, folder, branch, commit or pull request to pick it. In PRs, a click on a
+filter applies it, and a click on the row already picked opens it, like `enter`. The wheel
+scrolls the pane under the pointer. Dragging over the diff selects those lines and copies them.
+Hold `shift` (or `option` in some terminals) to use the terminal's own text selection.
 
 ### Terminal support
 
