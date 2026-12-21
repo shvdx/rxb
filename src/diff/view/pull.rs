@@ -18,6 +18,8 @@ const NOTE_INDENT: usize = 2;
 const COMMIT_ROWS_MAX: usize = 7;
 const MESSAGE_ROWS_MIN: usize = 3;
 const HUNK_LINES_MAX: usize = 4;
+const HEAD_ROWS: u16 = 6;
+const TAB_ROW: u16 = 4;
 const ASK_TEXT: &str = " c comment · a approve · r request changes · esc cancel ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +52,7 @@ struct PullView {
     blank: Screen,
     pick: usize,
     pick_top: usize,
+    pick_rows: usize,
     in_commits: bool,
     commit_load: Option<(usize, Receiver<io::Result<String>>)>,
     commit_error: Option<String>,
@@ -458,6 +461,7 @@ fn land_pull(opened: &mut Opened, loaded: io::Result<(PrDetail, String)>) {
                 blank: patch_screen(""),
                 pick: 0,
                 pick_top: 0,
+                pick_rows: 0,
                 in_commits: true,
                 commit_load: None,
                 commit_error: None,
@@ -600,6 +604,7 @@ pub(super) fn prepare_pull(opened: &mut Opened, width: usize, cap: usize) {
     let rows = view.screens.len().min(room).min(COMMIT_ROWS_MAX);
 
     view.pick_top = kept_top(view.pick_top, view.pick, rows);
+    view.pick_rows = rows;
     lines.push(rule);
     lines.extend(commit_rows(view, rows));
 
@@ -617,6 +622,104 @@ pub(super) fn prepare_pull(opened: &mut Opened, width: usize, cap: usize) {
     };
 
     screen.head = lines;
+}
+
+pub(super) fn pull_clicks(opened: &Opened, area: Rect) -> Vec<(Rect, PullSpot)> {
+    let Some(view) = &opened.view else {
+        return Vec::new();
+    };
+
+    let row = |y: u16| row_rect(area, area.y + y).intersection(area);
+    let mut clicks = Vec::new();
+    let mut x = area.x + 1;
+
+    for (k, (&(_, name), count)) in PULL_TABS.iter().zip(tab_counts(&view.detail)).enumerate() {
+        let width = (name.width() + count.to_string().len() + 3) as u16;
+
+        clicks.push((
+            Rect {
+                x,
+                width,
+                ..row(TAB_ROW)
+            },
+            PullSpot::Tab(k),
+        ));
+        x += width + 1;
+    }
+
+    let top = match PULL_TABS[opened.tab].0 {
+        PullTab::Changes => {
+            let rows = (0..view.pick_rows as u16).map(|r| {
+                (
+                    row(HEAD_ROWS + r),
+                    PullSpot::Commit(view.pick_top + r as usize),
+                )
+            });
+
+            clicks.extend(rows);
+            return clicks;
+        }
+        PullTab::Overview => opened.overview.top(),
+        PullTab::Checks => opened.scroll,
+    };
+    let page = HEAD_ROWS..area.height;
+
+    clicks.extend(page.map(|y| (row(y), PullSpot::Line(top + (y - HEAD_ROWS) as usize))));
+
+    clicks
+}
+
+pub(super) fn pull_mouse(opened: &mut Opened, spot: PullSpot, wheel: Option<bool>) -> PullFlow {
+    let enter = |opened: &mut Opened| pull_key(opened, KeyCode::Enter);
+    let Some(view) = opened.view.as_mut() else {
+        return PullFlow::Done;
+    };
+
+    if let Some(down) = wheel {
+        let step = if down {
+            KeyCode::Char('j')
+        } else {
+            KeyCode::Char('k')
+        };
+
+        if matches!(spot, PullSpot::Commit(_)) {
+            view.in_commits = true;
+        }
+
+        return pull_key(opened, step);
+    }
+
+    match spot {
+        PullSpot::Tab(tab) => {
+            opened.tab = tab;
+            opened.scroll = 0;
+            PullFlow::Done
+        }
+        PullSpot::Commit(pick) if view.in_commits && view.pick == pick => enter(opened),
+        PullSpot::Commit(pick) => {
+            pick_commit(view, pick);
+            view.in_commits = true;
+            PullFlow::Done
+        }
+        PullSpot::Line(line) => {
+            let picked = match PULL_TABS[opened.tab].0 {
+                PullTab::Overview => {
+                    let (_, items) = overview_page(view, opened.overview.cols);
+
+                    opened.overview.pick_line(&items, line)
+                }
+                PullTab::Checks => view.checks.pick_line(&view.detail.runs, line),
+                PullTab::Changes => None,
+            };
+
+            if picked == Some(true) {
+                enter(opened)
+            } else {
+                PullFlow::Done
+            }
+        }
+        PullSpot::Filter(_) | PullSpot::Pull(_) => PullFlow::Done,
+    }
 }
 
 pub(super) fn draw_pick_message(frame: &mut Frame, area: Rect, head_rows: u16, message: String) {
@@ -646,6 +749,9 @@ pub(super) fn draw_pull(frame: &mut Frame, area: Rect, opened: &mut Opened) {
         height: (lines.len() as u16 + 1).min(area.height),
         ..area
     };
+
+    assert_eq!(lines.len() as u16 + 1, HEAD_ROWS);
+    assert_eq!(lines.len() as u16 - 1, TAB_ROW);
     let page = Rect {
         y: head.bottom(),
         height: area.height - head.height,
@@ -2102,6 +2208,53 @@ mod tests {
             PullFlow::Notice("only an open pull request merges or closes".to_owned())
         );
         assert!(!opened.is_asking());
+    }
+
+    #[test]
+    fn clicks_land_on_tabs_lines_and_commits() {
+        let mut opened = opened();
+        let area = Rect::new(0, 0, 80, 20);
+
+        land_pull(&mut opened, Ok((reviewed(), String::new())));
+
+        let clicks = pull_clicks(&opened, area);
+        let tabs = tabs_line(tab_counts(&opened.view.as_ref().expect("view").detail), 0);
+        let text = tabs.to_string();
+
+        for (k, name) in ["Overview", "Checks", "Changes"].into_iter().enumerate() {
+            let (rect, spot) = clicks[k];
+            let column = text.find(name).expect("tab name");
+
+            assert_eq!(spot, PullSpot::Tab(k));
+            assert_eq!(rect.y, TAB_ROW);
+            assert!(rect.x as usize <= column);
+            assert!(column + name.len() <= rect.right() as usize);
+        }
+
+        assert_eq!(
+            clicks[3],
+            (Rect::new(0, HEAD_ROWS, 80, 1), PullSpot::Line(0))
+        );
+        assert_eq!(
+            pull_mouse(&mut opened, PullSpot::Tab(2), None),
+            PullFlow::Done
+        );
+        assert_eq!(PULL_TABS[opened.tab].0, PullTab::Changes);
+
+        opened.view.as_mut().expect("view").pick_rows = 1;
+
+        let clicks = pull_clicks(&opened, area);
+
+        assert_eq!(clicks.len(), 4);
+        assert_eq!(
+            clicks[3],
+            (Rect::new(0, HEAD_ROWS, 80, 1), PullSpot::Commit(0))
+        );
+        assert_eq!(
+            pull_mouse(&mut opened, PullSpot::Commit(0), None),
+            PullFlow::Done
+        );
+        assert!(!opened.in_commits());
     }
 
     fn placed(view: &PullView) -> Vec<(&str, &str, &str, NoteKind)> {

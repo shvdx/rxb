@@ -20,6 +20,21 @@ pub(super) struct OverviewNav {
     pub(super) cols: usize,
 }
 
+impl OverviewNav {
+    pub(super) fn top(&self) -> usize {
+        self.top
+    }
+
+    pub(super) fn pick_line(&mut self, items: &[PageItem], line: usize) -> Option<bool> {
+        let at = items.iter().position(|(range, _)| range.contains(&line))?;
+        let was_picked = self.at == at;
+
+        self.at = at;
+
+        Some(was_picked)
+    }
+}
+
 pub(super) fn overview_key(nav: &mut OverviewNav, items: &[PageItem], code: KeyCode) -> PullFlow {
     assert!(!items.is_empty());
 
@@ -210,5 +225,21 @@ mod tests {
             overview_key(&mut nav, &items, KeyCode::Esc),
             PullFlow::Close
         );
+    }
+
+    #[test]
+    fn a_clicked_line_picks_its_item_and_reports_a_second_click() {
+        let items = [
+            (0..2, OverviewItem::Top),
+            (3..5, OverviewItem::Note),
+            (5..8, OverviewItem::Comment(0)),
+        ];
+        let mut nav = OverviewNav::default();
+
+        assert_eq!(nav.pick_line(&items, 6), Some(false));
+        assert_eq!(nav.pick_line(&items, 7), Some(true));
+        assert_eq!(nav.pick_line(&items, 2), None);
+        assert_eq!(nav.pick_line(&items, 9), None);
+        assert_eq!(nav.pick_line(&items, 3), Some(false));
     }
 }

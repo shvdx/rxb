@@ -36,6 +36,20 @@ impl Checklist {
         }
     }
 
+    pub(super) fn pick_line(&mut self, runs: &[Run], line: usize) -> Option<bool> {
+        let row = *check_rows(self, runs).get(line)?;
+
+        if !matches!(row, CheckRow::Run(_) | CheckRow::Step(..)) {
+            return None;
+        }
+
+        let was_picked = self.at == row;
+
+        self.at = row;
+
+        Some(was_picked)
+    }
+
     pub(super) fn is_loading(&self) -> bool {
         self.steps
             .iter()

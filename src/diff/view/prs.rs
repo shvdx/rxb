@@ -34,6 +34,16 @@ pub(super) struct Pulls {
     load: Load,
     error: Option<String>,
     opened: Option<Opened>,
+    clicks: Vec<(Rect, PullSpot)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PullSpot {
+    Filter(usize),
+    Pull(usize),
+    Tab(usize),
+    Line(usize),
+    Commit(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,7 +71,15 @@ impl Pulls {
             load: Load::Idle,
             error: None,
             opened: None,
+            clicks: Vec::new(),
         }
+    }
+
+    pub(super) fn mark_clicks(&mut self, area: Rect) {
+        self.clicks = self
+            .opened
+            .as_ref()
+            .map_or_else(Vec::new, |opened| pull_clicks(opened, area));
     }
 
     pub(super) fn open(&mut self, number: u32) {
@@ -226,6 +244,7 @@ pub(super) fn draw_pulls_popup(frame: &mut Frame, area: Rect, pulls: &Pulls) {
 pub(super) fn draw_pulls(frame: &mut Frame, area: Rect, pulls: &mut Pulls) {
     if let Some(opened) = pulls.opened.as_mut() {
         draw_pull(frame, area, opened);
+        pulls.mark_clicks(area);
         return;
     }
 
@@ -249,8 +268,94 @@ pub(super) fn draw_pulls(frame: &mut Frame, area: Rect, pulls: &mut Pulls) {
         ..area
     };
 
-    draw_filters(frame, pane, pulls, &authors);
-    draw_pull_rows(frame, list, pulls);
+    let filters = draw_filters(frame, pane, pulls, &authors);
+    let rows = draw_pull_rows(frame, list, pulls);
+
+    pulls.clicks = filters
+        .into_iter()
+        .map(|(rect, k)| (rect, PullSpot::Filter(k)))
+        .chain(rows.into_iter().map(|(rect, k)| (rect, PullSpot::Pull(k))))
+        .collect();
+}
+
+pub(super) fn pulls_mouse(state: &mut State, height: usize, event: MouseEvent) -> bool {
+    let pulls = &mut state.pulls;
+
+    if pulls.is_asking() {
+        return true;
+    }
+
+    let at = Position::new(event.column, event.row);
+    let Some(spot) = pulls
+        .clicks
+        .iter()
+        .rev()
+        .find(|(rect, _)| rect.contains(at))
+        .map(|&(_, spot)| spot)
+    else {
+        return false;
+    };
+    let wheel = match event.kind {
+        MouseEventKind::ScrollDown => Some(true),
+        MouseEventKind::ScrollUp => Some(false),
+        MouseEventKind::Down(MouseButton::Left) => None,
+        _ => return true,
+    };
+
+    let Some(opened) = pulls.opened.as_mut() else {
+        list_mouse(pulls, spot, wheel, height);
+        return true;
+    };
+
+    match pull_mouse(opened, spot, wheel) {
+        PullFlow::Notice(text) => state.notice = Some(text),
+        PullFlow::Open(url) => state.notice = Some(opened_in_browser(&url)),
+        _ => {}
+    }
+
+    true
+}
+
+fn list_mouse(pulls: &mut Pulls, spot: PullSpot, wheel: Option<bool>, height: usize) {
+    let side = match spot {
+        PullSpot::Filter(_) => Side::Filters,
+        _ => Side::List,
+    };
+
+    if let Some(down) = wheel {
+        let step = if down {
+            KeyCode::Char('j')
+        } else {
+            KeyCode::Char('k')
+        };
+
+        pulls.side = side;
+        pulls_key(pulls, step, height);
+        return;
+    }
+
+    match spot {
+        PullSpot::Filter(k) => {
+            pulls.side = Side::Filters;
+            pulls.filter = k;
+            pulls_key(pulls, KeyCode::Enter, height);
+        }
+        PullSpot::Pull(row) if pulls.side == Side::List && pulls.at == row => {
+            pulls_key(pulls, KeyCode::Enter, height);
+        }
+        PullSpot::Pull(row) => {
+            pulls.side = Side::List;
+            pulls.at = row;
+        }
+        PullSpot::Tab(_) | PullSpot::Line(_) | PullSpot::Commit(_) => {}
+    }
+}
+
+fn opened_in_browser(url: &str) -> String {
+    match diff::open_url(url) {
+        Ok(()) => "opened in the browser".to_owned(),
+        Err(err) => format!("could not open the browser: {err}"),
+    }
 }
 
 fn filter_cols(name: &str, count: usize) -> usize {
@@ -261,9 +366,14 @@ fn count_of(prs: &[Pr], state: PrState) -> usize {
     prs.iter().filter(|pr| pr.state == state).count()
 }
 
-fn draw_filters(frame: &mut Frame, area: Rect, pulls: &Pulls, authors: &[(&str, usize)]) {
+fn draw_filters(
+    frame: &mut Frame,
+    area: Rect,
+    pulls: &Pulls,
+    authors: &[(&str, usize)],
+) -> Vec<(Rect, usize)> {
     if area.width == 0 {
-        return;
+        return Vec::new();
     }
 
     let block = Block::new()
@@ -287,11 +397,18 @@ fn draw_filters(frame: &mut Frame, area: Rect, pulls: &Pulls, authors: &[(&str, 
     let band = palette::tints().tab_bands[PRS_BAND];
 
     frame.render_widget(block, area);
-    draw_filter_rows(frame, statuses, &rows[..STATUSES.len()], status_cursor);
 
+    let mut drawn = draw_filter_rows(frame, statuses, &rows[..STATUSES.len()], status_cursor);
     let list = draw_band(frame, below, " Authors", band, true);
+    let authors = draw_filter_rows(frame, list, &rows[STATUSES.len()..], author_cursor);
 
-    draw_filter_rows(frame, list, &rows[STATUSES.len()..], author_cursor);
+    drawn.extend(
+        authors
+            .into_iter()
+            .map(|(rect, k)| (rect, k + STATUSES.len())),
+    );
+
+    drawn
 }
 
 fn filter_rows<'a>(pulls: &'a Pulls, authors: &[(&'a str, usize)]) -> Vec<FilterRow<'a>> {
@@ -317,21 +434,31 @@ fn filter_rows<'a>(pulls: &'a Pulls, authors: &[(&'a str, usize)]) -> Vec<Filter
     rows
 }
 
-fn draw_filter_rows(frame: &mut Frame, area: Rect, rows: &[FilterRow], cursor: Option<usize>) {
+fn draw_filter_rows(
+    frame: &mut Frame,
+    area: Rect,
+    rows: &[FilterRow],
+    cursor: Option<usize>,
+) -> Vec<(Rect, usize)> {
     let at = cursor.unwrap_or(0);
     let first = at.saturating_sub((area.height as usize).saturating_sub(1));
     let select = palette::tints().select;
     let shown = rows.iter().enumerate().skip(first);
 
+    let mut drawn = Vec::new();
+
     for (y, (k, &(name, count, is_picked))) in (area.y..area.bottom()).zip(shown) {
         let row = row_rect(area, y);
 
         draw_filter_row(frame, row, name, count, is_picked);
+        drawn.push((row, k));
 
         if cursor == Some(k) {
             tint(frame, row, select);
         }
     }
+
+    drawn
 }
 
 fn draw_filter_row(frame: &mut Frame, area: Rect, name: &str, count: usize, is_picked: bool) {
@@ -355,12 +482,12 @@ fn draw_filter_row(frame: &mut Frame, area: Rect, name: &str, count: usize, is_p
     frame.render_widget(count.right_aligned(), area);
 }
 
-fn draw_pull_rows(frame: &mut Frame, area: Rect, pulls: &Pulls) {
+fn draw_pull_rows(frame: &mut Frame, area: Rect, pulls: &Pulls) -> Vec<(Rect, usize)> {
     let shown = pulls.shown();
 
     if let Some(message) = pulls_message(pulls, shown.is_empty()) {
         draw_message(frame, area, message);
-        return;
+        return Vec::new();
     }
 
     let prs = shown.iter().map(|&k| &pulls.prs[k]);
@@ -380,6 +507,8 @@ fn draw_pull_rows(frame: &mut Frame, area: Rect, pulls: &Pulls) {
     let first = kept_top(pulls.top, pulls.at, area.height as usize);
     let has_cursor = pulls.side == Side::List;
 
+    let mut drawn = Vec::new();
+
     for (y, (row, &k)) in (area.y..area.bottom()).zip(shown.iter().enumerate().skip(first)) {
         let rect = row_rect(area, y);
         let branch_rect = Rect {
@@ -394,7 +523,11 @@ fn draw_pull_rows(frame: &mut Frame, area: Rect, pulls: &Pulls) {
         if has_cursor && row == pulls.at {
             tint(frame, rect, palette::tints().select);
         }
+
+        drawn.push((rect, row));
     }
+
+    drawn
 }
 
 pub(super) fn draw_message(frame: &mut Frame, area: Rect, message: String) {
@@ -574,10 +707,7 @@ fn pull_effect(
             Ok(()) => "copied the link".to_owned(),
             Err(err) => failure(&err),
         },
-        PullFlow::Open(url) => match diff::open_url(&url) {
-            Ok(()) => "opened in the browser".to_owned(),
-            Err(err) => format!("could not open the browser: {err}"),
-        },
+        PullFlow::Open(url) => opened_in_browser(&url),
         PullFlow::Close
         | PullFlow::Done
         | PullFlow::Screen
@@ -764,6 +894,28 @@ mod tests {
         pulls.status = PrState::Closed;
 
         assert_eq!(pulls.authors(), [("cy", 1)]);
+    }
+
+    #[test]
+    fn a_click_applies_a_filter_and_picks_a_row() {
+        let mut pulls = pulls();
+
+        list_mouse(&mut pulls, PullSpot::Filter(1), None, 10);
+
+        assert_eq!(pulls.status, PrState::Merged);
+        assert_eq!(pulls.side, Side::List);
+
+        list_mouse(&mut pulls, PullSpot::Filter(0), None, 10);
+        list_mouse(&mut pulls, PullSpot::Pull(2), None, 10);
+
+        assert_eq!((pulls.side, pulls.at), (Side::List, 2));
+        assert!(pulls.opened.is_none());
+
+        list_mouse(&mut pulls, PullSpot::Pull(2), Some(false), 10);
+        list_mouse(&mut pulls, PullSpot::Filter(0), Some(true), 10);
+
+        assert_eq!((pulls.side, pulls.at, pulls.filter), (Side::Filters, 1, 1));
+        assert_eq!(pulls.status, PrState::Open);
     }
 
     #[test]

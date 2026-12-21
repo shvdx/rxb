@@ -638,6 +638,10 @@ pub(super) fn on_mouse(state: &mut State, layout: &Layout, event: MouseEvent) ->
         return Ok(());
     }
 
+    if state.tab == Tab::Prs && pulls_mouse(state, layout.height, event) {
+        return Ok(());
+    }
+
     let spot = spot_at(&state.spots, event.column, event.row);
 
     match (event.kind, spot) {

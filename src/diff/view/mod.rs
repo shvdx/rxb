@@ -805,6 +805,10 @@ fn draw_frame(frame: &mut Frame, state: &mut State, layout: &Layout) {
         state.drawn = draw_screen(frame, body, state, layout, &mut spots);
         state.spots.extend(spots);
 
+        if state.tab == Tab::Prs {
+            state.pulls.mark_clicks(body);
+        }
+
         if state.tab == Tab::Prs
             && let Some(message) = state.pulls.pick_message()
         {
