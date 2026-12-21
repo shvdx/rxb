@@ -26,8 +26,9 @@ const THREADS_QUERY: &str = "query($owner: String!, $repo: String!, $number: Int
       reviewThreads(first: 100) {
         nodes {
           path line startLine originalLine originalStartLine diffSide startDiffSide isOutdated
+          isResolved
           comments(first: 100) {
-            nodes { author { login } body createdAt pullRequestReview { id } }
+            nodes { author { login } body createdAt diffHunk pullRequestReview { id } }
           }
         }
       }
@@ -110,6 +111,8 @@ pub(super) struct Thread {
     pub(super) start: (Side, u32),
     pub(super) end: (Side, u32),
     pub(super) is_outdated: bool,
+    pub(super) is_resolved: bool,
+    pub(super) hunk: String,
     pub(super) comments: Vec<ThreadComment>,
 }
 
@@ -660,13 +663,19 @@ fn thread_of(thread: &Value, now: u64) -> io::Result<Thread> {
         Err(_) => side,
     };
     let is_outdated = thread.get("isOutdated").and_then(Value::as_bool) == Some(true);
+    let is_resolved = thread.get("isResolved").and_then(Value::as_bool) == Some(true);
     let line = number("line")
         .or_else(|| number("originalLine"))
         .ok_or_else(|| missing("line"))?;
     let start_line = number("startLine")
         .or_else(|| number("originalStartLine"))
         .unwrap_or(line);
-    let comments = list(thread.get("comments").unwrap_or(&Value::Null), "nodes")
+    let nodes = list(thread.get("comments").unwrap_or(&Value::Null), "nodes");
+    let hunk = nodes
+        .first()
+        .and_then(|first| text(first, "diffHunk").ok())
+        .unwrap_or_default();
+    let comments = nodes
         .iter()
         .map(|comment| thread_comment_of(comment, now))
         .collect::<io::Result<Vec<ThreadComment>>>()?;
@@ -679,6 +688,8 @@ fn thread_of(thread: &Value, now: u64) -> io::Result<Thread> {
         start: (start_side, start_line),
         end: (side, line),
         is_outdated,
+        is_resolved,
+        hunk: hunk.to_owned(),
         comments,
     })
 }
@@ -933,8 +944,9 @@ mod tests {
         let json = r#"{"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": [
             {"path": "src/a.rs", "line": 368, "startLine": 368, "originalLine": 368,
              "originalStartLine": null, "diffSide": "LEFT", "startDiffSide": null,
-             "isOutdated": false, "comments": {"nodes": [
+             "isOutdated": false, "isResolved": true, "comments": {"nodes": [
                 {"author": {"login": "al"}, "body": " nit \n", "createdAt": "2026-12-20T17:20:00Z",
+                 "diffHunk": "@@ -1 +1 @@\n-a",
                  "pullRequestReview": {"id": "PRR_1"}},
                 {"author": null, "body": "ok", "createdAt": "2026-12-20T17:21:00Z",
                  "pullRequestReview": {"id": "PRR_2"}}
@@ -950,6 +962,8 @@ mod tests {
         assert_eq!(threads[0].start, (Side::Left, 368));
         assert_eq!(threads[0].end, (Side::Left, 368));
         assert!(!threads[0].is_outdated);
+        assert!(threads[0].is_resolved);
+        assert_eq!(threads[0].hunk, "@@ -1 +1 @@\n-a");
 
         let comments: Vec<(&str, &str, &str)> = threads[0]
             .comments
@@ -971,6 +985,8 @@ mod tests {
         assert_eq!(threads[1].start, (Side::Right, 10));
         assert_eq!(threads[1].end, (Side::Right, 14));
         assert!(threads[1].is_outdated);
+        assert!(!threads[1].is_resolved);
+        assert_eq!(threads[1].hunk, "");
         assert!(parse_threads(r#"{"errors": [{"message": "no"}]}"#, NOW).is_err());
         assert!(parse_threads("not json", NOW).is_err());
     }

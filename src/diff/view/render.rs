@@ -187,10 +187,10 @@ pub(super) fn note_rows(notes: &[LineNote], cols: usize) -> Vec<Line<'static>> {
     let mut rows = Vec::new();
 
     for note in notes {
-        let color = if note.is_pending {
-            Color::Yellow
-        } else {
-            Color::Blue
+        let color = match note.kind {
+            NoteKind::Posted => Color::Blue,
+            NoteKind::Pending => Color::Yellow,
+            NoteKind::Resolved => palette::tints().muted,
         };
         let bar = || {
             vec![
@@ -569,12 +569,12 @@ mod tests {
             LineNote {
                 head: "al · 1 hour ago".to_owned(),
                 body: "use a slice here".to_owned(),
-                is_pending: false,
+                kind: NoteKind::Posted,
             },
             LineNote {
                 head: "pending".to_owned(),
                 body: "why".to_owned(),
-                is_pending: true,
+                kind: NoteKind::Pending,
             },
         ];
         let rows: Vec<String> = note_rows(&notes, 22).iter().map(Line::to_string).collect();

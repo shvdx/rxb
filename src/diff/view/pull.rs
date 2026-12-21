@@ -17,6 +17,7 @@ const PULL_TABS: [(PullTab, &str); 3] = [
 const NOTE_INDENT: usize = 2;
 const COMMIT_ROWS_MAX: usize = 7;
 const MESSAGE_ROWS_MIN: usize = 3;
+const HUNK_LINES_MAX: usize = 4;
 const ASK_TEXT: &str = " c comment · a approve · r request changes · esc cancel ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -372,10 +373,15 @@ fn place_notes(view: &mut PullView) {
             continue;
         };
 
+        if thread.is_resolved {
+            patch.notes[at].push(resolved_note(thread));
+            continue;
+        }
+
         patch.notes[at].extend(thread.comments.iter().map(|comment| LineNote {
             head: format!("{} · {}", comment.author, comment.age),
             body: comment.body.clone(),
-            is_pending: false,
+            kind: NoteKind::Posted,
         }));
     }
 
@@ -387,11 +393,30 @@ fn place_notes(view: &mut PullView) {
         patch.notes[at].push(LineNote {
             head: "pending".to_owned(),
             body: draft.body.clone(),
-            is_pending: true,
+            kind: NoteKind::Pending,
         });
     }
 
     assert_eq!(patch.notes.len(), patch.lines.len());
+}
+
+fn resolved_note(thread: &gh::Thread) -> LineNote {
+    assert!(thread.is_resolved);
+
+    let head = match thread.comments.first() {
+        Some(first) => {
+            let line = first.body.lines().next().unwrap_or_default();
+
+            format!("resolved · {} · {line}", first.author)
+        }
+        None => "resolved".to_owned(),
+    };
+
+    LineNote {
+        head,
+        body: String::new(),
+        kind: NoteKind::Resolved,
+    }
 }
 
 fn line_at(patch: &Patch, path: &str, (side, number): (Side, u32)) -> Option<usize> {
@@ -861,24 +886,71 @@ fn review_comment_lines(detail: &PrDetail, review: &str, width: usize) -> Vec<Li
         } else {
             ""
         };
-        let comments = thread
-            .comments
-            .iter()
-            .filter(|comment| comment.review == review);
+        let resolved = if thread.is_resolved {
+            " · resolved"
+        } else {
+            ""
+        };
+        let room = width.saturating_sub(body_indent.len());
 
-        for comment in comments {
+        for (k, comment) in thread.comments.iter().enumerate() {
+            if comment.review != review {
+                continue;
+            }
+
             lines.push(Line::from(vec![
                 Span::raw(indent.clone()),
-                Span::styled(format!("{label}{outdated}"), muted),
+                Span::styled(format!("{label}{outdated}{resolved}"), muted),
             ]));
 
-            for row in word_wrap(&comment.body, width.saturating_sub(body_indent.len())) {
+            if k == 0 {
+                lines.extend(hunk_lines(thread, &body_indent, room));
+            }
+
+            for row in word_wrap(&comment.body, room) {
                 lines.push(Line::raw(format!("{body_indent}{row}")));
             }
         }
     }
 
     lines
+}
+
+fn hunk_lines(thread: &gh::Thread, indent: &str, cols: usize) -> Vec<Line<'static>> {
+    let gh::Thread { path, hunk, .. } = thread;
+
+    if hunk.is_empty() {
+        return Vec::new();
+    }
+
+    let patch = format!("diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n{hunk}\n");
+    let parsed = diff::parse(&patch);
+    let code_lines: Vec<&diff::Line> = parsed.iter().filter(|line| code(line).is_some()).collect();
+    let tail = &code_lines[code_lines.len().saturating_sub(HUNK_LINES_MAX)..];
+
+    assert!(tail.len() <= HUNK_LINES_MAX);
+
+    tail.iter()
+        .flat_map(|line| row(line, &[], &[], cols))
+        .map(|shown| owned_row(shown, indent, cols))
+        .collect()
+}
+
+fn owned_row(shown: Line<'_>, indent: &str, cols: usize) -> Line<'static> {
+    let style = shown.style;
+    let pad = cols.saturating_sub(shown.width());
+    let spans = shown
+        .spans
+        .into_iter()
+        .map(|span| Span::styled(span.content.into_owned(), style.patch(span.style)));
+
+    let mut spans: Vec<Span<'static>> = iter::once(Span::raw(indent.to_owned()))
+        .chain(spans)
+        .collect();
+
+    spans.push(Span::styled(" ".repeat(pad), style));
+
+    Line::from(spans)
 }
 
 fn commit_rows(view: &PullView, rows: usize) -> Vec<Line<'static>> {
@@ -1529,11 +1601,13 @@ mod tests {
     #[test]
     fn comments_sit_under_the_lines_they_end_on() {
         let patch = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n a\n-b\n+c\n d\n";
-        let thread = |path: &str, end, is_outdated, body: &str| gh::Thread {
+        let thread = |path: &str, end, body: &str| gh::Thread {
             path: path.to_owned(),
             start: end,
             end,
-            is_outdated,
+            is_outdated: false,
+            is_resolved: false,
+            hunk: String::new(),
             comments: vec![gh::ThreadComment {
                 author: "al".to_owned(),
                 age: "1 hour ago".to_owned(),
@@ -1544,11 +1618,14 @@ mod tests {
         let mut noted = detail(12);
 
         noted.threads = vec![
-            thread("f", (Side::Left, 2), false, "old b"),
-            thread("f", (Side::Right, 3), false, "new d"),
-            thread("f", (Side::Right, 1), true, "gone"),
-            thread("g", (Side::Right, 1), false, "elsewhere"),
+            thread("f", (Side::Left, 2), "old b"),
+            thread("f", (Side::Right, 3), "new d"),
+            thread("f", (Side::Right, 1), "gone"),
+            thread("g", (Side::Right, 1), "elsewhere"),
+            thread("f", (Side::Right, 1), "fixed\nfor real"),
         ];
+        noted.threads[2].is_outdated = true;
+        noted.threads[4].is_resolved = true;
 
         let mut opened = opened();
 
@@ -1567,19 +1644,20 @@ mod tests {
         assert_eq!(
             placed(view),
             [
-                ("b", "al · 1 hour ago", "old b", false),
-                ("c", "pending", "why c", true),
-                ("d", "al · 1 hour ago", "new d", false),
+                ("a", "resolved · al · fixed", "", NoteKind::Resolved),
+                ("b", "al · 1 hour ago", "old b", NoteKind::Posted),
+                ("c", "pending", "why c", NoteKind::Pending),
+                ("d", "al · 1 hour ago", "new d", NoteKind::Posted),
             ]
         );
 
         view.drafts.clear();
         place_notes(view);
 
-        assert_eq!(placed(view).len(), 2);
+        assert_eq!(placed(view).len(), 3);
     }
 
-    fn placed(view: &PullView) -> Vec<(&str, &str, &str, bool)> {
+    fn placed(view: &PullView) -> Vec<(&str, &str, &str, NoteKind)> {
         let patch = &view.screens[0].as_ref().expect("all changes").patch;
         let notes = patch.lines.iter().zip(&patch.notes);
 
@@ -1588,13 +1666,9 @@ mod tests {
                 let code = code(line).unwrap_or_default();
 
                 notes.iter().map(move |note| {
-                    let LineNote {
-                        head,
-                        body,
-                        is_pending,
-                    } = note;
+                    let LineNote { head, body, kind } = note;
 
-                    (code, head.as_str(), body.as_str(), *is_pending)
+                    (code, head.as_str(), body.as_str(), *kind)
                 })
             })
             .collect()
@@ -1618,13 +1692,44 @@ mod tests {
 
             overview_lines(view, 40)
                 .iter()
-                .map(Line::to_string)
+                .map(|line| line.to_string().trim_end().to_owned())
                 .collect()
         };
 
-        let mut noted = detail(12);
-
         assert!(!text(detail(12)).iter().any(|line| line == "Conversation"));
+
+        let lines = text(reviewed());
+        let at = lines
+            .iter()
+            .position(|line| line == "Conversation")
+            .expect("conversation");
+
+        assert!(
+            at > lines
+                .iter()
+                .position(|line| line == "The PRs tab.")
+                .expect("body")
+        );
+        assert_eq!(lines[at - 1], "─".repeat(39));
+        assert_eq!(
+            lines[at + 1..],
+            [
+                "",
+                "al · approved · 1 hour ago",
+                "  ok",
+                "  src/x.rs R1-R3 · outdated · resolved",
+                "       2    2   a",
+                "       3      ▌ b",
+                "            3 ▌ c",
+                "       4    4   d",
+                "    use a slice",
+                "",
+            ]
+        );
+    }
+
+    fn reviewed() -> PrDetail {
+        let mut noted = detail(12);
 
         noted.notes = vec![gh::Note {
             author: "al".to_owned(),
@@ -1647,33 +1752,12 @@ mod tests {
             start: (review::Side::Right, 1),
             end: (review::Side::Right, 3),
             is_outdated: true,
+            is_resolved: true,
+            hunk: "@@ -1,4 +1,4 @@\n z\n a\n-b\n+c\n d".to_owned(),
             comments: vec![comment("PRR_1", "use a slice"), comment("PRR_2", "later")],
         }];
 
-        let lines = text(noted);
-        let at = lines
-            .iter()
-            .position(|line| line == "Conversation")
-            .expect("conversation");
-
-        assert!(
-            at > lines
-                .iter()
-                .position(|line| line == "The PRs tab.")
-                .expect("body")
-        );
-        assert_eq!(lines[at - 1], "─".repeat(39));
-        assert_eq!(
-            lines[at + 1..],
-            [
-                "",
-                "al · approved · 1 hour ago",
-                "  ok",
-                "  src/x.rs R1-R3 · outdated",
-                "    use a slice",
-                "",
-            ]
-        );
+        noted
     }
 
     #[test]

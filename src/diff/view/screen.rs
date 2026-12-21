@@ -30,7 +30,14 @@ pub(super) struct Patch {
 pub(super) struct LineNote {
     pub(super) head: String,
     pub(super) body: String,
-    pub(super) is_pending: bool,
+    pub(super) kind: NoteKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NoteKind {
+    Posted,
+    Pending,
+    Resolved,
 }
 
 impl Patch {
