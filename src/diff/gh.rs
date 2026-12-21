@@ -543,6 +543,26 @@ fn pr_with_diff(root: &Path, number: u32) -> io::Result<(PrDetail, String)> {
     Ok((detail, diff))
 }
 
+pub(super) fn post_comment(
+    root: &'static Path,
+    number: u32,
+    body: String,
+) -> Receiver<io::Result<()>> {
+    assert!(number > 0);
+    assert!(!body.trim().is_empty());
+
+    let (sender, receiver) = mpsc::channel();
+
+    thread::spawn(move || {
+        let number = number.to_string();
+        let args = ["pr", "comment", &number, "--body-file", "-"];
+
+        _ = sender.send(gh_with(root, &args, Some(&body)).map(drop));
+    });
+
+    receiver
+}
+
 pub(super) fn act_on_thread(
     root: &'static Path,
     number: u32,

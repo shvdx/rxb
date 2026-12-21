@@ -7,6 +7,7 @@ mod popups;
 mod prs;
 mod pull;
 mod pull_checks;
+mod pull_overview;
 mod pull_review;
 mod pull_threads;
 mod render;
@@ -54,6 +55,7 @@ use popups::*;
 use prs::*;
 use pull::*;
 use pull_checks::*;
+use pull_overview::*;
 use pull_review::*;
 use pull_threads::*;
 use render::*;
@@ -168,7 +170,9 @@ const PR_HINTS: &[&str] = &[
     "q quit",
 ];
 const PULL_HINTS: &[&str] = &[
-    "j/k scroll",
+    "j/k move",
+    "enter go to line",
+    "c comment",
     "1-3 h/l tabs",
     "esc back",
     "r reload",
@@ -320,7 +324,18 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
                 "enter",
                 "pull request diff: the line's threads; r reply, x resolve",
             ),
-            ("j / k", "scroll the pull request page"),
+            (
+                "j / k",
+                "overview: move through the description and conversation",
+            ),
+            (
+                "enter",
+                "overview: go to a review comment's line in the changes",
+            ),
+            (
+                "c",
+                "overview: comment on the pull request; it posts right away",
+            ),
             ("esc", "close the pull request"),
             ("r", "load pull requests again"),
         ],

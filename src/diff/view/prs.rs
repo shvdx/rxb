@@ -550,6 +550,13 @@ fn pull_effect(
                 Err(err) => err.to_string(),
             },
         },
+        PullFlow::Converse(template) => match write_comment(terminal, &template)? {
+            None => "comment discarded".to_owned(),
+            Some(body) => match opened.converse(body) {
+                Ok(notice) => notice,
+                Err(err) => err.to_string(),
+            },
+        },
         PullFlow::Copy(link) => match copy(&link) {
             Ok(()) => "copied the link".to_owned(),
             Err(err) => failure(&err),
@@ -558,7 +565,11 @@ fn pull_effect(
             Ok(()) => "opened in the browser".to_owned(),
             Err(err) => format!("could not open the browser: {err}"),
         },
-        PullFlow::Close | PullFlow::Done | PullFlow::Screen | PullFlow::Act(..) => {
+        PullFlow::Close
+        | PullFlow::Done
+        | PullFlow::Screen
+        | PullFlow::Act(..)
+        | PullFlow::Jump(_) => {
             unreachable!("prs_key and pull_key handle these themselves")
         }
     })
