@@ -784,6 +784,10 @@ fn status_bar(state: &State, layout: &Layout) -> Line<'static> {
         log_status(&state.history, note.as_deref())
     } else if state.tab == Tab::Prs && state.pulls.screen().is_none() {
         pulls_status(&state.pulls, note.as_deref())
+    } else if state.tab == Tab::Prs
+        && let Some(message) = state.pulls.pick_message()
+    {
+        Line::from(format!(" {} ", note.unwrap_or(message)))
     } else {
         status(
             &patch.lines,

@@ -222,14 +222,14 @@ pub(super) fn prepare_pull(opened: &mut Opened, width: usize, cap: usize) {
     let rows = view.screens.len().min(room).min(COMMIT_ROWS_MAX);
 
     view.pick_top = kept_top(view.pick_top, view.pick, rows);
-    lines.push(rule.clone());
+    lines.push(rule);
     lines.extend(commit_rows(view, rows));
 
     if view.pick > 0 {
         let room = cap.saturating_sub(lines.len() + 1);
         let commit = &view.detail.commits[view.pick - 1];
 
-        lines.push(rule);
+        lines.push(count_rule(view.pick, view.detail.commits.len(), width));
         lines.extend(message_lines(commit, width, room));
     }
 
@@ -604,6 +604,21 @@ fn commit_rows(view: &PullView, rows: usize) -> Vec<Line<'static>> {
     }
 
     lines
+}
+
+fn count_rule(pick: usize, count: usize, width: usize) -> Line<'static> {
+    assert!(pick > 0);
+    assert!(pick <= count);
+
+    let rule = Style::new().fg(palette::tints().rule);
+    let label = format!(" {pick}/{count} ");
+    let tail = width.saturating_sub(label.width() + 2);
+
+    Line::from(vec![
+        Span::styled("──", rule),
+        Span::styled(label, Style::new().fg(palette::tints().muted)),
+        Span::styled("─".repeat(tail), rule),
+    ])
 }
 
 fn message_lines(commit: &PrCommit, width: usize, room: usize) -> Vec<Line<'static>> {
@@ -992,6 +1007,14 @@ mod tests {
         assert_eq!(text(4), [" drop flags", "", " …", meta]);
         assert_eq!(text(2), [" …", meta]);
         assert_eq!(text(0).len(), 0);
+    }
+
+    #[test]
+    fn the_rule_under_the_commits_counts_the_pick() {
+        let line = count_rule(2, 9, 12).to_string();
+
+        assert_eq!(line, "── 2/9 ─────");
+        assert_eq!(line.width(), 12);
     }
 
     #[test]
