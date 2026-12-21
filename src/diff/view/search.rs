@@ -6,6 +6,7 @@ pub(super) enum Target {
     Files,
     Branches,
     Log,
+    Pulls,
 }
 
 pub(super) struct Prompt {
@@ -16,10 +17,11 @@ pub(super) struct Prompt {
     entry: usize,
     at: usize,
     top: usize,
+    pull: usize,
 }
 
 impl Prompt {
-    pub(super) fn new(target: Target, nav: Nav, history: &History) -> Prompt {
+    pub(super) fn new(target: Target, nav: Nav, history: &History, pull: usize) -> Prompt {
         Prompt {
             typed: String::new(),
             before: diff::find::query(),
@@ -28,14 +30,16 @@ impl Prompt {
             entry: history.entry,
             at: history.at,
             top: history.top,
+            pull,
         }
     }
 
-    fn restore(&self, nav: &mut Nav, history: &mut History) {
+    fn restore(&self, nav: &mut Nav, history: &mut History, pulls: &mut Pulls) {
         *nav = self.nav;
         history.entry = self.entry;
         history.at = self.at;
         history.top = self.top;
+        pulls.at = self.pull;
     }
 }
 
@@ -67,7 +71,7 @@ pub(super) fn prompt_key(state: &mut State, layout: &Layout, code: KeyCode) -> i
         }
         KeyCode::Esc | KeyCode::Backspace => {
             diff::find::set(&prompt.before);
-            prompt.restore(nav, &mut state.history);
+            prompt.restore(nav, &mut state.history, &mut state.pulls);
             state.prompt = None;
             return Ok(());
         }
@@ -75,7 +79,13 @@ pub(super) fn prompt_key(state: &mut State, layout: &Layout, code: KeyCode) -> i
     }
 
     diff::find::set(&prompt.typed);
-    prompt.restore(nav, &mut state.history);
+    prompt.restore(nav, &mut state.history, &mut state.pulls);
+
+    if prompt.target == Target::Pulls {
+        seek_pull(&mut state.pulls, &prompt.typed);
+        return Ok(());
+    }
+
     prompt_seek(
         prompt.target,
         &prompt.typed,
@@ -137,6 +147,7 @@ fn prompt_seek(
                 history.at = k;
             }
         }
+        Target::Pulls => unreachable!("pulls seek in prs.rs"),
     }
 }
 
@@ -181,7 +192,7 @@ fn is_hit(lines: &[diff::Line], split_rows: Option<&[Row]>, at: usize, query: &s
     }
 }
 
-fn seek_list(
+pub(super) fn seek_list(
     count: usize,
     from: usize,
     forward: bool,
@@ -269,6 +280,7 @@ pub(super) fn search_count(
         Target::Log => tally(history.commits.len(), history.at, |k| {
             commit_hit(&history.commits[k], query)
         }),
+        Target::Pulls => unreachable!("pulls count in prs.rs"),
     }
 }
 
@@ -294,7 +306,7 @@ fn found_count(
     format!("{nth}/{total}")
 }
 
-fn tally(count: usize, at: usize, hit: impl Fn(usize) -> bool) -> String {
+pub(super) fn tally(count: usize, at: usize, hit: impl Fn(usize) -> bool) -> String {
     let total = (0..count).filter(|&k| hit(k)).count();
 
     if total == 0 {

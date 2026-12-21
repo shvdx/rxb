@@ -372,7 +372,7 @@ pub(super) fn log_key(state: &mut State, code: KeyCode) {
         let nav = state.work.nav;
         let target = target_of(true, false, state.history.focus, nav.focus);
 
-        state.prompt = Some(Prompt::new(target, nav, &state.history));
+        state.prompt = Some(Prompt::new(target, nav, &state.history, state.pulls.at));
         return;
     }
 

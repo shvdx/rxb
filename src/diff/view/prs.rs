@@ -27,7 +27,7 @@ pub(super) struct Pulls {
     prs: Vec<Pr>,
     status: PrState,
     author: Option<String>,
-    at: usize,
+    pub(super) at: usize,
     top: usize,
     filter: usize,
     side: Side,
@@ -350,17 +350,16 @@ fn pull_line(pr: &Pr, cols: PullCols, width: usize) -> (Line<'static>, Line<'sta
     let author = format!("{author}{}", " ".repeat(cols.author - author.width()));
     let muted = Style::new().fg(palette::tints().muted);
 
-    let mut spans = vec![
-        Span::raw(" "),
-        Span::styled(number, Style::new().fg(Color::Yellow)),
-        Span::raw("  "),
-        Span::styled(age, muted),
-        Span::raw("  "),
-        Span::styled(author, Style::new().fg(Color::Blue)),
-        Span::raw("  "),
-        check_span(pr.checks),
-        Span::raw(" "),
-    ];
+    let mut spans = vec![Span::raw(" ")];
+
+    spans.extend(lit(&number, Style::new().fg(Color::Yellow)));
+    spans.push(Span::raw("  "));
+    spans.push(Span::styled(age, muted));
+    spans.push(Span::raw("  "));
+    spans.extend(lit(&author, Style::new().fg(Color::Blue)));
+    spans.push(Span::raw("  "));
+    spans.push(check_span(pr.checks));
+    spans.push(Span::raw(" "));
 
     if pr.is_draft {
         spans.push(Span::styled("draft ", muted));
@@ -376,14 +375,11 @@ fn pull_line(pr: &Pr, cols: PullCols, width: usize) -> (Line<'static>, Line<'sta
     };
     let gap = if branch.is_empty() { 0 } else { 1 };
 
-    spans.push(Span::raw(
-        clip(&pr.title, room.saturating_sub(branch.width() + gap)).to_owned(),
-    ));
+    let title = clip(&pr.title, room.saturating_sub(branch.width() + gap));
 
-    let branch = Line::from(Span::styled(
-        branch.to_owned(),
-        Style::new().fg(Color::Magenta),
-    ));
+    spans.extend(lit(title, Style::new()));
+
+    let branch = Line::from(lit(branch, Style::new().fg(Color::Magenta)));
 
     (Line::from(spans), branch)
 }
@@ -408,11 +404,34 @@ pub(super) fn pulls_status(pulls: &Pulls, notice: Option<&str>) -> Line<'static>
     Line::from(format!(" pr {}/{count}{note} ", pulls.at + 1))
 }
 
-pub(super) fn pulls_key(pulls: &mut Pulls, code: KeyCode, height: usize) {
+pub(super) fn prs_key(state: &mut State, code: KeyCode, height: usize) {
+    let pulls = &state.pulls;
+
+    if code == KeyCode::Char('/') && pulls.side == Side::List {
+        let prompt = Prompt::new(Target::Pulls, state.work.nav, &state.history, pulls.at);
+
+        state.prompt = Some(prompt);
+        return;
+    }
+
+    pulls_key(&mut state.pulls, code, height);
+}
+
+fn pulls_key(pulls: &mut Pulls, code: KeyCode, height: usize) {
     match (pulls.side, code) {
         (Side::Filters, KeyCode::Char('l') | KeyCode::Right) => pulls.side = Side::List,
         (Side::Filters, KeyCode::Enter) => pick_filter(pulls, pulls.filter),
         (Side::List, KeyCode::Char('h') | KeyCode::Left) => pulls.side = Side::Filters,
+        (_, KeyCode::Esc) => diff::find::set(""),
+        (Side::List, KeyCode::Char(key @ ('n' | 'N'))) => {
+            let query = diff::find::query();
+            let shown = pulls.shown();
+            let hit = |k: usize| pull_hit(&pulls.prs[shown[k]], &query);
+
+            if let Some(at) = step(shown.len(), pulls.at, key == 'n', hit) {
+                pulls.at = at;
+            }
+        }
         (Side::Filters, code) => {
             if let Some(filter) = moved(pulls.filter, pulls.filter_count(), code) {
                 pulls.filter = filter;
@@ -474,6 +493,31 @@ fn pick_filter(pulls: &mut Pulls, filter: usize) {
         .map(|k| authors[k].0.to_owned());
 
     pulls.author = author;
+}
+
+pub(super) fn seek_pull(pulls: &mut Pulls, query: &str) {
+    let shown = pulls.shown();
+    let hit = |k: usize| pull_hit(&pulls.prs[shown[k]], query);
+
+    if let Some(at) = seek_list(shown.len(), pulls.at, true, hit) {
+        pulls.at = at;
+    }
+}
+
+pub(super) fn pull_count(pulls: &Pulls, query: &str) -> String {
+    let shown = pulls.shown();
+
+    tally(shown.len(), pulls.at, |k| {
+        pull_hit(&pulls.prs[shown[k]], query)
+    })
+}
+
+fn pull_hit(pr: &Pr, query: &str) -> bool {
+    let number = format!("#{}", pr.number);
+
+    [number.as_str(), &pr.title, &pr.author, &pr.branch]
+        .iter()
+        .any(|text| !diff::find::matches(text, query).is_empty())
 }
 
 fn kept_top(top: usize, at: usize, height: usize) -> usize {
@@ -640,6 +684,54 @@ mod tests {
         assert_eq!(buffer[(at("title 5"), 0)].fg, Color::Reset);
         assert_eq!(buffer[(at("branch/5"), 0)].fg, Color::Magenta);
         assert_eq!(buffer[(at("Open"), 0)].fg, Color::Blue);
+    }
+
+    #[test]
+    fn find_matches_number_title_author_and_branch() {
+        let mut pulls = pulls();
+
+        seek_pull(&mut pulls, "#3");
+
+        assert_eq!(pulls.at, 1);
+        assert_eq!(pull_count(&pulls, "#3"), "1/1");
+
+        seek_pull(&mut pulls, "branch/2");
+
+        assert_eq!(pulls.at, 2);
+
+        pulls.at = 0;
+        seek_pull(&mut pulls, "AL");
+
+        assert_eq!(pulls.at, 0);
+        assert_eq!(pull_count(&pulls, "al"), "0/1");
+        assert_eq!(pull_count(&pulls, "nobody"), "no match");
+    }
+
+    #[test]
+    fn n_steps_through_matches_in_the_list_only() {
+        let mut pulls = pulls();
+
+        diff::find::set("bo");
+        pulls_key(&mut pulls, KeyCode::Char('n'), 10);
+
+        assert_eq!(pulls.at, 0);
+
+        pulls.side = Side::List;
+        pulls_key(&mut pulls, KeyCode::Char('n'), 10);
+
+        assert_eq!(pulls.at, 2);
+
+        pulls_key(&mut pulls, KeyCode::Char('n'), 10);
+
+        assert_eq!(pulls.at, 0);
+
+        pulls_key(&mut pulls, KeyCode::Char('N'), 10);
+
+        assert_eq!(pulls.at, 2);
+
+        pulls_key(&mut pulls, KeyCode::Esc, 10);
+
+        assert_eq!(diff::find::query(), "");
     }
 
     #[test]

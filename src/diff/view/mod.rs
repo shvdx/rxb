@@ -154,6 +154,7 @@ const PR_HINTS: &[&str] = &[
     "j/k",
     "enter apply",
     "h/l panes",
+    "/ find",
     "r reload",
     "tab tabs",
     ": cmd",
@@ -227,6 +228,8 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("gg / G", "top / bottom"),
             ("enter", "apply the status or author filter"),
             ("h / l", "filters / list"),
+            ("/", "find in the list: number, title, author, branch"),
+            ("n / N", "next / previous match"),
             ("r", "load pull requests again"),
         ],
     ),
@@ -656,10 +659,14 @@ fn frame_block(state: &State, layout: &Layout, width: u16) -> Block<'static> {
         ),
         |prompt| prompt.target,
     );
-    let is_searchable = matches!(state.tab, Tab::Diff | Tab::Commits);
+    let is_searchable = matches!(state.tab, Tab::Diff | Tab::Commits | Tab::Prs);
 
     if is_searchable && (state.prompt.is_some() || !query.is_empty()) {
-        let count = search_count(target, patch, collapsed, *nav, &state.history, &query);
+        let count = if state.tab == Tab::Prs {
+            pull_count(&state.pulls, &query)
+        } else {
+            search_count(target, patch, collapsed, *nav, &state.history, &query)
+        };
 
         block = block.title(find_title(&query, state.prompt.is_some(), &count));
     }

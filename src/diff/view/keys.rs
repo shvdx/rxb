@@ -51,7 +51,7 @@ pub(super) fn on_key(
     if layout.in_log {
         log_key(state, key.code);
     } else if state.tab == Tab::Prs {
-        pulls_key(&mut state.pulls, key.code, layout.height);
+        prs_key(state, key.code, layout.height);
     } else {
         screen_key(terminal, state, layout, key)?;
     }
@@ -191,7 +191,7 @@ fn screen_key(
     if code == KeyCode::Char('/') && (layout.in_branches || has_files) {
         let target = target_of(false, layout.in_branches, state.history.focus, nav.focus);
 
-        state.prompt = Some(Prompt::new(target, nav, &state.history));
+        state.prompt = Some(Prompt::new(target, nav, &state.history, state.pulls.at));
         return Ok(());
     }
 
