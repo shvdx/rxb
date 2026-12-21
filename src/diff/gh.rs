@@ -26,7 +26,7 @@ const THREADS_QUERY: &str = "query($owner: String!, $repo: String!, $number: Int
       reviewThreads(first: 100) {
         nodes {
           path line startLine originalLine originalStartLine diffSide startDiffSide isOutdated
-          isResolved
+          id isResolved viewerCanReply viewerCanResolve viewerCanUnresolve
           comments(first: 100) {
             nodes { author { login } body createdAt diffHunk pullRequestReview { id } }
           }
@@ -34,6 +34,17 @@ const THREADS_QUERY: &str = "query($owner: String!, $repo: String!, $number: Int
       }
     }
   }
+}";
+const REPLY_MUTATION: &str = "mutation($thread: ID!, $body: String!) {
+  addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $thread, body: $body}) {
+    comment { id }
+  }
+}";
+const RESOLVE_MUTATION: &str = "mutation($thread: ID!) {
+  resolveReviewThread(input: {threadId: $thread}) { thread { id } }
+}";
+const UNRESOLVE_MUTATION: &str = "mutation($thread: ID!) {
+  unresolveReviewThread(input: {threadId: $thread}) { thread { id } }
 }";
 const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS: [&str; 12] = [
@@ -107,13 +118,48 @@ pub(super) struct Note {
 
 #[derive(Debug)]
 pub(super) struct Thread {
+    pub(super) id: String,
     pub(super) path: String,
     pub(super) start: (Side, u32),
     pub(super) end: (Side, u32),
     pub(super) is_outdated: bool,
     pub(super) is_resolved: bool,
+    pub(super) can_reply: bool,
+    pub(super) can_resolve: bool,
+    pub(super) can_unresolve: bool,
     pub(super) hunk: String,
     pub(super) comments: Vec<ThreadComment>,
+}
+
+#[cfg(test)]
+impl Thread {
+    pub(super) fn sample(path: &str, end: (Side, u32), body: &str) -> Thread {
+        Thread {
+            id: format!("PRRT_{path}_{}", end.1),
+            path: path.to_owned(),
+            start: end,
+            end,
+            is_outdated: false,
+            is_resolved: false,
+            can_reply: true,
+            can_resolve: true,
+            can_unresolve: true,
+            hunk: String::new(),
+            comments: vec![ThreadComment {
+                author: "al".to_owned(),
+                age: "1 hour ago".to_owned(),
+                body: body.to_owned(),
+                review: "PRR_1".to_owned(),
+            }],
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ThreadAct {
+    Reply(String),
+    Resolve,
+    Unresolve,
 }
 
 #[derive(Debug)]
@@ -490,26 +536,64 @@ fn pr_with_diff(root: &Path, number: u32) -> io::Result<(PrDetail, String)> {
     let number = number.to_string();
     let json = gh(root, &["pr", "view", &number, "--json", PR_DETAIL_FIELDS])?;
     let diff = gh(root, &["pr", "diff", &number, "--color", "never"])?;
-    let threads = gh(
-        root,
-        &[
-            "api",
-            "graphql",
-            "-F",
-            "owner={owner}",
-            "-F",
-            "repo={repo}",
-            "-F",
-            &format!("number={number}"),
-            "-f",
-            &format!("query={THREADS_QUERY}"),
-        ],
-    )?;
     let mut detail = parse_pr_detail(&json, now_seconds())?;
 
-    detail.threads = parse_threads(&threads, now_seconds())?;
+    detail.threads = threads_of(root, &number)?;
 
     Ok((detail, diff))
+}
+
+pub(super) fn act_on_thread(
+    root: &'static Path,
+    number: u32,
+    thread: String,
+    act: ThreadAct,
+) -> Receiver<io::Result<Vec<Thread>>> {
+    assert!(number > 0);
+    assert!(!thread.is_empty());
+
+    let (sender, receiver) = mpsc::channel();
+
+    thread::spawn(move || {
+        let thread = format!("thread={thread}");
+        let (mutation, body) = match &act {
+            ThreadAct::Reply(body) => (REPLY_MUTATION, Some(format!("body={body}"))),
+            ThreadAct::Resolve => (RESOLVE_MUTATION, None),
+            ThreadAct::Unresolve => (UNRESOLVE_MUTATION, None),
+        };
+        let query = format!("query={mutation}");
+
+        let mut args = vec!["api", "graphql", "-f", &query, "-f", &thread];
+
+        if let Some(body) = &body {
+            args.extend(["-f", body]);
+        }
+
+        let acted = gh(root, &args).and_then(|_| threads_of(root, &number.to_string()));
+
+        _ = sender.send(acted);
+    });
+
+    receiver
+}
+
+fn threads_of(root: &Path, number: &str) -> io::Result<Vec<Thread>> {
+    let number = format!("number={number}");
+    let query = format!("query={THREADS_QUERY}");
+    let args = [
+        "api",
+        "graphql",
+        "-F",
+        "owner={owner}",
+        "-F",
+        "repo={repo}",
+        "-F",
+        &number,
+        "-f",
+        &query,
+    ];
+
+    parse_threads(&gh(root, &args)?, now_seconds())
 }
 
 fn parse_pr_detail(json: &str, now: u64) -> io::Result<PrDetail> {
@@ -662,8 +746,7 @@ fn thread_of(thread: &Value, now: u64) -> io::Result<Thread> {
         Ok(name) => review::side_of(name)?,
         Err(_) => side,
     };
-    let is_outdated = thread.get("isOutdated").and_then(Value::as_bool) == Some(true);
-    let is_resolved = thread.get("isResolved").and_then(Value::as_bool) == Some(true);
+    let flag = |key: &str| thread.get(key).and_then(Value::as_bool) == Some(true);
     let line = number("line")
         .or_else(|| number("originalLine"))
         .ok_or_else(|| missing("line"))?;
@@ -684,11 +767,15 @@ fn thread_of(thread: &Value, now: u64) -> io::Result<Thread> {
     assert!(start_line > 0);
 
     Ok(Thread {
+        id: text(thread, "id")?.to_owned(),
         path: text(thread, "path")?.to_owned(),
         start: (start_side, start_line),
         end: (side, line),
-        is_outdated,
-        is_resolved,
+        is_outdated: flag("isOutdated"),
+        is_resolved: flag("isResolved"),
+        can_reply: flag("viewerCanReply"),
+        can_resolve: flag("viewerCanResolve"),
+        can_unresolve: flag("viewerCanUnresolve"),
         hunk: hunk.to_owned(),
         comments,
     })
@@ -944,7 +1031,8 @@ mod tests {
         let json = r#"{"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": [
             {"path": "src/a.rs", "line": 368, "startLine": 368, "originalLine": 368,
              "originalStartLine": null, "diffSide": "LEFT", "startDiffSide": null,
-             "isOutdated": false, "isResolved": true, "comments": {"nodes": [
+             "isOutdated": false, "isResolved": true, "id": "PRRT_1", "viewerCanReply": true,
+             "viewerCanResolve": false, "viewerCanUnresolve": true, "comments": {"nodes": [
                 {"author": {"login": "al"}, "body": " nit \n", "createdAt": "2026-12-20T17:20:00Z",
                  "diffHunk": "@@ -1 +1 @@\n-a",
                  "pullRequestReview": {"id": "PRR_1"}},
@@ -953,7 +1041,7 @@ mod tests {
              ]}},
             {"path": "src/b.rs", "line": null, "startLine": null, "originalLine": 14,
              "originalStartLine": 10, "diffSide": "RIGHT", "startDiffSide": "RIGHT",
-             "isOutdated": true, "comments": {"nodes": []}}
+             "isOutdated": true, "id": "PRRT_2", "comments": {"nodes": []}}
         ]}}}}}"#;
 
         let threads = parse_threads(json, NOW).unwrap();
@@ -963,6 +1051,11 @@ mod tests {
         assert_eq!(threads[0].end, (Side::Left, 368));
         assert!(!threads[0].is_outdated);
         assert!(threads[0].is_resolved);
+        assert_eq!(threads[0].id, "PRRT_1");
+        assert!(threads[0].can_reply);
+        assert!(!threads[0].can_resolve);
+        assert!(threads[0].can_unresolve);
+        assert!(!threads[1].can_reply);
         assert_eq!(threads[0].hunk, "@@ -1 +1 @@\n-a");
 
         let comments: Vec<(&str, &str, &str)> = threads[0]

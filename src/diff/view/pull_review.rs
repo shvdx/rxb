@@ -6,7 +6,8 @@ use sha2::{Digest, Sha256};
 
 use crate::diff::review::Side;
 
-const COMMENT_HEAD: &str = "# Lines starting with # are dropped; an empty comment is discarded.";
+pub(super) const COMMENT_HEAD: &str =
+    "# Lines starting with # are dropped; an empty comment is discarded.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct LineSpan {
@@ -122,7 +123,7 @@ pub(super) fn edit_text(terminal: &mut DefaultTerminal, template: &str) -> io::R
     Ok(comment_body(&fs::read_to_string(&path)?))
 }
 
-fn shown_lines(patch: &Patch, nav: Nav, at: usize) -> Vec<usize> {
+pub(super) fn shown_lines(patch: &Patch, nav: Nav, at: usize) -> Vec<usize> {
     if !nav.is_split {
         return vec![at];
     }

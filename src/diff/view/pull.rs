@@ -5,7 +5,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use ratatui::widgets::Clear;
 
 use crate::diff::{
-    gh::{self, Checks, PrCommit, PrDetail, PrState, Verdict},
+    gh::{self, Checks, PrCommit, PrDetail, PrState, ThreadAct, Verdict},
     review::{self, Draft, ReviewEvent, Side},
 };
 
@@ -50,6 +50,8 @@ struct PullView {
     checks: Checklist,
     drafts: Vec<Draft>,
     drafts_error: Option<String>,
+    thread_pick: Option<ThreadPick>,
+    acting: Option<Acting>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -61,6 +63,8 @@ pub(super) enum PullFlow {
     Copy(String),
     Comment(LineSpan, String),
     Review(ReviewEvent),
+    Reply(usize, String),
+    Act(usize, ThreadAct),
     Notice(String),
 }
 
@@ -72,10 +76,9 @@ pub(super) enum Synced {
 
 impl Opened {
     pub(super) fn is_loading(&self) -> bool {
-        let is_picking = self
-            .view
-            .as_ref()
-            .is_some_and(|view| view.commit_load.is_some() || view.checks.is_loading());
+        let is_picking = self.view.as_ref().is_some_and(|view| {
+            view.commit_load.is_some() || view.checks.is_loading() || view.acting.is_some()
+        });
 
         self.load.is_some() || self.submitting.is_some() || is_picking
     }
@@ -85,11 +88,39 @@ impl Opened {
             return Some("submitting the review");
         }
 
+        if let Some(acting) = self.view.as_ref().and_then(|view| view.acting.as_ref()) {
+            return Some(acting.doing);
+        }
+
         self.is_loading().then_some("loading")
     }
 
     pub(super) fn is_asking(&self) -> bool {
-        self.asking
+        let is_picking = self
+            .view
+            .as_ref()
+            .is_some_and(|view| view.thread_pick.is_some());
+
+        self.asking || is_picking
+    }
+
+    pub(super) fn act(&mut self, index: usize, act: ThreadAct) -> io::Result<String> {
+        let view = self
+            .view
+            .as_mut()
+            .ok_or_else(|| io::Error::other("the pull request is not loaded"))?;
+
+        if view.acting.is_some() {
+            return Err(io::Error::other("a thread change is already on its way"));
+        }
+
+        let thread = &view.detail.threads[index];
+        let acting = acting(self.number, thread, act);
+        let notice = acting.started.to_owned();
+
+        view.acting = Some(acting);
+
+        Ok(notice)
     }
 
     pub(super) fn asks_summary(&self, event: ReviewEvent) -> bool {
@@ -245,12 +276,19 @@ pub(super) fn open_pull(number: u32) -> Opened {
 }
 
 pub(super) fn sync_pull(opened: &mut Opened) -> Option<Synced> {
+    let mut acted = None;
+
     if let Some(view) = opened.view.as_mut() {
         sync_commit(view);
         sync_checklist(&mut view.checks);
+        acted = sync_acting(&mut view.acting, &mut view.detail.threads);
+
+        if acted.is_some() {
+            place_notes(view);
+        }
     }
 
-    let note = sync_submit(opened);
+    let note = sync_submit(opened).or(acted);
 
     let Some(receiver) = &opened.load else {
         return note;
@@ -345,6 +383,8 @@ fn land_pull(opened: &mut Opened, loaded: io::Result<(PrDetail, String)>) {
                 checks,
                 drafts_error: drafts.as_ref().err().map(ToString::to_string),
                 drafts: drafts.unwrap_or_default(),
+                thread_pick: None,
+                acting: None,
             };
 
             place_notes(&mut view);
@@ -419,7 +459,7 @@ fn resolved_note(thread: &gh::Thread) -> LineNote {
     }
 }
 
-fn line_at(patch: &Patch, path: &str, (side, number): (Side, u32)) -> Option<usize> {
+pub(super) fn line_at(patch: &Patch, path: &str, (side, number): (Side, u32)) -> Option<usize> {
     let file = patch
         .files
         .iter()
@@ -876,11 +916,7 @@ fn review_comment_lines(detail: &PrDetail, review: &str, width: usize) -> Vec<Li
     let mut lines = Vec::new();
 
     for thread in &detail.threads {
-        let label = span_label(&LineSpan {
-            path: thread.path.clone(),
-            start: thread.start,
-            end: thread.end,
-        });
+        let label = span_label(&thread_span(thread));
         let outdated = if thread.is_outdated {
             " · outdated"
         } else {
@@ -1128,7 +1164,22 @@ pub(super) fn word_wrap(text: &str, cols: usize) -> Vec<String> {
     rows
 }
 
-pub(super) fn draw_review_ask(frame: &mut Frame, area: Rect) {
+pub(super) fn draw_pull_popup(frame: &mut Frame, area: Rect, opened: &Opened) {
+    if opened.asking {
+        draw_review_ask(frame, area);
+        return;
+    }
+
+    let Some(view) = opened.view.as_ref() else {
+        return;
+    };
+
+    if let Some(pick) = &view.thread_pick {
+        draw_thread_pick(frame, area, pick, &view.detail.threads);
+    }
+}
+
+fn draw_review_ask(frame: &mut Frame, area: Rect) {
     let width = (ASK_TEXT.width() as u16 + 2).min(area.width);
     let popup = centered(area, width, 3.min(area.height));
     let inner = draw_popup(frame, popup, "submit review");
@@ -1146,6 +1197,23 @@ pub(super) fn pull_key(opened: &mut Opened, code: KeyCode) -> PullFlow {
             KeyCode::Char('r') => PullFlow::Review(ReviewEvent::RequestChanges),
             _ => PullFlow::Done,
         };
+    }
+
+    let picked = opened
+        .view
+        .as_mut()
+        .filter(|view| view.thread_pick.is_some())
+        .map(|view| thread_key(&mut view.thread_pick, &view.detail.threads, code));
+
+    if let Some(flow) = picked {
+        let PullFlow::Act(index, act) = flow else {
+            return flow;
+        };
+
+        return PullFlow::Notice(match opened.act(index, act) {
+            Ok(notice) => notice,
+            Err(err) => err.to_string(),
+        });
     }
 
     let Some(view) = opened.view.as_mut() else {
@@ -1214,6 +1282,18 @@ fn changes_key(view: &mut PullView, code: KeyCode) -> PullFlow {
 
         if code == KeyCode::Char('c') {
             return comment_flow(view.pick, screen);
+        }
+
+        let on_code = code == KeyCode::Enter && screen.nav.focus == Focus::Diff && view.pick == 0;
+        let threads = if on_code {
+            threads_at_cursor(&screen.patch, screen.nav, &view.detail.threads)
+        } else {
+            Vec::new()
+        };
+
+        if !threads.is_empty() {
+            view.thread_pick = Some(ThreadPick::new(threads));
+            return PullFlow::Done;
         }
 
         if code == KeyCode::Char('Y') {
@@ -1601,20 +1681,7 @@ mod tests {
     #[test]
     fn comments_sit_under_the_lines_they_end_on() {
         let patch = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n a\n-b\n+c\n d\n";
-        let thread = |path: &str, end, body: &str| gh::Thread {
-            path: path.to_owned(),
-            start: end,
-            end,
-            is_outdated: false,
-            is_resolved: false,
-            hunk: String::new(),
-            comments: vec![gh::ThreadComment {
-                author: "al".to_owned(),
-                age: "1 hour ago".to_owned(),
-                body: body.to_owned(),
-                review: "PRR_1".to_owned(),
-            }],
-        };
+        let thread = gh::Thread::sample;
         let mut noted = detail(12);
 
         noted.threads = vec![
@@ -1747,15 +1814,14 @@ mod tests {
             review: review.to_owned(),
         };
 
-        noted.threads = vec![gh::Thread {
-            path: "src/x.rs".to_owned(),
-            start: (review::Side::Right, 1),
-            end: (review::Side::Right, 3),
-            is_outdated: true,
-            is_resolved: true,
-            hunk: "@@ -1,4 +1,4 @@\n z\n a\n-b\n+c\n d".to_owned(),
-            comments: vec![comment("PRR_1", "use a slice"), comment("PRR_2", "later")],
-        }];
+        let mut thread = gh::Thread::sample("src/x.rs", (Side::Right, 3), "");
+
+        thread.start = (Side::Right, 1);
+        thread.is_outdated = true;
+        thread.is_resolved = true;
+        thread.hunk = "@@ -1,4 +1,4 @@\n z\n a\n-b\n+c\n d".to_owned();
+        thread.comments = vec![comment("PRR_1", "use a slice"), comment("PRR_2", "later")];
+        noted.threads = vec![thread];
 
         noted
     }

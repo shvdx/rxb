@@ -8,6 +8,7 @@ mod prs;
 mod pull;
 mod pull_checks;
 mod pull_review;
+mod pull_threads;
 mod render;
 mod screen;
 mod search;
@@ -54,6 +55,7 @@ use prs::*;
 use pull::*;
 use pull_checks::*;
 use pull_review::*;
+use pull_threads::*;
 use render::*;
 use screen::*;
 use search::*;
@@ -221,6 +223,7 @@ const PR_DIFF_HINTS: &[&str] = &[
     "1-3 h/l tabs",
     "esc files",
     "c comment",
+    "enter thread",
     "Y link",
     "o browser",
     "q quit",
@@ -312,6 +315,10 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             (
                 "c",
                 "pull request diff: pending review comment on the line or selection",
+            ),
+            (
+                "enter",
+                "pull request diff: the line's threads; r reply, x resolve",
             ),
             ("j / k", "scroll the pull request page"),
             ("esc", "close the pull request"),
@@ -754,8 +761,8 @@ fn draw_frame(frame: &mut Frame, state: &mut State, layout: &Layout) {
         }
     }
 
-    if state.tab == Tab::Prs && state.pulls.is_asking() {
-        draw_review_ask(frame, body);
+    if state.tab == Tab::Prs {
+        draw_pulls_popup(frame, body, &state.pulls);
     }
 
     draw_help(frame, state.help.as_mut());
