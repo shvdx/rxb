@@ -100,6 +100,22 @@ pub(super) struct Run {
     pub(super) name: String,
     pub(super) checks: Checks,
     pub(super) seconds: Option<u64>,
+    pub(super) url: String,
+    pub(super) job: Option<u64>,
+}
+
+#[derive(Debug)]
+pub(super) struct RunSteps {
+    pub(super) url: String,
+    pub(super) steps: Vec<Step>,
+}
+
+#[derive(Debug)]
+pub(super) struct Step {
+    pub(super) number: u32,
+    pub(super) name: String,
+    pub(super) checks: Checks,
+    pub(super) seconds: Option<u64>,
 }
 
 pub(super) fn load(root: &'static Path) -> Receiver<io::Result<Vec<Pr>>> {
@@ -500,20 +516,78 @@ fn run_of(check: &Value) -> Run {
     let field = |key: &str| check.get(key).and_then(Value::as_str).unwrap_or_default();
     let started = epoch_seconds(field("startedAt"));
     let completed = epoch_seconds(field("completedAt"));
-    let name = if field("__typename") == "StatusContext" {
-        field("context")
+    let is_status = field("__typename") == "StatusContext";
+    let (name, url) = if is_status {
+        (field("context"), field("targetUrl"))
     } else {
-        field("name")
+        (field("name"), field("detailsUrl"))
     };
+    let job = url
+        .rsplit_once("/job/")
+        .and_then(|(_, job)| job.parse::<u64>().ok());
 
     Run {
         workflow: field("workflowName").to_owned(),
         name: name.to_owned(),
         checks: check_of(check),
-        seconds: completed
-            .zip(started)
-            .map(|(completed, started)| completed.saturating_sub(started)),
+        seconds: took(started, completed),
+        url: url.to_owned(),
+        job,
     }
+}
+
+fn took(started: Option<u64>, completed: Option<u64>) -> Option<u64> {
+    completed
+        .zip(started)
+        .map(|(completed, started)| completed.saturating_sub(started))
+}
+
+pub(super) fn load_steps(root: &'static Path, job: u64) -> Receiver<io::Result<RunSteps>> {
+    let (sender, receiver) = mpsc::channel();
+
+    thread::spawn(move || {
+        let path = format!("repos/{{owner}}/{{repo}}/actions/jobs/{job}");
+        let steps = gh(root, &["api", &path]).and_then(|json| parse_steps(&json));
+
+        _ = sender.send(steps);
+    });
+
+    receiver
+}
+
+fn parse_steps(json: &str) -> io::Result<RunSteps> {
+    let item: Value = serde_json::from_str(json).map_err(io::Error::other)?;
+    let steps = list(&item, "steps")
+        .iter()
+        .map(|step| {
+            let field = |key: &str| step.get(key).and_then(Value::as_str).unwrap_or_default();
+            let number = step
+                .get("number")
+                .and_then(Value::as_u64)
+                .and_then(|number| u32::try_from(number).ok())
+                .ok_or_else(|| missing("number"))?;
+            let checks = match (field("status"), field("conclusion")) {
+                ("completed", "success" | "skipped" | "neutral") => Checks::Passed,
+                ("completed", _) => Checks::Failed,
+                _ => Checks::Pending,
+            };
+
+            Ok(Step {
+                number,
+                name: text(step, "name")?.to_owned(),
+                checks,
+                seconds: took(
+                    epoch_seconds(field("started_at")),
+                    epoch_seconds(field("completed_at")),
+                ),
+            })
+        })
+        .collect::<io::Result<Vec<Step>>>()?;
+
+    Ok(RunSteps {
+        url: text(&item, "html_url")?.to_owned(),
+        steps,
+    })
 }
 
 #[cfg(test)]
@@ -615,11 +689,13 @@ mod tests {
         "statusCheckRollup": [
             {"__typename": "CheckRun", "workflowName": "ci", "name": "check (ubuntu)",
              "status": "COMPLETED", "conclusion": "SUCCESS",
+             "detailsUrl": "https://github.com/o/r/actions/runs/5/job/77",
              "startedAt": "2026-12-20T17:00:00Z", "completedAt": "2026-12-20T17:00:33Z"},
             {"__typename": "CheckRun", "workflowName": "ci", "name": "check (macos)",
              "status": "IN_PROGRESS", "conclusion": "",
              "startedAt": "2026-12-20T17:00:00Z", "completedAt": "0001-01-01T00:00:00Z"},
-            {"__typename": "StatusContext", "context": "deploy", "state": "FAILURE"}
+            {"__typename": "StatusContext", "context": "deploy", "state": "FAILURE",
+             "targetUrl": "https://deploy.example/1"}
         ]
     }"#;
 
@@ -677,10 +753,48 @@ mod tests {
             (Checks::Passed, Some(33))
         );
         assert_eq!((runs[1].checks, runs[1].seconds), (Checks::Pending, None));
+        assert_eq!(runs[0].job, Some(77));
+        assert_eq!(runs[1].job, None);
+        assert_eq!(
+            (runs[2].url.as_str(), runs[2].job),
+            ("https://deploy.example/1", None)
+        );
         assert_eq!(
             (runs[2].name.as_str(), runs[2].checks),
             ("deploy", Checks::Failed)
         );
+    }
+
+    #[test]
+    fn job_steps_parse_with_result_and_time() {
+        let json = r#"{"html_url": "https://github.com/o/r/actions/runs/5/job/77", "steps": [
+            {"number": 1, "name": "Set up job", "status": "completed", "conclusion": "success",
+             "started_at": "2026-12-21T15:32:32Z", "completed_at": "2026-12-21T15:32:34Z"},
+            {"number": 2, "name": "lint", "status": "completed", "conclusion": "skipped",
+             "started_at": null, "completed_at": null},
+            {"number": 3, "name": "test", "status": "completed", "conclusion": "failure",
+             "started_at": "2026-12-21T15:32:34Z", "completed_at": "2026-12-21T15:33:00Z"},
+            {"number": 4, "name": "post", "status": "queued", "conclusion": null,
+             "started_at": null, "completed_at": null}
+        ]}"#;
+        let job = parse_steps(json).unwrap();
+        let steps: Vec<(u32, Checks, Option<u64>)> = job
+            .steps
+            .iter()
+            .map(|step| (step.number, step.checks, step.seconds))
+            .collect();
+
+        assert_eq!(job.url, "https://github.com/o/r/actions/runs/5/job/77");
+        assert_eq!(
+            steps,
+            [
+                (1, Checks::Passed, Some(2)),
+                (2, Checks::Passed, None),
+                (3, Checks::Failed, Some(26)),
+                (4, Checks::Pending, None),
+            ]
+        );
+        assert!(parse_steps(r#"{"steps": []}"#).is_err());
     }
 
     #[test]

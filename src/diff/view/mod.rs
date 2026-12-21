@@ -6,6 +6,7 @@ mod keys;
 mod popups;
 mod prs;
 mod pull;
+mod pull_checks;
 mod render;
 mod screen;
 mod search;
@@ -50,6 +51,7 @@ use keys::*;
 use popups::*;
 use prs::*;
 use pull::*;
+use pull_checks::*;
 use render::*;
 use screen::*;
 use search::*;
@@ -179,6 +181,15 @@ const CHANGES_HINTS: &[&str] = &[
     "? help",
     "q quit",
 ];
+const CHECK_HINTS: &[&str] = &[
+    "j/k",
+    "enter open",
+    "1-3 h/l tabs",
+    "esc back",
+    "r reload",
+    "? help",
+    "q quit",
+];
 const PR_FILES_HINTS: &[&str] = &[
     "j/k",
     "enter open",
@@ -275,6 +286,10 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("1-3 / h l", "pull request tabs: jump / previous, next"),
             ("enter", "changes: commit → its files → a file's diff"),
             ("esc", "changes: diff → files → commits"),
+            (
+                "enter",
+                "checks: expand a job; on a step, open it in the browser",
+            ),
             ("j / k", "scroll the pull request page"),
             ("esc", "close the pull request"),
             ("r", "load pull requests again"),
@@ -893,6 +908,7 @@ fn hints_of(state: &State, layout: &Layout) -> &'static [&'static str] {
         _ if in_pr_screen && state.pulls.in_commits() => CHANGES_HINTS,
         (_, Focus::List) if in_pr_screen => PR_FILES_HINTS,
         (_, Focus::Diff) if in_pr_screen => PR_DIFF_HINTS,
+        _ if in_prs && state.pulls.on_checks() => CHECK_HINTS,
         _ if in_prs && state.pulls.is_open() => PULL_HINTS,
         _ if in_prs => PR_HINTS,
         (true, _) => COMMIT_HINTS,

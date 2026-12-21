@@ -86,6 +86,10 @@ impl Pulls {
         self.opened.as_ref().is_some_and(Opened::in_commits)
     }
 
+    pub(super) fn on_checks(&self) -> bool {
+        self.opened.as_ref().is_some_and(Opened::on_checks)
+    }
+
     pub(super) fn pick_message(&self) -> Option<String> {
         self.opened.as_ref()?.pick_message()
     }
@@ -467,6 +471,13 @@ pub(super) fn prs_key(state: &mut State, code: KeyCode, height: usize) -> bool {
             }
             PullFlow::Done => true,
             PullFlow::Screen => false,
+            PullFlow::Open(url) => {
+                state.notice = Some(match diff::open_url(&url) {
+                    Ok(()) => "opened in the browser".to_owned(),
+                    Err(err) => format!("could not open the browser: {err}"),
+                });
+                true
+            }
         };
     }
 

@@ -478,6 +478,40 @@ fn shell(line: &str) -> io::Result<process::ExitStatus> {
     git::shell(root(), line)
 }
 
+fn open_url(url: &str) -> io::Result<()> {
+    assert!(url.starts_with("https://") || url.starts_with("http://"));
+
+    let mut child = opener()
+        .arg(url)
+        .stdin(process::Stdio::null())
+        .stdout(process::Stdio::null())
+        .stderr(process::Stdio::null())
+        .spawn()?;
+
+    thread::spawn(move || child.wait());
+
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn opener() -> process::Command {
+    process::Command::new("open")
+}
+
+#[cfg(target_os = "windows")]
+fn opener() -> process::Command {
+    let mut cmd = process::Command::new("cmd");
+
+    cmd.args(["/C", "start", ""]);
+
+    cmd
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn opener() -> process::Command {
+    process::Command::new("xdg-open")
+}
+
 fn edit(path: &str, line: Option<u32>) -> io::Result<process::ExitStatus> {
     let editor = git::editor(root())?;
 

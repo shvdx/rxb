@@ -4,7 +4,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 
 use ratatui::widgets::Clear;
 
-use crate::diff::gh::{self, Checks, PrCommit, PrDetail, PrState, Run, Verdict};
+use crate::diff::gh::{self, Checks, PrCommit, PrDetail, PrState, Verdict};
 
 const PULL_TABS: [(PullTab, &str); 3] = [
     (PullTab::Overview, "Overview"),
@@ -40,6 +40,7 @@ struct PullView {
     in_commits: bool,
     commit_load: Option<(usize, Receiver<io::Result<String>>)>,
     commit_error: Option<String>,
+    checks: Checklist,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -47,6 +48,7 @@ pub(super) enum PullFlow {
     Close,
     Done,
     Screen,
+    Open(String),
 }
 
 impl Opened {
@@ -54,7 +56,7 @@ impl Opened {
         let is_picking = self
             .view
             .as_ref()
-            .is_some_and(|view| view.commit_load.is_some());
+            .is_some_and(|view| view.commit_load.is_some() || view.checks.is_loading());
 
         self.load.is_some() || is_picking
     }
@@ -80,6 +82,10 @@ impl Opened {
 
     pub(super) fn in_commits(&self) -> bool {
         self.changes().is_some_and(|view| view.in_commits)
+    }
+
+    pub(super) fn on_checks(&self) -> bool {
+        self.view.is_some() && PULL_TABS[self.tab].0 == PullTab::Checks
     }
 
     pub(super) fn pick_message(&self) -> Option<String> {
@@ -130,6 +136,7 @@ pub(super) fn open_pull(number: u32) -> Opened {
 pub(super) fn sync_pull(opened: &mut Opened) {
     if let Some(view) = opened.view.as_mut() {
         sync_commit(view);
+        sync_checklist(&mut view.checks);
     }
 
     let Some(receiver) = &opened.load else {
@@ -156,6 +163,7 @@ fn land_pull(opened: &mut Opened, loaded: io::Result<(PrDetail, String)>) {
             let screens = iter::once(Some(patch_screen(&patch)))
                 .chain(commits)
                 .collect();
+            let checks = Checklist::new(detail.runs.len());
 
             opened.view = Some(PullView {
                 detail,
@@ -166,6 +174,7 @@ fn land_pull(opened: &mut Opened, loaded: io::Result<(PrDetail, String)>) {
                 in_commits: true,
                 commit_load: None,
                 commit_error: None,
+                checks,
             });
             opened.error = None;
         }
@@ -382,9 +391,14 @@ fn tabs_line(counts: [usize; 3], active: usize) -> Line<'static> {
 
 fn draw_page(frame: &mut Frame, area: Rect, view: &PullView, tab: PullTab, top: usize) -> usize {
     let width = (area.width as usize).saturating_sub(1);
-    let lines = match tab {
-        PullTab::Overview => overview_lines(&view.detail, width),
-        PullTab::Checks => runs_lines(&view.detail.runs),
+    let height = area.height as usize;
+    let (lines, cursor) = match tab {
+        PullTab::Overview => (overview_lines(&view.detail, width), None),
+        PullTab::Checks => {
+            let (lines, cursor) = checklist_lines(&view.checks, &view.detail.runs);
+
+            (lines, Some(cursor))
+        }
         PullTab::Changes => unreachable!("changes draw through the screen"),
     };
 
@@ -393,7 +407,10 @@ fn draw_page(frame: &mut Frame, area: Rect, view: &PullView, tab: PullTab, top: 
         return 0;
     }
 
-    let top = top.min(lines.len().saturating_sub(area.height as usize));
+    let top = match cursor {
+        Some(cursor) => kept_top(top, cursor, height),
+        None => top.min(lines.len().saturating_sub(height)),
+    };
     let text = Rect {
         x: area.x + 1,
         width: width as u16,
@@ -525,68 +542,6 @@ fn notes_lines(detail: &PrDetail, width: usize) -> Vec<Line<'static>> {
     }
 
     lines
-}
-
-fn runs_lines(runs: &[Run]) -> Vec<Line<'static>> {
-    let muted = Style::new().fg(palette::tints().muted);
-    let name_cols = runs.iter().map(|run| run.name.width()).max().unwrap_or(0);
-
-    let mut workflows: Vec<&str> = Vec::new();
-
-    for run in runs {
-        if !workflows.contains(&run.workflow.as_str()) {
-            workflows.push(&run.workflow);
-        }
-    }
-
-    let mut lines = Vec::new();
-
-    for workflow in workflows {
-        let title = if workflow.is_empty() {
-            "status"
-        } else {
-            workflow
-        };
-
-        lines.push(Line::from(Span::styled(
-            title.to_owned(),
-            Style::new().add_modifier(Modifier::BOLD),
-        )));
-
-        for run in runs.iter().filter(|run| run.workflow == workflow) {
-            let name = format!("{:<cols$}", run.name, cols = name_cols);
-            let took = run_time(run);
-
-            lines.push(Line::from(vec![
-                Span::raw("  "),
-                check_span(run.checks),
-                Span::raw(format!(" {name}  ")),
-                Span::styled(took, muted),
-            ]));
-        }
-
-        lines.push(Line::raw(""));
-    }
-
-    lines
-}
-
-fn run_time(run: &Run) -> String {
-    match (run.seconds, run.checks) {
-        (Some(seconds), _) => duration_text(seconds),
-        (None, Checks::Pending) => "running".to_owned(),
-        (None, _) => String::new(),
-    }
-}
-
-fn duration_text(seconds: u64) -> String {
-    let (hours, minutes) = (seconds / 3600, seconds / 60 % 60);
-
-    match (hours, minutes) {
-        (0, 0) => format!("{seconds}s"),
-        (0, _) => format!("{minutes}m {:02}s", seconds % 60),
-        _ => format!("{hours}h {minutes:02}m"),
-    }
 }
 
 fn commit_rows(view: &PullView, rows: usize) -> Vec<Line<'static>> {
@@ -766,6 +721,7 @@ pub(super) fn pull_key(opened: &mut Opened, code: KeyCode) -> PullFlow {
 
     match PULL_TABS[opened.tab].0 {
         PullTab::Changes => changes_key(view, code),
+        PullTab::Checks => checklist_key(&mut view.checks, &view.detail.runs, code),
         _ if code == KeyCode::Esc => PullFlow::Close,
         _ => {
             opened.scroll = scrolled(opened.scroll, code);
@@ -893,15 +849,6 @@ mod tests {
             error: None,
             tab: 0,
             scroll: 0,
-        }
-    }
-
-    fn run(workflow: &str, name: &str, checks: Checks, seconds: Option<u64>) -> Run {
-        Run {
-            workflow: workflow.to_owned(),
-            name: name.to_owned(),
-            checks,
-            seconds,
         }
     }
 
@@ -1104,35 +1051,5 @@ mod tests {
                 "one two", "three", "  - four", "  five", "", "abcdefgh", "ij"
             ]
         );
-    }
-
-    #[test]
-    fn runs_group_by_workflow_with_their_time() {
-        let runs = [
-            run("ci", "check (ubuntu)", Checks::Passed, Some(33)),
-            run("", "deploy", Checks::Failed, None),
-            run("ci", "check (macos)", Checks::Pending, None),
-        ];
-        let lines: Vec<String> = runs_lines(&runs).iter().map(Line::to_string).collect();
-
-        assert_eq!(
-            lines,
-            [
-                "ci",
-                "  ✓ check (ubuntu)  33s",
-                "  ◌ check (macos)   running",
-                "",
-                "status",
-                "  ✗ deploy          ",
-                "",
-            ]
-        );
-    }
-
-    #[test]
-    fn durations_read_in_the_largest_units() {
-        assert_eq!(duration_text(33), "33s");
-        assert_eq!(duration_text(65), "1m 05s");
-        assert_eq!(duration_text(3725), "1h 02m");
     }
 }
