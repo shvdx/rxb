@@ -534,20 +534,31 @@ pub(super) fn load_commit_diff(root: &'static Path, oid: String) -> Receiver<io:
 
 fn pr_with_diff(root: &Path, number: u32) -> io::Result<(PrDetail, String)> {
     let number = number.to_string();
-    let json = gh(root, &["pr", "view", &number, "--json", PR_DETAIL_FIELDS])?;
-    let diff = gh(root, &["pr", "diff", &number, "--color", "never"])?;
-    let mut detail = parse_pr_detail(&json, now_seconds())?;
+    let (json, diff, threads) = thread::scope(|scope| {
+        let diff = scope.spawn(|| gh(root, &["pr", "diff", &number, "--color", "never"]));
+        let threads = scope.spawn(|| threads_of(root, &number));
+        let json = gh(root, &["pr", "view", &number, "--json", PR_DETAIL_FIELDS]);
 
-    detail.threads = threads_of(root, &number)?;
+        (json, joined(diff), joined(threads))
+    });
+    let mut detail = parse_pr_detail(&json?, now_seconds())?;
 
-    Ok((detail, diff))
+    detail.threads = threads?;
+
+    Ok((detail, diff?))
+}
+
+fn joined<T>(handle: thread::ScopedJoinHandle<'_, io::Result<T>>) -> io::Result<T> {
+    handle
+        .join()
+        .unwrap_or_else(|_| Err(io::Error::other("a gh reader panicked")))
 }
 
 pub(super) fn post_comment(
     root: &'static Path,
     number: u32,
     body: String,
-) -> Receiver<io::Result<()>> {
+) -> Receiver<io::Result<Vec<Note>>> {
     assert!(number > 0);
     assert!(!body.trim().is_empty());
 
@@ -556,8 +567,14 @@ pub(super) fn post_comment(
     thread::spawn(move || {
         let number = number.to_string();
         let args = ["pr", "comment", &number, "--body-file", "-"];
+        let notes = gh_with(root, &args, Some(&body)).and_then(|_| {
+            let json = gh(root, &["pr", "view", &number, "--json", "reviews,comments"])?;
+            let item: Value = serde_json::from_str(&json).map_err(io::Error::other)?;
 
-        _ = sender.send(gh_with(root, &args, Some(&body)).map(drop));
+            notes_of(&item, now_seconds())
+        });
+
+        _ = sender.send(notes);
     });
 
     receiver

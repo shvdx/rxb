@@ -36,7 +36,7 @@ pub(super) struct Opened {
     scroll: usize,
     asking: bool,
     submitting: Option<Receiver<io::Result<()>>>,
-    commenting: Option<Receiver<io::Result<()>>>,
+    commenting: Option<Receiver<io::Result<Vec<gh::Note>>>>,
     overview: OverviewNav,
 }
 
@@ -384,16 +384,19 @@ fn sync_comment(opened: &mut Opened) -> Option<Synced> {
 
     opened.commenting = None;
 
-    if let Err(err) = sent {
-        return Some(Synced::Failed {
+    match sent {
+        Ok(notes) => {
+            if let Some(view) = opened.view.as_mut() {
+                view.detail.notes = notes;
+            }
+
+            Some(Synced::Notice("comment sent".to_owned()))
+        }
+        Err(err) => Some(Synced::Failed {
             title: "comment not sent".to_owned(),
             text: err.to_string(),
-        });
+        }),
     }
-
-    opened.reload();
-
-    Some(Synced::Notice("comment sent".to_owned()))
 }
 
 fn draft_span(draft: &Draft) -> LineSpan {
@@ -1024,6 +1027,11 @@ fn review_comment_lines(
                 Span::raw(indent.clone()),
                 Span::styled(format!("{label}{outdated}{resolved}"), muted),
             ]));
+
+            if thread.is_resolved {
+                items.push((start..lines.len(), OverviewItem::Comment(index)));
+                break;
+            }
 
             if k == 0 {
                 lines.extend(hunk_lines(thread, &body_indent, room));
@@ -1971,7 +1979,7 @@ mod tests {
                 "",
                 "al · approved · 1 hour ago",
                 "  ok",
-                "  src/x.rs R1-R3 · outdated · resolved",
+                "  src/x.rs R1-R3 · outdated",
                 "       2    2   a",
                 "       3      ▌ b",
                 "            3 ▌ c",
@@ -1979,6 +1987,17 @@ mod tests {
                 "    use a slice",
                 "",
             ]
+        );
+
+        let mut resolved = reviewed();
+
+        resolved.threads[0].is_resolved = true;
+
+        let lines = text(resolved);
+
+        assert_eq!(
+            lines[lines.len() - 2..],
+            ["  src/x.rs R1-R3 · outdated · resolved", ""]
         );
     }
 
@@ -2005,7 +2024,6 @@ mod tests {
 
         thread.start = (Side::Right, 1);
         thread.is_outdated = true;
-        thread.is_resolved = true;
         thread.hunk = "@@ -1,4 +1,4 @@\n z\n a\n-b\n+c\n d".to_owned();
         thread.comments = vec![comment("PRR_1", "use a slice"), comment("PRR_2", "later")];
         noted.threads = vec![thread];

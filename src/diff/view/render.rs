@@ -1,6 +1,8 @@
 use super::*;
 
 const NOTE_GUTTER_COLS: usize = "1234 1234 ".len();
+const SIDE_GUTTER_COLS: usize = "1234 ".len();
+const THREAD_HINT: &str = " enter reply · resolve ";
 
 pub(super) fn draw_screen(
     frame: &mut Frame,
@@ -56,9 +58,98 @@ pub(super) fn draw_screen(
     if nav.focus == Focus::Diff {
         mark_selection(frame, nav, &drawn);
         mark_cursor(frame, view, &patch.lines, &patch.rows, nav, &drawn);
+        hint_threads(frame, view, patch, nav, &drawn);
     }
 
+    mark_notes(frame, view, patch, nav.is_split, &drawn);
+
     drawn
+}
+
+fn mark_notes(
+    frame: &mut Frame,
+    view: Rect,
+    patch: &Patch,
+    is_split: bool,
+    drawn: &[(usize, Rect)],
+) {
+    for &(at, rect) in drawn {
+        for (line, x) in note_spots(patch, is_split, at, view.width as usize) {
+            let Some(kind) = note_mark(&patch.notes[line]) else {
+                continue;
+            };
+            let spot = (rect.x + x as u16, rect.y);
+
+            if let Some(cell) = frame.buffer_mut().cell_mut(spot) {
+                cell.set_symbol("●").set_fg(note_color(kind));
+            }
+        }
+    }
+}
+
+fn hint_threads(frame: &mut Frame, view: Rect, patch: &Patch, nav: Nav, drawn: &[(usize, Rect)]) {
+    let Some(&(_, rect)) = drawn.iter().find(|(at, _)| *at == nav.cursor) else {
+        return;
+    };
+    let spots = note_spots(patch, nav.is_split, nav.cursor, view.width as usize);
+    let has_thread = spots.iter().any(|&(line, _)| {
+        patch.notes[line]
+            .iter()
+            .any(|note| note.kind != NoteKind::Pending)
+    });
+    let Some(&(last, x)) = spots.last() else {
+        return;
+    };
+    let used = x + 2 + code(&patch.lines[last]).map_or(0, |text| text.width());
+    let hint_cols = THREAD_HINT.width();
+
+    if !has_thread || used + hint_cols + 1 > view.width as usize {
+        return;
+    }
+
+    let hint = Rect {
+        x: rect.x + view.width - hint_cols as u16,
+        y: rect.y,
+        width: hint_cols as u16,
+        height: 1,
+    };
+
+    frame.render_widget(
+        Line::styled(THREAD_HINT, Style::new().fg(palette::tints().muted)),
+        hint,
+    );
+}
+
+fn note_spots(patch: &Patch, is_split: bool, at: usize, cols: usize) -> Vec<(usize, usize)> {
+    if !is_split {
+        return vec![(at, NOTE_GUTTER_COLS)];
+    }
+
+    let (left_cols, _) = split_widths(cols);
+
+    match patch.rows[at] {
+        Row::Wide(line) => vec![(line, NOTE_GUTTER_COLS)],
+        Row::Pair(old, new) => {
+            let old = old.map(|line| (line, SIDE_GUTTER_COLS));
+            let new = new.map(|line| (line, left_cols + 1 + SIDE_GUTTER_COLS));
+
+            old.into_iter().chain(new).collect()
+        }
+    }
+}
+
+fn note_mark(notes: &[LineNote]) -> Option<NoteKind> {
+    [NoteKind::Posted, NoteKind::Pending, NoteKind::Resolved]
+        .into_iter()
+        .find(|kind| notes.iter().any(|note| note.kind == *kind))
+}
+
+fn note_color(kind: NoteKind) -> Color {
+    match kind {
+        NoteKind::Posted => Color::Blue,
+        NoteKind::Pending => Color::Yellow,
+        NoteKind::Resolved => palette::tints().muted,
+    }
 }
 
 fn draw(frame: &mut Frame, area: Rect, patch: &Patch, visible: Range<usize>) -> Vec<(usize, Rect)> {
@@ -187,11 +278,7 @@ pub(super) fn note_rows(notes: &[LineNote], cols: usize) -> Vec<Line<'static>> {
     let mut rows = Vec::new();
 
     for note in notes {
-        let color = match note.kind {
-            NoteKind::Posted => Color::Blue,
-            NoteKind::Pending => Color::Yellow,
-            NoteKind::Resolved => palette::tints().muted,
-        };
+        let color = note_color(note.kind);
         let bar = || {
             vec![
                 Span::raw(indent.clone()),
@@ -563,6 +650,8 @@ pub(super) fn tint(frame: &mut Frame, area: Rect, bg: Color) {
 mod tests {
     use super::*;
 
+    use ratatui::{Terminal, backend::TestBackend};
+
     #[test]
     fn a_note_block_wraps_under_a_bar_past_the_gutter() {
         let notes = [
@@ -591,5 +680,91 @@ mod tests {
         );
         assert!(note_rows(&[], 22).is_empty());
         assert_eq!(row_note_rows(&[Vec::new()], Row::Wide(0), 22).len(), 0);
+    }
+
+    fn noted_patch() -> (Patch, [usize; 3]) {
+        let patch_text = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n a\n-b\n+c\n";
+        let mut patch = Patch::new(diff::parse(patch_text));
+        let note = |kind| LineNote {
+            head: String::new(),
+            body: String::new(),
+            kind,
+        };
+        let at = |text: &str| {
+            patch
+                .lines
+                .iter()
+                .position(|line| code(line) == Some(text))
+                .expect("line")
+        };
+        let (a, b, c) = (at("a"), at("b"), at("c"));
+
+        patch.notes[a] = vec![note(NoteKind::Resolved), note(NoteKind::Posted)];
+        patch.notes[c] = vec![note(NoteKind::Pending)];
+
+        (patch, [a, b, c])
+    }
+
+    #[test]
+    fn commented_lines_get_a_mark_and_the_cursor_line_a_hint() {
+        let (patch, [a, b, c]) = noted_patch();
+        let area = Rect::new(0, 0, 40, 3);
+        let drawn = vec![
+            (
+                a,
+                Rect {
+                    y: 0,
+                    height: 1,
+                    ..area
+                },
+            ),
+            (
+                b,
+                Rect {
+                    y: 1,
+                    height: 1,
+                    ..area
+                },
+            ),
+            (
+                c,
+                Rect {
+                    y: 2,
+                    height: 1,
+                    ..area
+                },
+            ),
+        ];
+        let mut nav = Screen::new(Patch::new(Vec::new())).nav;
+        let mut terminal = Terminal::new(TestBackend::new(40, 3)).expect("terminal");
+
+        nav.cursor = a;
+        nav.focus = Focus::Diff;
+        terminal
+            .draw(|frame| {
+                mark_notes(frame, area, &patch, false, &drawn);
+                hint_threads(frame, area, &patch, nav, &drawn);
+            })
+            .expect("draw");
+
+        let buffer = terminal.backend().buffer();
+        let row = |y: u16| -> String { (0..40).map(|x| buffer[(x, y)].symbol()).collect() };
+
+        assert_eq!(buffer[(10, 0)].fg, Color::Blue);
+        assert_eq!(
+            row(0).trim_end(),
+            format!("{}●{}", " ".repeat(10), " ".repeat(6)) + THREAD_HINT.trim_end()
+        );
+        assert_eq!(row(1).trim(), "");
+        assert_eq!(buffer[(10, 2)].symbol(), "●");
+        assert_eq!(buffer[(10, 2)].fg, Color::Yellow);
+        assert_eq!(note_mark(&[]), None);
+        let pair = patch
+            .rows
+            .iter()
+            .position(|row| matches!(row, Row::Pair(Some(old), _) if *old == b))
+            .expect("pair");
+
+        assert_eq!(note_spots(&patch, true, pair, 41), [(b, 5), (c, 26)]);
     }
 }
