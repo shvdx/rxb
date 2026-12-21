@@ -420,9 +420,14 @@ pub(super) fn prs_key(state: &mut State, code: KeyCode, height: usize) {
 fn pulls_key(pulls: &mut Pulls, code: KeyCode, height: usize) {
     match (pulls.side, code) {
         (Side::Filters, KeyCode::Char('l') | KeyCode::Right) => pulls.side = Side::List,
-        (Side::Filters, KeyCode::Enter) => pick_filter(pulls, pulls.filter),
-        (Side::List, KeyCode::Char('h') | KeyCode::Left) => pulls.side = Side::Filters,
-        (_, KeyCode::Esc) => diff::find::set(""),
+        (Side::Filters, KeyCode::Enter) => {
+            pick_filter(pulls, pulls.filter);
+            pulls.side = Side::List;
+        }
+        (_, KeyCode::Esc) if !diff::find::query().is_empty() => diff::find::set(""),
+        (Side::List, KeyCode::Char('h') | KeyCode::Left | KeyCode::Esc) => {
+            pulls.side = Side::Filters;
+        }
         (Side::List, KeyCode::Char(key @ ('n' | 'N'))) => {
             let query = diff::find::query();
             let shown = pulls.shown();
@@ -600,10 +605,16 @@ mod tests {
         pulls_key(&mut pulls, KeyCode::Enter, 10);
 
         assert_eq!(pulls.status, PrState::Merged);
+        assert_eq!(pulls.side, Side::List);
         assert_eq!(numbers(&pulls), [4]);
+
+        pulls_key(&mut pulls, KeyCode::Char('h'), 10);
+
+        assert_eq!(pulls.side, Side::Filters);
 
         pulls_key(&mut pulls, KeyCode::Char('G'), 10);
         pulls_key(&mut pulls, KeyCode::Enter, 10);
+        pulls_key(&mut pulls, KeyCode::Char('h'), 10);
 
         assert_eq!(pulls.filter, 4);
         assert_eq!(pulls.status, PrState::Merged);
@@ -612,6 +623,7 @@ mod tests {
 
         pulls_key(&mut pulls, KeyCode::Char('g'), 10);
         pulls_key(&mut pulls, KeyCode::Enter, 10);
+        pulls_key(&mut pulls, KeyCode::Char('h'), 10);
 
         assert_eq!(pulls.status, PrState::Open);
         assert_eq!(pulls.author.as_deref(), Some("al"));
@@ -732,6 +744,11 @@ mod tests {
         pulls_key(&mut pulls, KeyCode::Esc, 10);
 
         assert_eq!(diff::find::query(), "");
+        assert_eq!(pulls.side, Side::List);
+
+        pulls_key(&mut pulls, KeyCode::Esc, 10);
+
+        assert_eq!(pulls.side, Side::Filters);
     }
 
     #[test]

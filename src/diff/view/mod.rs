@@ -226,8 +226,9 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         &[
             ("j / k", "move"),
             ("gg / G", "top / bottom"),
-            ("enter", "apply the status or author filter"),
+            ("enter", "apply the status or author, go to the list"),
             ("h / l", "filters / list"),
+            ("esc", "clear find; back to the filters"),
             ("/", "find in the list: number, title, author, branch"),
             ("n / N", "next / previous match"),
             ("r", "load pull requests again"),
