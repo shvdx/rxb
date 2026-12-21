@@ -175,13 +175,11 @@ fn side_name(side: Side) -> &'static str {
     }
 }
 
-fn side_of(name: &str) -> io::Result<Side> {
+pub(super) fn side_of(name: &str) -> io::Result<Side> {
     match name {
         "LEFT" => Ok(Side::Left),
         "RIGHT" => Ok(Side::Right),
-        other => Err(io::Error::other(format!(
-            "pending comment: unknown side {other}"
-        ))),
+        other => Err(io::Error::other(format!("unknown side {other}"))),
     }
 }
 

@@ -634,8 +634,13 @@ fn overview_lines(view: &PullView, width: usize) -> Vec<Line<'static>> {
 
     if !detail.notes.is_empty() {
         let bold = Style::new().add_modifier(Modifier::BOLD);
+        let rule = Style::new().fg(palette::tints().rule);
 
         lines.push(Line::raw(""));
+        lines.push(Line::from(Span::styled(
+            "─".repeat(width.saturating_sub(1)),
+            rule,
+        )));
         lines.push(Line::from(Span::styled("Conversation", bold)));
         lines.push(Line::raw(""));
         lines.extend(notes_lines(detail, width));
@@ -761,7 +766,51 @@ fn notes_lines(detail: &PrDetail, width: usize) -> Vec<Line<'static>> {
             lines.push(Line::raw(format!("{indent}{row}")));
         }
 
+        if let Some(review) = &note.review {
+            lines.extend(review_comment_lines(detail, review, width));
+        }
+
         lines.push(Line::raw(""));
+    }
+
+    lines
+}
+
+fn review_comment_lines(detail: &PrDetail, review: &str, width: usize) -> Vec<Line<'static>> {
+    assert!(!review.is_empty());
+
+    let muted = Style::new().fg(palette::tints().muted);
+    let indent = " ".repeat(NOTE_INDENT);
+    let body_indent = " ".repeat(NOTE_INDENT * 2);
+
+    let mut lines = Vec::new();
+
+    for thread in &detail.threads {
+        let label = span_label(&LineSpan {
+            path: thread.path.clone(),
+            start: thread.start,
+            end: thread.end,
+        });
+        let outdated = if thread.is_outdated {
+            " · outdated"
+        } else {
+            ""
+        };
+        let comments = thread
+            .comments
+            .iter()
+            .filter(|comment| comment.review == review);
+
+        for comment in comments {
+            lines.push(Line::from(vec![
+                Span::raw(indent.clone()),
+                Span::styled(format!("{label}{outdated}"), muted),
+            ]));
+
+            for row in word_wrap(&comment.body, width.saturating_sub(body_indent.len())) {
+                lines.push(Line::raw(format!("{body_indent}{row}")));
+            }
+        }
     }
 
     lines
@@ -1144,6 +1193,7 @@ mod tests {
             labels: Vec::new(),
             commits: Vec::new(),
             notes: Vec::new(),
+            threads: Vec::new(),
             runs: Vec::new(),
         }
     }
@@ -1442,7 +1492,21 @@ mod tests {
             age: "1 hour ago".to_owned(),
             verdict: Some(Verdict::Approved),
             body: "ok".to_owned(),
+            review: Some("PRR_1".to_owned()),
             at: 0,
+        }];
+
+        let comment = |review: &str, body: &str| gh::ThreadComment {
+            body: body.to_owned(),
+            review: review.to_owned(),
+        };
+
+        noted.threads = vec![gh::Thread {
+            path: "src/x.rs".to_owned(),
+            start: (review::Side::Right, 1),
+            end: (review::Side::Right, 3),
+            is_outdated: true,
+            comments: vec![comment("PRR_1", "use a slice"), comment("PRR_2", "later")],
         }];
 
         let lines = text(noted);
@@ -1456,6 +1520,18 @@ mod tests {
                 .iter()
                 .position(|line| line == "The PRs tab.")
                 .expect("body")
+        );
+        assert_eq!(lines[at - 1], "─".repeat(39));
+        assert_eq!(
+            lines[at + 1..],
+            [
+                "",
+                "al · approved · 1 hour ago",
+                "  ok",
+                "  src/x.rs R1-R3 · outdated",
+                "    use a slice",
+                "",
+            ]
         );
     }
 

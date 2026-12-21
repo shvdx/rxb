@@ -10,6 +10,8 @@ use std::{
 
 use serde_json::Value;
 
+use crate::diff::review::{self, Side};
+
 const PRS_MAX: u32 = 200;
 const PR_FIELDS: &str = "number,title,author,state,isDraft,headRefName,updatedAt,statusCheckRollup";
 const PR_DETAIL_FIELDS: &str = "number,title,author,state,isDraft,headRefName,updatedAt,\
@@ -18,6 +20,20 @@ const PR_DETAIL_FIELDS: &str = "number,title,author,state,isDraft,headRefName,up
 const STAMP_LEN: usize = "2026-01-01T00:00:00Z".len();
 const SHA_COLS: usize = 7;
 const API_ERRORS_MAX: usize = 8;
+const THREADS_QUERY: &str = "query($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100) {
+        nodes {
+          path line startLine originalLine originalStartLine diffSide startDiffSide isOutdated
+          comments(first: 100) {
+            nodes { author { login } body createdAt pullRequestReview { id } }
+          }
+        }
+      }
+    }
+  }
+}";
 const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -63,6 +79,7 @@ pub(super) struct PrDetail {
     pub(super) labels: Vec<String>,
     pub(super) commits: Vec<PrCommit>,
     pub(super) notes: Vec<Note>,
+    pub(super) threads: Vec<Thread>,
     pub(super) runs: Vec<Run>,
 }
 
@@ -83,7 +100,23 @@ pub(super) struct Note {
     pub(super) age: String,
     pub(super) verdict: Option<Verdict>,
     pub(super) body: String,
+    pub(super) review: Option<String>,
     pub(super) at: u64,
+}
+
+#[derive(Debug)]
+pub(super) struct Thread {
+    pub(super) path: String,
+    pub(super) start: (Side, u32),
+    pub(super) end: (Side, u32),
+    pub(super) is_outdated: bool,
+    pub(super) comments: Vec<ThreadComment>,
+}
+
+#[derive(Debug)]
+pub(super) struct ThreadComment {
+    pub(super) body: String,
+    pub(super) review: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -452,8 +485,26 @@ fn pr_with_diff(root: &Path, number: u32) -> io::Result<(PrDetail, String)> {
     let number = number.to_string();
     let json = gh(root, &["pr", "view", &number, "--json", PR_DETAIL_FIELDS])?;
     let diff = gh(root, &["pr", "diff", &number, "--color", "never"])?;
+    let threads = gh(
+        root,
+        &[
+            "api",
+            "graphql",
+            "-F",
+            "owner={owner}",
+            "-F",
+            "repo={repo}",
+            "-F",
+            &format!("number={number}"),
+            "-f",
+            &format!("query={THREADS_QUERY}"),
+        ],
+    )?;
+    let mut detail = parse_pr_detail(&json, now_seconds())?;
 
-    Ok((parse_pr_detail(&json, now_seconds())?, diff))
+    detail.threads = parse_threads(&threads)?;
+
+    Ok((detail, diff))
 }
 
 fn parse_pr_detail(json: &str, now: u64) -> io::Result<PrDetail> {
@@ -479,6 +530,7 @@ fn parse_pr_detail(json: &str, now: u64) -> io::Result<PrDetail> {
         labels,
         commits: commits_of(list(&item, "commits"), now)?,
         notes: notes_of(&item, now)?,
+        threads: Vec::new(),
         runs: list(&item, "statusCheckRollup")
             .iter()
             .map(run_of)
@@ -548,7 +600,11 @@ fn notes_of(item: &Value, now: u64) -> io::Result<Vec<Note>> {
     let reviews = list(item, "reviews").iter().map(|review| {
         let verdict = verdict_of(text(review, "state")?)?;
 
-        note_of(review, "submittedAt", Some(verdict), now)
+        let mut note = note_of(review, "submittedAt", Some(verdict), now)?;
+
+        note.review = Some(text(review, "id")?.to_owned());
+
+        Ok(note)
     });
     let comments = list(item, "comments")
         .iter()
@@ -571,7 +627,63 @@ fn note_of(item: &Value, stamp_key: &str, verdict: Option<Verdict>, now: u64) ->
         age: age_text(now.saturating_sub(at)),
         verdict,
         body: text(item, "body")?.trim().to_owned(),
+        review: None,
         at,
+    })
+}
+
+fn parse_threads(json: &str) -> io::Result<Vec<Thread>> {
+    let value: Value = serde_json::from_str(json).map_err(io::Error::other)?;
+    let threads = value
+        .pointer("/data/repository/pullRequest/reviewThreads/nodes")
+        .and_then(Value::as_array)
+        .ok_or_else(|| missing("reviewThreads"))?;
+
+    threads.iter().map(thread_of).collect()
+}
+
+fn thread_of(thread: &Value) -> io::Result<Thread> {
+    let number = |key: &str| {
+        thread
+            .get(key)
+            .and_then(Value::as_u64)
+            .and_then(|line| u32::try_from(line).ok())
+    };
+    let side = review::side_of(text(thread, "diffSide")?)?;
+    let start_side = match text(thread, "startDiffSide") {
+        Ok(name) => review::side_of(name)?,
+        Err(_) => side,
+    };
+    let is_outdated = thread.get("isOutdated").and_then(Value::as_bool) == Some(true);
+    let line = number("line")
+        .or_else(|| number("originalLine"))
+        .ok_or_else(|| missing("line"))?;
+    let start_line = number("startLine")
+        .or_else(|| number("originalStartLine"))
+        .unwrap_or(line);
+    let comments = list(thread.get("comments").unwrap_or(&Value::Null), "nodes")
+        .iter()
+        .map(thread_comment_of)
+        .collect::<io::Result<Vec<ThreadComment>>>()?;
+
+    assert!(line > 0);
+    assert!(start_line > 0);
+
+    Ok(Thread {
+        path: text(thread, "path")?.to_owned(),
+        start: (start_side, start_line),
+        end: (side, line),
+        is_outdated,
+        comments,
+    })
+}
+
+fn thread_comment_of(comment: &Value) -> io::Result<ThreadComment> {
+    let review = comment.get("pullRequestReview").unwrap_or(&Value::Null);
+
+    Ok(ThreadComment {
+        body: text(comment, "body")?.trim().to_owned(),
+        review: text(review, "id").unwrap_or_default().to_owned(),
     })
 }
 
@@ -744,7 +856,7 @@ mod tests {
              "authors": [{"login": "", "name": "Someone"}]}
         ],
         "reviews": [
-            {"author": {"login": "al"}, "state": "APPROVED", "body": "ok",
+            {"id": "PRR_1", "author": {"login": "al"}, "state": "APPROVED", "body": "ok",
              "submittedAt": "2026-12-20T17:20:00Z"}
         ],
         "comments": [
@@ -802,6 +914,45 @@ mod tests {
 
         assert_eq!(notes, [("bo", None), ("al", Some(Verdict::Approved))]);
         assert_eq!(detail.notes[0].age, "23 minutes ago");
+        assert_eq!(detail.notes[0].review, None);
+        assert_eq!(detail.notes[1].review.as_deref(), Some("PRR_1"));
+    }
+
+    #[test]
+    fn review_threads_keep_their_lines_and_reviews() {
+        let json = r#"{"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": [
+            {"path": "src/a.rs", "line": 368, "startLine": 368, "originalLine": 368,
+             "originalStartLine": null, "diffSide": "LEFT", "startDiffSide": null,
+             "isOutdated": false, "comments": {"nodes": [
+                {"author": {"login": "al"}, "body": " nit \n", "createdAt": "2026-12-20T17:20:00Z",
+                 "pullRequestReview": {"id": "PRR_1"}},
+                {"author": null, "body": "ok", "createdAt": "2026-12-20T17:21:00Z",
+                 "pullRequestReview": {"id": "PRR_2"}}
+             ]}},
+            {"path": "src/b.rs", "line": null, "startLine": null, "originalLine": 14,
+             "originalStartLine": 10, "diffSide": "RIGHT", "startDiffSide": "RIGHT",
+             "isOutdated": true, "comments": {"nodes": []}}
+        ]}}}}}"#;
+
+        let threads = parse_threads(json).unwrap();
+
+        assert_eq!(threads.len(), 2);
+        assert_eq!(threads[0].start, (Side::Left, 368));
+        assert_eq!(threads[0].end, (Side::Left, 368));
+        assert!(!threads[0].is_outdated);
+
+        let comments: Vec<(&str, &str)> = threads[0]
+            .comments
+            .iter()
+            .map(|comment| (comment.body.as_str(), comment.review.as_str()))
+            .collect();
+
+        assert_eq!(comments, [("nit", "PRR_1"), ("ok", "PRR_2")]);
+        assert_eq!(threads[1].start, (Side::Right, 10));
+        assert_eq!(threads[1].end, (Side::Right, 14));
+        assert!(threads[1].is_outdated);
+        assert!(parse_threads(r#"{"errors": [{"message": "no"}]}"#).is_err());
+        assert!(parse_threads("not json").is_err());
     }
 
     #[test]
