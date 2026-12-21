@@ -11,6 +11,7 @@ use std::{
 
 mod emphasis;
 mod find;
+mod gh;
 mod git;
 mod palette;
 mod syntax;

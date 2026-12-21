@@ -365,7 +365,7 @@ fn section_heights<const N: usize>(height: u16, needs: [u16; N]) -> [u16; N] {
     out
 }
 
-fn draw_band(
+pub(super) fn draw_band(
     frame: &mut Frame,
     area: Rect,
     title: &str,

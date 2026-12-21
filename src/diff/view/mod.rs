@@ -4,6 +4,7 @@ mod copy;
 mod diff_tab;
 mod keys;
 mod popups;
+mod prs;
 mod render;
 mod screen;
 mod search;
@@ -46,6 +47,7 @@ use copy::*;
 use diff_tab::*;
 use keys::*;
 use popups::*;
+use prs::*;
 use render::*;
 use screen::*;
 use search::*;
@@ -148,6 +150,7 @@ const COMMIT_HINTS: &[&str] = &[
     "q quit",
 ];
 
+const PR_HINTS: &[&str] = &["r reload", "tab tabs", ": cmd", "? help", "q quit"];
 const PROMPT_HINTS: &[&str] = &["enter keep", "esc cancel"];
 const COMMAND_HINTS: &[&str] = &["tab/↑ older", "↓ newer", "enter run", "esc cancel"];
 const HELP_HINTS: &[&str] = &["j/k scroll", "g/G top/bottom", "esc close"];
@@ -284,6 +287,7 @@ struct State {
     tab: Tab,
     history: History,
     branches: Vec<Branch>,
+    pulls: Pulls,
     job: Option<Job>,
     notice: Option<String>,
     prompt: Option<Prompt>,
@@ -313,6 +317,7 @@ impl State {
             tab,
             history: History::new(commits, &branches),
             branches,
+            pulls: Pulls::new(),
             job,
             notice: None,
             prompt: None,
@@ -378,6 +383,7 @@ fn event_loop(
 
     loop {
         finish_job(&mut state)?;
+        sync_pulls(&mut state.pulls, state.tab);
 
         let layout = layout(&mut state, terminal.size()?);
 
@@ -388,13 +394,7 @@ fn event_loop(
             continue;
         }
 
-        let tick = if state.job.is_some() {
-            Duration::from_millis(100)
-        } else {
-            Duration::from_secs(1)
-        };
-
-        if !event::poll(tick)? {
+        if !event::poll(tick_of(&state))? {
             if state.job.is_none() {
                 palette::reload();
             }
@@ -591,7 +591,9 @@ fn draw_frame(frame: &mut Frame, state: &mut State, layout: &Layout) {
             &state.branches,
             &mut state.spots,
         );
-    } else if matches!(state.tab, Tab::Prs | Tab::Stash) {
+    } else if state.tab == Tab::Prs {
+        draw_pulls(frame, body, &state.pulls);
+    } else if state.tab == Tab::Stash {
         draw_placeholder(frame, body, state.tab);
     } else {
         let mut spots = Vec::new();
@@ -650,11 +652,12 @@ fn status_bar(state: &State, layout: &Layout) -> Line<'static> {
     let Screen { patch, nav, .. } = current(state);
     let busy = if state.reloading {
         Some("reloading…".to_owned())
+    } else if let Some(running) = &state.job {
+        Some(format!("{}…", running.doing))
+    } else if state.tab == Tab::Prs && state.pulls.is_loading() {
+        Some("loading…".to_owned())
     } else {
-        state
-            .job
-            .as_ref()
-            .map(|running| format!("{}…", running.doing))
+        None
     };
     let note = match (busy, &state.notice) {
         (Some(busy), Some(notice)) => Some(format!("{busy} · {notice}")),
@@ -663,6 +666,8 @@ fn status_bar(state: &State, layout: &Layout) -> Line<'static> {
 
     let mut status_line = if layout.in_log {
         log_status(&state.history, note.as_deref())
+    } else if state.tab == Tab::Prs {
+        pulls_status(&state.pulls, note.as_deref())
     } else {
         status(
             &patch.lines,
@@ -788,6 +793,7 @@ fn hints_of(state: &State, layout: &Layout) -> &'static [&'static str] {
         _ if state.command.is_some() => COMMAND_HINTS,
         _ if state.help.is_some() => HELP_HINTS,
         _ if state.prompt.is_some() => PROMPT_HINTS,
+        _ if state.tab == Tab::Prs => PR_HINTS,
         (true, _) => COMMIT_HINTS,
         (false, Focus::List) if layout.in_branches => BRANCH_HINTS,
         (false, _) if is_conflict => CONFLICT_HINTS,
@@ -856,6 +862,12 @@ fn draw_placeholder(frame: &mut Frame, area: Rect, tab: Tab) {
 
 fn reload_now(state: &mut State) {
     state.reloading = false;
+
+    if state.tab == Tab::Prs {
+        state.pulls.reload();
+        return;
+    }
+
     state.notice = Some(
         match reload_all(&mut state.work, &mut state.history, &mut state.branches) {
             Ok(()) => "reloaded".to_owned(),
@@ -922,6 +934,14 @@ fn row_id(entry: &Entry, branches: &[Branch]) -> (usize, String, Option<String>)
     let refname = entry.file.map(|branch| branches[branch].refname.clone());
 
     (entry.depth, entry.name.clone(), refname)
+}
+
+fn tick_of(state: &State) -> Duration {
+    if state.job.is_some() || state.pulls.is_loading() {
+        Duration::from_millis(100)
+    } else {
+        Duration::from_secs(1)
+    }
 }
 
 fn reload_if_changed(state: &mut State, stamp: &mut Option<u64>) {

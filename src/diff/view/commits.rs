@@ -1,6 +1,6 @@
 use super::*;
 
-const AUTHOR_COLS_MAX: usize = 20;
+pub(super) const AUTHOR_COLS_MAX: usize = 20;
 const REFS_COLS_MIN: usize = 4;
 const HEAD_TAIL: usize = 3;
 const LANES_MAX: usize = 12;
@@ -317,7 +317,7 @@ fn refs_label(refs: &str, cols: usize) -> String {
     }
 }
 
-fn clip(text: &str, cols: usize) -> &str {
+pub(super) fn clip(text: &str, cols: usize) -> &str {
     let mut used = 0;
 
     for (i, c) in text.char_indices() {
