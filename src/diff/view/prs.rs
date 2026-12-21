@@ -471,6 +471,13 @@ pub(super) fn prs_key(state: &mut State, code: KeyCode, height: usize) -> bool {
             }
             PullFlow::Done => true,
             PullFlow::Screen => false,
+            PullFlow::Copy(link) => {
+                state.notice = Some(match copy(&link) {
+                    Ok(()) => "copied the link".to_owned(),
+                    Err(err) => failure(&err),
+                });
+                true
+            }
             PullFlow::Open(url) => {
                 state.notice = Some(match diff::open_url(&url) {
                     Ok(()) => "opened in the browser".to_owned(),

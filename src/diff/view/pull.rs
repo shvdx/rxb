@@ -49,6 +49,7 @@ pub(super) enum PullFlow {
     Done,
     Screen,
     Open(String),
+    Copy(String),
 }
 
 impl Opened {
@@ -773,6 +774,19 @@ fn changes_key(view: &mut PullView, code: KeyCode) -> PullFlow {
         if is_back {
             view.in_commits = true;
             return PullFlow::Done;
+        }
+
+        if code == KeyCode::Char('Y') {
+            let base = match view.pick {
+                0 => format!("{}/files", view.detail.url),
+                pick => format!(
+                    "{}/commits/{}",
+                    view.detail.url,
+                    view.detail.commits[pick - 1].oid
+                ),
+            };
+
+            return permalink(&base, screen).map_or(PullFlow::Done, PullFlow::Copy);
         }
 
         return PullFlow::Screen;

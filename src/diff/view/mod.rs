@@ -7,6 +7,7 @@ mod popups;
 mod prs;
 mod pull;
 mod pull_checks;
+mod pull_review;
 mod render;
 mod screen;
 mod search;
@@ -52,6 +53,7 @@ use popups::*;
 use prs::*;
 use pull::*;
 use pull_checks::*;
+use pull_review::*;
 use render::*;
 use screen::*;
 use search::*;
@@ -201,6 +203,7 @@ const PR_FILES_HINTS: &[&str] = &[
     "s split",
     "1-3 h/l tabs",
     "esc commits",
+    "Y link",
     "o browser",
     "q quit",
 ];
@@ -214,6 +217,7 @@ const PR_DIFF_HINTS: &[&str] = &[
     "s split",
     "1-3 h/l tabs",
     "esc files",
+    "Y link",
     "o browser",
     "q quit",
 ];
@@ -296,6 +300,10 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
                 "checks: expand a job; on a step, open it in the browser",
             ),
             ("o", "open the pull request in the browser"),
+            (
+                "Y",
+                "pull request diff: copy a link to the line, selection or file",
+            ),
             ("j / k", "scroll the pull request page"),
             ("esc", "close the pull request"),
             ("r", "load pull requests again"),
