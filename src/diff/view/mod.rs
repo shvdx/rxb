@@ -490,8 +490,10 @@ fn event_loop(
 
     loop {
         finish_job(&mut state)?;
-        if let Some(note) = sync_pulls(&mut state.pulls, state.tab) {
-            state.notice = Some(note);
+        match sync_pulls(&mut state.pulls, state.tab) {
+            Some(Synced::Notice(note)) => state.notice = Some(note),
+            Some(Synced::Failed { title, text }) => show_failure(&mut state, title, text)?,
+            None => {}
         }
 
         let layout = layout(&mut state, terminal.size()?);
@@ -584,6 +586,22 @@ fn finish_job(state: &mut State) -> io::Result<()> {
     }
 
     Ok(())
+}
+
+fn show_failure(state: &mut State, title: String, text: String) -> io::Result<()> {
+    assert!(!title.is_empty());
+    assert!(!text.is_empty());
+
+    state.notice = Some(title.clone());
+    state.output = Some(Output {
+        title,
+        text,
+        top: 0,
+        follow: false,
+        is_live: false,
+    });
+
+    mouse(false)
 }
 
 fn drain_job(running: &mut Job, mut popup: Option<&mut Output>) -> Option<io::Result<ExitStatus>> {

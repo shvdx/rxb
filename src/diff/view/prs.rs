@@ -157,7 +157,7 @@ impl Pulls {
     }
 }
 
-pub(super) fn sync_pulls(pulls: &mut Pulls, tab: Tab) -> Option<String> {
+pub(super) fn sync_pulls(pulls: &mut Pulls, tab: Tab) -> Option<Synced> {
     match &pulls.load {
         Load::Idle if tab == Tab::Prs => pulls.load = Load::Running(gh::load(diff::root())),
         Load::Running(receiver) => match receiver.try_recv() {
@@ -526,8 +526,11 @@ fn pull_effect(
             }
         }
         PullFlow::Review(event) => {
-            let template = opened.review_template(event);
-            let body = edit_text(terminal, &template)?;
+            let body = if opened.asks_summary(event) {
+                edit_text(terminal, &opened.review_template(event))?
+            } else {
+                String::new()
+            };
 
             match opened.submit(event, &body) {
                 Ok(()) => "sending the review".to_owned(),

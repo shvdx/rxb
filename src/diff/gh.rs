@@ -17,6 +17,7 @@ const PR_DETAIL_FIELDS: &str = "number,title,author,state,isDraft,headRefName,up
     commits,reviews,comments";
 const STAMP_LEN: usize = "2026-01-01T00:00:00Z".len();
 const SHA_COLS: usize = 7;
+const API_ERRORS_MAX: usize = 8;
 const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
@@ -175,13 +176,35 @@ fn gh_with(root: &Path, args: &[&str], input: Option<&str>) -> io::Result<String
     }
 
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-    let message = if stderr.is_empty() {
+    let mut message = if stderr.is_empty() {
         format!("gh: {}", out.status)
     } else {
         stderr
     };
 
+    for reason in api_errors(&out.stdout) {
+        message.push('\n');
+        message.push_str(&reason);
+    }
+
     Err(io::Error::other(message))
+}
+
+fn api_errors(stdout: &[u8]) -> Vec<String> {
+    let Ok(json) = serde_json::from_slice::<Value>(stdout) else {
+        return Vec::new();
+    };
+    let Some(errors) = json["errors"].as_array() else {
+        return Vec::new();
+    };
+
+    errors
+        .iter()
+        .filter_map(|error| error.as_str().or_else(|| error["message"].as_str()))
+        .filter(|reason| !reason.is_empty())
+        .take(API_ERRORS_MAX)
+        .map(str::to_owned)
+        .collect()
 }
 
 pub(super) fn submit_review(
@@ -893,5 +916,25 @@ mod tests {
         for (seconds, text) in cases {
             assert_eq!(age_text(seconds), text, "{seconds}s");
         }
+    }
+
+    #[test]
+    fn api_errors_keep_the_reasons_github_gives() {
+        let body = br#"{"message": "Unprocessable Entity", "status": "422", "errors": [
+            "Can not approve your own pull request",
+            {"message": "Line could not be resolved"},
+            {"code": "invalid"},
+            ""
+        ]}"#;
+
+        assert_eq!(
+            api_errors(body),
+            [
+                "Can not approve your own pull request",
+                "Line could not be resolved"
+            ]
+        );
+        assert!(api_errors(b"not json").is_empty());
+        assert!(api_errors(br#"{"message": "Not Found"}"#).is_empty());
     }
 }

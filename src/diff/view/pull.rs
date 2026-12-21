@@ -63,6 +63,12 @@ pub(super) enum PullFlow {
     Notice(String),
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Synced {
+    Notice(String),
+    Failed { title: String, text: String },
+}
+
 impl Opened {
     pub(super) fn is_loading(&self) -> bool {
         let is_picking = self
@@ -83,6 +89,18 @@ impl Opened {
 
     pub(super) fn is_asking(&self) -> bool {
         self.asking
+    }
+
+    pub(super) fn asks_summary(&self, event: ReviewEvent) -> bool {
+        let has_drafts = self
+            .view
+            .as_ref()
+            .is_some_and(|view| !view.drafts.is_empty());
+
+        match event {
+            ReviewEvent::Approve => true,
+            ReviewEvent::Comment | ReviewEvent::RequestChanges => !has_drafts,
+        }
     }
 
     pub(super) fn review_template(&self, event: ReviewEvent) -> String {
@@ -116,11 +134,7 @@ impl Opened {
             .as_ref()
             .ok_or_else(|| io::Error::other("the pull request is not loaded"))?;
 
-        if body.is_empty() && event == ReviewEvent::RequestChanges {
-            return Err(io::Error::other("a request for changes needs a summary"));
-        }
-
-        if body.is_empty() && event == ReviewEvent::Comment && view.drafts.is_empty() {
+        if body.is_empty() && event != ReviewEvent::Approve && view.drafts.is_empty() {
             return Err(io::Error::other(
                 "nothing to send: no summary, no pending comments",
             ));
@@ -228,7 +242,7 @@ pub(super) fn open_pull(number: u32) -> Opened {
     }
 }
 
-pub(super) fn sync_pull(opened: &mut Opened) -> Option<String> {
+pub(super) fn sync_pull(opened: &mut Opened) -> Option<Synced> {
     if let Some(view) = opened.view.as_mut() {
         sync_commit(view);
         sync_checklist(&mut view.checks);
@@ -251,7 +265,7 @@ pub(super) fn sync_pull(opened: &mut Opened) -> Option<String> {
     note
 }
 
-fn sync_submit(opened: &mut Opened) -> Option<String> {
+fn sync_submit(opened: &mut Opened) -> Option<Synced> {
     let receiver = opened.submitting.as_ref()?;
     let sent = match receiver.try_recv() {
         Ok(sent) => sent,
@@ -262,7 +276,17 @@ fn sync_submit(opened: &mut Opened) -> Option<String> {
     opened.submitting = None;
 
     if let Err(err) = sent {
-        return Some(format!("review not sent: {}", gh_failure(&err)));
+        let kept = opened.view.as_ref().map_or(0, |view| view.drafts.len());
+        let mut text = err.to_string();
+
+        if kept > 0 {
+            text.push_str(&format!("\n\n{} kept", plural(kept, "pending comment")));
+        }
+
+        return Some(Synced::Failed {
+            title: "review not sent".to_owned(),
+            text,
+        });
     }
 
     let key = opened
@@ -277,10 +301,10 @@ fn sync_submit(opened: &mut Opened) -> Option<String> {
 
     opened.reload();
 
-    Some(match cleared {
+    Some(Synced::Notice(match cleared {
         Ok(()) => "review sent".to_owned(),
         Err(err) => format!("review sent; pending file kept: {err}"),
-    })
+    }))
 }
 
 fn draft_span(draft: &Draft) -> LineSpan {
@@ -1316,15 +1340,41 @@ mod tests {
         let refused =
             |opened: &mut Opened, event| opened.submit(event, "").unwrap_err().to_string();
 
-        assert_eq!(
-            refused(&mut opened, ReviewEvent::RequestChanges),
-            "a request for changes needs a summary"
-        );
-        assert_eq!(
-            refused(&mut opened, ReviewEvent::Comment),
-            "nothing to send: no summary, no pending comments"
-        );
+        for event in [ReviewEvent::Comment, ReviewEvent::RequestChanges] {
+            assert_eq!(
+                refused(&mut opened, event),
+                "nothing to send: no summary, no pending comments"
+            );
+        }
         assert!(opened.submitting.is_none());
+    }
+
+    #[test]
+    fn pending_comments_send_without_a_summary_except_an_approval() {
+        let mut opened = opened();
+
+        land_pull(&mut opened, Ok((detail(12), String::new())));
+
+        for event in [
+            ReviewEvent::Comment,
+            ReviewEvent::Approve,
+            ReviewEvent::RequestChanges,
+        ] {
+            assert!(opened.asks_summary(event));
+        }
+
+        let view = opened.view.as_mut().expect("view");
+
+        view.drafts = vec![Draft {
+            path: "src/x.rs".to_owned(),
+            start: (review::Side::Right, 1),
+            end: (review::Side::Right, 1),
+            body: "nit".to_owned(),
+        }];
+
+        assert!(!opened.asks_summary(ReviewEvent::Comment));
+        assert!(!opened.asks_summary(ReviewEvent::RequestChanges));
+        assert!(opened.asks_summary(ReviewEvent::Approve));
     }
 
     #[test]
@@ -1352,8 +1402,11 @@ mod tests {
             .expect("send");
 
         assert_eq!(
-            sync_submit(&mut opened).as_deref(),
-            Some("review not sent: Unprocessable Entity")
+            sync_submit(&mut opened),
+            Some(Synced::Failed {
+                title: "review not sent".to_owned(),
+                text: "Unprocessable Entity\nmore\n\n1 pending comment kept".to_owned(),
+            })
         );
         assert_eq!(opened.view.as_ref().map(|view| view.drafts.len()), Some(1));
     }
