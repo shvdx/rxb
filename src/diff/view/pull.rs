@@ -2,7 +2,9 @@ use super::*;
 
 use std::sync::mpsc::{Receiver, TryRecvError};
 
-use crate::diff::gh::{self, Checks, PrDetail, PrState, Run, Verdict};
+use ratatui::widgets::Clear;
+
+use crate::diff::gh::{self, Checks, PrCommit, PrDetail, PrState, Run, Verdict};
 
 const PULL_TABS: [(PullTab, &str); 3] = [
     (PullTab::Overview, "Overview"),
@@ -11,6 +13,7 @@ const PULL_TABS: [(PullTab, &str); 3] = [
 ];
 const NOTE_INDENT: usize = 2;
 const COMMIT_ROWS_MAX: usize = 7;
+const MESSAGE_ROWS_MIN: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PullTab {
@@ -77,6 +80,23 @@ impl Opened {
 
     pub(super) fn in_commits(&self) -> bool {
         self.changes().is_some_and(|view| view.in_commits)
+    }
+
+    pub(super) fn pick_message(&self) -> Option<String> {
+        let view = self.changes()?;
+
+        if view.screens[view.pick].is_some() {
+            return None;
+        }
+
+        assert!(view.pick > 0);
+
+        let sha = &view.detail.commits[view.pick - 1].sha;
+
+        Some(match &view.commit_error {
+            Some(error) => error.clone(),
+            None => format!("loading {sha}…"),
+        })
     }
 
     fn changes(&self) -> Option<&PullView> {
@@ -177,7 +197,7 @@ fn sync_commit(view: &mut PullView) {
     }
 }
 
-pub(super) fn prepare_pull(opened: &mut Opened, width: usize, height: usize) {
+pub(super) fn prepare_pull(opened: &mut Opened, width: usize, cap: usize) {
     let tab = opened.tab;
     let Some(view) = opened.view.as_mut() else {
         return;
@@ -188,13 +208,21 @@ pub(super) fn prepare_pull(opened: &mut Opened, width: usize, height: usize) {
     }
 
     let mut lines = head_lines(view, tab, width);
-    let rule = Style::new().fg(palette::tints().rule);
-    let room = (height / 2).saturating_sub(lines.len() + 2);
+    let rule = Line::styled("─".repeat(width), Style::new().fg(palette::tints().rule));
+    let room = cap.saturating_sub(lines.len() + 2 + MESSAGE_ROWS_MIN);
     let rows = view.screens.len().min(room).min(COMMIT_ROWS_MAX);
 
     view.pick_top = kept_top(view.pick_top, view.pick, rows);
-    lines.push(Line::styled("─".repeat(width), rule));
+    lines.push(rule.clone());
     lines.extend(commit_rows(view, rows));
+
+    if view.pick > 0 {
+        let room = cap.saturating_sub(lines.len() + 1);
+        let commit = &view.detail.commits[view.pick - 1];
+
+        lines.push(rule);
+        lines.extend(message_lines(commit, width, room));
+    }
 
     let screen = match &mut view.screens[view.pick] {
         Some(screen) => screen,
@@ -202,6 +230,17 @@ pub(super) fn prepare_pull(opened: &mut Opened, width: usize, height: usize) {
     };
 
     screen.head = lines;
+}
+
+pub(super) fn draw_pick_message(frame: &mut Frame, area: Rect, head_rows: u16, message: String) {
+    let below = Rect {
+        y: area.y + head_rows,
+        height: area.height.saturating_sub(head_rows),
+        ..area
+    };
+
+    frame.render_widget(Clear, below);
+    draw_message(frame, below, message);
 }
 
 pub(super) fn draw_pull(frame: &mut Frame, area: Rect, opened: &mut Opened) {
@@ -612,6 +651,51 @@ fn commit_rows(view: &PullView, rows: usize) -> Vec<Line<'static>> {
     lines
 }
 
+fn message_lines(commit: &PrCommit, width: usize, room: usize) -> Vec<Line<'static>> {
+    let muted = Style::new().fg(palette::tints().muted);
+    let cols = width.saturating_sub(1);
+    let body: Vec<&str> = commit.body.lines().collect();
+    let trailers = trailer_start(&body);
+    let headline = clip(&commit.headline, cols).to_owned();
+
+    let mut lines = vec![Line::styled(
+        format!(" {headline}"),
+        Style::new().add_modifier(Modifier::BOLD),
+    )];
+
+    if !body.is_empty() {
+        lines.push(Line::raw(""));
+    }
+
+    for (k, line) in body.iter().enumerate() {
+        let style = if k >= trailers { muted } else { Style::new() };
+
+        if line.trim().is_empty() {
+            lines.push(Line::raw(""));
+        }
+
+        for row in word_wrap(line, cols) {
+            lines.push(Line::styled(format!(" {row}"), style));
+        }
+    }
+
+    if lines.len() + 1 > room {
+        lines.truncate(room.saturating_sub(2));
+        lines.push(Line::styled(" …", muted));
+    }
+
+    lines.push(Line::from(vec![
+        Span::raw(" "),
+        Span::styled(commit.sha.clone(), Style::new().fg(Color::Yellow)),
+        Span::styled(" · ", muted),
+        Span::styled(commit.author.clone(), Style::new().fg(Color::Blue)),
+        Span::styled(format!(" · {} · {}", commit.date, commit.age), muted),
+    ]));
+    lines.truncate(room);
+
+    lines
+}
+
 fn pick_note(view: &PullView) -> Option<String> {
     if let Some(error) = &view.commit_error {
         return Some(format!("  · {error}"));
@@ -879,7 +963,9 @@ mod tests {
             oid: "45187eabffe5e45b82b6cdef52713e414ff56c1e".to_owned(),
             sha: "45187ea".to_owned(),
             headline: "drop flags".to_owned(),
+            body: String::new(),
             author: "shvdx".to_owned(),
+            date: "Sun 20 Dec 2026 16:23 UTC".to_owned(),
             age: "1 hour ago".to_owned(),
         }];
         land_pull(&mut opened, Ok((detail, patch.to_owned())));
@@ -901,7 +987,18 @@ mod tests {
         );
         assert!(!opened.is_loading());
 
+        assert_eq!(opened.pick_message(), None);
+
+        opened.view.as_mut().expect("view").screens[1] = None;
+        opened.view.as_mut().expect("view").commit_error = Some("not found".to_owned());
+
+        assert_eq!(opened.pick_message().as_deref(), Some("not found"));
+
+        opened.view.as_mut().expect("view").commit_error = None;
+
+        assert_eq!(opened.pick_message().as_deref(), Some("loading 45187ea…"));
         assert_eq!(pull_key(&mut opened, KeyCode::Char('k')), PullFlow::Done);
+        assert_eq!(opened.pick_message(), None);
         assert_eq!(pull_key(&mut opened, KeyCode::Enter), PullFlow::Done);
         assert!(!opened.in_commits());
         assert_eq!(pull_key(&mut opened, KeyCode::Char('j')), PullFlow::Screen);
@@ -914,6 +1011,32 @@ mod tests {
         assert_eq!(pull_key(&mut opened, KeyCode::Esc), PullFlow::Done);
         assert!(opened.in_commits());
         assert_eq!(pull_key(&mut opened, KeyCode::Esc), PullFlow::Close);
+    }
+
+    #[test]
+    fn a_commit_message_keeps_headline_and_meta_when_cut() {
+        let commit = PrCommit {
+            oid: "45187eab".to_owned(),
+            sha: "45187ea".to_owned(),
+            headline: "drop flags".to_owned(),
+            body: "one\ntwo\nthree\n\nSigned-off-by: a <a@b>".to_owned(),
+            author: "shvdx".to_owned(),
+            date: "Sun 20 Dec 2026 16:23 UTC".to_owned(),
+            age: "1 hour ago".to_owned(),
+        };
+        let text = |room: usize| -> Vec<String> {
+            message_lines(&commit, 40, room)
+                .iter()
+                .map(Line::to_string)
+                .collect()
+        };
+        let meta = " 45187ea · shvdx · Sun 20 Dec 2026 16:23 UTC · 1 hour ago";
+
+        assert_eq!(text(20).len(), 8);
+        assert_eq!(text(20)[6], " Signed-off-by: a <a@b>");
+        assert_eq!(text(4), [" drop flags", "", " …", meta]);
+        assert_eq!(text(2), [" …", meta]);
+        assert_eq!(text(0).len(), 0);
     }
 
     #[test]

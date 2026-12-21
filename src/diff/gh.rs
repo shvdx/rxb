@@ -17,6 +17,10 @@ const PR_DETAIL_FIELDS: &str = "number,title,author,state,isDraft,headRefName,up
     reviews,comments";
 const STAMP_LEN: usize = "2026-01-01T00:00:00Z".len();
 const SHA_COLS: usize = 7;
+const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
 
 #[derive(Debug)]
 pub(super) struct Pr {
@@ -65,7 +69,9 @@ pub(super) struct PrCommit {
     pub(super) oid: String,
     pub(super) sha: String,
     pub(super) headline: String,
+    pub(super) body: String,
     pub(super) author: String,
+    pub(super) date: String,
     pub(super) age: String,
 }
 
@@ -270,6 +276,39 @@ fn days_since_epoch(year: u64, month: u64, day: u64) -> u64 {
     era * 146_097 + day_of_era - 719_468
 }
 
+fn date_text(seconds: u64) -> String {
+    let days = seconds / 86_400;
+    let (year, month, day) = civil_from_days(days);
+    let (hour, minute) = (seconds / 3600 % 24, seconds / 60 % 60);
+    let weekday = WEEKDAYS[(days as usize + 4) % 7];
+    let month = MONTHS[month as usize - 1];
+
+    format!("{weekday} {day:02} {month} {year} {hour:02}:{minute:02} UTC")
+}
+
+fn civil_from_days(days: u64) -> (u64, u64, u64) {
+    let shifted = days + 719_468;
+    let era = shifted / 146_097;
+    let day_of_era = shifted - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    let year = year_of_era + era * 400 + u64::from(month <= 2);
+
+    assert!((1..=12).contains(&month));
+    assert!((1..=31).contains(&day));
+    assert_eq!(days_since_epoch(year, month, day), days);
+
+    (year, month, day)
+}
+
 fn age_text(seconds: u64) -> String {
     if seconds < 90 {
         return ago(seconds, "second");
@@ -414,7 +453,12 @@ fn commits_of(commits: &[Value], now: u64) -> io::Result<Vec<PrCommit>> {
                 oid: sha.to_owned(),
                 sha: sha.get(..SHA_COLS).unwrap_or(sha).to_owned(),
                 headline: text(commit, "messageHeadline")?.to_owned(),
+                body: text(commit, "messageBody")
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned(),
                 author: author.to_owned(),
+                date: date_text(committed),
                 age: age_text(now.saturating_sub(committed)),
             })
         })
@@ -600,6 +644,8 @@ mod tests {
         assert_eq!(commits[0].sha, "45187ea");
         assert_eq!(commits[0].oid, "45187eabffe5e45b82b6cdef52713e414ff56c1e");
         assert_eq!(commits[0].age, "60 minutes ago");
+        assert_eq!(commits[0].body, "");
+        assert_eq!(commits[0].date, "Sun 20 Dec 2026 16:23 UTC");
         assert_eq!(commits[1].sha, "f5b8f38");
         assert_eq!(commits[1].author, "Someone");
     }
@@ -655,6 +701,13 @@ mod tests {
         assert_eq!(epoch_seconds("2026-13-20T17:23:01Z"), None);
         assert_eq!(epoch_seconds("1969-12-31T23:59:59Z"), None);
         assert_eq!(epoch_seconds("2026-12-20T17:23:01+05:30"), None);
+    }
+
+    #[test]
+    fn dates_read_with_weekday_and_month() {
+        assert_eq!(date_text(0), "Thu 01 Jan 1970 00:00 UTC");
+        assert_eq!(date_text(1_709_164_800), "Thu 29 Feb 2024 00:00 UTC");
+        assert_eq!(date_text(NOW), "Sun 20 Dec 2026 17:23 UTC");
     }
 
     #[test]

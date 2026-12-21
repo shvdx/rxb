@@ -86,6 +86,10 @@ impl Pulls {
         self.opened.as_ref().is_some_and(Opened::in_commits)
     }
 
+    pub(super) fn pick_message(&self) -> Option<String> {
+        self.opened.as_ref()?.pick_message()
+    }
+
     pub(super) fn prepare(&mut self, width: usize, height: usize) {
         if let Some(opened) = self.opened.as_mut() {
             prepare_pull(opened, width, height);

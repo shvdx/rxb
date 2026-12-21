@@ -581,7 +581,9 @@ fn layout(state: &mut State, size: Size) -> Layout {
     let inner = (size.width.saturating_sub(2), size.height.saturating_sub(2));
 
     state.history.local_only = tab == Tab::Diff;
-    state.pulls.prepare(inner.0 as usize, inner.1 as usize);
+    state
+        .pulls
+        .prepare(inner.0 as usize, head_cap(Tab::Prs, size.height as usize));
 
     let Screen {
         patch, nav, head, ..
@@ -647,9 +649,15 @@ fn head_rows_of(lines: usize, tab: Tab, height: usize) -> usize {
         return 0;
     }
 
-    let share = if tab == Tab::Prs { 2 } else { 3 };
+    lines.min(head_cap(tab, height)) + 1
+}
 
-    lines.min(height / share) + 1
+fn head_cap(tab: Tab, height: usize) -> usize {
+    if tab == Tab::Prs {
+        height * 3 / 5
+    } else {
+        height / 3
+    }
 }
 
 fn draw_frame(frame: &mut Frame, state: &mut State, layout: &Layout) {
@@ -677,6 +685,12 @@ fn draw_frame(frame: &mut Frame, state: &mut State, layout: &Layout) {
 
         state.drawn = draw_screen(frame, body, state, layout, &mut spots);
         state.spots.extend(spots);
+
+        if state.tab == Tab::Prs
+            && let Some(message) = state.pulls.pick_message()
+        {
+            draw_pick_message(frame, body, layout.head_rows as u16, message);
+        }
     }
 
     draw_help(frame, state.help.as_mut());

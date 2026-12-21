@@ -535,7 +535,7 @@ fn commit_head(commit: &Commit, detail: &Detail, files: &[FileStat]) -> Vec<Line
     out
 }
 
-fn trailer_start(body: &[&str]) -> usize {
+pub(super) fn trailer_start(body: &[&str]) -> usize {
     let start = body
         .iter()
         .rposition(|line| line.trim().is_empty())
