@@ -14,6 +14,7 @@ mod find;
 mod gh;
 mod git;
 mod palette;
+mod review;
 mod syntax;
 mod tree;
 mod view;
@@ -544,12 +545,16 @@ fn load_commands() -> Vec<String> {
 }
 
 fn commands_path() -> Option<PathBuf> {
+    Some(state_dir()?.join("history"))
+}
+
+fn state_dir() -> Option<PathBuf> {
     let state = env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|home| Path::new(&home).join(".local/state")))
         .or_else(|| env::var_os("LOCALAPPDATA").map(PathBuf::from))?;
 
-    Some(state.join("rxb").join("history"))
+    Some(state.join("rxb"))
 }
 
 fn save_command(line: &str) -> io::Result<Vec<String>> {

@@ -462,15 +462,36 @@ pub(super) fn pulls_status(pulls: &Pulls, notice: Option<&str>) -> Line<'static>
     Line::from(format!(" pr {}/{count}{note} ", pulls.at + 1))
 }
 
-pub(super) fn prs_key(state: &mut State, code: KeyCode, height: usize) -> bool {
+pub(super) fn prs_key(
+    terminal: &mut DefaultTerminal,
+    state: &mut State,
+    code: KeyCode,
+    height: usize,
+) -> io::Result<bool> {
     if let Some(opened) = state.pulls.opened.as_mut() {
-        return match pull_key(opened, code) {
+        let handled = match pull_key(opened, code) {
             PullFlow::Close => {
                 state.pulls.opened = None;
                 true
             }
             PullFlow::Done => true,
             PullFlow::Screen => false,
+            PullFlow::Notice(text) => {
+                state.notice = Some(text);
+                true
+            }
+            PullFlow::Comment(span, template) => {
+                let label = span_label(&span);
+
+                state.notice = Some(match write_comment(terminal, &template)? {
+                    None => "comment discarded".to_owned(),
+                    Some(body) => match opened.add_draft(span, body) {
+                        Ok(count) => format!("pending comment on {label} · {count} pending"),
+                        Err(err) => failure(&err),
+                    },
+                });
+                true
+            }
             PullFlow::Copy(link) => {
                 state.notice = Some(match copy(&link) {
                     Ok(()) => "copied the link".to_owned(),
@@ -486,6 +507,8 @@ pub(super) fn prs_key(state: &mut State, code: KeyCode, height: usize) -> bool {
                 true
             }
         };
+
+        return Ok(handled);
     }
 
     let pulls = &state.pulls;
@@ -494,12 +517,12 @@ pub(super) fn prs_key(state: &mut State, code: KeyCode, height: usize) -> bool {
         let prompt = Prompt::new(Target::Pulls, state.work.nav, &state.history, pulls.at);
 
         state.prompt = Some(prompt);
-        return true;
+        return Ok(true);
     }
 
     pulls_key(&mut state.pulls, code, height);
 
-    true
+    Ok(true)
 }
 
 fn pulls_key(pulls: &mut Pulls, code: KeyCode, height: usize) {

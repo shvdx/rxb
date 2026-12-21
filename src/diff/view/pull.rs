@@ -4,7 +4,10 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 
 use ratatui::widgets::Clear;
 
-use crate::diff::gh::{self, Checks, PrCommit, PrDetail, PrState, Verdict};
+use crate::diff::{
+    gh::{self, Checks, PrCommit, PrDetail, PrState, Verdict},
+    review::{self, Draft},
+};
 
 const PULL_TABS: [(PullTab, &str); 3] = [
     (PullTab::Overview, "Overview"),
@@ -41,6 +44,8 @@ struct PullView {
     commit_load: Option<(usize, Receiver<io::Result<String>>)>,
     commit_error: Option<String>,
     checks: Checklist,
+    drafts: Vec<Draft>,
+    drafts_error: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -50,6 +55,8 @@ pub(super) enum PullFlow {
     Screen,
     Open(String),
     Copy(String),
+    Comment(LineSpan, String),
+    Notice(String),
 }
 
 impl Opened {
@@ -83,6 +90,27 @@ impl Opened {
 
     pub(super) fn in_commits(&self) -> bool {
         self.changes().is_some_and(|view| view.in_commits)
+    }
+
+    pub(super) fn add_draft(&mut self, span: LineSpan, body: String) -> io::Result<usize> {
+        let view = self
+            .view
+            .as_mut()
+            .ok_or_else(|| io::Error::other("the pull request is not loaded"))?;
+        let key = review::review_key(&view.detail.url)
+            .ok_or_else(|| io::Error::other("the pull request has no GitHub link"))?;
+
+        assert!(!body.trim().is_empty());
+
+        view.drafts.push(Draft {
+            path: span.path,
+            start: span.start,
+            end: span.end,
+            body,
+        });
+        review::save_drafts(&key, &view.drafts)?;
+
+        Ok(view.drafts.len())
     }
 
     pub(super) fn on_checks(&self) -> bool {
@@ -165,6 +193,8 @@ fn land_pull(opened: &mut Opened, loaded: io::Result<(PrDetail, String)>) {
                 .chain(commits)
                 .collect();
             let checks = Checklist::new(detail.runs.len());
+            let drafts = review::review_key(&detail.url)
+                .map_or(Ok(Vec::new()), |key| review::load_drafts(&key));
 
             opened.view = Some(PullView {
                 detail,
@@ -176,6 +206,8 @@ fn land_pull(opened: &mut Opened, loaded: io::Result<(PrDetail, String)>) {
                 commit_load: None,
                 commit_error: None,
                 checks,
+                drafts_error: drafts.as_ref().err().map(ToString::to_string),
+                drafts: drafts.unwrap_or_default(),
             });
             opened.error = None;
         }
@@ -363,6 +395,14 @@ fn summary_line(view: &PullView) -> Line<'static> {
     ]);
     spans.extend(checks_line(&checks).spans);
 
+    if !view.drafts.is_empty() {
+        spans.push(Span::styled(" · ", muted));
+        spans.push(Span::styled(
+            format!("{} pending", view.drafts.len()),
+            Style::new().fg(Color::Yellow),
+        ));
+    }
+
     Line::from(spans)
 }
 
@@ -394,7 +434,7 @@ fn draw_page(frame: &mut Frame, area: Rect, view: &PullView, tab: PullTab, top: 
     let width = (area.width as usize).saturating_sub(1);
     let height = area.height as usize;
     let (lines, cursor) = match tab {
-        PullTab::Overview => (overview_lines(&view.detail, width), None),
+        PullTab::Overview => (overview_lines(view, width), None),
         PullTab::Checks => {
             let (lines, cursor) = checklist_lines(&view.checks, &view.detail.runs);
 
@@ -433,7 +473,8 @@ fn empty_page(tab: PullTab) -> &'static str {
     }
 }
 
-fn overview_lines(detail: &PrDetail, width: usize) -> Vec<Line<'static>> {
+fn overview_lines(view: &PullView, width: usize) -> Vec<Line<'static>> {
+    let detail = &view.detail;
     let muted = Style::new().fg(palette::tints().muted);
 
     let mut lines = Vec::new();
@@ -449,6 +490,7 @@ fn overview_lines(detail: &PrDetail, width: usize) -> Vec<Line<'static>> {
 
     lines.push(Line::from(Span::styled(detail.url.clone(), muted)));
     lines.push(Line::raw(""));
+    lines.extend(pending_lines(view, width));
 
     if detail.body.is_empty() {
         lines.push(Line::from(Span::styled("no description", muted)));
@@ -466,6 +508,57 @@ fn overview_lines(detail: &PrDetail, width: usize) -> Vec<Line<'static>> {
     }
 
     lines
+}
+
+fn pending_lines(view: &PullView, width: usize) -> Vec<Line<'static>> {
+    let muted = Style::new().fg(palette::tints().muted);
+    let yellow = Style::new().fg(Color::Yellow);
+
+    let mut lines = Vec::new();
+
+    if let Some(error) = &view.drafts_error {
+        lines.push(Line::styled(
+            format!("pending comments unreadable: {error}"),
+            yellow,
+        ));
+        lines.push(Line::raw(""));
+    }
+
+    if view.drafts.is_empty() {
+        return lines;
+    }
+
+    lines.push(Line::styled(
+        format!("Pending review · {}", plural(view.drafts.len(), "comment")),
+        yellow.add_modifier(Modifier::BOLD),
+    ));
+
+    for draft in &view.drafts {
+        let span = LineSpan {
+            path: draft.path.clone(),
+            start: draft.start,
+            end: draft.end,
+        };
+        let label = span_label(&span);
+        let first = draft.body.lines().next().unwrap_or_default();
+        let room = width.saturating_sub(label.width() + 4);
+
+        lines.push(Line::from(vec![
+            Span::raw("  "),
+            Span::styled(label, muted),
+            Span::raw(format!("  {}", clip(first, room))),
+        ]));
+    }
+
+    lines.push(Line::raw(""));
+
+    lines
+}
+
+fn plural(count: usize, noun: &str) -> String {
+    let suffix = if count == 1 { "" } else { "s" };
+
+    format!("{count} {noun}{suffix}")
 }
 
 fn verdict_span(verdict: Verdict) -> Span<'static> {
@@ -776,6 +869,10 @@ fn changes_key(view: &mut PullView, code: KeyCode) -> PullFlow {
             return PullFlow::Done;
         }
 
+        if code == KeyCode::Char('c') {
+            return comment_flow(view.pick, screen);
+        }
+
         if code == KeyCode::Char('Y') {
             let base = match view.pick {
                 0 => format!("{}/files", view.detail.url),
@@ -809,6 +906,25 @@ fn changes_key(view: &mut PullView, code: KeyCode) -> PullFlow {
     }
 
     PullFlow::Done
+}
+
+fn comment_flow(pick: usize, screen: &Screen) -> PullFlow {
+    let notice = |text: &str| PullFlow::Notice(text.to_owned());
+
+    if pick != 0 {
+        return notice("comment from all changes: a review pins one commit");
+    }
+
+    if screen.nav.focus != Focus::Diff {
+        return notice("open a file's diff to comment on its lines");
+    }
+
+    let Some(span) = picked_span(&screen.patch, screen.nav) else {
+        return notice("pick a code line to comment on");
+    };
+    let template = comment_template(&span, &screen.patch, screen.nav);
+
+    PullFlow::Comment(span, template)
 }
 
 fn pick_commit(view: &mut PullView, pick: usize) {
@@ -1040,15 +1156,24 @@ mod tests {
 
     #[test]
     fn the_conversation_follows_the_body_in_the_overview() {
-        let mut detail = detail(12);
+        let text = |detail: PrDetail| -> Vec<String> {
+            let mut opened = opened();
 
-        assert!(
-            !overview_lines(&detail, 40)
+            land_pull(&mut opened, Ok((detail, String::new())));
+
+            let view = opened.view.as_ref().expect("view");
+
+            overview_lines(view, 40)
                 .iter()
-                .any(|line| line.to_string() == "Conversation")
-        );
+                .map(Line::to_string)
+                .collect()
+        };
 
-        detail.notes = vec![gh::Note {
+        let mut noted = detail(12);
+
+        assert!(!text(detail(12)).iter().any(|line| line == "Conversation"));
+
+        noted.notes = vec![gh::Note {
             author: "al".to_owned(),
             age: "1 hour ago".to_owned(),
             verdict: Some(Verdict::Approved),
@@ -1056,10 +1181,7 @@ mod tests {
             at: 0,
         }];
 
-        let lines: Vec<String> = overview_lines(&detail, 40)
-            .iter()
-            .map(Line::to_string)
-            .collect();
+        let lines = text(noted);
         let at = lines
             .iter()
             .position(|line| line == "Conversation")
@@ -1071,6 +1193,31 @@ mod tests {
                 .position(|line| line == "The PRs tab.")
                 .expect("body")
         );
+    }
+
+    #[test]
+    fn pending_comments_list_in_the_overview_and_count_in_the_summary() {
+        let mut opened = opened();
+
+        land_pull(&mut opened, Ok((detail(12), String::new())));
+
+        let view = opened.view.as_mut().expect("view");
+
+        view.drafts = vec![Draft {
+            path: "src/x.rs".to_owned(),
+            start: (review::Side::Right, 10),
+            end: (review::Side::Right, 14),
+            body: "Use a slice.\nThen sort.".to_owned(),
+        }];
+
+        let lines: Vec<String> = overview_lines(view, 60)
+            .iter()
+            .map(Line::to_string)
+            .collect();
+
+        assert!(lines.contains(&"Pending review · 1 comment".to_owned()));
+        assert!(lines.contains(&"  src/x.rs R10-R14  Use a slice.".to_owned()));
+        assert!(summary_line(view).to_string().ends_with(" · 1 pending"));
     }
 
     #[test]

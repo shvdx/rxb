@@ -217,6 +217,7 @@ const PR_DIFF_HINTS: &[&str] = &[
     "s split",
     "1-3 h/l tabs",
     "esc files",
+    "c comment",
     "Y link",
     "o browser",
     "q quit",
@@ -303,6 +304,10 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             (
                 "Y",
                 "pull request diff: copy a link to the line, selection or file",
+            ),
+            (
+                "c",
+                "pull request diff: pending review comment on the line or selection",
             ),
             ("j / k", "scroll the pull request page"),
             ("esc", "close the pull request"),

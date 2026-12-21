@@ -55,7 +55,7 @@ pub(super) fn on_key(
 
     if layout.in_log {
         log_key(state, key.code);
-    } else if state.tab != Tab::Prs || !prs_key(state, key.code, layout.height) {
+    } else if state.tab != Tab::Prs || !prs_key(terminal, state, key.code, layout.height)? {
         screen_key(terminal, state, layout, key)?;
     }
 

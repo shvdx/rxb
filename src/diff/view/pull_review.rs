@@ -1,18 +1,18 @@
 use super::*;
 
+use std::io::Write;
+
 use sha2::{Digest, Sha256};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum DiffSide {
-    Left,
-    Right,
-}
+use crate::diff::review::Side;
+
+const COMMENT_HEAD: &str = "# Lines starting with # are dropped; an empty comment is discarded.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct LineSpan {
     pub(super) path: String,
-    pub(super) start: (DiffSide, u32),
-    pub(super) end: (DiffSide, u32),
+    pub(super) start: (Side, u32),
+    pub(super) end: (Side, u32),
 }
 
 pub(super) fn permalink(base: &str, screen: &Screen) -> Option<String> {
@@ -44,7 +44,7 @@ pub(super) fn picked_span(patch: &Patch, nav: Nav) -> Option<LineSpan> {
     let in_file = stat.line..end;
     let picked = selection(nav).unwrap_or(nav.cursor..=nav.cursor);
 
-    let refs: Vec<(DiffSide, u32)> = picked
+    let refs: Vec<(Side, u32)> = picked
         .flat_map(|at| shown_lines(patch, nav, at))
         .filter(|at| in_file.contains(at))
         .filter_map(|at| line_ref(&patch.lines[at]))
@@ -55,6 +55,67 @@ pub(super) fn picked_span(patch: &Patch, nav: Nav) -> Option<LineSpan> {
         start: *refs.first()?,
         end: *refs.last()?,
     })
+}
+
+pub(super) fn span_label(span: &LineSpan) -> String {
+    let (start, end) = (side_line(span.start), side_line(span.end));
+
+    if span.start == span.end {
+        format!("{} {start}", span.path)
+    } else {
+        format!("{} {start}-{end}", span.path)
+    }
+}
+
+pub(super) fn comment_template(span: &LineSpan, patch: &Patch, nav: Nav) -> String {
+    let picked = selection(nav).unwrap_or(nav.cursor..=nav.cursor);
+    let code: Vec<String> = picked
+        .flat_map(|at| shown_lines(patch, nav, at))
+        .filter_map(|at| match &patch.lines[at] {
+            diff::Line::Same { line, .. } => Some(format!("#  {line}")),
+            diff::Line::Add { line, .. } => Some(format!("# +{line}")),
+            diff::Line::Del { line, .. } => Some(format!("# -{line}")),
+            _ => None,
+        })
+        .collect();
+
+    format!(
+        "\n# Comment on {}\n{COMMENT_HEAD}\n#\n{}\n",
+        span_label(span),
+        code.join("\n")
+    )
+}
+
+pub(super) fn comment_body(text: &str) -> String {
+    let kept: Vec<&str> = text.lines().filter(|line| !line.starts_with('#')).collect();
+
+    kept.join("\n").trim().to_owned()
+}
+
+pub(super) fn write_comment(
+    terminal: &mut DefaultTerminal,
+    template: &str,
+) -> io::Result<Option<String>> {
+    let mut file = tempfile::Builder::new()
+        .prefix("rxb-comment-")
+        .suffix(".md")
+        .tempfile()?;
+
+    file.write_all(template.as_bytes())?;
+    file.flush()?;
+
+    let path = file
+        .path()
+        .to_str()
+        .ok_or_else(|| io::Error::other("temp file path is not UTF-8"))?
+        .to_owned();
+
+    suspend(terminal, None, || diff::edit(&path, Some(1)))?;
+    mouse(true)?;
+
+    let body = comment_body(&fs::read_to_string(&path)?);
+
+    Ok((!body.is_empty()).then_some(body))
 }
 
 fn shown_lines(patch: &Patch, nav: Nav, at: usize) -> Vec<usize> {
@@ -68,18 +129,18 @@ fn shown_lines(patch: &Patch, nav: Nav, at: usize) -> Vec<usize> {
     }
 }
 
-fn line_ref(line: &diff::Line) -> Option<(DiffSide, u32)> {
+fn line_ref(line: &diff::Line) -> Option<(Side, u32)> {
     match line {
-        diff::Line::Same { new, .. } | diff::Line::Add { new, .. } => Some((DiffSide::Right, *new)),
-        diff::Line::Del { old, .. } => Some((DiffSide::Left, *old)),
+        diff::Line::Same { new, .. } | diff::Line::Add { new, .. } => Some((Side::Right, *new)),
+        diff::Line::Del { old, .. } => Some((Side::Left, *old)),
         _ => None,
     }
 }
 
-fn side_line((side, line): (DiffSide, u32)) -> String {
+fn side_line((side, line): (Side, u32)) -> String {
     let side = match side {
-        DiffSide::Left => 'L',
-        DiffSide::Right => 'R',
+        Side::Left => 'L',
+        Side::Right => 'R',
     };
 
     format!("{side}{line}")
@@ -153,6 +214,32 @@ mod tests {
         assert_eq!(
             permalink(base, &screen),
             Some(format!("{base}#diff-{hash}"))
+        );
+    }
+
+    #[test]
+    fn a_comment_template_quotes_the_lines_and_its_body_drops_them() {
+        let mut screen = screen();
+        let at = |wanted: fn(&diff::Line) -> bool| {
+            screen.patch.lines.iter().position(wanted).expect("line")
+        };
+        let same = at(|line| matches!(line, diff::Line::Same { .. }));
+        let add = at(|line| matches!(line, diff::Line::Add { .. }));
+
+        screen.nav.focus = Focus::Diff;
+        screen.nav.anchor = Some(same);
+        screen.nav.cursor = add;
+
+        let span = picked_span(&screen.patch, screen.nav).expect("span");
+        let template = comment_template(&span, &screen.patch, screen.nav);
+
+        assert_eq!(span_label(&span), "src/x.rs R1-R2");
+        assert!(template.contains("# Comment on src/x.rs R1-R2\n"));
+        assert!(template.contains("#  keep\n# -old\n# +new\n"));
+        assert_eq!(comment_body(&template), "");
+        assert_eq!(
+            comment_body(&format!("Use a slice.\n\nThen sort.{template}")),
+            "Use a slice.\n\nThen sort."
         );
     }
 
