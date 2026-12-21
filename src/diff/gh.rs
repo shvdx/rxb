@@ -115,6 +115,8 @@ pub(super) struct Thread {
 
 #[derive(Debug)]
 pub(super) struct ThreadComment {
+    pub(super) author: String,
+    pub(super) age: String,
     pub(super) body: String,
     pub(super) review: String,
 }
@@ -502,7 +504,7 @@ fn pr_with_diff(root: &Path, number: u32) -> io::Result<(PrDetail, String)> {
     )?;
     let mut detail = parse_pr_detail(&json, now_seconds())?;
 
-    detail.threads = parse_threads(&threads)?;
+    detail.threads = parse_threads(&threads, now_seconds())?;
 
     Ok((detail, diff))
 }
@@ -632,17 +634,20 @@ fn note_of(item: &Value, stamp_key: &str, verdict: Option<Verdict>, now: u64) ->
     })
 }
 
-fn parse_threads(json: &str) -> io::Result<Vec<Thread>> {
+fn parse_threads(json: &str, now: u64) -> io::Result<Vec<Thread>> {
     let value: Value = serde_json::from_str(json).map_err(io::Error::other)?;
     let threads = value
         .pointer("/data/repository/pullRequest/reviewThreads/nodes")
         .and_then(Value::as_array)
         .ok_or_else(|| missing("reviewThreads"))?;
 
-    threads.iter().map(thread_of).collect()
+    threads
+        .iter()
+        .map(|thread| thread_of(thread, now))
+        .collect()
 }
 
-fn thread_of(thread: &Value) -> io::Result<Thread> {
+fn thread_of(thread: &Value, now: u64) -> io::Result<Thread> {
     let number = |key: &str| {
         thread
             .get(key)
@@ -663,7 +668,7 @@ fn thread_of(thread: &Value) -> io::Result<Thread> {
         .unwrap_or(line);
     let comments = list(thread.get("comments").unwrap_or(&Value::Null), "nodes")
         .iter()
-        .map(thread_comment_of)
+        .map(|comment| thread_comment_of(comment, now))
         .collect::<io::Result<Vec<ThreadComment>>>()?;
 
     assert!(line > 0);
@@ -678,10 +683,15 @@ fn thread_of(thread: &Value) -> io::Result<Thread> {
     })
 }
 
-fn thread_comment_of(comment: &Value) -> io::Result<ThreadComment> {
+fn thread_comment_of(comment: &Value, now: u64) -> io::Result<ThreadComment> {
+    let author = comment.get("author").unwrap_or(&Value::Null);
     let review = comment.get("pullRequestReview").unwrap_or(&Value::Null);
+    let at = text(comment, "createdAt")?;
+    let at = epoch_seconds(at).ok_or_else(|| missing("createdAt"))?;
 
     Ok(ThreadComment {
+        author: text(author, "login").unwrap_or("ghost").to_owned(),
+        age: age_text(now.saturating_sub(at)),
         body: text(comment, "body")?.trim().to_owned(),
         review: text(review, "id").unwrap_or_default().to_owned(),
     })
@@ -934,25 +944,35 @@ mod tests {
              "isOutdated": true, "comments": {"nodes": []}}
         ]}}}}}"#;
 
-        let threads = parse_threads(json).unwrap();
+        let threads = parse_threads(json, NOW).unwrap();
 
         assert_eq!(threads.len(), 2);
         assert_eq!(threads[0].start, (Side::Left, 368));
         assert_eq!(threads[0].end, (Side::Left, 368));
         assert!(!threads[0].is_outdated);
 
-        let comments: Vec<(&str, &str)> = threads[0]
+        let comments: Vec<(&str, &str, &str)> = threads[0]
             .comments
             .iter()
-            .map(|comment| (comment.body.as_str(), comment.review.as_str()))
+            .map(|comment| {
+                let ThreadComment {
+                    author,
+                    body,
+                    review,
+                    ..
+                } = comment;
+
+                (author.as_str(), body.as_str(), review.as_str())
+            })
             .collect();
 
-        assert_eq!(comments, [("nit", "PRR_1"), ("ok", "PRR_2")]);
+        assert_eq!(comments, [("al", "nit", "PRR_1"), ("ghost", "ok", "PRR_2")]);
+        assert_eq!(threads[0].comments[0].age, "3 minutes ago");
         assert_eq!(threads[1].start, (Side::Right, 10));
         assert_eq!(threads[1].end, (Side::Right, 14));
         assert!(threads[1].is_outdated);
-        assert!(parse_threads(r#"{"errors": [{"message": "no"}]}"#).is_err());
-        assert!(parse_threads("not json").is_err());
+        assert!(parse_threads(r#"{"errors": [{"message": "no"}]}"#, NOW).is_err());
+        assert!(parse_threads("not json", NOW).is_err());
     }
 
     #[test]

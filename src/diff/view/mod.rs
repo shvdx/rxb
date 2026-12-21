@@ -652,6 +652,7 @@ fn layout(state: &mut State, size: Size) -> Layout {
         colors,
         rows,
         files,
+        notes,
         ..
     } = &*patch;
 
@@ -678,8 +679,10 @@ fn layout(state: &mut State, size: Size) -> Layout {
     settle(nav, range.clone(), height, |at| {
         if is_split {
             pair_height(lines, marks, colors, rows[at], view_width)
+                + row_note_rows(notes, rows[at], view_width).len()
         } else {
             row(&lines[at], &marks[at], &colors[at], view_width).len()
+                + note_rows(&notes[at], view_width).len()
         }
     });
 

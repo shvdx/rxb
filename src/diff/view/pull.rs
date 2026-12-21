@@ -6,7 +6,7 @@ use ratatui::widgets::Clear;
 
 use crate::diff::{
     gh::{self, Checks, PrCommit, PrDetail, PrState, Verdict},
-    review::{self, Draft, ReviewEvent},
+    review::{self, Draft, ReviewEvent, Side},
 };
 
 const PULL_TABS: [(PullTab, &str); 3] = [
@@ -186,6 +186,7 @@ impl Opened {
             end: span.end,
             body,
         });
+        place_notes(view);
         review::save_drafts(&key, &view.drafts)?;
 
         Ok(view.drafts.len())
@@ -297,6 +298,7 @@ fn sync_submit(opened: &mut Opened) -> Option<Synced> {
 
     if let Some(view) = opened.view.as_mut() {
         view.drafts.clear();
+        place_notes(view);
     }
 
     opened.reload();
@@ -330,7 +332,7 @@ fn land_pull(opened: &mut Opened, loaded: io::Result<(PrDetail, String)>) {
             let drafts = review::review_key(&detail.url)
                 .map_or(Ok(Vec::new()), |key| review::load_drafts(&key));
 
-            opened.view = Some(PullView {
+            let mut view = PullView {
                 detail,
                 screens,
                 blank: patch_screen(""),
@@ -342,11 +344,74 @@ fn land_pull(opened: &mut Opened, loaded: io::Result<(PrDetail, String)>) {
                 checks,
                 drafts_error: drafts.as_ref().err().map(ToString::to_string),
                 drafts: drafts.unwrap_or_default(),
-            });
+            };
+
+            place_notes(&mut view);
+            opened.view = Some(view);
             opened.error = None;
         }
         Err(err) => opened.error = Some(gh_failure(&err)),
     }
+}
+
+fn place_notes(view: &mut PullView) {
+    let Some(screen) = view.screens[0].as_mut() else {
+        return;
+    };
+    let patch = &mut screen.patch;
+
+    patch.notes.iter_mut().for_each(Vec::clear);
+
+    for thread in view
+        .detail
+        .threads
+        .iter()
+        .filter(|thread| !thread.is_outdated)
+    {
+        let Some(at) = line_at(patch, &thread.path, thread.end) else {
+            continue;
+        };
+
+        patch.notes[at].extend(thread.comments.iter().map(|comment| LineNote {
+            head: format!("{} · {}", comment.author, comment.age),
+            body: comment.body.clone(),
+            is_pending: false,
+        }));
+    }
+
+    for draft in &view.drafts {
+        let Some(at) = line_at(patch, &draft.path, draft.end) else {
+            continue;
+        };
+
+        patch.notes[at].push(LineNote {
+            head: "pending".to_owned(),
+            body: draft.body.clone(),
+            is_pending: true,
+        });
+    }
+
+    assert_eq!(patch.notes.len(), patch.lines.len());
+}
+
+fn line_at(patch: &Patch, path: &str, (side, number): (Side, u32)) -> Option<usize> {
+    let file = patch
+        .files
+        .iter()
+        .position(|&stat| file_path(&patch.lines, stat) == path)?;
+    let range = file_range(patch.lines.len(), &patch.rows, &patch.files, file, false);
+
+    range
+        .into_iter()
+        .find(|&at| match (side, &patch.lines[at]) {
+            (Side::Right, diff::Line::Add { new, .. } | diff::Line::Same { new, .. }) => {
+                *new == number
+            }
+            (Side::Left, diff::Line::Del { old, .. } | diff::Line::Same { old, .. }) => {
+                *old == number
+            }
+            _ => false,
+        })
 }
 
 fn patch_screen(patch: &str) -> Screen {
@@ -951,7 +1016,7 @@ fn pick_note(view: &PullView) -> Option<String> {
     is_loading.then(|| "  · loading…".to_owned())
 }
 
-fn word_wrap(text: &str, cols: usize) -> Vec<String> {
+pub(super) fn word_wrap(text: &str, cols: usize) -> Vec<String> {
     let cols = cols.max(1);
 
     let mut rows = Vec::new();
@@ -1462,6 +1527,80 @@ mod tests {
     }
 
     #[test]
+    fn comments_sit_under_the_lines_they_end_on() {
+        let patch = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n a\n-b\n+c\n d\n";
+        let thread = |path: &str, end, is_outdated, body: &str| gh::Thread {
+            path: path.to_owned(),
+            start: end,
+            end,
+            is_outdated,
+            comments: vec![gh::ThreadComment {
+                author: "al".to_owned(),
+                age: "1 hour ago".to_owned(),
+                body: body.to_owned(),
+                review: "PRR_1".to_owned(),
+            }],
+        };
+        let mut noted = detail(12);
+
+        noted.threads = vec![
+            thread("f", (Side::Left, 2), false, "old b"),
+            thread("f", (Side::Right, 3), false, "new d"),
+            thread("f", (Side::Right, 1), true, "gone"),
+            thread("g", (Side::Right, 1), false, "elsewhere"),
+        ];
+
+        let mut opened = opened();
+
+        land_pull(&mut opened, Ok((noted, patch.to_owned())));
+
+        let view = opened.view.as_mut().expect("view");
+
+        view.drafts = vec![Draft {
+            path: "f".to_owned(),
+            start: (Side::Right, 2),
+            end: (Side::Right, 2),
+            body: "why c".to_owned(),
+        }];
+        place_notes(view);
+
+        assert_eq!(
+            placed(view),
+            [
+                ("b", "al · 1 hour ago", "old b", false),
+                ("c", "pending", "why c", true),
+                ("d", "al · 1 hour ago", "new d", false),
+            ]
+        );
+
+        view.drafts.clear();
+        place_notes(view);
+
+        assert_eq!(placed(view).len(), 2);
+    }
+
+    fn placed(view: &PullView) -> Vec<(&str, &str, &str, bool)> {
+        let patch = &view.screens[0].as_ref().expect("all changes").patch;
+        let notes = patch.lines.iter().zip(&patch.notes);
+
+        notes
+            .flat_map(|(line, notes)| {
+                let code = code(line).unwrap_or_default();
+
+                notes.iter().map(move |note| {
+                    let LineNote {
+                        head,
+                        body,
+                        is_pending,
+                    } = note;
+
+                    (code, head.as_str(), body.as_str(), *is_pending)
+                })
+            })
+            .collect()
+    }
+
+    #[test]
     fn the_tab_row_marks_the_active_tab_and_counts() {
         let line = tabs_line([0, 2, 3], 2).to_string();
 
@@ -1497,6 +1636,8 @@ mod tests {
         }];
 
         let comment = |review: &str, body: &str| gh::ThreadComment {
+            author: "al".to_owned(),
+            age: "1 hour ago".to_owned(),
             body: body.to_owned(),
             review: review.to_owned(),
         };

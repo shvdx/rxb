@@ -24,6 +24,13 @@ pub(super) struct Patch {
     pub(super) stages: Vec<Stage>,
     pub(super) changes_at: usize,
     pub(super) staged_at: usize,
+    pub(super) notes: Vec<Vec<LineNote>>,
+}
+
+pub(super) struct LineNote {
+    pub(super) head: String,
+    pub(super) body: String,
+    pub(super) is_pending: bool,
 }
 
 impl Patch {
@@ -61,6 +68,7 @@ impl Patch {
         let colors = diff::syntax::colors(&lines);
         let files = file_stats(&lines);
         let tree = diff::tree::entries(files.iter().map(|&stat| file_path(&lines, stat)));
+        let notes = iter::repeat_with(Vec::new).take(lines.len()).collect();
 
         Patch {
             lines,
@@ -72,6 +80,7 @@ impl Patch {
             staged_at: tree.len(),
             tree,
             stages: Vec::new(),
+            notes,
         }
     }
 }
