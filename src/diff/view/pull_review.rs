@@ -96,6 +96,12 @@ pub(super) fn write_comment(
     terminal: &mut DefaultTerminal,
     template: &str,
 ) -> io::Result<Option<String>> {
+    let body = edit_text(terminal, template)?;
+
+    Ok((!body.is_empty()).then_some(body))
+}
+
+pub(super) fn edit_text(terminal: &mut DefaultTerminal, template: &str) -> io::Result<String> {
     let mut file = tempfile::Builder::new()
         .prefix("rxb-comment-")
         .suffix(".md")
@@ -113,9 +119,7 @@ pub(super) fn write_comment(
     suspend(terminal, None, || diff::edit(&path, Some(1)))?;
     mouse(true)?;
 
-    let body = comment_body(&fs::read_to_string(&path)?);
-
-    Ok((!body.is_empty()).then_some(body))
+    Ok(comment_body(&fs::read_to_string(&path)?))
 }
 
 fn shown_lines(patch: &Patch, nav: Nav, at: usize) -> Vec<usize> {

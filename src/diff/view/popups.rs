@@ -70,7 +70,7 @@ fn help_lines() -> Vec<Line<'static>> {
     lines
 }
 
-fn centered(area: Rect, width: u16, height: u16) -> Rect {
+pub(super) fn centered(area: Rect, width: u16, height: u16) -> Rect {
     assert!(width <= area.width);
     assert!(height <= area.height);
 
@@ -82,7 +82,7 @@ fn centered(area: Rect, width: u16, height: u16) -> Rect {
     }
 }
 
-fn draw_popup(frame: &mut Frame, popup: Rect, title: &str) -> Rect {
+pub(super) fn draw_popup(frame: &mut Frame, popup: Rect, title: &str) -> Rect {
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(palette::tints().rule))

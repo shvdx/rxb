@@ -70,6 +70,18 @@ impl Pulls {
         matches!(self.load, Load::Running(_)) || is_opening
     }
 
+    pub(super) fn busy(&self) -> Option<&'static str> {
+        if let Some(busy) = self.opened.as_ref().and_then(Opened::busy) {
+            return Some(busy);
+        }
+
+        matches!(self.load, Load::Running(_)).then_some("loading")
+    }
+
+    pub(super) fn is_asking(&self) -> bool {
+        self.opened.as_ref().is_some_and(Opened::is_asking)
+    }
+
     pub(super) fn is_open(&self) -> bool {
         self.opened.is_some()
     }
@@ -145,7 +157,7 @@ impl Pulls {
     }
 }
 
-pub(super) fn sync_pulls(pulls: &mut Pulls, tab: Tab) {
+pub(super) fn sync_pulls(pulls: &mut Pulls, tab: Tab) -> Option<String> {
     match &pulls.load {
         Load::Idle if tab == Tab::Prs => pulls.load = Load::Running(gh::load(diff::root())),
         Load::Running(receiver) => match receiver.try_recv() {
@@ -158,9 +170,7 @@ pub(super) fn sync_pulls(pulls: &mut Pulls, tab: Tab) {
         Load::Idle | Load::Done => {}
     }
 
-    if let Some(opened) = pulls.opened.as_mut() {
-        sync_pull(opened);
-    }
+    pulls.opened.as_mut().and_then(sync_pull)
 }
 
 fn land_pulls(pulls: &mut Pulls, loaded: io::Result<Vec<Pr>>) {
@@ -469,46 +479,18 @@ pub(super) fn prs_key(
     height: usize,
 ) -> io::Result<bool> {
     if let Some(opened) = state.pulls.opened.as_mut() {
-        let handled = match pull_key(opened, code) {
+        return match pull_key(opened, code) {
             PullFlow::Close => {
                 state.pulls.opened = None;
-                true
+                Ok(true)
             }
-            PullFlow::Done => true,
-            PullFlow::Screen => false,
-            PullFlow::Notice(text) => {
-                state.notice = Some(text);
-                true
-            }
-            PullFlow::Comment(span, template) => {
-                let label = span_label(&span);
-
-                state.notice = Some(match write_comment(terminal, &template)? {
-                    None => "comment discarded".to_owned(),
-                    Some(body) => match opened.add_draft(span, body) {
-                        Ok(count) => format!("pending comment on {label} · {count} pending"),
-                        Err(err) => failure(&err),
-                    },
-                });
-                true
-            }
-            PullFlow::Copy(link) => {
-                state.notice = Some(match copy(&link) {
-                    Ok(()) => "copied the link".to_owned(),
-                    Err(err) => failure(&err),
-                });
-                true
-            }
-            PullFlow::Open(url) => {
-                state.notice = Some(match diff::open_url(&url) {
-                    Ok(()) => "opened in the browser".to_owned(),
-                    Err(err) => format!("could not open the browser: {err}"),
-                });
-                true
+            PullFlow::Done => Ok(true),
+            PullFlow::Screen => Ok(false),
+            flow => {
+                state.notice = Some(pull_effect(terminal, opened, flow)?);
+                Ok(true)
             }
         };
-
-        return Ok(handled);
     }
 
     let pulls = &state.pulls;
@@ -523,6 +505,47 @@ pub(super) fn prs_key(
     pulls_key(&mut state.pulls, code, height);
 
     Ok(true)
+}
+
+fn pull_effect(
+    terminal: &mut DefaultTerminal,
+    opened: &mut Opened,
+    flow: PullFlow,
+) -> io::Result<String> {
+    Ok(match flow {
+        PullFlow::Notice(text) => text,
+        PullFlow::Comment(span, template) => {
+            let label = span_label(&span);
+
+            match write_comment(terminal, &template)? {
+                None => "comment discarded".to_owned(),
+                Some(body) => match opened.add_draft(span, body) {
+                    Ok(count) => format!("pending comment on {label} · {count} pending"),
+                    Err(err) => failure(&err),
+                },
+            }
+        }
+        PullFlow::Review(event) => {
+            let template = opened.review_template(event);
+            let body = edit_text(terminal, &template)?;
+
+            match opened.submit(event, &body) {
+                Ok(()) => "sending the review".to_owned(),
+                Err(err) => err.to_string(),
+            }
+        }
+        PullFlow::Copy(link) => match copy(&link) {
+            Ok(()) => "copied the link".to_owned(),
+            Err(err) => failure(&err),
+        },
+        PullFlow::Open(url) => match diff::open_url(&url) {
+            Ok(()) => "opened in the browser".to_owned(),
+            Err(err) => format!("could not open the browser: {err}"),
+        },
+        PullFlow::Close | PullFlow::Done | PullFlow::Screen => {
+            unreachable!("prs_key handles moves itself")
+        }
+    })
 }
 
 fn pulls_key(pulls: &mut Pulls, code: KeyCode, height: usize) {

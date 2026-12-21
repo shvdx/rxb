@@ -13,6 +13,13 @@ pub(super) enum Side {
     Right,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ReviewEvent {
+    Comment,
+    Approve,
+    RequestChanges,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Draft {
     pub(super) path: String,
@@ -64,6 +71,46 @@ pub(super) fn save_drafts(key: &str, drafts: &[Draft]) -> io::Result<()> {
 
     fs::write(&temp, json.to_string())?;
     fs::rename(&temp, &path)
+}
+
+pub(super) fn review_payload(
+    head: &str,
+    event: ReviewEvent,
+    body: &str,
+    drafts: &[Draft],
+) -> String {
+    assert!(!head.is_empty());
+
+    let event = match event {
+        ReviewEvent::Comment => "COMMENT",
+        ReviewEvent::Approve => "APPROVE",
+        ReviewEvent::RequestChanges => "REQUEST_CHANGES",
+    };
+    let comments: Vec<Value> = drafts.iter().map(comment_json).collect();
+
+    json!({
+        "commit_id": head,
+        "event": event,
+        "body": body,
+        "comments": comments,
+    })
+    .to_string()
+}
+
+fn comment_json(draft: &Draft) -> Value {
+    let mut comment = json!({
+        "path": draft.path,
+        "body": draft.body,
+        "line": draft.end.1,
+        "side": side_name(draft.end.0),
+    });
+
+    if draft.start != draft.end {
+        comment["start_line"] = json!(draft.start.1);
+        comment["start_side"] = json!(side_name(draft.start.0));
+    }
+
+    comment
 }
 
 fn remove_file(path: &Path) -> io::Result<()> {
@@ -160,6 +207,34 @@ mod tests {
         assert_eq!(review_key("https://github.com/shvdx/rxb/issues/12"), None);
         assert_eq!(review_key("https://github.com/shvdx/rxb/pull/x"), None);
         assert_eq!(review_key("http://github.com/shvdx/rxb/pull/12"), None);
+    }
+
+    #[test]
+    fn a_review_carries_its_comments_and_ranges_only_when_they_span() {
+        let single = Draft {
+            start: (Side::Right, 4),
+            ..draft("one line")
+        };
+        let payload = review_payload(
+            "abc123",
+            ReviewEvent::RequestChanges,
+            "fix",
+            &[draft("range"), single],
+        );
+        let value: Value = serde_json::from_str(&payload).unwrap();
+        let comments = value["comments"].as_array().unwrap();
+
+        assert_eq!(value["commit_id"], "abc123");
+        assert_eq!(value["event"], "REQUEST_CHANGES");
+        assert_eq!(value["body"], "fix");
+        assert_eq!(comments[0]["start_line"], 2);
+        assert_eq!(comments[0]["start_side"], "LEFT");
+        assert_eq!(
+            (comments[0]["line"].clone(), comments[0]["side"].clone()),
+            (json!(4), json!("RIGHT"))
+        );
+        assert_eq!(comments[1].get("start_line"), None);
+        assert_eq!(comments[1]["body"], "one line");
     }
 
     #[test]

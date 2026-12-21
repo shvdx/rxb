@@ -171,6 +171,7 @@ const PULL_HINTS: &[&str] = &[
     "esc back",
     "r reload",
     "tab tabs",
+    "R review",
     "o browser",
     "? help",
     "q quit",
@@ -181,6 +182,7 @@ const CHANGES_HINTS: &[&str] = &[
     "1-3 h/l tabs",
     "esc back",
     "r reload",
+    "R review",
     "o browser",
     "? help",
     "q quit",
@@ -191,6 +193,7 @@ const CHECK_HINTS: &[&str] = &[
     "1-3 h/l tabs",
     "esc back",
     "r reload",
+    "R review",
     "o browser",
     "? help",
     "q quit",
@@ -301,6 +304,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
                 "checks: expand a job; on a step, open it in the browser",
             ),
             ("o", "open the pull request in the browser"),
+            ("R", "send the review: comment / approve / request changes"),
             (
                 "Y",
                 "pull request diff: copy a link to the line, selection or file",
@@ -486,7 +490,9 @@ fn event_loop(
 
     loop {
         finish_job(&mut state)?;
-        sync_pulls(&mut state.pulls, state.tab);
+        if let Some(note) = sync_pulls(&mut state.pulls, state.tab) {
+            state.notice = Some(note);
+        }
 
         let layout = layout(&mut state, terminal.size()?);
 
@@ -727,6 +733,10 @@ fn draw_frame(frame: &mut Frame, state: &mut State, layout: &Layout) {
         }
     }
 
+    if state.tab == Tab::Prs && state.pulls.is_asking() {
+        draw_review_ask(frame, body);
+    }
+
     draw_help(frame, state.help.as_mut());
     draw_command(frame, state.command.as_ref(), &state.commands);
     draw_output(frame, state.output.as_mut());
@@ -783,8 +793,10 @@ fn status_bar(state: &State, layout: &Layout) -> Line<'static> {
         Some("reloading…".to_owned())
     } else if let Some(running) = &state.job {
         Some(format!("{}…", running.doing))
-    } else if state.tab == Tab::Prs && state.pulls.is_loading() {
-        Some("loading…".to_owned())
+    } else if state.tab == Tab::Prs
+        && let Some(busy) = state.pulls.busy()
+    {
+        Some(format!("{busy}…"))
     } else {
         None
     };

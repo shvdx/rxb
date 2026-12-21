@@ -1,5 +1,5 @@
 use std::{
-    io::{self, ErrorKind},
+    io::{self, ErrorKind, Write},
     ops::Range,
     path::Path,
     process::{Command, Stdio},
@@ -13,8 +13,8 @@ use serde_json::Value;
 const PRS_MAX: u32 = 200;
 const PR_FIELDS: &str = "number,title,author,state,isDraft,headRefName,updatedAt,statusCheckRollup";
 const PR_DETAIL_FIELDS: &str = "number,title,author,state,isDraft,headRefName,updatedAt,\
-    statusCheckRollup,body,baseRefName,url,additions,deletions,reviewDecision,labels,commits,\
-    reviews,comments";
+    statusCheckRollup,body,baseRefName,headRefOid,url,additions,deletions,reviewDecision,labels,\
+    commits,reviews,comments";
 const STAMP_LEN: usize = "2026-01-01T00:00:00Z".len();
 const SHA_COLS: usize = 7;
 const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -54,6 +54,7 @@ pub(super) struct PrDetail {
     pub(super) pr: Pr,
     pub(super) body: String,
     pub(super) base: String,
+    pub(super) head: String,
     pub(super) url: String,
     pub(super) additions: u32,
     pub(super) deletions: u32,
@@ -137,18 +138,37 @@ fn prs(root: &Path) -> io::Result<Vec<Pr>> {
 }
 
 fn gh(root: &Path, args: &[&str]) -> io::Result<String> {
-    let out = Command::new("gh")
+    gh_with(root, args, None)
+}
+
+fn gh_with(root: &Path, args: &[&str], input: Option<&str>) -> io::Result<String> {
+    let stdin = if input.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    };
+    let mut child = Command::new("gh")
         .args(args)
         .current_dir(root)
         .env("GH_PAGER", "cat")
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
-        .stdin(Stdio::null())
-        .output()
+        .stdin(stdin)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .map_err(|err| match err.kind() {
             ErrorKind::NotFound => io::Error::new(ErrorKind::NotFound, "gh not found"),
             _ => err,
         })?;
+
+    if let Some(input) = input {
+        let mut pipe = child.stdin.take().expect("stdin is piped");
+
+        pipe.write_all(input.as_bytes())?;
+    }
+
+    let out = child.wait_with_output()?;
 
     if out.status.success() {
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
@@ -162,6 +182,25 @@ fn gh(root: &Path, args: &[&str]) -> io::Result<String> {
     };
 
     Err(io::Error::other(message))
+}
+
+pub(super) fn submit_review(
+    root: &'static Path,
+    number: u32,
+    payload: String,
+) -> Receiver<io::Result<()>> {
+    assert!(number > 0);
+
+    let (sender, receiver) = mpsc::channel();
+
+    thread::spawn(move || {
+        let path = format!("repos/{{owner}}/{{repo}}/pulls/{number}/reviews");
+        let args = ["api", "-X", "POST", &path, "--input", "-"];
+
+        _ = sender.send(gh_with(root, &args, Some(&payload)).map(drop));
+    });
+
+    receiver
 }
 
 fn now_seconds() -> u64 {
@@ -409,6 +448,7 @@ fn parse_pr_detail(json: &str, now: u64) -> io::Result<PrDetail> {
         pr: parse_pr(&item, now)?,
         body: text(&item, "body")?.trim().to_owned(),
         base: text(&item, "baseRefName")?.to_owned(),
+        head: text(&item, "headRefOid")?.to_owned(),
         url: text(&item, "url")?.to_owned(),
         additions: count(&item, "additions")?,
         deletions: count(&item, "deletions")?,
@@ -669,6 +709,7 @@ mod tests {
     const DETAIL: &str = r#"{
         "number": 12, "title": "rxb: diff: PRs tab", "author": {"login": "shvdx"},
         "state": "OPEN", "isDraft": false, "headRefName": "diff/prs", "baseRefName": "main",
+        "headRefOid": "0660061f31b59f8de39c8108f6e0fd990167f52f",
         "updatedAt": "2026-12-20T17:23:01Z", "url": "https://github.com/o/r/pull/12",
         "body": "  The PRs tab.\n\nMore.  ", "additions": 1102, "deletions": 21,
         "reviewDecision": "REVIEW_REQUIRED",
@@ -707,6 +748,7 @@ mod tests {
         assert_eq!(detail.pr.checks, Checks::Failed);
         assert_eq!(detail.body, "The PRs tab.\n\nMore.");
         assert_eq!(detail.base, "main");
+        assert_eq!(detail.head, "0660061f31b59f8de39c8108f6e0fd990167f52f");
         assert_eq!((detail.additions, detail.deletions), (1102, 21));
         assert_eq!(detail.review, Some(Verdict::Required));
         assert_eq!(detail.labels, ["ui", "gh"]);

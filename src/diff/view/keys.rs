@@ -48,6 +48,11 @@ pub(super) fn on_key(
         return Ok(Flow::Done);
     }
 
+    if state.tab == Tab::Prs && state.pulls.is_asking() {
+        prs_key(terminal, state, key.code, layout.height)?;
+        return Ok(Flow::Done);
+    }
+
     match global_key(terminal, state, layout, key)? {
         Flow::Pass => {}
         flow => return Ok(flow),

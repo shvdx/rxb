@@ -6,7 +6,7 @@ use ratatui::widgets::Clear;
 
 use crate::diff::{
     gh::{self, Checks, PrCommit, PrDetail, PrState, Verdict},
-    review::{self, Draft},
+    review::{self, Draft, ReviewEvent},
 };
 
 const PULL_TABS: [(PullTab, &str); 3] = [
@@ -17,6 +17,7 @@ const PULL_TABS: [(PullTab, &str); 3] = [
 const NOTE_INDENT: usize = 2;
 const COMMIT_ROWS_MAX: usize = 7;
 const MESSAGE_ROWS_MIN: usize = 3;
+const ASK_TEXT: &str = " c comment · a approve · r request changes · esc cancel ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PullTab {
@@ -32,6 +33,8 @@ pub(super) struct Opened {
     error: Option<String>,
     tab: usize,
     scroll: usize,
+    asking: bool,
+    submitting: Option<Receiver<io::Result<()>>>,
 }
 
 struct PullView {
@@ -56,6 +59,7 @@ pub(super) enum PullFlow {
     Open(String),
     Copy(String),
     Comment(LineSpan, String),
+    Review(ReviewEvent),
     Notice(String),
 }
 
@@ -66,7 +70,67 @@ impl Opened {
             .as_ref()
             .is_some_and(|view| view.commit_load.is_some() || view.checks.is_loading());
 
-        self.load.is_some() || is_picking
+        self.load.is_some() || self.submitting.is_some() || is_picking
+    }
+
+    pub(super) fn busy(&self) -> Option<&'static str> {
+        if self.submitting.is_some() {
+            return Some("submitting the review");
+        }
+
+        self.is_loading().then_some("loading")
+    }
+
+    pub(super) fn is_asking(&self) -> bool {
+        self.asking
+    }
+
+    pub(super) fn review_template(&self, event: ReviewEvent) -> String {
+        let drafts = self.view.as_ref().map_or(&[][..], |view| &view.drafts[..]);
+        let verdict = match event {
+            ReviewEvent::Comment => "comment",
+            ReviewEvent::Approve => "approve",
+            ReviewEvent::RequestChanges => "request changes",
+        };
+        let listed: Vec<String> = drafts
+            .iter()
+            .map(|draft| {
+                let first = draft.body.lines().next().unwrap_or_default();
+
+                format!("#   {}  {first}", span_label(&draft_span(draft)))
+            })
+            .collect();
+
+        format!(
+            "\n# Review #{} as: {verdict}, with {}.\n\
+             # Write the review summary above; lines starting with # are dropped.\n#\n{}\n",
+            self.number,
+            plural(drafts.len(), "pending comment"),
+            listed.join("\n")
+        )
+    }
+
+    pub(super) fn submit(&mut self, event: ReviewEvent, body: &str) -> io::Result<()> {
+        let view = self
+            .view
+            .as_ref()
+            .ok_or_else(|| io::Error::other("the pull request is not loaded"))?;
+
+        if body.is_empty() && event == ReviewEvent::RequestChanges {
+            return Err(io::Error::other("a request for changes needs a summary"));
+        }
+
+        if body.is_empty() && event == ReviewEvent::Comment && view.drafts.is_empty() {
+            return Err(io::Error::other(
+                "nothing to send: no summary, no pending comments",
+            ));
+        }
+
+        let payload = review::review_payload(&view.detail.head, event, body, &view.drafts);
+
+        self.submitting = Some(gh::submit_review(diff::root(), self.number, payload));
+
+        Ok(())
     }
 
     pub(super) fn screen(&self) -> Option<&Screen> {
@@ -159,26 +223,72 @@ pub(super) fn open_pull(number: u32) -> Opened {
         error: None,
         tab: 0,
         scroll: 0,
+        asking: false,
+        submitting: None,
     }
 }
 
-pub(super) fn sync_pull(opened: &mut Opened) {
+pub(super) fn sync_pull(opened: &mut Opened) -> Option<String> {
     if let Some(view) = opened.view.as_mut() {
         sync_commit(view);
         sync_checklist(&mut view.checks);
     }
 
+    let note = sync_submit(opened);
+
     let Some(receiver) = &opened.load else {
-        return;
+        return note;
     };
 
     let loaded = match receiver.try_recv() {
         Ok(loaded) => loaded,
-        Err(TryRecvError::Empty) => return,
+        Err(TryRecvError::Empty) => return note,
         Err(TryRecvError::Disconnected) => Err(io::Error::other("gh stopped")),
     };
 
     land_pull(opened, loaded);
+
+    note
+}
+
+fn sync_submit(opened: &mut Opened) -> Option<String> {
+    let receiver = opened.submitting.as_ref()?;
+    let sent = match receiver.try_recv() {
+        Ok(sent) => sent,
+        Err(TryRecvError::Empty) => return None,
+        Err(TryRecvError::Disconnected) => Err(io::Error::other("gh stopped")),
+    };
+
+    opened.submitting = None;
+
+    if let Err(err) = sent {
+        return Some(format!("review not sent: {}", gh_failure(&err)));
+    }
+
+    let key = opened
+        .view
+        .as_ref()
+        .and_then(|view| review::review_key(&view.detail.url));
+    let cleared = key.map_or(Ok(()), |key| review::save_drafts(&key, &[]));
+
+    if let Some(view) = opened.view.as_mut() {
+        view.drafts.clear();
+    }
+
+    opened.reload();
+
+    Some(match cleared {
+        Ok(()) => "review sent".to_owned(),
+        Err(err) => format!("review sent; pending file kept: {err}"),
+    })
+}
+
+fn draft_span(draft: &Draft) -> LineSpan {
+    LineSpan {
+        path: draft.path.clone(),
+        start: draft.start,
+        end: draft.end,
+    }
 }
 
 fn land_pull(opened: &mut Opened, loaded: io::Result<(PrDetail, String)>) {
@@ -534,12 +644,7 @@ fn pending_lines(view: &PullView, width: usize) -> Vec<Line<'static>> {
     ));
 
     for draft in &view.drafts {
-        let span = LineSpan {
-            path: draft.path.clone(),
-            start: draft.start,
-            end: draft.end,
-        };
-        let label = span_label(&span);
+        let label = span_label(&draft_span(draft));
         let first = draft.body.lines().next().unwrap_or_default();
         let room = width.saturating_sub(label.width() + 4);
 
@@ -813,7 +918,26 @@ fn word_wrap(text: &str, cols: usize) -> Vec<String> {
     rows
 }
 
+pub(super) fn draw_review_ask(frame: &mut Frame, area: Rect) {
+    let width = (ASK_TEXT.width() as u16 + 2).min(area.width);
+    let popup = centered(area, width, 3.min(area.height));
+    let inner = draw_popup(frame, popup, "submit review");
+
+    frame.render_widget(Line::raw(ASK_TEXT), inner);
+}
+
 pub(super) fn pull_key(opened: &mut Opened, code: KeyCode) -> PullFlow {
+    if opened.asking {
+        opened.asking = false;
+
+        return match code {
+            KeyCode::Char('c') => PullFlow::Review(ReviewEvent::Comment),
+            KeyCode::Char('a') => PullFlow::Review(ReviewEvent::Approve),
+            KeyCode::Char('r') => PullFlow::Review(ReviewEvent::RequestChanges),
+            _ => PullFlow::Done,
+        };
+    }
+
     let Some(view) = opened.view.as_mut() else {
         return if code == KeyCode::Esc {
             PullFlow::Close
@@ -830,6 +954,15 @@ pub(super) fn pull_key(opened: &mut Opened, code: KeyCode) -> PullFlow {
 
     if code == KeyCode::Char('o') {
         return PullFlow::Open(view.detail.url.clone());
+    }
+
+    if code == KeyCode::Char('R') {
+        if opened.submitting.is_some() {
+            return PullFlow::Notice("a review is already on its way".to_owned());
+        }
+
+        opened.asking = true;
+        return PullFlow::Done;
     }
 
     match PULL_TABS[opened.tab].0 {
@@ -979,6 +1112,7 @@ mod tests {
             },
             body: "The PRs tab.".to_owned(),
             base: "main".to_owned(),
+            head: "0660061f31b59f8de39c8108f6e0fd990167f52f".to_owned(),
             url: "https://github.com/o/r/pull/12".to_owned(),
             additions: 10,
             deletions: 2,
@@ -998,6 +1132,8 @@ mod tests {
             error: None,
             tab: 0,
             scroll: 0,
+            asking: false,
+            submitting: None,
         }
     }
 
@@ -1145,6 +1281,81 @@ mod tests {
 
         assert_eq!(line, "── 2/9 ─────");
         assert_eq!(line.width(), 12);
+    }
+
+    #[test]
+    fn shift_r_asks_for_a_verdict_and_any_other_key_cancels() {
+        let mut opened = opened();
+
+        land_pull(&mut opened, Ok((detail(12), String::new())));
+
+        assert_eq!(pull_key(&mut opened, KeyCode::Char('R')), PullFlow::Done);
+        assert!(opened.is_asking());
+        assert_eq!(
+            pull_key(&mut opened, KeyCode::Char('a')),
+            PullFlow::Review(ReviewEvent::Approve)
+        );
+        assert!(!opened.is_asking());
+
+        assert_eq!(pull_key(&mut opened, KeyCode::Char('R')), PullFlow::Done);
+        assert_eq!(pull_key(&mut opened, KeyCode::Esc), PullFlow::Done);
+        assert!(!opened.is_asking());
+        assert!(
+            opened
+                .review_template(ReviewEvent::Approve)
+                .contains("# Review #12 as: approve, with 0 pending comments.")
+        );
+    }
+
+    #[test]
+    fn a_review_without_words_or_comments_is_refused_before_sending() {
+        let mut opened = opened();
+
+        land_pull(&mut opened, Ok((detail(12), String::new())));
+
+        let refused =
+            |opened: &mut Opened, event| opened.submit(event, "").unwrap_err().to_string();
+
+        assert_eq!(
+            refused(&mut opened, ReviewEvent::RequestChanges),
+            "a request for changes needs a summary"
+        );
+        assert_eq!(
+            refused(&mut opened, ReviewEvent::Comment),
+            "nothing to send: no summary, no pending comments"
+        );
+        assert!(opened.submitting.is_none());
+    }
+
+    #[test]
+    fn a_failed_review_keeps_the_drafts() {
+        let mut opened = opened();
+        let (sender, receiver) = std::sync::mpsc::channel();
+
+        land_pull(&mut opened, Ok((detail(12), String::new())));
+
+        let view = opened.view.as_mut().expect("view");
+
+        view.detail.url = String::new();
+        view.drafts = vec![Draft {
+            path: "src/x.rs".to_owned(),
+            start: (review::Side::Right, 1),
+            end: (review::Side::Right, 1),
+            body: "nit".to_owned(),
+        }];
+        opened.submitting = Some(receiver);
+
+        assert_eq!(opened.busy(), Some("submitting the review"));
+
+        sender
+            .send(Err(io::Error::other("Unprocessable Entity\nmore")))
+            .expect("send");
+
+        assert_eq!(
+            sync_submit(&mut opened).as_deref(),
+            Some("review not sent: Unprocessable Entity")
+        );
+        assert_eq!(opened.view.as_ref().map(|view| view.drafts.len()), Some(1));
     }
 
     #[test]
