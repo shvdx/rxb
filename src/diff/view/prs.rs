@@ -2,7 +2,7 @@ use super::*;
 
 use std::sync::mpsc::{Receiver, TryRecvError};
 
-use crate::diff::gh::{self, Checks, Pr, PrState, ThreadAct};
+use crate::diff::gh::{self, Checks, PRS_MAX, PRS_PAGE, Pr, PrPage, PrState, ThreadAct};
 
 const STATUSES: [(PrState, &str); 3] = [
     (PrState::Open, "Open"),
@@ -14,7 +14,7 @@ const BRANCH_COLS_MIN: usize = 4;
 
 const _: () = assert!(matches!(TAGS[PRS_BAND].0, Tab::Prs));
 
-type FilterRow<'a> = (&'a str, usize, bool);
+type FilterRow<'a> = (&'a str, String, bool);
 
 #[derive(Debug, Clone, Copy)]
 struct PullCols {
@@ -32,6 +32,8 @@ pub(super) struct Pulls {
     filter: usize,
     side: Side,
     load: Load,
+    totals: [u32; 3],
+    cursors: [Option<String>; 3],
     error: Option<String>,
     opened: Option<Opened>,
     clicks: Vec<(Rect, PullSpot)>,
@@ -54,7 +56,7 @@ enum Side {
 
 enum Load {
     Idle,
-    Running(Receiver<io::Result<Vec<Pr>>>),
+    Running(Receiver<io::Result<Vec<PrPage>>>),
     Done,
 }
 
@@ -69,10 +71,35 @@ impl Pulls {
             filter: 0,
             side: Side::Filters,
             load: Load::Idle,
+            totals: [0; 3],
+            cursors: [None, None, None],
             error: None,
             opened: None,
             clicks: Vec::new(),
         }
+    }
+
+    fn has_more(&self) -> bool {
+        let k = status_index(self.status);
+        let loaded = count_of(&self.prs, self.status);
+
+        self.cursors[k].is_some() && loaded < PRS_MAX as usize
+    }
+
+    fn row_count(&self) -> usize {
+        self.shown().len() + usize::from(self.has_more())
+    }
+
+    fn load_more(&mut self) {
+        if self.is_loading() {
+            return;
+        }
+
+        let cursor = self.cursors[status_index(self.status)].clone();
+
+        assert!(cursor.is_some());
+
+        self.load = Load::Running(gh::load(diff::root(), vec![(self.status, cursor)]));
     }
 
     pub(super) fn mark_clicks(&mut self, area: Rect) {
@@ -182,19 +209,25 @@ impl Pulls {
 }
 
 pub(super) fn sync_pulls(pulls: &mut Pulls, tab: Tab) -> Option<Synced> {
+    let mut listed = None;
+
     match &pulls.load {
-        Load::Idle if tab == Tab::Prs => pulls.load = Load::Running(gh::load(diff::root())),
+        Load::Idle if tab == Tab::Prs => {
+            let wanted = STATUSES.iter().map(|&(state, _)| (state, None)).collect();
+
+            pulls.load = Load::Running(gh::load(diff::root(), wanted));
+        }
         Load::Running(receiver) => match receiver.try_recv() {
-            Ok(loaded) => land_pulls(pulls, loaded),
+            Ok(loaded) => listed = land_pulls(pulls, loaded),
             Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => {
-                land_pulls(pulls, Err(io::Error::other("gh stopped")));
+                listed = land_pulls(pulls, Err(io::Error::other("gh stopped")));
             }
         },
         Load::Idle | Load::Done => {}
     }
 
-    let synced = pulls.opened.as_mut().and_then(sync_pull);
+    let synced = pulls.opened.as_mut().and_then(sync_pull).or(listed);
     let finished = pulls.opened.as_mut().is_some_and(Opened::take_finished);
 
     if finished && matches!(pulls.load, Load::Done) {
@@ -204,16 +237,35 @@ pub(super) fn sync_pulls(pulls: &mut Pulls, tab: Tab) -> Option<Synced> {
     synced
 }
 
-fn land_pulls(pulls: &mut Pulls, loaded: io::Result<Vec<Pr>>) {
+fn land_pulls(pulls: &mut Pulls, loaded: io::Result<Vec<PrPage>>) -> Option<Synced> {
     pulls.load = Load::Done;
 
-    match loaded {
-        Ok(prs) => {
-            pulls.prs = prs;
+    let notice = match loaded {
+        Ok(pages) => {
+            for page in pages {
+                let k = status_index(page.state);
+
+                if page.is_first {
+                    pulls.prs.retain(|pr| pr.state != page.state);
+                }
+
+                pulls.totals[k] = page.total;
+                pulls.cursors[k] = page.next;
+                pulls.prs.extend(page.prs);
+            }
+
             pulls.error = None;
+            None
         }
-        Err(err) => pulls.error = Some(gh_failure(&err)),
-    }
+        Err(err) if pulls.prs.is_empty() => {
+            pulls.error = Some(gh_failure(&err));
+            None
+        }
+        Err(err) => Some(Synced::Notice(format!(
+            "pull requests not loaded: {}",
+            gh_failure(&err)
+        ))),
+    };
 
     let has_author = |author: &String| pulls.prs.iter().any(|pr| pr.author == *author);
 
@@ -226,7 +278,23 @@ fn land_pulls(pulls: &mut Pulls, loaded: io::Result<Vec<Pr>>) {
     }
 
     pulls.filter = pulls.filter.min(pulls.filter_count() - 1);
-    pulls.at = pulls.at.min(pulls.shown().len().saturating_sub(1));
+    pulls.at = pulls.at.min(pulls.row_count().saturating_sub(1));
+
+    notice
+}
+
+fn status_index(state: PrState) -> usize {
+    STATUSES
+        .iter()
+        .position(|&(listed, _)| listed == state)
+        .expect("every state is listed")
+}
+
+fn status_count(pulls: &Pulls, state: PrState) -> String {
+    let loaded = count_of(&pulls.prs, state);
+    let total = pulls.totals[status_index(state)] as usize;
+
+    loaded.max(total).to_string()
 }
 
 pub(super) fn gh_failure(err: &io::Error) -> String {
@@ -251,10 +319,13 @@ pub(super) fn draw_pulls(frame: &mut Frame, area: Rect, pulls: &mut Pulls) {
     let authors = pulls.authors();
     let statuses = STATUSES
         .iter()
-        .map(|&(state, name)| (name, count_of(&pulls.prs, state)));
+        .map(|&(state, name)| (name, status_count(pulls, state)));
+    let authored = authors
+        .iter()
+        .map(|&(name, count)| (name, count.to_string()));
     let widest = statuses
-        .chain(authors.iter().copied())
-        .map(|(name, count)| filter_cols(name, count))
+        .chain(authored)
+        .map(|(name, count)| filter_cols(name, &count))
         .max()
         .unwrap_or(0);
     let pane_cols = pane_width(widest, area.width as usize) as u16;
@@ -358,8 +429,8 @@ fn opened_in_browser(url: &str) -> String {
     }
 }
 
-fn filter_cols(name: &str, count: usize) -> usize {
-    name.width() + count.to_string().len() + 4
+fn filter_cols(name: &str, count: &str) -> usize {
+    name.width() + count.len() + 4
 }
 
 fn count_of(prs: &[Pr], state: PrState) -> usize {
@@ -412,20 +483,18 @@ fn draw_filters(
 }
 
 fn filter_rows<'a>(pulls: &'a Pulls, authors: &[(&'a str, usize)]) -> Vec<FilterRow<'a>> {
-    let statuses = STATUSES.iter().map(|&(state, name)| {
-        let count = count_of(&pulls.prs, state);
-
-        (name, count, state == pulls.status)
-    });
+    let statuses = STATUSES
+        .iter()
+        .map(|&(state, name)| (name, status_count(pulls, state), state == pulls.status));
     let all = (
         "All",
-        count_of(&pulls.prs, pulls.status),
+        status_count(pulls, pulls.status),
         pulls.author.is_none(),
     );
     let picked = |name: &str| pulls.author.as_deref() == Some(name);
     let authors = authors
         .iter()
-        .map(|&(name, count)| (name, count, picked(name)));
+        .map(|&(name, count)| (name, count.to_string(), picked(name)));
 
     let rows: Vec<FilterRow> = statuses.chain(iter::once(all)).chain(authors).collect();
 
@@ -447,10 +516,10 @@ fn draw_filter_rows(
 
     let mut drawn = Vec::new();
 
-    for (y, (k, &(name, count, is_picked))) in (area.y..area.bottom()).zip(shown) {
+    for (y, (k, (name, count, is_picked))) in (area.y..area.bottom()).zip(shown) {
         let row = row_rect(area, y);
 
-        draw_filter_row(frame, row, name, count, is_picked);
+        draw_filter_row(frame, row, name, count, *is_picked);
         drawn.push((row, k));
 
         if cursor == Some(k) {
@@ -461,7 +530,7 @@ fn draw_filter_rows(
     drawn
 }
 
-fn draw_filter_row(frame: &mut Frame, area: Rect, name: &str, count: usize, is_picked: bool) {
+fn draw_filter_row(frame: &mut Frame, area: Rect, name: &str, count: &str, is_picked: bool) {
     let count = format!("{count} ");
     let room = (area.width as usize).saturating_sub(count.len() + 3);
     let marker = if is_picked { "▌" } else { " " };
@@ -527,7 +596,33 @@ fn draw_pull_rows(frame: &mut Frame, area: Rect, pulls: &Pulls) -> Vec<(Rect, us
         drawn.push((rect, row));
     }
 
+    let more_y = area.y + shown.len().saturating_sub(first) as u16;
+
+    if pulls.has_more() && more_y < area.bottom() {
+        let rect = row_rect(area, more_y);
+
+        frame.render_widget(more_line(pulls), rect);
+
+        if has_cursor && pulls.at == shown.len() {
+            tint(frame, rect, palette::tints().select);
+        }
+
+        drawn.push((rect, shown.len()));
+    }
+
     drawn
+}
+
+fn more_line(pulls: &Pulls) -> Line<'static> {
+    let loaded = count_of(&pulls.prs, pulls.status);
+    let total = status_count(pulls, pulls.status);
+    let text = if pulls.is_loading() {
+        format!(" ── {loaded} of {total} loaded · loading {PRS_PAGE} more… ──")
+    } else {
+        format!(" ── {loaded} of {total} loaded · enter loads {PRS_PAGE} more ──")
+    };
+
+    Line::styled(text, Style::new().fg(palette::tints().muted))
 }
 
 pub(super) fn draw_message(frame: &mut Frame, area: Rect, message: String) {
@@ -621,7 +716,11 @@ pub(super) fn pulls_status(pulls: &Pulls, notice: Option<&str>) -> Line<'static>
         return Line::from(format!(" no pull requests{note} "));
     }
 
-    Line::from(format!(" pr {}/{count}{note} ", pulls.at + 1))
+    if pulls.at < count {
+        return Line::from(format!(" pr {}/{count}{note} ", pulls.at + 1));
+    }
+
+    Line::from(format!(" {count} pull requests · load more{note} "))
 }
 
 pub(super) fn prs_key(
@@ -730,11 +829,11 @@ fn pulls_key(pulls: &mut Pulls, code: KeyCode, height: usize) {
         (Side::List, KeyCode::Char('h') | KeyCode::Left | KeyCode::Esc) => {
             pulls.side = Side::Filters;
         }
-        (Side::List, KeyCode::Enter) => {
-            if let Some(&k) = pulls.shown().get(pulls.at) {
-                pulls.opened = Some(open_pull(pulls.prs[k].number));
-            }
-        }
+        (Side::List, KeyCode::Enter) => match pulls.shown().get(pulls.at) {
+            Some(&k) => pulls.opened = Some(open_pull(pulls.prs[k].number)),
+            None if pulls.has_more() => pulls.load_more(),
+            None => {}
+        },
         (Side::List, KeyCode::Char(key @ ('n' | 'N'))) => {
             let query = diff::find::query();
             let shown = pulls.shown();
@@ -750,7 +849,7 @@ fn pulls_key(pulls: &mut Pulls, code: KeyCode, height: usize) {
             }
         }
         (Side::List, code) => {
-            if let Some(at) = moved(pulls.at, pulls.shown().len(), code) {
+            if let Some(at) = moved(pulls.at, pulls.row_count(), code) {
                 pulls.at = at;
             }
         }
@@ -916,6 +1015,94 @@ mod tests {
 
         assert_eq!((pulls.side, pulls.at, pulls.filter), (Side::Filters, 1, 1));
         assert_eq!(pulls.status, PrState::Open);
+    }
+
+    #[test]
+    fn a_page_replaces_or_extends_its_status_and_offers_more() {
+        let mut pulls = pulls();
+        let open = |numbers: std::ops::Range<u32>| -> Vec<Pr> {
+            numbers.map(|n| pr(n, PrState::Open, "bo")).collect()
+        };
+
+        assert_eq!(
+            land_pulls(
+                &mut pulls,
+                Ok(vec![page(PrState::Open, open(100..300), true)])
+            ),
+            None
+        );
+        assert_eq!(count_of(&pulls.prs, PrState::Open), 200);
+        assert_eq!(count_of(&pulls.prs, PrState::Merged), 1);
+        assert_eq!(status_count(&pulls, PrState::Open), "3450");
+        assert_eq!(status_count(&pulls, PrState::Merged), "1");
+        assert!(pulls.has_more());
+        assert_eq!(pulls.row_count(), 201);
+
+        pulls.side = Side::List;
+        pulls.at = 199;
+        pulls_key(&mut pulls, KeyCode::Char('j'), 10);
+
+        assert_eq!(pulls.at, 200);
+
+        land_pulls(
+            &mut pulls,
+            Ok(vec![page(PrState::Open, open(300..500), false)]),
+        );
+
+        assert_eq!(count_of(&pulls.prs, PrState::Open), 400);
+        assert_eq!(pulls.at, 200);
+
+        pulls.status = PrState::Merged;
+
+        assert!(!pulls.has_more());
+
+        pulls.status = PrState::Open;
+        land_pulls(
+            &mut pulls,
+            Ok(vec![page(PrState::Open, open(0..PRS_MAX), true)]),
+        );
+
+        assert!(!pulls.has_more());
+    }
+
+    fn last_page(state: PrState, prs: Vec<Pr>) -> PrPage {
+        PrPage {
+            state,
+            total: prs.len() as u32,
+            prs,
+            next: None,
+            is_first: true,
+        }
+    }
+
+    fn page(state: PrState, prs: Vec<Pr>, is_first: bool) -> PrPage {
+        PrPage {
+            state,
+            prs,
+            total: 3450,
+            next: Some("Y3Vy".to_owned()),
+            is_first,
+        }
+    }
+
+    #[test]
+    fn a_failed_reload_keeps_the_list_and_says_so() {
+        let mut pulls = pulls();
+        let failed = land_pulls(&mut pulls, Err(io::Error::other("HTTP 502\nmore")));
+
+        assert_eq!(
+            failed,
+            Some(Synced::Notice(
+                "pull requests not loaded: HTTP 502".to_owned()
+            ))
+        );
+        assert_eq!(pulls.prs.len(), 5);
+        assert!(pulls.error.is_none());
+
+        let mut empty = Pulls::new();
+
+        assert_eq!(land_pulls(&mut empty, Err(io::Error::other("no gh"))), None);
+        assert_eq!(empty.error.as_deref(), Some("no gh"));
     }
 
     #[test]
@@ -1094,19 +1281,27 @@ mod tests {
         pulls.at = 2;
         pulls.filter = 5;
         pulls.author = Some("gone".to_owned());
-        land_pulls(&mut pulls, Ok(vec![pr(9, PrState::Open, "al")]));
+        land_pulls(
+            &mut pulls,
+            Ok(vec![
+                last_page(PrState::Open, vec![pr(9, PrState::Open, "al")]),
+                last_page(PrState::Merged, Vec::new()),
+                last_page(PrState::Closed, Vec::new()),
+            ]),
+        );
 
         assert_eq!(pulls.author, None);
         assert_eq!(pulls.filter, 3);
         assert_eq!(pulls.at, 0);
         assert!(!pulls.is_loading());
 
+        pulls.prs.clear();
         land_pulls(
             &mut pulls,
             Err(io::Error::other("no git remotes\nsecond line")),
         );
 
         assert_eq!(pulls.error.as_deref(), Some("no git remotes"));
-        assert_eq!(pulls.prs.len(), 1);
+        assert!(pulls.prs.is_empty());
     }
 }

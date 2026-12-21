@@ -17,8 +17,26 @@ use crate::diff::review::{self, Side};
 
 static REPO: OnceLock<String> = OnceLock::new();
 
-const PRS_MAX: u32 = 200;
-const PR_FIELDS: &str = "number,title,author,state,isDraft,headRefName,updatedAt,statusCheckRollup";
+pub(super) const PRS_PAGE: u32 = 200;
+pub(super) const PRS_MAX: u32 = 1000;
+const PRS_REQUEST: u32 = 100;
+const PRS_QUERY: &str = "query($owner: String!, $repo: String!, $states: [PullRequestState!],
+    $after: String) {
+  repository(owner: $owner, name: $repo) {
+    pullRequests(states: $states, first: 100, after: $after,
+        orderBy: {field: CREATED_AT, direction: DESC}) {
+      totalCount
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number title isDraft headRefName createdAt state author { login }
+        commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+      }
+    }
+  }
+}";
+
+const _: () = assert!(PRS_PAGE.is_multiple_of(PRS_REQUEST));
+const _: () = assert!(PRS_MAX.is_multiple_of(PRS_PAGE));
 const PR_DETAIL_FIELDS: &str = "number,title,author,state,isDraft,headRefName,updatedAt,\
     statusCheckRollup,body,baseRefName,headRefOid,url,additions,deletions,reviewDecision,labels,\
     commits,reviews,comments";
@@ -160,6 +178,15 @@ impl Thread {
     }
 }
 
+#[derive(Debug)]
+pub(super) struct PrPage {
+    pub(super) state: PrState,
+    pub(super) prs: Vec<Pr>,
+    pub(super) total: u32,
+    pub(super) next: Option<String>,
+    pub(super) is_first: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Finish {
     Merge,
@@ -217,22 +244,81 @@ pub(super) struct Step {
     pub(super) seconds: Option<u64>,
 }
 
-pub(super) fn load(root: &'static Path) -> Receiver<io::Result<Vec<Pr>>> {
+pub(super) fn load(
+    root: &'static Path,
+    wanted: Vec<(PrState, Option<String>)>,
+) -> Receiver<io::Result<Vec<PrPage>>> {
+    assert!(!wanted.is_empty());
+
     let (sender, receiver) = mpsc::channel();
 
-    thread::spawn(move || _ = sender.send(prs(root)));
+    thread::spawn(move || {
+        let pages = thread::scope(|scope| {
+            let handles: Vec<_> = wanted
+                .into_iter()
+                .map(|(state, after)| scope.spawn(move || page_of(root, state, after)))
+                .collect();
+
+            handles.into_iter().map(joined).collect()
+        });
+
+        _ = sender.send(pages);
+    });
 
     receiver
 }
 
-fn prs(root: &Path) -> io::Result<Vec<Pr>> {
-    let limit = PRS_MAX.to_string();
-    let args = [
-        "pr", "list", "--state", "all", "--limit", &limit, "--json", PR_FIELDS,
-    ];
-    let json = gh(root, &args)?;
+fn page_of(root: &Path, state: PrState, after: Option<String>) -> io::Result<PrPage> {
+    let state_arg = format!("states[]={}", state_name(state));
+    let query = format!("query={PRS_QUERY}");
+    let mut page = PrPage {
+        state,
+        prs: Vec::new(),
+        total: 0,
+        is_first: after.is_none(),
+        next: after,
+    };
 
-    parse_prs(&json, now_seconds())
+    for _ in 0..PRS_PAGE / PRS_REQUEST {
+        let after = page.next.as_ref().map(|cursor| format!("after={cursor}"));
+        let mut args = vec![
+            "api",
+            "graphql",
+            "-F",
+            "owner={owner}",
+            "-F",
+            "repo={repo}",
+            "-F",
+            &state_arg,
+            "-f",
+            &query,
+        ];
+
+        if let Some(after) = &after {
+            args.extend(["-f", after]);
+        }
+
+        let (prs, total, next) = parse_pr_page(&gh(root, &args)?, now_seconds())?;
+
+        page.prs
+            .extend(prs.into_iter().filter(|pr| pr.state == state));
+        page.total = total;
+        page.next = next;
+
+        if page.next.is_none() {
+            break;
+        }
+    }
+
+    Ok(page)
+}
+
+fn state_name(state: PrState) -> &'static str {
+    match state {
+        PrState::Open => "OPEN",
+        PrState::Merged => "MERGED",
+        PrState::Closed => "CLOSED",
+    }
 }
 
 fn gh(root: &Path, args: &[&str]) -> io::Result<String> {
@@ -343,24 +429,46 @@ fn now_seconds() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
-fn parse_prs(json: &str, now: u64) -> io::Result<Vec<Pr>> {
+fn parse_pr_page(json: &str, now: u64) -> io::Result<(Vec<Pr>, u32, Option<String>)> {
     let value: Value = serde_json::from_str(json).map_err(io::Error::other)?;
-    let Some(items) = value.as_array() else {
-        return Err(io::Error::other("gh: expected a list of pull requests"));
-    };
-
-    let prs = items
+    let page = value
+        .pointer("/data/repository/pullRequests")
+        .ok_or_else(|| missing("pullRequests"))?;
+    let total = page
+        .get("totalCount")
+        .and_then(Value::as_u64)
+        .and_then(|total| u32::try_from(total).ok())
+        .ok_or_else(|| missing("totalCount"))?;
+    let has_next = page.pointer("/pageInfo/hasNextPage") == Some(&Value::Bool(true));
+    let next = page
+        .pointer("/pageInfo/endCursor")
+        .and_then(Value::as_str)
+        .filter(|_| has_next)
+        .map(str::to_owned);
+    let prs = list(page, "nodes")
         .iter()
-        .map(|item| parse_pr(item, now))
+        .map(|node| parse_pr(node, now, "createdAt", rollup_checks(node)))
         .collect::<io::Result<Vec<Pr>>>()?;
 
-    assert_eq!(prs.len(), items.len());
-    prs.iter().for_each(|pr| assert!(pr.number > 0));
+    assert!(prs.len() <= PRS_REQUEST as usize);
 
-    Ok(prs)
+    Ok((prs, total, next))
 }
 
-fn parse_pr(item: &Value, now: u64) -> io::Result<Pr> {
+fn rollup_checks(node: &Value) -> Checks {
+    let state = node
+        .pointer("/commits/nodes/0/commit/statusCheckRollup/state")
+        .and_then(Value::as_str);
+
+    match state {
+        None => Checks::None,
+        Some("SUCCESS") => Checks::Passed,
+        Some("PENDING" | "EXPECTED") => Checks::Pending,
+        Some(_) => Checks::Failed,
+    }
+}
+
+fn parse_pr(item: &Value, now: u64, stamp_key: &str, checks: Checks) -> io::Result<Pr> {
     let number = item
         .get("number")
         .and_then(Value::as_u64)
@@ -375,22 +483,22 @@ fn parse_pr(item: &Value, now: u64) -> io::Result<Pr> {
         other => return Err(io::Error::other(format!("gh: unknown state {other}"))),
     };
 
-    let updated = text(item, "updatedAt")?;
-    let updated = epoch_seconds(updated).ok_or_else(|| missing("updatedAt"))?;
-    let rollup = item.get("statusCheckRollup").and_then(Value::as_array);
+    let stamp = text(item, stamp_key)?;
+    let stamp = epoch_seconds(stamp).ok_or_else(|| missing(stamp_key))?;
+    let author = item.get("author").unwrap_or(&Value::Null);
 
     Ok(Pr {
         number,
         title: text(item, "title")?.to_owned(),
-        author: text(item.get("author").unwrap_or(&Value::Null), "login")?.to_owned(),
+        author: text(author, "login").unwrap_or("ghost").to_owned(),
         state,
         is_draft: item
             .get("isDraft")
             .and_then(Value::as_bool)
             .unwrap_or(false),
         branch: text(item, "headRefName")?.to_owned(),
-        age: age_text(now.saturating_sub(updated)),
-        checks: rollup.map_or(Checks::None, |rollup| checks_of(rollup)),
+        age: age_text(now.saturating_sub(stamp)),
+        checks,
     })
 }
 
@@ -696,7 +804,12 @@ fn parse_pr_detail(json: &str, now: u64) -> io::Result<PrDetail> {
         .collect::<io::Result<Vec<String>>>()?;
 
     Ok(PrDetail {
-        pr: parse_pr(&item, now)?,
+        pr: parse_pr(
+            &item,
+            now,
+            "updatedAt",
+            checks_of(list(&item, "statusCheckRollup")),
+        )?,
         body: text(&item, "body")?.trim().to_owned(),
         base: text(&item, "baseRefName")?.to_owned(),
         head: text(&item, "headRefOid")?.to_owned(),
@@ -967,39 +1080,35 @@ mod tests {
 
     const NOW: u64 = 1_797_787_381;
 
-    const LIST: &str = r#"[
-        {"number": 12, "title": "rxb: diff: prs", "author": {"login": "shvdx"},
-         "state": "OPEN", "isDraft": true, "headRefName": "diff/prs",
-         "updatedAt": "2026-12-20T15:23:01Z",
-         "statusCheckRollup": [
-            {"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS"},
-            {"__typename": "CheckRun", "status": "IN_PROGRESS", "conclusion": ""}
-         ]},
-        {"number": 11, "title": "rxb: diff: look", "author": {"login": "shvdx"},
-         "state": "MERGED", "isDraft": false, "headRefName": "diff/look",
-         "updatedAt": "2026-12-20T17:23:01Z",
-         "statusCheckRollup": [
-            {"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SKIPPED"},
-            {"__typename": "StatusContext", "state": "SUCCESS"}
-         ]},
-        {"number": 3, "title": "old", "author": {"login": "someone"},
-         "state": "CLOSED", "isDraft": false, "headRefName": "old",
-         "updatedAt": "2024-02-29T00:00:00Z",
-         "statusCheckRollup": [
-            {"__typename": "StatusContext", "state": "ERROR"},
-            {"__typename": "CheckRun", "status": "QUEUED", "conclusion": ""}
-         ]},
-        {"number": 1, "title": "bare", "author": {"login": "app/bot"},
-         "state": "OPEN", "isDraft": false, "headRefName": "bare",
-         "updatedAt": "2026-12-20T17:22:00Z", "statusCheckRollup": []}
-    ]"#;
+    const PAGE: &str = r#"{"data": {"repository": {"pullRequests": {
+        "totalCount": 9, "pageInfo": {"hasNextPage": true, "endCursor": "Y3Vy"},
+        "nodes": [
+            {"number": 12, "title": "rxb: diff: prs", "author": {"login": "shvdx"},
+             "state": "OPEN", "isDraft": true, "headRefName": "diff/prs",
+             "createdAt": "2026-12-20T15:23:01Z",
+             "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "PENDING"}}}]}},
+            {"number": 11, "title": "rxb: diff: look", "author": {"login": "shvdx"},
+             "state": "MERGED", "isDraft": false, "headRefName": "diff/look",
+             "createdAt": "2026-12-20T17:23:01Z",
+             "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]}},
+            {"number": 3, "title": "old", "author": null,
+             "state": "CLOSED", "isDraft": false, "headRefName": "old",
+             "createdAt": "2024-02-29T00:00:00Z",
+             "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "ERROR"}}}]}},
+            {"number": 1, "title": "bare", "author": {"login": "app/bot"},
+             "state": "OPEN", "isDraft": false, "headRefName": "bare",
+             "createdAt": "2026-12-20T17:22:00Z",
+             "commits": {"nodes": [{"commit": {"statusCheckRollup": null}}]}}
+        ]}}}}"#;
 
     #[test]
-    fn pull_requests_parse_from_gh_json() {
-        let prs = parse_prs(LIST, NOW).unwrap();
+    fn a_pull_request_page_parses_from_graphql() {
+        let (prs, total, next) = parse_pr_page(PAGE, NOW).unwrap();
         let numbers: Vec<u32> = prs.iter().map(|pr| pr.number).collect();
+        let checks: Vec<Checks> = prs.iter().map(|pr| pr.checks).collect();
 
         assert_eq!(numbers, [12, 11, 3, 1]);
+        assert_eq!((total, next.as_deref()), (9, Some("Y3Vy")));
         assert_eq!(prs[0].state, PrState::Open);
         assert!(prs[0].is_draft);
         assert_eq!(prs[0].branch, "diff/prs");
@@ -1007,34 +1116,63 @@ mod tests {
         assert_eq!(prs[1].state, PrState::Merged);
         assert_eq!(prs[1].age, "0 seconds ago");
         assert_eq!(prs[2].state, PrState::Closed);
-        assert_eq!(prs[2].author, "someone");
+        assert_eq!(prs[2].author, "ghost");
         assert_eq!(prs[3].author, "app/bot");
         assert_eq!(prs[3].age, "61 seconds ago");
+        assert_eq!(
+            checks,
+            [
+                Checks::Pending,
+                Checks::Passed,
+                Checks::Failed,
+                Checks::None
+            ]
+        );
+    }
+
+    #[test]
+    fn the_last_page_has_no_cursor() {
+        let last = PAGE.replace(r#""hasNextPage": true"#, r#""hasNextPage": false"#);
+        let (_, _, next) = parse_pr_page(&last, NOW).unwrap();
+
+        assert_eq!(next, None);
     }
 
     #[test]
     fn the_worst_check_wins() {
-        let prs = parse_prs(LIST, NOW).unwrap();
-        let checks: Vec<Checks> = prs.iter().map(|pr| pr.checks).collect();
+        let rollup = |json: &str| -> Vec<Value> { serde_json::from_str(json).unwrap() };
 
-        let expected = [
-            Checks::Pending,
-            Checks::Passed,
-            Checks::Failed,
-            Checks::None,
-        ];
-
-        assert_eq!(checks, expected);
+        assert_eq!(
+            checks_of(&rollup(
+                r#"[{"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS"},
+                    {"__typename": "CheckRun", "status": "IN_PROGRESS", "conclusion": ""}]"#
+            )),
+            Checks::Pending
+        );
+        assert_eq!(
+            checks_of(&rollup(
+                r#"[{"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SKIPPED"},
+                    {"__typename": "StatusContext", "state": "SUCCESS"}]"#
+            )),
+            Checks::Passed
+        );
+        assert_eq!(
+            checks_of(&rollup(
+                r#"[{"__typename": "StatusContext", "state": "ERROR"},
+                    {"__typename": "CheckRun", "status": "QUEUED", "conclusion": ""}]"#
+            )),
+            Checks::Failed
+        );
+        assert_eq!(checks_of(&[]), Checks::None);
     }
 
     #[test]
     fn broken_gh_output_is_an_error() {
-        assert!(parse_prs("not json", NOW).is_err());
-        assert!(parse_prs(r#"{"number": 1}"#, NOW).is_err());
-        assert!(parse_prs(r#"[{"number": 1}]"#, NOW).is_err());
-        assert!(parse_prs(&LIST.replace("MERGED", "LOST"), NOW).is_err());
-        assert!(parse_prs(&LIST.replace("\"number\": 12", "\"number\": 0"), NOW).is_err());
-        assert_eq!(parse_prs("[]", NOW).unwrap().len(), 0);
+        assert!(parse_pr_page("not json", NOW).is_err());
+        assert!(parse_pr_page(r#"{"data": {}}"#, NOW).is_err());
+        assert!(parse_pr_page(&PAGE.replace("MERGED", "LOST"), NOW).is_err());
+        assert!(parse_pr_page(&PAGE.replace(r#""number": 12"#, r#""number": 0"#), NOW).is_err());
+        assert!(parse_pr_page(&PAGE.replace(r#""totalCount": 9,"#, ""), NOW).is_err());
     }
 
     const DETAIL: &str = r#"{
