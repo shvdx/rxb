@@ -86,8 +86,10 @@ fn global_key(
             state.history.show_branches = true;
             state.history.focus = Pane::Branches;
         }
-        KeyCode::Char('c') if !ctrl => commit_staged(terminal, state)?,
-        KeyCode::Char(c @ ('f' | 'p' | 'P')) if !ctrl => start_sync(state, c)?,
+        KeyCode::Char('c') if !ctrl && state.tab == Tab::Diff => commit_staged(terminal, state)?,
+        KeyCode::Char(c @ ('f' | 'p' | 'P')) if !ctrl && state.tab == Tab::Diff => {
+            start_sync(state, c)?
+        }
         KeyCode::Char('g') if !after_g => state.pending_g = true,
         KeyCode::Tab => {
             state.tab = shift(state.tab, 1);
