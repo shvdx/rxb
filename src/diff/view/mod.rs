@@ -169,6 +169,7 @@ const PULL_HINTS: &[&str] = &[
     "esc back",
     "r reload",
     "tab tabs",
+    "o browser",
     "? help",
     "q quit",
 ];
@@ -178,6 +179,7 @@ const CHANGES_HINTS: &[&str] = &[
     "1-3 h/l tabs",
     "esc back",
     "r reload",
+    "o browser",
     "? help",
     "q quit",
 ];
@@ -187,6 +189,7 @@ const CHECK_HINTS: &[&str] = &[
     "1-3 h/l tabs",
     "esc back",
     "r reload",
+    "o browser",
     "? help",
     "q quit",
 ];
@@ -198,6 +201,7 @@ const PR_FILES_HINTS: &[&str] = &[
     "s split",
     "1-3 h/l tabs",
     "esc commits",
+    "o browser",
     "q quit",
 ];
 const PR_DIFF_HINTS: &[&str] = &[
@@ -210,6 +214,7 @@ const PR_DIFF_HINTS: &[&str] = &[
     "s split",
     "1-3 h/l tabs",
     "esc files",
+    "o browser",
     "q quit",
 ];
 const PROMPT_HINTS: &[&str] = &["enter keep", "esc cancel"];
@@ -290,6 +295,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
                 "enter",
                 "checks: expand a job; on a step, open it in the browser",
             ),
+            ("o", "open the pull request in the browser"),
             ("j / k", "scroll the pull request page"),
             ("esc", "close the pull request"),
             ("r", "load pull requests again"),

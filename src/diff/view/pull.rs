@@ -719,6 +719,10 @@ pub(super) fn pull_key(opened: &mut Opened, code: KeyCode) -> PullFlow {
         return PullFlow::Done;
     }
 
+    if code == KeyCode::Char('o') {
+        return PullFlow::Open(view.detail.url.clone());
+    }
+
     match PULL_TABS[opened.tab].0 {
         PullTab::Changes => changes_key(view, code),
         PullTab::Checks => checklist_key(&mut view.checks, &view.detail.runs, code),
@@ -896,6 +900,10 @@ mod tests {
         assert_eq!(opened.tab, 2);
 
         assert_eq!(pull_key(&mut opened, KeyCode::Char('4')), PullFlow::Done);
+        assert_eq!(
+            pull_key(&mut opened, KeyCode::Char('o')),
+            PullFlow::Open("https://github.com/o/r/pull/12".to_owned())
+        );
         assert_eq!(opened.tab, 2);
         assert_eq!(pull_key(&mut opened, KeyCode::Esc), PullFlow::Close);
     }
