@@ -9,7 +9,7 @@ const STATUSES: [(PrState, &str); 3] = [
     (PrState::Merged, "Merged"),
     (PrState::Closed, "Closed"),
 ];
-const PRS_BAND: usize = 2;
+pub(super) const PRS_BAND: usize = 2;
 const BRANCH_COLS_MIN: usize = 4;
 
 const _: () = assert!(matches!(TAGS[PRS_BAND].0, Tab::Prs));
@@ -33,6 +33,7 @@ pub(super) struct Pulls {
     side: Side,
     load: Load,
     error: Option<String>,
+    opened: Option<Opened>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,14 +60,44 @@ impl Pulls {
             side: Side::Filters,
             load: Load::Idle,
             error: None,
+            opened: None,
         }
     }
 
     pub(super) fn is_loading(&self) -> bool {
-        matches!(self.load, Load::Running(_))
+        let is_opening = self.opened.as_ref().is_some_and(Opened::is_loading);
+
+        matches!(self.load, Load::Running(_)) || is_opening
+    }
+
+    pub(super) fn is_open(&self) -> bool {
+        self.opened.is_some()
+    }
+
+    pub(super) fn screen(&self) -> Option<&Screen> {
+        self.opened.as_ref()?.screen()
+    }
+
+    pub(super) fn screen_mut(&mut self) -> Option<&mut Screen> {
+        self.opened.as_mut()?.screen_mut()
+    }
+
+    pub(super) fn in_commits(&self) -> bool {
+        self.opened.as_ref().is_some_and(Opened::in_commits)
+    }
+
+    pub(super) fn prepare(&mut self, width: usize, height: usize) {
+        if let Some(opened) = self.opened.as_mut() {
+            prepare_pull(opened, width, height);
+        }
     }
 
     pub(super) fn reload(&mut self) {
+        if let Some(opened) = self.opened.as_mut() {
+            opened.reload();
+            return;
+        }
+
         if !self.is_loading() {
             self.load = Load::Idle;
         }
@@ -118,6 +149,10 @@ pub(super) fn sync_pulls(pulls: &mut Pulls, tab: Tab) {
         },
         Load::Idle | Load::Done => {}
     }
+
+    if let Some(opened) = pulls.opened.as_mut() {
+        sync_pull(opened);
+    }
 }
 
 fn land_pulls(pulls: &mut Pulls, loaded: io::Result<Vec<Pr>>) {
@@ -128,11 +163,7 @@ fn land_pulls(pulls: &mut Pulls, loaded: io::Result<Vec<Pr>>) {
             pulls.prs = prs;
             pulls.error = None;
         }
-        Err(err) => {
-            let text = err.to_string();
-
-            pulls.error = Some(text.lines().next().unwrap_or("gh failed").trim().to_owned());
-        }
+        Err(err) => pulls.error = Some(gh_failure(&err)),
     }
 
     let has_author = |author: &String| pulls.prs.iter().any(|pr| pr.author == *author);
@@ -149,7 +180,18 @@ fn land_pulls(pulls: &mut Pulls, loaded: io::Result<Vec<Pr>>) {
     pulls.at = pulls.at.min(pulls.shown().len().saturating_sub(1));
 }
 
-pub(super) fn draw_pulls(frame: &mut Frame, area: Rect, pulls: &Pulls) {
+pub(super) fn gh_failure(err: &io::Error) -> String {
+    let text = err.to_string();
+
+    text.lines().next().unwrap_or("gh failed").trim().to_owned()
+}
+
+pub(super) fn draw_pulls(frame: &mut Frame, area: Rect, pulls: &mut Pulls) {
+    if let Some(opened) = pulls.opened.as_mut() {
+        draw_pull(frame, area, opened);
+        return;
+    }
+
     let authors = pulls.authors();
     let statuses = STATUSES
         .iter()
@@ -280,10 +322,7 @@ fn draw_pull_rows(frame: &mut Frame, area: Rect, pulls: &Pulls) {
     let shown = pulls.shown();
 
     if let Some(message) = pulls_message(pulls, shown.is_empty()) {
-        let middle = row_rect(area, area.y + area.height / 2);
-        let text = Line::styled(message, Style::new().fg(palette::tints().muted));
-
-        frame.render_widget(text.centered(), middle.intersection(area));
+        draw_message(frame, area, message);
         return;
     }
 
@@ -319,6 +358,13 @@ fn draw_pull_rows(frame: &mut Frame, area: Rect, pulls: &Pulls) {
             tint(frame, rect, palette::tints().select);
         }
     }
+}
+
+pub(super) fn draw_message(frame: &mut Frame, area: Rect, message: String) {
+    let middle = row_rect(area, area.y + area.height / 2);
+    let text = Line::styled(message, Style::new().fg(palette::tints().muted));
+
+    frame.render_widget(text.centered(), middle.intersection(area));
 }
 
 fn pulls_message(pulls: &Pulls, is_empty: bool) -> Option<String> {
@@ -384,7 +430,7 @@ fn pull_line(pr: &Pr, cols: PullCols, width: usize) -> (Line<'static>, Line<'sta
     (Line::from(spans), branch)
 }
 
-fn check_span(checks: Checks) -> Span<'static> {
+pub(super) fn check_span(checks: Checks) -> Span<'static> {
     match checks {
         Checks::None => Span::raw(" "),
         Checks::Passed => Span::styled("✓", Style::new().fg(Color::Green)),
@@ -394,6 +440,10 @@ fn check_span(checks: Checks) -> Span<'static> {
 }
 
 pub(super) fn pulls_status(pulls: &Pulls, notice: Option<&str>) -> Line<'static> {
+    if let Some(opened) = &pulls.opened {
+        return pull_status(opened, notice);
+    }
+
     let note = notice.map_or(String::new(), |notice| format!(" · {notice}"));
     let count = pulls.shown().len();
 
@@ -404,17 +454,30 @@ pub(super) fn pulls_status(pulls: &Pulls, notice: Option<&str>) -> Line<'static>
     Line::from(format!(" pr {}/{count}{note} ", pulls.at + 1))
 }
 
-pub(super) fn prs_key(state: &mut State, code: KeyCode, height: usize) {
+pub(super) fn prs_key(state: &mut State, code: KeyCode, height: usize) -> bool {
+    if let Some(opened) = state.pulls.opened.as_mut() {
+        return match pull_key(opened, code) {
+            PullFlow::Close => {
+                state.pulls.opened = None;
+                true
+            }
+            PullFlow::Done => true,
+            PullFlow::Screen => false,
+        };
+    }
+
     let pulls = &state.pulls;
 
     if code == KeyCode::Char('/') && pulls.side == Side::List {
         let prompt = Prompt::new(Target::Pulls, state.work.nav, &state.history, pulls.at);
 
         state.prompt = Some(prompt);
-        return;
+        return true;
     }
 
     pulls_key(&mut state.pulls, code, height);
+
+    true
 }
 
 fn pulls_key(pulls: &mut Pulls, code: KeyCode, height: usize) {
@@ -427,6 +490,11 @@ fn pulls_key(pulls: &mut Pulls, code: KeyCode, height: usize) {
         (_, KeyCode::Esc) if !diff::find::query().is_empty() => diff::find::set(""),
         (Side::List, KeyCode::Char('h') | KeyCode::Left | KeyCode::Esc) => {
             pulls.side = Side::Filters;
+        }
+        (Side::List, KeyCode::Enter) => {
+            if let Some(&k) = pulls.shown().get(pulls.at) {
+                pulls.opened = Some(open_pull(pulls.prs[k].number));
+            }
         }
         (Side::List, KeyCode::Char(key @ ('n' | 'N'))) => {
             let query = diff::find::query();
@@ -452,7 +520,7 @@ fn pulls_key(pulls: &mut Pulls, code: KeyCode, height: usize) {
     pulls.top = kept_top(pulls.top, pulls.at, height);
 }
 
-fn moved(at: usize, count: usize, code: KeyCode) -> Option<usize> {
+pub(super) fn moved(at: usize, count: usize, code: KeyCode) -> Option<usize> {
     if count == 0 {
         return None;
     }
@@ -525,7 +593,7 @@ fn pull_hit(pr: &Pr, query: &str) -> bool {
         .any(|text| !diff::find::matches(text, query).is_empty())
 }
 
-fn kept_top(top: usize, at: usize, height: usize) -> usize {
+pub(super) fn kept_top(top: usize, at: usize, height: usize) -> usize {
     top.min(at).max((at + 1).saturating_sub(height))
 }
 
@@ -686,7 +754,7 @@ mod tests {
 
         pulls.load = Load::Done;
         terminal
-            .draw(|frame| draw_pulls(frame, frame.area(), &pulls))
+            .draw(|frame| draw_pulls(frame, frame.area(), &mut pulls))
             .expect("draw");
 
         let buffer = terminal.backend().buffer();

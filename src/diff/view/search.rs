@@ -34,12 +34,11 @@ impl Prompt {
         }
     }
 
-    fn restore(&self, nav: &mut Nav, history: &mut History, pulls: &mut Pulls) {
+    fn restore(&self, nav: &mut Nav, history: &mut History) {
         *nav = self.nav;
         history.entry = self.entry;
         history.at = self.at;
         history.top = self.top;
-        pulls.at = self.pull;
     }
 }
 
@@ -48,38 +47,49 @@ pub(super) fn prompt_key(state: &mut State, layout: &Layout, code: KeyCode) -> i
         return Ok(());
     };
 
+    if code == KeyCode::Enter {
+        let target = prompt.target;
+
+        state.prompt = None;
+
+        if layout.in_log && target == Target::Branches {
+            follow_branch(&mut state.history, &state.branches)?;
+        }
+
+        return Ok(());
+    }
+
+    let Some(is_cancel) = typed(prompt, code) else {
+        return Ok(());
+    };
+
+    let query = if is_cancel {
+        &prompt.before
+    } else {
+        &prompt.typed
+    };
+
+    diff::find::set(query);
+    state.pulls.at = prompt.pull;
+
     let Screen {
         patch,
         nav,
         collapsed,
         ..
-    } = screen_mut(state.tab, &mut state.opened, &mut state.work);
+    } = screen_mut(
+        state.tab,
+        &mut state.opened,
+        &mut state.pulls,
+        &mut state.work,
+    );
 
-    match code {
-        KeyCode::Char(c) => prompt.typed.push(c),
-        KeyCode::Backspace if !prompt.typed.is_empty() => _ = prompt.typed.pop(),
-        KeyCode::Enter => {
-            let target = prompt.target;
+    prompt.restore(nav, &mut state.history);
 
-            state.prompt = None;
-
-            if layout.in_log && target == Target::Branches {
-                follow_branch(&mut state.history, &state.branches)?;
-            }
-
-            return Ok(());
-        }
-        KeyCode::Esc | KeyCode::Backspace => {
-            diff::find::set(&prompt.before);
-            prompt.restore(nav, &mut state.history, &mut state.pulls);
-            state.prompt = None;
-            return Ok(());
-        }
-        _ => return Ok(()),
+    if is_cancel {
+        state.prompt = None;
+        return Ok(());
     }
-
-    diff::find::set(&prompt.typed);
-    prompt.restore(nav, &mut state.history, &mut state.pulls);
 
     if prompt.target == Target::Pulls {
         seek_pull(&mut state.pulls, &prompt.typed);
@@ -97,6 +107,17 @@ pub(super) fn prompt_key(state: &mut State, layout: &Layout, code: KeyCode) -> i
     );
 
     Ok(())
+}
+
+fn typed(prompt: &mut Prompt, code: KeyCode) -> Option<bool> {
+    match code {
+        KeyCode::Char(c) => prompt.typed.push(c),
+        KeyCode::Backspace if !prompt.typed.is_empty() => _ = prompt.typed.pop(),
+        KeyCode::Esc | KeyCode::Backspace => return Some(true),
+        _ => return None,
+    }
+
+    Some(false)
 }
 
 fn prompt_seek(

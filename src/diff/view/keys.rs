@@ -10,9 +10,14 @@ pub(super) fn on_key(
 
     if state.drag == Drag::Released {
         state.drag = Drag::Idle;
-        screen_mut(state.tab, &mut state.opened, &mut state.work)
-            .nav
-            .anchor = None;
+        screen_mut(
+            state.tab,
+            &mut state.opened,
+            &mut state.pulls,
+            &mut state.work,
+        )
+        .nav
+        .anchor = None;
     }
 
     if state.prompt.is_some() {
@@ -50,9 +55,7 @@ pub(super) fn on_key(
 
     if layout.in_log {
         log_key(state, key.code);
-    } else if state.tab == Tab::Prs {
-        prs_key(state, key.code, layout.height);
-    } else {
+    } else if state.tab != Tab::Prs || !prs_key(state, key.code, layout.height) {
         screen_key(terminal, state, layout, key)?;
     }
 
@@ -182,7 +185,7 @@ fn screen_key(
     }
 
     if code == KeyCode::Char('\\') {
-        toggle_tree(&mut screen_mut(tab, &mut state.opened, &mut state.work).nav);
+        toggle_tree(&mut screen_mut(tab, &mut state.opened, &mut state.pulls, &mut state.work).nav);
         return Ok(());
     }
 
@@ -238,7 +241,12 @@ fn toggle_tree(nav: &mut Nav) {
 }
 
 fn copy_lines(state: &mut State) -> io::Result<()> {
-    let Screen { patch, nav, .. } = screen_mut(state.tab, &mut state.opened, &mut state.work);
+    let Screen { patch, nav, .. } = screen_mut(
+        state.tab,
+        &mut state.opened,
+        &mut state.pulls,
+        &mut state.work,
+    );
     let copied = copy_picked(&patch.lines, &patch.rows, *nav)?;
 
     state.notice = copied.map(|count| format!("copied {count} lines"));
@@ -344,7 +352,7 @@ fn list_focus_key(state: &mut State, code: KeyCode) {
         nav,
         collapsed,
         ..
-    } = screen_mut(tab, &mut state.opened, &mut state.work);
+    } = screen_mut(tab, &mut state.opened, &mut state.pulls, &mut state.work);
 
     let shown = visible(&patch.tree, collapsed);
     let branch_rows = state.history.rows();
@@ -466,7 +474,12 @@ fn toggle_stage(patch: &Patch, picked: &[usize]) -> io::Result<()> {
 }
 
 fn diff_focus_key(state: &mut State, layout: &Layout, key: KeyEvent) {
-    let Screen { patch, nav, .. } = screen_mut(state.tab, &mut state.opened, &mut state.work);
+    let Screen { patch, nav, .. } = screen_mut(
+        state.tab,
+        &mut state.opened,
+        &mut state.pulls,
+        &mut state.work,
+    );
     let range = layout.range.clone();
     let picked = diff_key(nav, key, layout.height, range, &patch.lines, &patch.rows);
 
@@ -650,7 +663,13 @@ fn wheel(state: &mut State, layout: &Layout, spot: Option<Spot>, down: bool) -> 
 
     match spot {
         Some(Spot::View) => scroll_view(
-            &mut screen_mut(state.tab, &mut state.opened, &mut state.work).nav,
+            &mut screen_mut(
+                state.tab,
+                &mut state.opened,
+                &mut state.pulls,
+                &mut state.work,
+            )
+            .nav,
             down,
         ),
         Some(Spot::Log | Spot::Commit(_)) => scroll_log(&mut state.history, layout.height, down),
@@ -660,7 +679,12 @@ fn wheel(state: &mut State, layout: &Layout, spot: Option<Spot>, down: bool) -> 
                 nav,
                 collapsed,
                 ..
-            } = screen_mut(state.tab, &mut state.opened, &mut state.work);
+            } = screen_mut(
+                state.tab,
+                &mut state.opened,
+                &mut state.pulls,
+                &mut state.work,
+            );
 
             if !visible(&patch.tree, collapsed).is_empty() {
                 state.on_branches = false;
@@ -691,7 +715,12 @@ fn click(state: &mut State, layout: &Layout, spot: Spot) -> io::Result<()> {
                 nav,
                 collapsed,
                 ..
-            } = screen_mut(state.tab, &mut state.opened, &mut state.work);
+            } = screen_mut(
+                state.tab,
+                &mut state.opened,
+                &mut state.pulls,
+                &mut state.work,
+            );
 
             if patch.tree[k].file.is_none() {
                 collapsed[k] = !collapsed[k];
@@ -734,7 +763,12 @@ fn drag(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Result<()>
         return Ok(());
     }
 
-    let Screen { patch, nav, .. } = screen_mut(state.tab, &mut state.opened, &mut state.work);
+    let Screen { patch, nav, .. } = screen_mut(
+        state.tab,
+        &mut state.opened,
+        &mut state.pulls,
+        &mut state.work,
+    );
 
     if mouse_drag(nav, &mut state.drag, event, &state.drawn) {
         let copied = copy_picked(&patch.lines, &patch.rows, *nav)?;

@@ -5,6 +5,7 @@ mod diff_tab;
 mod keys;
 mod popups;
 mod prs;
+mod pull;
 mod render;
 mod screen;
 mod search;
@@ -48,6 +49,7 @@ use diff_tab::*;
 use keys::*;
 use popups::*;
 use prs::*;
+use pull::*;
 use render::*;
 use screen::*;
 use search::*;
@@ -161,6 +163,46 @@ const PR_HINTS: &[&str] = &[
     "? help",
     "q quit",
 ];
+const PULL_HINTS: &[&str] = &[
+    "j/k scroll",
+    "1-3 h/l tabs",
+    "esc back",
+    "r reload",
+    "tab tabs",
+    "? help",
+    "q quit",
+];
+const CHANGES_HINTS: &[&str] = &[
+    "j/k",
+    "enter files",
+    "1-3 h/l tabs",
+    "esc back",
+    "r reload",
+    "? help",
+    "q quit",
+];
+const PR_FILES_HINTS: &[&str] = &[
+    "j/k",
+    "enter open",
+    "/ find",
+    "\\ tree",
+    "s split",
+    "1-3 h/l tabs",
+    "esc commits",
+    "q quit",
+];
+const PR_DIFF_HINTS: &[&str] = &[
+    "j/k",
+    "]/[ change",
+    "/ find",
+    "V/y copy",
+    "^d/^u",
+    "gg/G",
+    "s split",
+    "1-3 h/l tabs",
+    "esc files",
+    "q quit",
+];
 const PROMPT_HINTS: &[&str] = &["enter keep", "esc cancel"];
 const COMMAND_HINTS: &[&str] = &["tab/↑ older", "↓ newer", "enter run", "esc cancel"];
 const HELP_HINTS: &[&str] = &["j/k scroll", "g/G top/bottom", "esc close"];
@@ -231,6 +273,12 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("esc", "clear find; back to the filters"),
             ("/", "find in the list: number, title, author, branch"),
             ("n / N", "next / previous match"),
+            ("enter", "open the pull request (in the list)"),
+            ("1-3 / h l", "pull request tabs: jump / previous, next"),
+            ("enter", "changes: commit → its files → a file's diff"),
+            ("esc", "changes: diff → files → commits"),
+            ("j / k", "scroll the pull request page"),
+            ("esc", "close the pull request"),
             ("r", "load pull requests again"),
         ],
     ),
@@ -532,12 +580,14 @@ fn exit_label(status: &io::Result<ExitStatus>) -> String {
 fn layout(state: &mut State, size: Size) -> Layout {
     let tab = state.tab;
     let in_log = tab == Tab::Commits && state.opened.is_none();
+    let inner = (size.width.saturating_sub(2), size.height.saturating_sub(2));
 
     state.history.local_only = tab == Tab::Diff;
+    state.pulls.prepare(inner.0 as usize, inner.1 as usize);
 
     let Screen {
         patch, nav, head, ..
-    } = screen_mut(tab, &mut state.opened, &mut state.work);
+    } = screen_mut(tab, &mut state.opened, &mut state.pulls, &mut state.work);
     let Patch {
         lines,
         marks,
@@ -547,11 +597,7 @@ fn layout(state: &mut State, size: Size) -> Layout {
         ..
     } = &*patch;
 
-    let head_rows = if head.is_empty() {
-        0
-    } else {
-        head.len().min(size.height as usize / 3) + 1
-    };
+    let head_rows = head_rows_of(head.len(), tab, size.height as usize);
     let height = (size.height as usize).saturating_sub(2 + head_rows);
     let width = (size.width as usize).saturating_sub(2);
     let list_cols = if nav.show_tree {
@@ -598,6 +644,16 @@ fn layout(state: &mut State, size: Size) -> Layout {
     }
 }
 
+fn head_rows_of(lines: usize, tab: Tab, height: usize) -> usize {
+    if lines == 0 {
+        return 0;
+    }
+
+    let share = if tab == Tab::Prs { 2 } else { 3 };
+
+    lines.min(height / share) + 1
+}
+
 fn draw_frame(frame: &mut Frame, state: &mut State, layout: &Layout) {
     let block = frame_block(state, layout, frame.area().width);
     let body = block.inner(frame.area());
@@ -614,8 +670,8 @@ fn draw_frame(frame: &mut Frame, state: &mut State, layout: &Layout) {
             &state.branches,
             &mut state.spots,
         );
-    } else if state.tab == Tab::Prs {
-        draw_pulls(frame, body, &state.pulls);
+    } else if state.tab == Tab::Prs && state.pulls.screen().is_none() {
+        draw_pulls(frame, body, &mut state.pulls);
     } else if state.tab == Tab::Stash {
         draw_placeholder(frame, body, state.tab);
     } else {
@@ -663,7 +719,7 @@ fn frame_block(state: &State, layout: &Layout, width: u16) -> Block<'static> {
     let is_searchable = matches!(state.tab, Tab::Diff | Tab::Commits | Tab::Prs);
 
     if is_searchable && (state.prompt.is_some() || !query.is_empty()) {
-        let count = if state.tab == Tab::Prs {
+        let count = if state.tab == Tab::Prs && state.pulls.screen().is_none() {
             pull_count(&state.pulls, &query)
         } else {
             search_count(target, patch, collapsed, *nav, &state.history, &query)
@@ -693,7 +749,7 @@ fn status_bar(state: &State, layout: &Layout) -> Line<'static> {
 
     let mut status_line = if layout.in_log {
         log_status(&state.history, note.as_deref())
-    } else if state.tab == Tab::Prs {
+    } else if state.tab == Tab::Prs && state.pulls.screen().is_none() {
         pulls_status(&state.pulls, note.as_deref())
     } else {
         status(
@@ -814,13 +870,19 @@ fn hints_of(state: &State, layout: &Layout) -> &'static [&'static str] {
     let Screen { patch, nav, .. } = current(state);
     let is_conflict =
         state.tab == Tab::Diff && patch.stages.get(nav.selected) == Some(&Stage::Unmerged);
+    let in_prs = state.tab == Tab::Prs;
+    let in_pr_screen = in_prs && state.pulls.screen().is_some();
 
     match (layout.in_log, nav.focus) {
         _ if state.output.is_some() => OUTPUT_HINTS,
         _ if state.command.is_some() => COMMAND_HINTS,
         _ if state.help.is_some() => HELP_HINTS,
         _ if state.prompt.is_some() => PROMPT_HINTS,
-        _ if state.tab == Tab::Prs => PR_HINTS,
+        _ if in_pr_screen && state.pulls.in_commits() => CHANGES_HINTS,
+        (_, Focus::List) if in_pr_screen => PR_FILES_HINTS,
+        (_, Focus::Diff) if in_pr_screen => PR_DIFF_HINTS,
+        _ if in_prs && state.pulls.is_open() => PULL_HINTS,
+        _ if in_prs => PR_HINTS,
         (true, _) => COMMIT_HINTS,
         (false, Focus::List) if layout.in_branches => BRANCH_HINTS,
         (false, _) if is_conflict => CONFLICT_HINTS,
@@ -990,6 +1052,12 @@ fn is_quiet(state: &State) -> bool {
 }
 
 fn current(state: &State) -> &Screen {
+    if state.tab == Tab::Prs
+        && let Some(screen) = state.pulls.screen()
+    {
+        return screen;
+    }
+
     match (state.tab, &state.opened) {
         (Tab::Commits, Some(screen)) => screen,
         _ => &state.work,
@@ -999,8 +1067,15 @@ fn current(state: &State) -> &Screen {
 fn screen_mut<'a>(
     tab: Tab,
     opened: &'a mut Option<Screen>,
+    pulls: &'a mut Pulls,
     work: &'a mut Screen,
 ) -> &'a mut Screen {
+    if tab == Tab::Prs
+        && let Some(screen) = pulls.screen_mut()
+    {
+        return screen;
+    }
+
     match (tab, opened.as_mut()) {
         (Tab::Commits, Some(screen)) => screen,
         _ => work,

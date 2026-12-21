@@ -12,7 +12,11 @@ use serde_json::Value;
 
 const PRS_MAX: u32 = 200;
 const PR_FIELDS: &str = "number,title,author,state,isDraft,headRefName,updatedAt,statusCheckRollup";
+const PR_DETAIL_FIELDS: &str = "number,title,author,state,isDraft,headRefName,updatedAt,\
+    statusCheckRollup,body,baseRefName,url,additions,deletions,reviewDecision,labels,commits,\
+    reviews,comments";
 const STAMP_LEN: usize = "2026-01-01T00:00:00Z".len();
+const SHA_COLS: usize = 7;
 
 #[derive(Debug)]
 pub(super) struct Pr {
@@ -39,6 +43,57 @@ pub(super) enum Checks {
     Passed,
     Pending,
     Failed,
+}
+
+#[derive(Debug)]
+pub(super) struct PrDetail {
+    pub(super) pr: Pr,
+    pub(super) body: String,
+    pub(super) base: String,
+    pub(super) url: String,
+    pub(super) additions: u32,
+    pub(super) deletions: u32,
+    pub(super) review: Option<Verdict>,
+    pub(super) labels: Vec<String>,
+    pub(super) commits: Vec<PrCommit>,
+    pub(super) notes: Vec<Note>,
+    pub(super) runs: Vec<Run>,
+}
+
+#[derive(Debug)]
+pub(super) struct PrCommit {
+    pub(super) oid: String,
+    pub(super) sha: String,
+    pub(super) headline: String,
+    pub(super) author: String,
+    pub(super) age: String,
+}
+
+#[derive(Debug)]
+pub(super) struct Note {
+    pub(super) author: String,
+    pub(super) age: String,
+    pub(super) verdict: Option<Verdict>,
+    pub(super) body: String,
+    pub(super) at: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Verdict {
+    Approved,
+    ChangesRequested,
+    Commented,
+    Dismissed,
+    Pending,
+    Required,
+}
+
+#[derive(Debug)]
+pub(super) struct Run {
+    pub(super) workflow: String,
+    pub(super) name: String,
+    pub(super) checks: Checks,
+    pub(super) seconds: Option<u64>,
 }
 
 pub(super) fn load(root: &'static Path) -> Receiver<io::Result<Vec<Pr>>> {
@@ -250,6 +305,173 @@ fn ago(count: u64, unit: &str) -> String {
     format!("{count} {unit}{plural} ago")
 }
 
+pub(super) fn load_pr(
+    root: &'static Path,
+    number: u32,
+) -> Receiver<io::Result<(PrDetail, String)>> {
+    let (sender, receiver) = mpsc::channel();
+
+    thread::spawn(move || _ = sender.send(pr_with_diff(root, number)));
+
+    receiver
+}
+
+pub(super) fn load_commit_diff(root: &'static Path, oid: String) -> Receiver<io::Result<String>> {
+    assert!(!oid.is_empty());
+
+    let (sender, receiver) = mpsc::channel();
+
+    thread::spawn(move || {
+        let path = format!("repos/{{owner}}/{{repo}}/commits/{oid}");
+        let accept = "Accept: application/vnd.github.diff";
+
+        _ = sender.send(gh(root, &["api", "-H", accept, &path]));
+    });
+
+    receiver
+}
+
+fn pr_with_diff(root: &Path, number: u32) -> io::Result<(PrDetail, String)> {
+    let number = number.to_string();
+    let json = gh(root, &["pr", "view", &number, "--json", PR_DETAIL_FIELDS])?;
+    let diff = gh(root, &["pr", "diff", &number, "--color", "never"])?;
+
+    Ok((parse_pr_detail(&json, now_seconds())?, diff))
+}
+
+fn parse_pr_detail(json: &str, now: u64) -> io::Result<PrDetail> {
+    let item: Value = serde_json::from_str(json).map_err(io::Error::other)?;
+    let review = match text(&item, "reviewDecision").unwrap_or_default() {
+        "" => None,
+        decision => Some(verdict_of(decision)?),
+    };
+    let labels = list(&item, "labels")
+        .iter()
+        .map(|label| text(label, "name").map(str::to_owned))
+        .collect::<io::Result<Vec<String>>>()?;
+
+    Ok(PrDetail {
+        pr: parse_pr(&item, now)?,
+        body: text(&item, "body")?.trim().to_owned(),
+        base: text(&item, "baseRefName")?.to_owned(),
+        url: text(&item, "url")?.to_owned(),
+        additions: count(&item, "additions")?,
+        deletions: count(&item, "deletions")?,
+        review,
+        labels,
+        commits: commits_of(list(&item, "commits"), now)?,
+        notes: notes_of(&item, now)?,
+        runs: list(&item, "statusCheckRollup")
+            .iter()
+            .map(run_of)
+            .collect(),
+    })
+}
+
+fn list<'a>(item: &'a Value, key: &str) -> &'a [Value] {
+    item.get(key)
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice)
+}
+
+fn count(item: &Value, key: &str) -> io::Result<u32> {
+    item.get(key)
+        .and_then(Value::as_u64)
+        .and_then(|count| u32::try_from(count).ok())
+        .ok_or_else(|| missing(key))
+}
+
+fn verdict_of(text: &str) -> io::Result<Verdict> {
+    match text {
+        "APPROVED" => Ok(Verdict::Approved),
+        "CHANGES_REQUESTED" => Ok(Verdict::ChangesRequested),
+        "COMMENTED" => Ok(Verdict::Commented),
+        "DISMISSED" => Ok(Verdict::Dismissed),
+        "PENDING" => Ok(Verdict::Pending),
+        "REVIEW_REQUIRED" => Ok(Verdict::Required),
+        other => Err(io::Error::other(format!("gh: unknown review {other}"))),
+    }
+}
+
+fn commits_of(commits: &[Value], now: u64) -> io::Result<Vec<PrCommit>> {
+    commits
+        .iter()
+        .map(|commit| {
+            let sha = text(commit, "oid")?;
+            let committed = text(commit, "committedDate")?;
+            let committed = epoch_seconds(committed).ok_or_else(|| missing("committedDate"))?;
+            let author = list(commit, "authors")
+                .first()
+                .and_then(|author| {
+                    let login = text(author, "login").unwrap_or_default();
+                    let name = text(author, "name").unwrap_or_default();
+
+                    [login, name].into_iter().find(|text| !text.is_empty())
+                })
+                .unwrap_or_default();
+
+            Ok(PrCommit {
+                oid: sha.to_owned(),
+                sha: sha.get(..SHA_COLS).unwrap_or(sha).to_owned(),
+                headline: text(commit, "messageHeadline")?.to_owned(),
+                author: author.to_owned(),
+                age: age_text(now.saturating_sub(committed)),
+            })
+        })
+        .collect()
+}
+
+fn notes_of(item: &Value, now: u64) -> io::Result<Vec<Note>> {
+    let reviews = list(item, "reviews").iter().map(|review| {
+        let verdict = verdict_of(text(review, "state")?)?;
+
+        note_of(review, "submittedAt", Some(verdict), now)
+    });
+    let comments = list(item, "comments")
+        .iter()
+        .map(|comment| note_of(comment, "createdAt", None, now));
+
+    let mut notes = reviews.chain(comments).collect::<io::Result<Vec<Note>>>()?;
+
+    notes.sort_by_key(|note| note.at);
+    assert!(notes.windows(2).all(|pair| pair[0].at <= pair[1].at));
+
+    Ok(notes)
+}
+
+fn note_of(item: &Value, stamp_key: &str, verdict: Option<Verdict>, now: u64) -> io::Result<Note> {
+    let author = item.get("author").unwrap_or(&Value::Null);
+    let at = epoch_seconds(text(item, stamp_key)?).ok_or_else(|| missing(stamp_key))?;
+
+    Ok(Note {
+        author: text(author, "login")?.to_owned(),
+        age: age_text(now.saturating_sub(at)),
+        verdict,
+        body: text(item, "body")?.trim().to_owned(),
+        at,
+    })
+}
+
+fn run_of(check: &Value) -> Run {
+    let field = |key: &str| check.get(key).and_then(Value::as_str).unwrap_or_default();
+    let started = epoch_seconds(field("startedAt"));
+    let completed = epoch_seconds(field("completedAt"));
+    let name = if field("__typename") == "StatusContext" {
+        field("context")
+    } else {
+        field("name")
+    };
+
+    Run {
+        workflow: field("workflowName").to_owned(),
+        name: name.to_owned(),
+        checks: check_of(check),
+        seconds: completed
+            .zip(started)
+            .map(|(completed, started)| completed.saturating_sub(started)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -324,6 +546,104 @@ mod tests {
         assert!(parse_prs(&LIST.replace("MERGED", "LOST"), NOW).is_err());
         assert!(parse_prs(&LIST.replace("\"number\": 12", "\"number\": 0"), NOW).is_err());
         assert_eq!(parse_prs("[]", NOW).unwrap().len(), 0);
+    }
+
+    const DETAIL: &str = r#"{
+        "number": 12, "title": "rxb: diff: PRs tab", "author": {"login": "shvdx"},
+        "state": "OPEN", "isDraft": false, "headRefName": "diff/prs", "baseRefName": "main",
+        "updatedAt": "2026-12-20T17:23:01Z", "url": "https://github.com/o/r/pull/12",
+        "body": "  The PRs tab.\n\nMore.  ", "additions": 1102, "deletions": 21,
+        "reviewDecision": "REVIEW_REQUIRED",
+        "labels": [{"name": "ui"}, {"name": "gh"}],
+        "commits": [
+            {"oid": "45187eabffe5e45b82b6cdef52713e414ff56c1e", "messageHeadline": "drop flags",
+             "committedDate": "2026-12-20T16:23:01Z", "authors": [{"login": "shvdx"}]},
+            {"oid": "f5b8f38", "messageHeadline": "list", "committedDate": "2026-12-20T17:22:01Z",
+             "authors": [{"login": "", "name": "Someone"}]}
+        ],
+        "reviews": [
+            {"author": {"login": "al"}, "state": "APPROVED", "body": "ok",
+             "submittedAt": "2026-12-20T17:20:00Z"}
+        ],
+        "comments": [
+            {"author": {"login": "bo"}, "body": "first", "createdAt": "2026-12-20T17:00:00Z"}
+        ],
+        "statusCheckRollup": [
+            {"__typename": "CheckRun", "workflowName": "ci", "name": "check (ubuntu)",
+             "status": "COMPLETED", "conclusion": "SUCCESS",
+             "startedAt": "2026-12-20T17:00:00Z", "completedAt": "2026-12-20T17:00:33Z"},
+            {"__typename": "CheckRun", "workflowName": "ci", "name": "check (macos)",
+             "status": "IN_PROGRESS", "conclusion": "",
+             "startedAt": "2026-12-20T17:00:00Z", "completedAt": "0001-01-01T00:00:00Z"},
+            {"__typename": "StatusContext", "context": "deploy", "state": "FAILURE"}
+        ]
+    }"#;
+
+    #[test]
+    fn a_pull_request_detail_parses_from_gh_json() {
+        let detail = parse_pr_detail(DETAIL, NOW).unwrap();
+
+        assert_eq!(detail.pr.number, 12);
+        assert_eq!(detail.pr.checks, Checks::Failed);
+        assert_eq!(detail.body, "The PRs tab.\n\nMore.");
+        assert_eq!(detail.base, "main");
+        assert_eq!((detail.additions, detail.deletions), (1102, 21));
+        assert_eq!(detail.review, Some(Verdict::Required));
+        assert_eq!(detail.labels, ["ui", "gh"]);
+    }
+
+    #[test]
+    fn commits_keep_a_short_sha_and_fall_back_to_the_author_name() {
+        let detail = parse_pr_detail(DETAIL, NOW).unwrap();
+        let commits = &detail.commits;
+
+        assert_eq!(commits[0].sha, "45187ea");
+        assert_eq!(commits[0].oid, "45187eabffe5e45b82b6cdef52713e414ff56c1e");
+        assert_eq!(commits[0].age, "60 minutes ago");
+        assert_eq!(commits[1].sha, "f5b8f38");
+        assert_eq!(commits[1].author, "Someone");
+    }
+
+    #[test]
+    fn reviews_and_comments_read_in_time_order() {
+        let detail = parse_pr_detail(DETAIL, NOW).unwrap();
+        let notes: Vec<(&str, Option<Verdict>)> = detail
+            .notes
+            .iter()
+            .map(|note| (note.author.as_str(), note.verdict))
+            .collect();
+
+        assert_eq!(notes, [("bo", None), ("al", Some(Verdict::Approved))]);
+        assert_eq!(detail.notes[0].age, "23 minutes ago");
+    }
+
+    #[test]
+    fn runs_carry_workflow_result_and_duration() {
+        let detail = parse_pr_detail(DETAIL, NOW).unwrap();
+        let runs = &detail.runs;
+
+        assert_eq!(
+            (runs[0].workflow.as_str(), runs[0].name.as_str()),
+            ("ci", "check (ubuntu)")
+        );
+        assert_eq!(
+            (runs[0].checks, runs[0].seconds),
+            (Checks::Passed, Some(33))
+        );
+        assert_eq!((runs[1].checks, runs[1].seconds), (Checks::Pending, None));
+        assert_eq!(
+            (runs[2].name.as_str(), runs[2].checks),
+            ("deploy", Checks::Failed)
+        );
+    }
+
+    #[test]
+    fn a_detail_without_a_review_rule_has_no_decision() {
+        let json = DETAIL.replace("\"REVIEW_REQUIRED\"", "\"\"");
+        let detail = parse_pr_detail(&json, NOW).unwrap();
+
+        assert_eq!(detail.review, None);
+        assert!(parse_pr_detail(&DETAIL.replace("APPROVED", "MAYBE"), NOW).is_err());
     }
 
     #[test]
