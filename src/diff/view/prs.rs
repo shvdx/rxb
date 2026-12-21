@@ -176,7 +176,14 @@ pub(super) fn sync_pulls(pulls: &mut Pulls, tab: Tab) -> Option<Synced> {
         Load::Idle | Load::Done => {}
     }
 
-    pulls.opened.as_mut().and_then(sync_pull)
+    let synced = pulls.opened.as_mut().and_then(sync_pull);
+    let finished = pulls.opened.as_mut().is_some_and(Opened::take_finished);
+
+    if finished && matches!(pulls.load, Load::Done) {
+        pulls.load = Load::Idle;
+    }
+
+    synced
 }
 
 fn land_pulls(pulls: &mut Pulls, loaded: io::Result<Vec<Pr>>) {

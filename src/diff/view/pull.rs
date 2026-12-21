@@ -39,6 +39,9 @@ pub(super) struct Opened {
     commenting: Option<Receiver<io::Result<Vec<gh::Note>>>>,
     overview: OverviewNav,
     deleting: Option<usize>,
+    finish: Option<FinishAsk>,
+    finishing: Option<Finishing>,
+    finished: bool,
 }
 
 struct PullView {
@@ -86,7 +89,8 @@ impl Opened {
             view.commit_load.is_some() || view.checks.is_loading() || view.acting.is_some()
         });
 
-        let is_posting = self.submitting.is_some() || self.commenting.is_some();
+        let is_posting =
+            self.submitting.is_some() || self.commenting.is_some() || self.finishing.is_some();
 
         self.load.is_some() || is_posting || is_picking
     }
@@ -98,6 +102,10 @@ impl Opened {
 
         if self.commenting.is_some() {
             return Some("sending the comment");
+        }
+
+        if let Some(finishing) = &self.finishing {
+            return Some(finishing.doing);
         }
 
         if let Some(acting) = self.view.as_ref().and_then(|view| view.acting.as_ref()) {
@@ -113,7 +121,11 @@ impl Opened {
             .as_ref()
             .is_some_and(|view| view.thread_pick.is_some());
 
-        self.asking || is_picking
+        self.asking || self.finish.is_some() || is_picking
+    }
+
+    pub(super) fn take_finished(&mut self) -> bool {
+        mem::take(&mut self.finished)
     }
 
     pub(super) fn converse(&mut self, body: String) -> io::Result<String> {
@@ -299,6 +311,9 @@ pub(super) fn open_pull(number: u32) -> Opened {
         commenting: None,
         overview: OverviewNav::default(),
         deleting: None,
+        finish: None,
+        finishing: None,
+        finished: false,
     }
 }
 
@@ -317,6 +332,7 @@ pub(super) fn sync_pull(opened: &mut Opened) -> Option<Synced> {
 
     let note = sync_submit(opened)
         .or_else(|| sync_comment(opened))
+        .or_else(|| sync_finish(opened))
         .or(acted);
 
     let Some(receiver) = &opened.load else {
@@ -375,6 +391,17 @@ fn sync_submit(opened: &mut Opened) -> Option<Synced> {
         Ok(()) => "review sent".to_owned(),
         Err(err) => format!("review sent; pending file kept: {err}"),
     }))
+}
+
+fn sync_finish(opened: &mut Opened) -> Option<Synced> {
+    match sync_finishing(&mut opened.finishing)? {
+        Ok(done) => {
+            opened.finished = true;
+            opened.reload();
+            Some(Synced::Notice(done))
+        }
+        Err(failed) => Some(failed),
+    }
 }
 
 fn sync_comment(opened: &mut Opened) -> Option<Synced> {
@@ -1286,6 +1313,13 @@ pub(super) fn draw_pull_popup(frame: &mut Frame, area: Rect, opened: &Opened) {
         return;
     };
 
+    if let Some(ask) = opened.finish {
+        let text = finish_question(ask, opened.number, &view.detail.base);
+
+        draw_finish_ask(frame, area, &text, opened.number);
+        return;
+    }
+
     if let Some(pick) = &view.thread_pick {
         draw_thread_pick(frame, area, pick, &view.detail.threads);
     }
@@ -1308,6 +1342,23 @@ pub(super) fn pull_key(opened: &mut Opened, code: KeyCode) -> PullFlow {
             KeyCode::Char('a') => PullFlow::Review(ReviewEvent::Approve),
             KeyCode::Char('r') => PullFlow::Review(ReviewEvent::RequestChanges),
             _ => PullFlow::Done,
+        };
+    }
+
+    if let Some(ask) = opened.finish.take() {
+        return match finish_key(ask, code) {
+            FinishStep::Ask(next) => {
+                opened.finish = Some(next);
+                PullFlow::Done
+            }
+            FinishStep::Go(finish) => {
+                let running = finishing(opened.number, finish);
+                let notice = format!("{}…", running.doing);
+
+                opened.finishing = Some(running);
+                PullFlow::Notice(notice)
+            }
+            FinishStep::Cancel => PullFlow::Done,
         };
     }
 
@@ -1355,6 +1406,10 @@ pub(super) fn pull_key(opened: &mut Opened, code: KeyCode) -> PullFlow {
         return PullFlow::Done;
     }
 
+    if code == KeyCode::Char('M') {
+        return ask_finish(opened.finishing.is_some(), view, &mut opened.finish);
+    }
+
     match PULL_TABS[opened.tab].0 {
         PullTab::Changes => changes_key(view, code),
         PullTab::Checks => checklist_key(&mut view.checks, &view.detail.runs, code),
@@ -1376,6 +1431,20 @@ pub(super) fn pull_key(opened: &mut Opened, code: KeyCode) -> PullFlow {
             }
         }
     }
+}
+
+fn ask_finish(is_running: bool, view: &PullView, finish: &mut Option<FinishAsk>) -> PullFlow {
+    if is_running {
+        return PullFlow::Notice("a merge or close is already on its way".to_owned());
+    }
+
+    if view.detail.pr.state != PrState::Open {
+        return PullFlow::Notice("only an open pull request merges or closes".to_owned());
+    }
+
+    *finish = Some(FinishAsk::Pick);
+
+    PullFlow::Done
 }
 
 fn delete_draft(view: &mut PullView, index: usize) -> PullFlow {
@@ -1615,6 +1684,9 @@ mod tests {
             commenting: None,
             overview: OverviewNav::default(),
             deleting: None,
+            finish: None,
+            finishing: None,
+            finished: false,
         }
     }
 
@@ -2004,6 +2076,32 @@ mod tests {
         let screen = opened.screen().expect("all changes");
 
         assert_eq!(code(&screen.patch.lines[screen.nav.cursor]), Some("c"));
+    }
+
+    #[test]
+    fn m_asks_which_finish_only_on_an_open_pull_request() {
+        let mut opened = opened();
+
+        land_pull(&mut opened, Ok((detail(12), String::new())));
+
+        assert_eq!(pull_key(&mut opened, KeyCode::Char('M')), PullFlow::Done);
+        assert!(opened.is_asking());
+        assert_eq!(pull_key(&mut opened, KeyCode::Char('s')), PullFlow::Done);
+        assert_eq!(opened.finish, Some(FinishAsk::Confirm(gh::Finish::Squash)));
+        assert_eq!(pull_key(&mut opened, KeyCode::Esc), PullFlow::Done);
+        assert!(!opened.is_asking());
+        assert!(opened.finishing.is_none());
+
+        let mut merged = detail(12);
+
+        merged.pr.state = PrState::Merged;
+        land_pull(&mut opened, Ok((merged, String::new())));
+
+        assert_eq!(
+            pull_key(&mut opened, KeyCode::Char('M')),
+            PullFlow::Notice("only an open pull request merges or closes".to_owned())
+        );
+        assert!(!opened.is_asking());
     }
 
     fn placed(view: &PullView) -> Vec<(&str, &str, &str, NoteKind)> {

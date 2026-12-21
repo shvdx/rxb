@@ -160,6 +160,14 @@ impl Thread {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Finish {
+    Merge,
+    Squash,
+    Rebase,
+    Close,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ThreadAct {
     Reply(String),
@@ -565,6 +573,30 @@ fn pr_with_diff(root: &Path, number: u32) -> io::Result<(PrDetail, String)> {
     detail.threads = threads?;
 
     Ok((detail, diff?))
+}
+
+pub(super) fn finish_pr(
+    root: &'static Path,
+    number: u32,
+    finish: Finish,
+) -> Receiver<io::Result<()>> {
+    assert!(number > 0);
+
+    let (sender, receiver) = mpsc::channel();
+
+    thread::spawn(move || {
+        let number = number.to_string();
+        let args: &[&str] = match finish {
+            Finish::Merge => &["pr", "merge", &number, "--merge"],
+            Finish::Squash => &["pr", "merge", &number, "--squash"],
+            Finish::Rebase => &["pr", "merge", &number, "--rebase"],
+            Finish::Close => &["pr", "close", &number],
+        };
+
+        _ = sender.send(gh(root, args).map(drop));
+    });
+
+    receiver
 }
 
 fn joined<T>(handle: thread::ScopedJoinHandle<'_, io::Result<T>>) -> io::Result<T> {

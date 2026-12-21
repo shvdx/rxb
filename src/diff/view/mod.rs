@@ -7,6 +7,7 @@ mod popups;
 mod prs;
 mod pull;
 mod pull_checks;
+mod pull_finish;
 mod pull_overview;
 mod pull_review;
 mod pull_threads;
@@ -55,6 +56,7 @@ use popups::*;
 use prs::*;
 use pull::*;
 use pull_checks::*;
+use pull_finish::*;
 use pull_overview::*;
 use pull_review::*;
 use pull_threads::*;
@@ -178,6 +180,7 @@ const PULL_HINTS: &[&str] = &[
     "r reload",
     "tab tabs",
     "R review",
+    "M merge",
     "o browser",
     "? help",
     "q quit",
@@ -339,6 +342,10 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             (
                 "d d",
                 "overview: delete the pending comment under the cursor",
+            ),
+            (
+                "M",
+                "merge, squash, rebase or close the pull request; asks first",
             ),
             ("esc", "close the pull request"),
             ("r", "load pull requests again"),
