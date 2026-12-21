@@ -3,7 +3,10 @@ use std::{
     ops::Range,
     path::Path,
     process::{Command, Stdio},
-    sync::mpsc::{self, Receiver},
+    sync::{
+        OnceLock,
+        mpsc::{self, Receiver},
+    },
     thread,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -11,6 +14,8 @@ use std::{
 use serde_json::Value;
 
 use crate::diff::review::{self, Side};
+
+static REPO: OnceLock<String> = OnceLock::new();
 
 const PRS_MAX: u32 = 200;
 const PR_FIELDS: &str = "number,title,author,state,isDraft,headRefName,updatedAt,statusCheckRollup";
@@ -226,13 +231,27 @@ fn gh(root: &Path, args: &[&str]) -> io::Result<String> {
     gh_with(root, args, None)
 }
 
+pub(super) fn use_repo(repo: String) {
+    assert!(!repo.is_empty());
+
+    let set = REPO.set(repo);
+
+    assert!(set.is_ok(), "the repo is set once, at start");
+}
+
 fn gh_with(root: &Path, args: &[&str], input: Option<&str>) -> io::Result<String> {
     let stdin = if input.is_some() {
         Stdio::piped()
     } else {
         Stdio::null()
     };
-    let mut child = Command::new("gh")
+    let mut command = Command::new("gh");
+
+    if let Some(repo) = REPO.get() {
+        command.env("GH_REPO", repo);
+    }
+
+    let mut child = command
         .args(args)
         .current_dir(root)
         .env("GH_PAGER", "cat")

@@ -75,6 +75,11 @@ pub enum Feed {
     Done(io::Result<process::ExitStatus>),
 }
 
+pub struct PrTarget {
+    pub number: u32,
+    pub repo: Option<String>,
+}
+
 pub struct Job {
     pub doing: &'static str,
     pub done: &'static str,
@@ -84,7 +89,21 @@ pub struct Job {
     pub receiver: mpsc::Receiver<Feed>,
 }
 
-pub fn diff(tab: Tab) -> io::Result<()> {
+pub fn diff(tab: Tab, pr: Option<PrTarget>) -> io::Result<()> {
+    if pr.as_ref().is_some_and(|pr| pr.number == 0) {
+        return Err(io::Error::other("pull request numbers start at 1"));
+    }
+
+    if let Some(PrTarget {
+        number,
+        repo: Some(repo),
+    }) = pr
+    {
+        return pr_only(number, repo);
+    }
+
+    let pull = pr.map(|pr| pr.number);
+    let tab = if pull.is_some() { Tab::Prs } else { tab };
     let branches = branches()?;
     let missing = missing_remotes(&git::remotes(root())?, &branches);
     let fetched = (!missing.is_empty()).then(|| {
@@ -100,7 +119,43 @@ pub fn diff(tab: Tab) -> io::Result<()> {
         }
     });
 
-    view::run(tab, work()?, log("HEAD")?, branches, fetched)
+    let opening = view::Opening {
+        pull,
+        prs_only: false,
+    };
+
+    view::run(tab, work()?, log("HEAD")?, branches, fetched, opening)
+}
+
+fn pr_only(number: u32, repo: String) -> io::Result<()> {
+    assert!(number > 0);
+
+    if !is_repo_name(&repo) {
+        return Err(io::Error::other(format!(
+            "{repo}: expected owner/repo or host/owner/repo"
+        )));
+    }
+
+    gh::use_repo(repo);
+
+    let opening = view::Opening {
+        pull: Some(number),
+        prs_only: true,
+    };
+
+    view::run(Tab::Prs, Vec::new(), Vec::new(), Vec::new(), None, opening)
+}
+
+fn is_repo_name(repo: &str) -> bool {
+    let parts: Vec<&str> = repo.split('/').collect();
+    let is_part = |part: &&str| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+    };
+
+    (2..=3).contains(&parts.len()) && parts.iter().all(is_part)
 }
 
 fn root() -> &'static Path {
@@ -858,6 +913,17 @@ mod tests {
         assert_eq!(pr_number("Merge pull request #7 from x/y"), Some(7));
         assert_eq!(pr_number("fix #12 crash"), None);
         assert_eq!(pr_number("note (#abc)"), None);
+    }
+
+    #[test]
+    fn repo_names_are_owner_repo_with_an_optional_host() {
+        for good in ["shvdx/rxb", "github.com/shvdx/rxb", "a-b/c_d.e"] {
+            assert!(is_repo_name(good), "{good}");
+        }
+
+        for bad in ["rxb", "a/b/c/d", "/rxb", "shvdx/", "sh vdx/rxb", "a/$(x)"] {
+            assert!(!is_repo_name(bad), "{bad}");
+        }
     }
 
     #[test]

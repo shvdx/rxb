@@ -64,6 +64,12 @@ impl Pulls {
         }
     }
 
+    pub(super) fn open(&mut self, number: u32) {
+        assert!(number > 0);
+
+        self.opened = Some(open_pull(number));
+    }
+
     pub(super) fn is_loading(&self) -> bool {
         let is_opening = self.opened.as_ref().is_some_and(Opened::is_loading);
 

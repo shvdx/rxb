@@ -96,11 +96,11 @@ fn global_key(
             start_sync(state, c)?
         }
         KeyCode::Char('g') if !after_g => state.pending_g = true,
-        KeyCode::Tab => {
+        KeyCode::Tab if !state.prs_only => {
             state.tab = shift(state.tab, 1);
             mouse(true)?;
         }
-        KeyCode::BackTab => {
+        KeyCode::BackTab if !state.prs_only => {
             state.tab = shift(state.tab, TAGS.len() - 1);
             mouse(true)?;
         }

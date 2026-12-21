@@ -434,6 +434,7 @@ struct State {
     pending_g: bool,
     on_branches: bool,
     reloading: bool,
+    prs_only: bool,
 }
 
 impl State {
@@ -464,6 +465,7 @@ impl State {
             pending_g: false,
             on_branches: false,
             reloading: false,
+            prs_only: false,
         }
     }
 }
@@ -478,19 +480,30 @@ struct Layout {
     range: Range<usize>,
 }
 
+pub struct Opening {
+    pub pull: Option<u32>,
+    pub prs_only: bool,
+}
+
 pub fn run(
     tab: Tab,
     work: Vec<(Stage, Vec<diff::Line>)>,
     commits: Vec<Commit>,
     branches: Vec<Branch>,
     job: Option<Job>,
+    opening: Opening,
 ) -> io::Result<()> {
+    if opening.prs_only {
+        assert_eq!(tab, Tab::Prs);
+        assert!(job.is_none());
+    }
+
     let mut terminal = ratatui::init();
 
     palette::load();
 
     let patch = Patch::work(work);
-    let result = event_loop(&mut terminal, tab, patch, commits, branches, job);
+    let result = event_loop(&mut terminal, tab, patch, commits, branches, job, opening);
     let released = mouse(false);
 
     ratatui::restore();
@@ -505,13 +518,24 @@ fn event_loop(
     commits: Vec<Commit>,
     branches: Vec<Branch>,
     job: Option<Job>,
+    opening: Opening,
 ) -> io::Result<()> {
     let mut state = State::new(tab, patch, commits, branches, job);
-    let mut stamp = diff::stamp().ok();
+    let mut stamp = None;
     let mut input_at = Instant::now();
     let mut checked_at = Instant::now();
 
-    state.history.sync = diff::ahead_behind();
+    state.prs_only = opening.prs_only;
+
+    if let Some(number) = opening.pull {
+        state.pulls.open(number);
+    }
+
+    if !state.prs_only {
+        stamp = diff::stamp().ok();
+        state.history.sync = diff::ahead_behind();
+    }
+
     mouse(true)?;
 
     loop {
@@ -536,7 +560,8 @@ fn event_loop(
                 palette::reload();
             }
 
-            if is_quiet(&state)
+            if !state.prs_only
+                && is_quiet(&state)
                 && input_at.elapsed() >= IDLE_RELOAD
                 && checked_at.elapsed() >= IDLE_RELOAD
             {
@@ -753,7 +778,7 @@ fn draw_frame(frame: &mut Frame, state: &mut State, layout: &Layout) {
 
     frame.render_widget(block, frame.area());
     state.drawn.clear();
-    state.spots = tab_spots(frame.area());
+    state.spots = tab_spots(frame.area(), state.prs_only);
 
     if layout.in_log {
         draw_log(
@@ -802,7 +827,7 @@ fn frame_block(state: &State, layout: &Layout, width: u16) -> Block<'static> {
     let mut block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(palette::tints().rule))
-        .title(tabs_title(state.tab))
+        .title(tabs_title(state.tab, state.prs_only))
         .title_bottom(status_line);
 
     if let Some(hints) = hint_line(hints_of(state, layout), room) {
@@ -957,11 +982,15 @@ fn branch_pill(name: &str) -> Span<'static> {
     Span::styled(format!(" {name} "), style)
 }
 
-fn tabs_title(active: Tab) -> Line<'static> {
+fn tabs_title(active: Tab, prs_only: bool) -> Line<'static> {
     let bands = palette::tints().tab_bands;
+    let shown = TAGS
+        .iter()
+        .zip(bands)
+        .filter(|((tab, _), _)| !prs_only || *tab == Tab::Prs);
     let mut spans = vec![Span::raw(" ")];
 
-    for (&(tab, name), (bg, text)) in TAGS.iter().zip(bands) {
+    for (&(tab, name), (bg, text)) in shown {
         let style = if tab == active {
             Style::new().fg(text).bg(bg).add_modifier(Modifier::BOLD)
         } else {
@@ -1026,11 +1055,12 @@ fn hint_line(hints: &[&str], room: usize) -> Option<Line<'static>> {
     Some(Line::from(Span::styled(text, muted)).right_aligned())
 }
 
-fn tab_spots(area: Rect) -> Vec<(Rect, Spot)> {
+fn tab_spots(area: Rect, prs_only: bool) -> Vec<(Rect, Spot)> {
+    let shown = TAGS.iter().filter(|(tab, _)| !prs_only || *tab == Tab::Prs);
     let mut x = area.x + 2;
     let mut spots = Vec::new();
 
-    for &(tab, name) in TAGS.iter() {
+    for &(tab, name) in shown {
         let width = name.width() as u16 + 2;
 
         spots.push((Rect::new(x, area.y, width, 1), Spot::Tab(tab)));
@@ -1280,13 +1310,16 @@ mod tests {
         let backend = ratatui::backend::TestBackend::new(60, 3);
         let mut terminal = ratatui::Terminal::new(backend).expect("test terminal");
         let title = |f: &mut Frame| {
-            f.render_widget(Block::bordered().title(tabs_title(Tab::Commits)), f.area())
+            f.render_widget(
+                Block::bordered().title(tabs_title(Tab::Commits, false)),
+                f.area(),
+            )
         };
 
         terminal.draw(title).expect("draw");
 
         let buffer = terminal.backend().buffer();
-        let spots = tab_spots(Rect::new(0, 0, 60, 3));
+        let spots = tab_spots(Rect::new(0, 0, 60, 3), false);
 
         assert_eq!(spots.len(), TAGS.len());
 
@@ -1298,6 +1331,17 @@ mod tests {
             assert_eq!(*spot, Spot::Tab(tab));
             assert_eq!(text, format!(" {name} "));
         }
+    }
+
+    #[test]
+    fn a_prs_only_view_lists_one_tab() {
+        let spots = tab_spots(Rect::new(0, 0, 60, 3), true);
+        let title = tabs_title(Tab::Prs, true).to_string();
+
+        assert_eq!(spots.len(), 1);
+        assert_eq!(spots[0].1, Spot::Tab(Tab::Prs));
+        assert_eq!(spots[0].0.x, 2);
+        assert_eq!(title.trim(), "PRs");
     }
 
     #[test]

@@ -17,8 +17,15 @@ enum Commands {
     Diff {
         #[arg(long, short, value_enum, default_value_t = diff::Tab::Diff)]
         tab: diff::Tab,
+        #[command(subcommand)]
+        open: Option<DiffOpen>,
     },
     Upgrade,
+}
+
+#[derive(Debug, Subcommand)]
+enum DiffOpen {
+    Pr { number: u32, repo: Option<String> },
 }
 
 fn main() {
@@ -27,8 +34,10 @@ fn main() {
     match args.commands {
         Commands::Browser => println!("browser"),
         Commands::Doc => println!("doc"),
-        Commands::Diff { tab } => {
-            if let Err(err) = diff::diff(tab) {
+        Commands::Diff { tab, open } => {
+            let pr = open.map(|DiffOpen::Pr { number, repo }| diff::PrTarget { number, repo });
+
+            if let Err(err) = diff::diff(tab, pr) {
                 eprintln!("rxb: {err}");
                 std::process::exit(1);
             }
