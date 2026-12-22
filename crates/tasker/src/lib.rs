@@ -20,6 +20,8 @@ const GROUPS: [(&str, State); 4] = [
     ("Done since yesterday", State::Done),
 ];
 
+const NO_PROJECT: &str = "no project here, run `rxb task init <KEY>` in its top folder";
+
 const TITLE_WIDTH_MAX: usize = 60;
 
 #[derive(Debug, Subcommand)]
@@ -39,7 +41,10 @@ pub fn run(cmd: Option<Cmd>) -> io::Result<()> {
 
     match cmd {
         Cmd::Init { key, name } => init(&conn, &key, name),
-        Cmd::Add { title } => add(&conn, &title),
+        Cmd::Add { title } => {
+            println!("{}", add_task(&conn, &current_project(&conn)?, &title)?);
+            Ok(())
+        }
         Cmd::Ls => ls(&conn),
         Cmd::Mv { id, state } => {
             println!("{} => {}", move_task(&conn, &id, state)?, state.as_str());
@@ -86,18 +91,16 @@ fn folder_name(root: &str) -> String {
         .map_or_else(|| root.to_owned(), |name| name.to_string_lossy().into())
 }
 
-fn add(conn: &Connection, title: &str) -> io::Result<()> {
+fn add_task(conn: &Connection, project: &Project, title: &str) -> io::Result<String> {
     let title = title.trim();
 
     if title.is_empty() {
         return Err(io::Error::other("the title is empty"));
     }
 
-    let project = current_project(conn)?;
     let num = db::add(conn, project.id, title).map_err(io::Error::other)?;
 
-    println!("{}-{num}", project.key);
-    Ok(())
+    Ok(format!("{}-{num}", project.key))
 }
 
 fn current_project(conn: &Connection) -> io::Result<Project> {
@@ -109,9 +112,7 @@ fn current_project(conn: &Connection) -> io::Result<Project> {
         }
     }
 
-    Err(io::Error::other(
-        "no project here, run `rxb task init <KEY>` in its top folder",
-    ))
+    Err(io::Error::other(NO_PROJECT))
 }
 
 fn ls(conn: &Connection) -> io::Result<()> {
@@ -127,13 +128,8 @@ fn ls(conn: &Connection) -> io::Result<()> {
 }
 
 fn task_list(tasks: &[Task]) -> String {
-    let id_width = tasks.iter().map(|task| task.id.width()).max().unwrap_or(0);
-    let title_width = tasks
-        .iter()
-        .map(|task| task.title.width())
-        .max()
-        .unwrap_or(0);
-    let title_width = title_width.min(TITLE_WIDTH_MAX);
+    let mut columns = Columns::of(tasks);
+    columns.title = columns.title.min(TITLE_WIDTH_MAX);
 
     let mut groups = Vec::new();
 
@@ -141,11 +137,7 @@ fn task_list(tasks: &[Task]) -> String {
         let rows: Vec<String> = tasks
             .iter()
             .filter(|task| task.state == state)
-            .map(|task| {
-                let id = pad(&task.id, id_width);
-                let title = pad(&task.title, title_width);
-                format!("  {id}   {title}   {}\n", task.project)
-            })
+            .map(|task| format!("  {}\n", columns.row(task, &task.title)))
             .collect();
 
         if !rows.is_empty() {
@@ -154,6 +146,47 @@ fn task_list(tasks: &[Task]) -> String {
     }
 
     groups.join("\n")
+}
+
+struct Columns {
+    id: usize,
+    title: usize,
+    project: usize,
+    updated: usize,
+}
+
+impl Columns {
+    fn of(tasks: &[Task]) -> Columns {
+        let widest = |text: fn(&Task) -> &str| {
+            let widths = tasks.iter().map(|task| text(task).width());
+            widths.max().unwrap_or(0)
+        };
+
+        Columns {
+            id: widest(|task| &task.id),
+            title: widest(|task| &task.title),
+            project: widest(|task| &task.project.name),
+            updated: widest(|task| &task.updated),
+        }
+    }
+
+    fn row(&self, task: &Task, title: &str) -> String {
+        let id = pad(&task.id, self.id);
+        let title = pad(title, self.title);
+        let project = pad(&task.project.name, self.project);
+
+        if self.updated == 0 {
+            return format!("{id}   {title}   {project}");
+        }
+
+        format!("{id}   {title}   {project}   {}", task.updated)
+    }
+
+    fn width_beside_title(&self) -> usize {
+        let gaps = if self.updated == 0 { 6 } else { 9 };
+
+        self.id + self.project + self.updated + gaps
+    }
 }
 
 fn pad(text: &str, width: usize) -> String {
@@ -216,8 +249,13 @@ mod tests {
         Task {
             id: id.to_owned(),
             title: title.to_owned(),
-            project: "app".to_owned(),
+            project: Project {
+                id: 1,
+                key: "APP".to_owned(),
+                name: "app".to_owned(),
+            },
             state,
+            updated: "2026-12-22 10:00".to_owned(),
         }
     }
 
@@ -228,8 +266,8 @@ mod tests {
             task("APP-10", "Login", State::Doing),
         ];
 
-        let expected = "In progress 1\n  APP-10   Login   app\n\n\
-                        Backlog 1\n  APP-1    日本    app\n";
+        let expected = "In progress 1\n  APP-10   Login   app   2026-12-22 10:00\n\n\
+                        Backlog 1\n  APP-1    日本    app   2026-12-22 10:00\n";
 
         assert_eq!(task_list(&tasks), expected);
     }

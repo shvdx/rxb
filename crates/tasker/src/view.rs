@@ -5,7 +5,13 @@ use std::{
 
 use ratatui::{
     DefaultTerminal, Frame,
-    crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
+    crossterm::{
+        event::{
+            self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent,
+            KeyEventKind, KeyModifiers,
+        },
+        execute,
+    },
     layout::{Constraint, Layout},
     style::{Color, Style, Stylize},
     text::{Line, Span},
@@ -15,20 +21,48 @@ use rusqlite::Connection;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::{
-    GROUPS,
-    db::{self, State, Task},
+    Columns, GROUPS, NO_PROJECT, add_task, current_project,
+    db::{self, Project, State, Task},
     move_task, pad,
 };
 
 const REFRESH: Duration = Duration::from_secs(1);
-const KEYS: &str = " j/k move · b backlog · n next · s doing · d done · q quit";
+const KEYS: &str = " j/k move · a add · b backlog · n next · s doing · d done · q quit";
+const CHOOSE_KEYS: &str = " j/k move · enter choose · esc cancel";
+const ADD_KEYS: &str = " enter save · esc cancel";
+const PROJECT_ROWS_MAX: usize = 8;
+const TITLE_WIDTH_MIN: usize = 24;
+
+#[derive(Default)]
+enum Mode {
+    #[default]
+    List,
+    Choose {
+        projects: Vec<Project>,
+        picked: usize,
+    },
+    Add {
+        project: Project,
+        title: String,
+    },
+}
+
+impl Mode {
+    fn add_to(project: Project) -> Mode {
+        Mode::Add {
+            project,
+            title: String::new(),
+        }
+    }
+}
 
 #[derive(Default)]
 struct Today {
     tasks: Vec<Task>,
     picked: usize,
     top: usize,
-    move_error: Option<String>,
+    mode: Mode,
+    action_error: Option<String>,
     read_error: Option<String>,
 }
 
@@ -43,10 +77,13 @@ pub fn run(conn: &Connection) -> io::Result<()> {
     today.load(conn)?;
 
     let mut terminal = ratatui::try_init()?;
-    let result = event_loop(&mut terminal, conn, &mut today);
+    let result = execute!(io::stdout(), EnableBracketedPaste)
+        .and_then(|()| event_loop(&mut terminal, conn, &mut today));
+
+    let pasting = execute!(io::stdout(), DisableBracketedPaste);
     let restored = ratatui::try_restore();
 
-    result.and(restored)
+    result.and(pasting).and(restored)
 }
 
 fn event_loop(
@@ -62,7 +99,13 @@ fn event_loop(
             continue;
         }
 
-        let Event::Key(key) = event::read()? else {
+        let event = event::read()?;
+
+        if let Event::Paste(text) = &event {
+            today.paste(text);
+        }
+
+        let Event::Key(key) = event else {
             continue;
         };
 
@@ -78,12 +121,27 @@ impl Today {
             return key.code != KeyCode::Char('c');
         }
 
-        self.move_error = None;
+        self.action_error = None;
 
-        match key.code {
+        match self.mode {
+            Mode::List => self.list_key(conn, key.code),
+            Mode::Choose { .. } => {
+                self.choose_key(key.code);
+                true
+            }
+            Mode::Add { .. } => {
+                self.add_key(conn, key.code);
+                true
+            }
+        }
+    }
+
+    fn list_key(&mut self, conn: &Connection, code: KeyCode) -> bool {
+        match code {
             KeyCode::Char('q') => return false,
             KeyCode::Char('j') | KeyCode::Down => self.pick(self.picked + 1),
             KeyCode::Char('k') | KeyCode::Up => self.pick(self.picked.saturating_sub(1)),
+            KeyCode::Char('a') => self.start_add(conn),
             KeyCode::Char('b') => self.move_picked(conn, State::Backlog),
             KeyCode::Char('n') => self.move_picked(conn, State::Next),
             KeyCode::Char('s') => self.move_picked(conn, State::Doing),
@@ -105,7 +163,77 @@ impl Today {
 
         match move_task(conn, &task.id, state) {
             Ok(_) => self.refresh(conn),
-            Err(err) => self.move_error = Some(err.to_string()),
+            Err(err) => self.action_error = Some(err.to_string()),
+        }
+    }
+
+    fn start_add(&mut self, conn: &Connection) {
+        let mut projects = match db::projects(conn) {
+            Ok(projects) => projects,
+            Err(err) => {
+                self.action_error = Some(err.to_string());
+                return;
+            }
+        };
+
+        match projects.len() {
+            0 => self.action_error = Some(NO_PROJECT.to_owned()),
+            1 => self.mode = Mode::add_to(projects.remove(0)),
+            _ => {
+                let likely = match self.tasks.get(self.picked) {
+                    Some(task) => Some(task.project.id),
+                    None => current_project(conn).ok().map(|project| project.id),
+                };
+                let picked = projects
+                    .iter()
+                    .position(|project| Some(project.id) == likely)
+                    .unwrap_or(0);
+
+                self.mode = Mode::Choose { projects, picked };
+            }
+        }
+    }
+
+    fn choose_key(&mut self, code: KeyCode) {
+        let Mode::Choose { projects, picked } = &mut self.mode else {
+            return;
+        };
+
+        match code {
+            KeyCode::Char('j') | KeyCode::Down => *picked = (*picked + 1).min(projects.len() - 1),
+            KeyCode::Char('k') | KeyCode::Up => *picked = picked.saturating_sub(1),
+            KeyCode::Esc => self.mode = Mode::List,
+            KeyCode::Enter => self.mode = Mode::add_to(projects.remove(*picked)),
+            _ => {}
+        }
+    }
+
+    fn add_key(&mut self, conn: &Connection, code: KeyCode) {
+        let Mode::Add { project, title } = &mut self.mode else {
+            return;
+        };
+
+        match code {
+            KeyCode::Char(letter) => title.push(letter),
+            KeyCode::Backspace => {
+                title.pop();
+            }
+            KeyCode::Esc => self.mode = Mode::List,
+            KeyCode::Enter => match add_task(conn, project, title) {
+                Ok(id) => {
+                    self.mode = Mode::List;
+                    self.refresh(conn);
+                    self.pick_id(&id);
+                }
+                Err(err) => self.action_error = Some(err.to_string()),
+            },
+            _ => {}
+        }
+    }
+
+    fn paste(&mut self, text: &str) {
+        if let Mode::Add { title, .. } = &mut self.mode {
+            title.push_str(&text.replace(char::is_control, " "));
         }
     }
 
@@ -124,13 +252,19 @@ impl Today {
         self.tasks
             .sort_by_key(|task| GROUPS.iter().position(|(_, state)| *state == task.state));
 
-        let found = self
-            .tasks
-            .iter()
-            .position(|task| Some(&task.id) == picked.as_ref());
+        self.pick(self.picked);
 
-        self.pick(found.unwrap_or(self.picked));
+        if let Some(id) = picked {
+            self.pick_id(&id);
+        }
+
         Ok(())
+    }
+
+    fn pick_id(&mut self, id: &str) {
+        if let Some(index) = self.tasks.iter().position(|task| task.id == id) {
+            self.picked = index;
+        }
     }
 
     fn count(&self, state: State) -> usize {
@@ -139,10 +273,13 @@ impl Today {
 }
 
 fn draw(frame: &mut Frame, today: &mut Today) {
+    let (foot_lines, cursor) = foot_lines(today, frame.area().width.into());
+    let foot_height = u16::try_from(foot_lines.len()).unwrap_or(u16::MAX);
+
     let [head, body, foot] = Layout::vertical([
         Constraint::Length(2),
         Constraint::Min(0),
-        Constraint::Length(2),
+        Constraint::Length(foot_height),
     ])
     .areas(frame.area());
 
@@ -150,14 +287,76 @@ fn draw(frame: &mut Frame, today: &mut Today) {
     today.top = scroll_top(today.top, picked_line, lines.len(), body.height.into());
     let visible = lines.into_iter().skip(today.top).take(body.height.into());
 
-    let footer = match today.read_error.as_ref().or(today.move_error.as_ref()) {
-        Some(error) => Line::from(format!(" {error}")).fg(Color::Red),
-        None => Line::from(KEYS),
-    };
-
     frame.render_widget(Paragraph::new(summary(today)), head);
     frame.render_widget(Paragraph::new(visible.collect::<Vec<_>>()), body);
-    frame.render_widget(Paragraph::new(vec![Line::default(), footer]), foot);
+    frame.render_widget(Paragraph::new(foot_lines), foot);
+
+    if let Some(column) = cursor
+        && foot.height > 1
+    {
+        frame.set_cursor_position((foot.x + column, foot.y + 1));
+    }
+}
+
+fn foot_lines(today: &Today, width: usize) -> (Vec<Line<'static>>, Option<u16>) {
+    let mut lines = vec![Line::default()];
+    let mut cursor = None;
+
+    let keys = match &today.mode {
+        Mode::List => KEYS,
+        Mode::Choose { projects, picked } => {
+            lines.push(Line::from(" new task in which project?").bold());
+            lines.extend(project_lines(projects, *picked));
+            CHOOSE_KEYS
+        }
+        Mode::Add { project, title } => {
+            let label = format!(" new task in {}: ", project.key);
+            let room = width.saturating_sub(label.width() + 1);
+            let input = format!("{label}{}", tail(title, room));
+
+            cursor = u16::try_from(input.width().min(width.saturating_sub(1))).ok();
+            lines.push(Line::from(input));
+            ADD_KEYS
+        }
+    };
+
+    lines.push(
+        match today.read_error.as_ref().or(today.action_error.as_ref()) {
+            Some(error) => Line::from(format!(" {error}")).fg(Color::Red),
+            None => Line::from(keys),
+        },
+    );
+
+    (lines, cursor)
+}
+
+fn project_lines(projects: &[Project], picked: usize) -> Vec<Line<'static>> {
+    let key_width = projects.iter().map(|project| project.key.width()).max();
+    let top = (picked + 1).saturating_sub(PROJECT_ROWS_MAX);
+    let visible = projects.iter().enumerate().skip(top).take(PROJECT_ROWS_MAX);
+
+    visible
+        .map(|(index, project)| {
+            let key = pad(&project.key, key_width.unwrap_or(0));
+            let text = Span::from(format!("{key}   {}", project.name));
+
+            picked_line(text, Color::Magenta, index == picked)
+        })
+        .collect()
+}
+
+fn tail(text: &str, width: usize) -> &str {
+    let mut used = 0;
+
+    for (index, letter) in text.char_indices().rev() {
+        used += letter.width().unwrap_or(0);
+
+        if used > width {
+            return &text[index + letter.len_utf8()..];
+        }
+    }
+
+    text
 }
 
 fn summary(today: &Today) -> Line<'static> {
@@ -174,20 +373,21 @@ fn summary(today: &Today) -> Line<'static> {
 
 fn body_lines(today: &Today, width: usize) -> (Vec<Line<'static>>, usize) {
     if today.tasks.is_empty() {
-        let hint = " no open or recent tasks, add one with `rxb task add <TITLE>`";
+        let hint = " no open or recent tasks, press a to add one";
         return (vec![Line::from(hint)], 0);
     }
 
-    let widest = |text: fn(&Task) -> &str| {
-        let widths = today.tasks.iter().map(|task| text(task).width());
-        widths.max().unwrap_or(0)
-    };
-    let id_width = widest(|task| &task.id);
-    let taken = " ▌ ".width() + id_width + 6 + widest(|task| &task.project);
-    let title_width = widest(|task| &task.title).min(width.saturating_sub(taken));
+    let mut columns = Columns::of(&today.tasks);
+    let room = |columns: &Columns| width.saturating_sub(3 + columns.width_beside_title());
+
+    if room(&columns) < columns.title.min(TITLE_WIDTH_MIN) {
+        columns.updated = 0;
+    }
+
+    columns.title = columns.title.min(room(&columns));
 
     let mut lines = Vec::new();
-    let mut picked_line = 0;
+    let mut picked_at = 0;
     let mut heading = None;
 
     for (index, task) in today.tasks.iter().enumerate() {
@@ -203,13 +403,15 @@ fn body_lines(today: &Today, width: usize) -> (Vec<Line<'static>>, usize) {
         let is_picked = index == today.picked;
 
         if is_picked {
-            picked_line = lines.len();
+            picked_at = lines.len();
         }
 
-        lines.push(task_line(task, id_width, title_width, is_picked));
+        let title = shorten(&task.title, columns.title);
+        let text = Span::from(columns.row(task, &title));
+        lines.push(picked_line(text, color_of(task.state), is_picked));
     }
 
-    (lines, picked_line)
+    (lines, picked_at)
 }
 
 fn heading_line(state: State, count: usize) -> Line<'static> {
@@ -224,16 +426,9 @@ fn heading_line(state: State, count: usize) -> Line<'static> {
     ])
 }
 
-fn task_line(task: &Task, id_width: usize, title_width: usize, is_picked: bool) -> Line<'static> {
-    let id = pad(&task.id, id_width);
-    let title = pad(&shorten(&task.title, title_width), title_width);
-    let text = Span::from(format!("{id}   {title}   {}", task.project));
-
+fn picked_line(text: Span<'static>, color: Color, is_picked: bool) -> Line<'static> {
     if is_picked {
-        Line::from(vec![
-            Span::from(" ▌ ").fg(color_of(task.state)),
-            text.bold(),
-        ])
+        Line::from(vec![Span::from(" ▌ ").fg(color), text.bold()])
     } else {
         Line::from(vec![Span::from("   "), text])
     }
@@ -329,6 +524,35 @@ mod tests {
             "   APP-1   Login            app",
         ];
         assert_eq!(screen(&mut today, 31, 9)[..7], expected);
+    }
+
+    #[test]
+    fn a_new_task_goes_to_the_picked_project() {
+        let conn = conn_with(&["Login"]);
+        db::register(&conn, "ARC", "arc", "/arc").unwrap();
+        let arc = db::project_at(&conn, "/arc").unwrap().unwrap();
+        db::add(&conn, arc.id, "Upload").unwrap();
+        let mut today = Today::default();
+        today.load(&conn).unwrap();
+
+        press(&mut today, &conn, "a");
+        let rows = screen(&mut today, 50, 14);
+        assert_eq!(rows[11..13], [" ▌ APP   app", "   ARC   arc"]);
+
+        press(&mut today, &conn, "j");
+        today.on_key(&conn, KeyCode::Enter.into());
+        press(&mut today, &conn, "quit");
+        today.paste("ting\nsd");
+        assert_eq!(
+            screen(&mut today, 40, 12)[10],
+            " new task in ARC: quitting sd"
+        );
+
+        today.on_key(&conn, KeyCode::Enter.into());
+
+        assert_eq!(today.tasks[today.picked].id, "ARC-2");
+        assert_eq!(today.tasks[today.picked].title, "quitting sd");
+        assert!(matches!(today.mode, Mode::List));
     }
 
     #[test]
