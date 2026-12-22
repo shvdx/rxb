@@ -13,7 +13,7 @@ use std::{
 
 use serde_json::Value;
 
-use crate::diff::review::{self, Side};
+use crate::review::{self, Side};
 
 static REPO: OnceLock<String> = OnceLock::new();
 

@@ -1,6 +1,5 @@
 use clap::{Parser, Subcommand};
 
-mod diff;
 mod upgrade;
 
 #[derive(Debug, Parser)]

@@ -4,7 +4,7 @@ use std::io::Write;
 
 use sha2::{Digest, Sha256};
 
-use crate::diff::review::Side;
+use crate::review::Side;
 
 pub const COMMENT_HEAD: &str =
     "# Lines starting with # are dropped; an empty comment is discarded.";

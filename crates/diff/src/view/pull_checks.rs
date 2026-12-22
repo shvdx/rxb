@@ -2,7 +2,7 @@ use super::*;
 
 use std::sync::mpsc::{Receiver, TryRecvError};
 
-use crate::diff::gh::{self, Checks, Run, RunSteps};
+use crate::gh::{self, Checks, Run, RunSteps};
 
 const STEP_INDENT: &str = "      ";
 

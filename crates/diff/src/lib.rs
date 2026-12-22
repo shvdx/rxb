@@ -28,7 +28,7 @@ const LOG_MAX: u32 = 500;
 const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 #[derive(Debug)]
-pub enum Line {
+enum Line {
     File(Arc<str>),
     Rename(Arc<str>),
     Hunk(Arc<str>),
@@ -39,7 +39,7 @@ pub enum Line {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Stage {
+enum Stage {
     Unmerged,
     Staged,
     Unstaged,
@@ -47,7 +47,7 @@ pub enum Stage {
 }
 
 #[derive(Debug)]
-pub struct Commit {
+struct Commit {
     sha: String,
     parents: Vec<String>,
 
@@ -58,20 +58,20 @@ pub struct Commit {
 }
 
 #[derive(Debug)]
-pub struct Branch {
+struct Branch {
     name: String,
     refname: String,
     is_head: bool,
 }
 
 #[derive(Debug)]
-pub struct Detail {
+struct Detail {
     date: String,
     body: String,
     pr: Option<u32>,
 }
 
-pub enum Feed {
+enum Feed {
     Text(String),
     Done(io::Result<process::ExitStatus>),
 }
@@ -81,14 +81,14 @@ pub struct PrTarget {
     pub repo: Option<String>,
 }
 
-pub struct Job {
-    pub doing: &'static str,
-    pub done: &'static str,
-    pub title: Option<String>,
+struct Job {
+    doing: &'static str,
+    done: &'static str,
+    title: Option<String>,
 
-    pub is_live: bool,
-    pub text: String,
-    pub receiver: mpsc::Receiver<Feed>,
+    is_live: bool,
+    text: String,
+    receiver: mpsc::Receiver<Feed>,
 }
 
 pub fn diff(tab: Tab, pr: Option<PrTarget>) -> io::Result<()> {
