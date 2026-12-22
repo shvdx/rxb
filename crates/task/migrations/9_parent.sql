@@ -1,0 +1,1 @@
+ALTER TABLE task ADD COLUMN parent INTEGER REFERENCES task(id);

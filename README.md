@@ -136,14 +136,22 @@ A project can be any folder, it doesn't have to be a git repository. Then:
 rxb task                         # opens the task list
 rxb task add "Fix the login"     # adds to the project you're in, from any folder below it
 rxb task add "Fix the login" --notes "Fails after a restart"
+rxb task add "Test it" --under APP-1   # adds a sub-issue
 rxb task ls                      # prints the open tasks
 rxb task mv APP-1 progress       # moves it to another state
+rxb task mv APP-2 --under APP-1  # makes it a sub-issue; `--under none` takes it out
 rxb task show APP-1              # prints one task with its notes and activity
 rxb task comment APP-1 "text"    # adds a comment; without text it reads what you pipe in
+rxb task replies --by "claude"   # what others wrote or moved since claude's last entry
 ```
 
 The states are the ones Linear uses: `backlog`, `todo`, `progress` and `review`, then `done`,
 `canceled` and `duplicate`, which close a task. Tasks can't be deleted, only closed.
+
+A task can have sub-issues, one level deep. They're listed right under it, each with its own state,
+and the task shows how many are closed, like `2/5`. A sub-issue whose task isn't in the same tab
+stands alone with that task's id. Closing a task leaves its sub-issues open and says how many. On a
+task's page, `enter` opens the sub-issue under the cursor, and the other keys act on it too.
 
 **Open** shows the open tasks of every project, and **Closed** the rest, newest first. `/`
 filters both. In a tall enough window, a pane under the list shows the picked task with the start of
@@ -162,6 +170,10 @@ tabs count them. Opening the task clears it.
 `todo`, or to `review` when it's finished. You decide if it's done. In a shell that an agent runs,
 known by `$AI_AGENT` or `$CLAUDECODE`, a name other than yours is required.
 
+`replies` is how an agent finds your answers, on every task it added, moved or commented on. An
+answer stays in the list until the agent writes on that task again. Moves on closed tasks are left
+out, they need no answer.
+
 New tasks go to the backlog. A task that changes state goes to the bottom of its new group.
 
 ### Keys
@@ -176,6 +188,7 @@ New tasks go to the backlog. A task that changes state goes to the bottom of its
 | `c`                   | close as done, canceled or duplicate       |
 | `b` / `t` / `s` / `r` | to backlog, todo, in progress, in review   |
 | `a`                   | add a task                                 |
+| `A`                   | add a sub-issue to the task                |
 | `enter` / `esc`       | open the task, go back                     |
 | `e`                   | edit the title; on a page, the whole task  |
 | `m`                   | on a page: comment                         |

@@ -43,8 +43,11 @@ pub fn about_line(task: &Task) -> Line<'static> {
 }
 
 pub fn about(task: &Task) -> String {
+    let parent = task.parent.as_ref();
+    let under = parent.map_or(String::new(), |parent| format!(" · under {parent}"));
+
     format!(
-        "{} · {} · {} · created {} · updated {}",
+        "{}{under} · {} · {} · created {} · updated {}",
         task.id,
         state_name(task.state),
         task.project.name,

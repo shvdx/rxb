@@ -25,13 +25,13 @@ use rusqlite::Connection;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::{
-    Columns, GROUPS, NO_PROJECT, add_comment, add_task, ago, current_project,
+    Branch, Columns, NO_PROJECT, add_comment, add_sub, add_task, ago, branches, current_project,
     db::{self, Entry, Project, State, Task},
-    detail, editor, frame,
+    detail, editor, frame, group_name,
     input::Input,
-    login_name, move_task, pad,
+    login_name, move_task, open_subs_text, pad,
     page::Page,
-    rename_task, save_text,
+    rename_task, root_count, save_text, subs_of, title_note, tree_order,
 };
 
 const REFRESH: Duration = Duration::from_secs(1);
@@ -42,6 +42,7 @@ const LIST_HINTS: &[&str] = &[
     "c close",
     "b/t/s/r move",
     "a add",
+    "A sub-issue",
     "e edit",
     "/ find",
     "p project",
@@ -68,6 +69,7 @@ const PAGE_HINTS: &[&str] = &[
     "space done",
     "c close",
     "b/t/s/r move",
+    "A sub-issue",
     "j/k",
     "d d delete comment",
     "? help",
@@ -81,6 +83,17 @@ const CLOSED_PAGE_HINTS: &[&str] = &[
     "c close as",
     "j/k",
     "d d delete comment",
+    "? help",
+    "q quit",
+];
+const SUB_HINTS: &[&str] = &[
+    "esc back",
+    "enter open",
+    "e edit",
+    "m comment",
+    "c close",
+    "b/t/s/r move",
+    "j/k",
     "? help",
     "q quit",
 ];
@@ -148,6 +161,7 @@ impl Mode {
 
 enum Target {
     NewIn(Project),
+    Under(String),
     TitleOf(String),
 }
 
@@ -155,6 +169,7 @@ impl Target {
     fn label(&self) -> String {
         match self {
             Target::NewIn(project) => format!(" new task in {}: ", project.key),
+            Target::Under(parent) => format!(" new sub-issue of {parent}: "),
             Target::TitleOf(id) => format!(" edit {id}: "),
         }
     }
@@ -162,6 +177,7 @@ impl Target {
     fn save(&self, conn: &Connection, title: &str, author: &str) -> io::Result<String> {
         match self {
             Target::NewIn(project) => add_task(conn, project, title, "", author),
+            Target::Under(parent) => add_sub(conn, parent, title, "", author),
             Target::TitleOf(id) => rename_task(conn, id, title),
         }
     }
@@ -188,6 +204,7 @@ impl Choice {
 struct View {
     author: String,
     page: Option<Page>,
+    parent_page: Option<Page>,
     tab: Tab,
     tasks: Vec<Task>,
     picked: usize,
@@ -273,7 +290,7 @@ fn event_loop(
 }
 
 fn edit_page(terminal: &mut DefaultTerminal, conn: &Connection, view: &mut View) -> io::Result<()> {
-    let Some(Page { task, .. }) = &view.page else {
+    let Some(task) = view.current().cloned() else {
         return Ok(());
     };
 
@@ -294,7 +311,7 @@ fn write_comment(
     conn: &Connection,
     view: &mut View,
 ) -> io::Result<()> {
-    let Some(Page { task, .. }) = &view.page else {
+    let Some(task) = view.current().cloned() else {
         return Ok(());
     };
 
@@ -308,8 +325,8 @@ fn write_comment(
 
     match (result, &mut view.page) {
         (Err(err), _) => view.action_error = Some(err.to_string()),
-        (Ok(()), Some(page)) => page.go_bottom(),
-        (Ok(()), None) => {}
+        (Ok(()), Some(page)) if page.task.id == task.id => page.go_bottom(),
+        (Ok(()), _) => {}
     }
 
     Ok(())
@@ -404,10 +421,16 @@ impl View {
             KeyCode::Char('m') => return After::Comment,
             KeyCode::Char('d') => self.start_delete(),
             KeyCode::Char('e') => return After::EditPage,
-            KeyCode::Esc => self.close_page(),
-            KeyCode::Char('/' | 'a' | 'p' | 'J' | 'K') | KeyCode::Enter => {}
+            KeyCode::Esc => self.close_page(conn),
+            KeyCode::Enter => {
+                if let Some(sub) = page.picked_sub().cloned() {
+                    self.open_page(conn, &sub);
+                }
+            }
+            KeyCode::Char('/' | 'a' | 'p' | 'J' | 'K') => {}
             KeyCode::Tab | KeyCode::BackTab => {
-                self.close_page();
+                self.close_page(conn);
+                self.close_page(conn);
                 return self.list_key(conn, code);
             }
             _ => return self.list_key(conn, code),
@@ -416,13 +439,14 @@ impl View {
         After::Nothing
     }
 
-    fn open_page(&mut self, conn: &Connection) {
-        let Some(task) = self.tasks.get(self.picked) else {
-            return;
-        };
-
+    fn open_page(&mut self, conn: &Connection, task: &Task) {
         match db::activity(conn, task.row_id, &self.author) {
-            Ok(activity) => self.page = Some(Page::new(task.clone(), activity, &self.author)),
+            Ok(activity) => {
+                let page = Page::new(task.clone(), activity, &self.author);
+
+                self.parent_page = self.page.replace(page);
+                self.refresh(conn);
+            }
             Err(err) => self.action_error = Some(err.to_string()),
         }
 
@@ -443,15 +467,22 @@ impl View {
         }
     }
 
-    fn close_page(&mut self) {
-        if let Some(page) = self.page.take() {
-            self.pick_id(&page.task.id);
+    fn close_page(&mut self, conn: &Connection) {
+        let Some(page) = self.page.take() else {
+            return;
+        };
+
+        self.pick_id(&page.task.id);
+
+        if self.parent_page.is_some() {
+            self.page = self.parent_page.take();
+            self.refresh(conn);
         }
     }
 
     fn current(&self) -> Option<&Task> {
         match &self.page {
-            Some(page) => Some(&page.task),
+            Some(page) => Some(page.picked_sub().unwrap_or(&page.task)),
             None => self.tasks.get(self.picked),
         }
     }
@@ -461,7 +492,11 @@ impl View {
 
         match code {
             KeyCode::Char('q') => return After::Quit,
-            KeyCode::Enter => self.open_page(conn),
+            KeyCode::Enter => {
+                if let Some(task) = self.tasks.get(self.picked).cloned() {
+                    self.open_page(conn, &task);
+                }
+            }
             KeyCode::Tab | KeyCode::BackTab => match self.tab {
                 Tab::Open => self.open_tab(conn, Tab::Closed),
                 Tab::Closed => self.open_tab(conn, Tab::Open),
@@ -473,9 +508,10 @@ impl View {
             KeyCode::Esc => self.search(conn, String::new()),
             KeyCode::Char('j') | KeyCode::Down => self.pick(self.picked + 1),
             KeyCode::Char('k') | KeyCode::Up => self.pick(self.picked.saturating_sub(1)),
-            KeyCode::Char('J') => self.reorder(conn, self.picked.checked_add(1)),
-            KeyCode::Char('K') => self.reorder(conn, self.picked.checked_sub(1)),
+            KeyCode::Char('J') => self.reorder(conn, true),
+            KeyCode::Char('K') => self.reorder(conn, false),
             KeyCode::Char('a') => self.start_add(conn),
+            KeyCode::Char('A') => self.start_sub(),
             KeyCode::Char('e') => self.start_edit(),
             KeyCode::Char('p') => self.start_show(conn),
             KeyCode::Char('b') => self.move_picked(conn, State::Backlog),
@@ -495,7 +531,7 @@ impl View {
         self.picked = index.min(self.tasks.len().saturating_sub(1));
     }
 
-    fn reorder(&mut self, conn: &Connection, neighbour: Option<usize>) {
+    fn reorder(&mut self, conn: &Connection, is_down: bool) {
         let Some(task) = self.tasks.get(self.picked) else {
             return;
         };
@@ -505,8 +541,22 @@ impl View {
             return;
         }
 
-        let other = neighbour.and_then(|index| self.tasks.get(index));
-        let Some(other) = other.filter(|other| other.state == task.state) else {
+        let branches = branches(&self.tasks);
+        let place = |index: usize| {
+            let task = &self.tasks[index];
+            let parent = task.parent.as_ref();
+            let is_root = branches[index] == Branch::Root;
+
+            (task.state, parent.filter(|_| !is_root))
+        };
+        let is_beside = |index: &usize| place(*index) == place(self.picked);
+
+        let other = if is_down {
+            (self.picked + 1..self.tasks.len()).find(is_beside)
+        } else {
+            (0..self.picked).rev().find(is_beside)
+        };
+        let Some(other) = other.map(|index| &self.tasks[index]) else {
             return;
         };
 
@@ -532,10 +582,14 @@ impl View {
         };
 
         let is_leaving = Tab::of(state) != self.tab;
+        let open_subs = open_subs_text(task).filter(|_| state.is_closed());
 
         match move_task(conn, &task.id, state, &self.author) {
             Ok(id) => {
-                self.notice = is_leaving.then(|| format!("{id} is {}", detail::state_name(state)));
+                self.notice = is_leaving.then(|| {
+                    let open_subs = open_subs.map_or(String::new(), |text| format!(", {text}"));
+                    format!("{id} is {}{open_subs}", detail::state_name(state))
+                });
                 self.refresh(conn);
             }
             Err(err) => self.action_error = Some(err.to_string()),
@@ -555,6 +609,17 @@ impl View {
             choices: states.map(Choice::CloseAs).into(),
             picked: picked.unwrap_or(0),
         };
+    }
+
+    fn start_sub(&mut self) {
+        if let Some(task) = self.current() {
+            let parent = task.parent.as_ref().unwrap_or(&task.id);
+
+            self.mode = Mode::Write {
+                target: Target::Under(parent.clone()),
+                input: Input::default(),
+            };
+        }
     }
 
     fn start_add(&mut self, conn: &Connection) {
@@ -678,6 +743,10 @@ impl View {
                 Ok(id) => {
                     self.mode = Mode::List;
                     self.refresh(conn);
+
+                    if self.page.is_some() {
+                        return;
+                    }
 
                     if !self.pick_id(&id) {
                         self.search(conn, String::new());
@@ -819,8 +888,7 @@ impl View {
         self.unread_closed = self.unread_count(Tab::Closed);
 
         self.tasks.retain(|task| Tab::of(task.state) == self.tab);
-        self.tasks
-            .sort_by_key(|task| GROUPS.iter().position(|(_, state)| *state == task.state));
+        self.tasks = tree_order(mem::take(&mut self.tasks));
 
         self.pick(self.picked);
 
@@ -845,12 +913,13 @@ impl View {
         match self.tasks.iter().find(|task| task.id == page.task.id) {
             Some(task) => {
                 page.task = task.clone();
+                page.set_subs(subs_of(&self.tasks, &task.id));
                 let activity = db::activity(conn, task.row_id, &self.author);
                 page.set_activity(activity.map_err(io::Error::other)?);
             }
             None => {
                 self.notice = Some(format!("{} was deleted", page.task.id));
-                self.page = None;
+                self.page = self.parent_page.take();
             }
         }
 
@@ -865,10 +934,6 @@ impl View {
         }
 
         index.is_some()
-    }
-
-    fn count(&self, state: State) -> usize {
-        self.tasks.iter().filter(|task| task.state == state).count()
     }
 }
 
@@ -895,8 +960,10 @@ fn draw(frame: &mut Frame, view: &mut View) {
 
 fn hints(view: &View) -> &'static [&'static str] {
     let page_state = view.page.as_ref().map(|page| page.task.state);
+    let sub = view.page.as_ref().and_then(Page::picked_sub);
 
     match view.mode {
+        Mode::List if sub.is_some() => SUB_HINTS,
         Mode::List if page_state.is_some_and(State::is_closed) => CLOSED_PAGE_HINTS,
         Mode::List if page_state.is_some() => PAGE_HINTS,
         Mode::List if view.tab == Tab::Closed => CLOSED_HINTS,
@@ -920,6 +987,7 @@ fn draw_inside(frame: &mut Frame, view: &mut View, area: Rect) {
 
         frame.render_widget(Paragraph::new(lines), body);
         frame.render_widget(Paragraph::new(foot_lines), foot);
+        place_cursor(frame, foot, cursor);
         return;
     }
 
@@ -950,6 +1018,10 @@ fn draw_inside(frame: &mut Frame, view: &mut View, area: Rect) {
     frame.render_widget(Paragraph::new(detail_lines), detail);
     frame.render_widget(Paragraph::new(foot_lines), foot);
 
+    place_cursor(frame, foot, cursor);
+}
+
+fn place_cursor(frame: &mut Frame, foot: Rect, cursor: Option<u16>) {
     if let Some(column) = cursor
         && foot.height > 1
     {
@@ -1059,8 +1131,16 @@ fn tab_line(view: &View) -> Line<'static> {
 
 fn summary(view: &View) -> String {
     if let Some(page) = &view.page {
+        if let Some(sub) = page.picked_sub() {
+            let state = detail::state_name(sub.state);
+            return format!("{} › {} · {state}", page.task.id, sub.id);
+        }
+
         let state = detail::state_name(page.task.state);
-        return format!("{} · {state}", page.task.id);
+        let open_subs = open_subs_text(&page.task).filter(|_| page.task.state.is_closed());
+        let open_subs = open_subs.map_or(String::new(), |text| format!(", {text}"));
+
+        return format!("{} · {state}{open_subs}", page.task.id);
     }
 
     let mut parts = Vec::new();
@@ -1121,14 +1201,16 @@ fn body_lines(view: &View, columns: &Columns) -> (Vec<Line<'static>>, usize) {
     let mut lines = Vec::new();
     let mut picked_at = 0;
     let mut heading = None;
+    let branches = branches(&view.tasks);
 
-    for (index, task) in view.tasks.iter().enumerate() {
-        if heading != Some(task.state) {
+    for (index, (task, branch)) in view.tasks.iter().zip(&branches).enumerate() {
+        if *branch == Branch::Root && heading != Some(task.state) {
             if heading.is_some() {
                 lines.push(Line::default());
             }
 
-            lines.push(heading_line(task.state, view));
+            let count = root_count(&view.tasks, &branches, task.state);
+            lines.push(heading_line(task.state, count));
             heading = Some(task.state);
         }
 
@@ -1138,10 +1220,11 @@ fn body_lines(view: &View, columns: &Columns) -> (Vec<Line<'static>>, usize) {
             picked_at = lines.len();
         }
 
-        let title = shorten(&task.title, columns.title);
-        let text = Span::from(columns.row(task, &title));
+        let note_width = title_note(task, *branch).width();
+        let title = shorten(&task.title, columns.title.saturating_sub(note_width));
+        let [text, note, last] = columns.cells(task, *branch, &title);
         let dates = columns.dates(&task.created, &ago(task.updated));
-        let mut line = picked_line(text, color_of(task.state), is_picked);
+        let mut line = picked_line(text.into(), color_of(task.state), is_picked);
 
         if task.is_unread {
             let mark = if is_picked { " ▌" } else { "  " };
@@ -1150,6 +1233,15 @@ fn body_lines(view: &View, columns: &Columns) -> (Vec<Line<'static>>, usize) {
             line.spans.insert(1, Span::from("●").fg(UNREAD_COLOR));
         }
 
+        let last = Span::from(last);
+        let last = match branch {
+            Branch::Root if is_picked => last.bold(),
+            Branch::Root => last,
+            Branch::Middle | Branch::Last => last.fg(color_of(task.state)),
+        };
+
+        line.push_span(Span::styled(note, theme::muted()));
+        line.push_span(last);
         line.push_span(Span::styled(dates, theme::muted()));
         lines.push(line);
     }
@@ -1157,15 +1249,12 @@ fn body_lines(view: &View, columns: &Columns) -> (Vec<Line<'static>>, usize) {
     (lines, picked_at)
 }
 
-fn heading_line(state: State, view: &View) -> Line<'static> {
-    let name = GROUPS
-        .iter()
-        .find(|(_, group)| *group == state)
-        .map_or("", |(name, _)| name);
+fn heading_line(state: State, count: usize) -> Line<'static> {
+    let name = group_name(state);
 
     Line::from(vec![
         Span::styled(format!(" {name}"), Style::new().fg(color_of(state)).bold()),
-        Span::from(format!(" {}", view.count(state))),
+        Span::from(format!(" {count}")),
     ])
 }
 
@@ -1227,7 +1316,7 @@ mod tests {
         let project = db::project_at(&conn, "/app").unwrap().unwrap();
 
         for title in titles {
-            db::add(&conn, project.id, title, "", "me").unwrap();
+            db::add(&conn, project.id, None, title, "", "me").unwrap();
         }
 
         conn
@@ -1277,7 +1366,7 @@ mod tests {
         let conn = conn_with(&["Login"]);
         db::register(&conn, "ARC", "arc", "/arc").unwrap();
         let arc = db::project_at(&conn, "/arc").unwrap().unwrap();
-        db::add(&conn, arc.id, "Upload", "", "me").unwrap();
+        db::add(&conn, arc.id, None, "Upload", "", "me").unwrap();
         let mut view = View::new("me".to_owned());
         view.load(&conn).unwrap();
 
@@ -1456,6 +1545,72 @@ mod tests {
     }
 
     #[test]
+    fn sub_issues_can_be_added_moved_and_closed() {
+        let conn = conn_with(&["Login", "Upload"]);
+        let mut view = View::new("me".to_owned());
+        view.load(&conn).unwrap();
+
+        for title in ["AForm", "AToken"] {
+            press(&mut view, &conn, title);
+            view.on_key(&conn, KeyCode::Enter.into());
+        }
+        assert_eq!(titles(&view), ["Login", "Form", "Token", "Upload"]);
+        assert_eq!(view.picked, 2);
+
+        press(&mut view, &conn, "K");
+        assert_eq!(titles(&view), ["Login", "Token", "Form", "Upload"]);
+        press(&mut view, &conn, "K");
+        assert_eq!(view.picked, 1);
+        press(&mut view, &conn, "kJ");
+        assert_eq!(titles(&view), ["Upload", "Login", "Token", "Form"]);
+
+        press(&mut view, &conn, "js");
+        let expected = [
+            "",
+            " Backlog 2",
+            "   APP-2     Upload       app",
+            "   APP-1     Login  0/2   app",
+            " ▌ ├ APP-4   Token        in progress",
+            "   └ APP-3   Form         backlog",
+        ];
+        assert_eq!(screen(&mut view, 38, 12)[..6], expected);
+
+        press(&mut view, &conn, " ");
+        assert_eq!(titles(&view), ["Upload", "Login", "Form"]);
+        press(&mut view, &conn, "k");
+        view.on_key(&conn, KeyCode::Enter.into());
+        let rows = screen(&mut view, 60, 16);
+        assert!(rows[5].starts_with(" Sub-issues 1/2 ──"));
+        let expected = ["  APP-3   backlog   Form", "  APP-4   done      Token"];
+        assert_eq!(rows[6..8], expected);
+
+        press(&mut view, &conn, "AMore");
+        view.on_key(&conn, KeyCode::Enter.into());
+        assert_eq!(view.page.as_ref().unwrap().subs.len(), 3);
+
+        press(&mut view, &conn, "js");
+        assert_eq!(summary(&view), "APP-1 › APP-3 · in progress");
+        press(&mut view, &conn, "jr");
+        assert_eq!(summary(&view), "APP-1 › APP-5 · in review");
+        assert_eq!(view.page.as_ref().unwrap().picked, 1);
+
+        view.on_key(&conn, KeyCode::Enter.into());
+        assert_eq!(summary(&view), "APP-5 · in review");
+        view.on_key(&conn, KeyCode::Esc.into());
+        assert_eq!(summary(&view), "APP-1 › APP-5 · in review");
+
+        press(&mut view, &conn, "jjj");
+        let page = view.page.as_ref().unwrap();
+        assert!(matches!(
+            page.picked_activity().unwrap().entry,
+            Entry::Added
+        ));
+        press(&mut view, &conn, "gg");
+        press(&mut view, &conn, " ");
+        assert_eq!(summary(&view), "APP-1 · done, 2 sub-issues still open");
+    }
+
+    #[test]
     fn closed_tasks_share_a_tab() {
         let conn = conn_with(&["a", "b", "c", "d"]);
         move_task(&conn, "APP-1", State::Duplicate, "me").unwrap();
@@ -1507,7 +1662,13 @@ mod tests {
 
         press(&mut view, &conn, "kknjjn");
         assert_eq!(titles(&view), ["b", "a", "c"]);
-        assert_eq!(view.count(State::Todo), 2);
+        assert_eq!(
+            view.tasks
+                .iter()
+                .filter(|task| task.state == State::Todo)
+                .count(),
+            2
+        );
 
         press(&mut view, &conn, "J");
         assert_eq!(titles(&view), ["b", "a", "c"]);

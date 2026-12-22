@@ -15,7 +15,7 @@ const HELP: [(&str, &[(&str, &str)]); 3] = [
         &[
             ("tab / S-tab", "switch tab"),
             ("j / k", "move, or scroll a task"),
-            ("enter", "open the task; esc goes back"),
+            ("enter", "open the task or sub-issue; esc goes back"),
             ("gg / G", "top / bottom"),
             ("^d / ^u", "half page"),
             ("/", "find in ids, titles and notes; esc clears"),
@@ -40,6 +40,7 @@ const HELP: [(&str, &[(&str, &str)]); 3] = [
         "write",
         &[
             ("a", "add a task"),
+            ("A", "add a sub-issue"),
             ("e", "edit the title"),
             ("e", "in an open task: title and notes, in your editor"),
             ("m", "in an open task: comment, in your editor"),
