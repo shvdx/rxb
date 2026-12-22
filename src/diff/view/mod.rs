@@ -950,6 +950,10 @@ fn status_bar(state: &State, layout: &Layout) -> Line<'static> {
 fn log_status(history: &History, notice: Option<&str>) -> Line<'static> {
     let note = notice.map_or(String::new(), |notice| format!(" · {notice}"));
 
+    if history.commits.is_empty() {
+        return Line::from(format!(" no commits yet{note} "));
+    }
+
     Line::from(format!(
         " commit {}/{}{note} ",
         history.at + 1,

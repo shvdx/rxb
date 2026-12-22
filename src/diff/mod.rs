@@ -205,6 +205,10 @@ fn parse_branches(out: &str) -> Vec<Branch> {
 }
 
 fn log(rev: &str) -> io::Result<Vec<Commit>> {
+    if rev == "HEAD" && !git::has_commits(root()) {
+        return Ok(Vec::new());
+    }
+
     Ok(parse_log(&git::log(root(), rev, LOG_MAX)?))
 }
 
@@ -675,7 +679,11 @@ fn stage(paths: &[&str]) -> io::Result<()> {
 }
 
 fn unstage(paths: &[&str]) -> io::Result<()> {
-    git::unstage(root(), paths).map(drop)
+    if git::has_commits(root()) {
+        git::unstage(root(), paths).map(drop)
+    } else {
+        git::uncache(root(), paths).map(drop)
+    }
 }
 
 fn apply_cached(patch: &str, reverse: bool) -> io::Result<()> {

@@ -124,6 +124,13 @@ pub fn is_merging(root: &Path) -> bool {
     .is_ok()
 }
 
+pub fn has_commits(root: &Path) -> bool {
+    git(root, &[0], |cmd| {
+        cmd.args(["rev-parse", "-q", "--verify", "HEAD"])
+    })
+    .is_ok()
+}
+
 pub fn editor(root: &Path) -> io::Result<String> {
     git(root, &[0], |cmd| cmd.args(["var", "GIT_EDITOR"]))
 }
@@ -138,6 +145,21 @@ pub fn unstage(root: &Path, paths: &[&str]) -> io::Result<String> {
     git(root, &[0], |cmd| {
         cmd.args(["--literal-pathspecs", "restore", "--staged", "--"])
             .args(paths)
+    })
+}
+
+pub fn uncache(root: &Path, paths: &[&str]) -> io::Result<String> {
+    git(root, &[0], |cmd| {
+        cmd.args([
+            "--literal-pathspecs",
+            "rm",
+            "--cached",
+            "-r",
+            "-f",
+            "-q",
+            "--",
+        ])
+        .args(paths)
     })
 }
 
@@ -312,4 +334,31 @@ fn detach(cmd: &mut Command) -> &mut Command {
 #[cfg(not(unix))]
 fn detach(cmd: &mut Command) -> &mut Command {
     cmd
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::fs;
+
+    #[test]
+    fn a_repo_without_commits_unstages_by_uncaching() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path();
+        let status = || git(root, &[0], |cmd| cmd.args(["status", "--porcelain"]));
+
+        git(root, &[0], |cmd| cmd.args(["init", "-q"])).expect("init");
+        fs::write(root.join("a.txt"), "hi\n").expect("write");
+        stage(root, &["a.txt"]).expect("stage");
+
+        assert!(!has_commits(root));
+        assert_eq!(status().expect("status"), "A  a.txt");
+        assert!(unstage(root, &["a.txt"]).is_err());
+
+        uncache(root, &["a.txt"]).expect("uncache");
+
+        assert_eq!(status().expect("status"), "?? a.txt");
+        assert!(root.join("a.txt").exists());
+    }
 }
