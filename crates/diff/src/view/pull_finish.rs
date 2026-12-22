@@ -2,7 +2,7 @@ use super::*;
 
 use std::sync::mpsc::{Receiver, TryRecvError};
 
-use crate::diff::gh::{self, Finish};
+use crate::gh::{self, Finish};
 
 const FINISH_PICK: &str = " m merge · s squash · r rebase · x close · esc cancel ";
 

@@ -2,7 +2,7 @@ use super::*;
 
 use std::sync::mpsc::{Receiver, TryRecvError};
 
-use crate::diff::gh::{self, Checks, PRS_MAX, PRS_PAGE, Pr, PrPage, PrState, ThreadAct};
+use crate::gh::{self, Checks, PRS_MAX, PRS_PAGE, Pr, PrPage, PrState, ThreadAct};
 
 const STATUSES: [(PrState, &str); 3] = [
     (PrState::Open, "Open"),

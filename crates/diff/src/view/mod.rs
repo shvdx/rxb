@@ -48,7 +48,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 #[cfg(test)]
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
 
-use crate::diff::{self, Branch, Commit, Detail, Job, Stage, palette, tree::Entry};
+use crate::{self as diff, Branch, Commit, Detail, Job, Stage, palette, tree::Entry};
 
 use branches::*;
 use commits::*;

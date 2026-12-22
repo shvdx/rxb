@@ -4,7 +4,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 
 use ratatui::widgets::Clear;
 
-use crate::diff::{
+use crate::{
     gh::{self, Checks, PrCommit, PrDetail, PrState, ThreadAct, Verdict},
     review::{self, Draft, ReviewEvent, Side},
 };

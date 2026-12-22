@@ -5,7 +5,7 @@ use std::{
 
 use serde_json::{Value, json};
 
-use crate::diff::state_dir;
+use crate::state_dir;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {

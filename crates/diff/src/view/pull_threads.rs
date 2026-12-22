@@ -5,7 +5,7 @@ use std::{
     sync::mpsc::{Receiver, TryRecvError},
 };
 
-use crate::diff::gh::{self, Thread, ThreadAct};
+use crate::gh::{self, Thread, ThreadAct};
 
 const THREAD_COLS_MAX: u16 = 84;
 const THREAD_MARK_COLS: usize = 2;
@@ -277,7 +277,7 @@ fn pick_rows(
 mod tests {
     use super::*;
 
-    use crate::diff::review::Side;
+    use crate::review::Side;
 
     const PATCH: &str = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n a\n-b\n+c\n d\n";
 
