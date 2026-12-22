@@ -205,7 +205,7 @@ fn parse_branches(out: &str) -> Vec<Branch> {
 }
 
 fn log(rev: &str) -> io::Result<Vec<Commit>> {
-    if rev == "HEAD" && !git::has_commits(root()) {
+    if rev == "HEAD" && !git::has_commits(root())? {
         return Ok(Vec::new());
     }
 
@@ -247,9 +247,13 @@ fn work() -> io::Result<Vec<(Stage, Vec<Line>)>> {
     let mut conflicts = Vec::new();
 
     for path in git::unmerged(root)?.lines() {
-        let text = fs::read_to_string(path).unwrap_or_default();
-
-        conflicts.extend(conflict_lines(path, &text));
+        match conflict_text(path) {
+            Ok(text) => conflicts.extend(conflict_lines(path, &text)),
+            Err(err) => conflicts.extend([
+                Line::File(path.into()),
+                Line::Note(format!("cannot read this file: {err}").into()),
+            ]),
+        }
     }
 
     Ok(vec![
@@ -258,6 +262,18 @@ fn work() -> io::Result<Vec<(Stage, Vec<Line>)>> {
         (Stage::Unstaged, parse(&git::diff(root, None::<&str>)?)),
         (Stage::Untracked, parse(&untracked)),
     ])
+}
+
+fn conflict_text(path: &str) -> io::Result<String> {
+    if Path::new(path).is_dir() {
+        return Ok(String::new());
+    }
+
+    match fs::read(path) {
+        Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Err(err) => Err(err),
+    }
 }
 
 fn conflict_lines(path: &str, text: &str) -> Vec<Line> {
@@ -596,15 +612,22 @@ fn with_jump(editor: &str, line: Option<u32>) -> String {
     }
 }
 
-fn load_commands() -> Vec<String> {
-    let text = commands_path().and_then(|path| fs::read_to_string(path).ok());
+fn load_commands() -> io::Result<Vec<String>> {
+    let Some(path) = commands_path() else {
+        return Ok(Vec::new());
+    };
 
-    text.map_or(Vec::new(), |text| {
-        text.lines()
-            .filter(|line| !line.is_empty())
-            .map(str::to_owned)
-            .collect()
-    })
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err),
+    };
+
+    Ok(text
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect())
 }
 
 fn commands_path() -> Option<PathBuf> {
@@ -621,7 +644,7 @@ fn state_dir() -> Option<PathBuf> {
 }
 
 fn save_command(line: &str) -> io::Result<Vec<String>> {
-    let mut list = load_commands();
+    let mut list = load_commands()?;
 
     remember(&mut list, line);
 
@@ -655,6 +678,12 @@ fn is_merging() -> bool {
     git::is_merging(root())
 }
 
+fn head_branch() -> Option<String> {
+    git::head_branch(root())
+        .ok()
+        .filter(|name| !name.is_empty())
+}
+
 fn ahead_behind() -> Option<(u32, u32)> {
     let out = git::ahead_behind(root()).ok()?;
     let (behind, ahead) = out.split_once('\t')?;
@@ -679,7 +708,7 @@ fn stage(paths: &[&str]) -> io::Result<()> {
 }
 
 fn unstage(paths: &[&str]) -> io::Result<()> {
-    if git::has_commits(root()) {
+    if git::has_commits(root())? {
         git::unstage(root(), paths).map(drop)
     } else {
         git::uncache(root(), paths).map(drop)
@@ -687,6 +716,12 @@ fn unstage(paths: &[&str]) -> io::Result<()> {
 }
 
 fn apply_cached(patch: &str, reverse: bool) -> io::Result<()> {
+    if patch.contains(char::REPLACEMENT_CHARACTER) {
+        return Err(io::Error::other(
+            "these lines are not UTF-8; stage the whole file instead",
+        ));
+    }
+
     git::apply_cached(root(), patch, reverse)
 }
 
@@ -962,6 +997,36 @@ mod tests {
         assert_eq!(long.len(), COMMANDS_MAX);
         assert_eq!(long[0], "1");
         assert_eq!(long[COMMANDS_MAX - 1], "new");
+    }
+
+    #[test]
+    fn a_conflict_that_is_not_utf8_keeps_its_markers() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("l.txt");
+        let name = path.to_str().expect("utf-8 path");
+
+        fs::write(&path, b"<<<<<<< a\ncaf\xe9\n=======\nt\n>>>>>>> b\n").expect("write");
+
+        assert!(has_markers(&conflict_text(name).expect("read")));
+
+        fs::remove_file(&path).expect("remove");
+
+        assert_eq!(conflict_text(name).expect("gone"), "");
+        assert_eq!(
+            conflict_text(dir.path().to_str().expect("dir")).expect("dir"),
+            ""
+        );
+    }
+
+    #[test]
+    fn a_partial_patch_that_is_not_utf8_is_refused() {
+        let patch = String::from_utf8_lossy(b"+caf\xe9\n").into_owned();
+        let refused = apply_cached(&patch, false).unwrap_err().to_string();
+
+        assert_eq!(
+            refused,
+            "these lines are not UTF-8; stage the whole file instead"
+        );
     }
 
     #[test]

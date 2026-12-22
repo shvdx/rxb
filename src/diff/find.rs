@@ -1,21 +1,4 @@
-use std::{ops::Range, sync::RwLock};
-
-static QUERY: RwLock<String> = RwLock::new(String::new());
-
-pub fn set(query: &str) {
-    let mut current = QUERY.write().expect("query lock");
-
-    current.clear();
-    current.push_str(query);
-}
-
-pub fn query() -> String {
-    QUERY.read().expect("query lock").clone()
-}
-
-pub fn ranges(text: &str) -> Vec<Range<usize>> {
-    matches(text, &QUERY.read().expect("query lock"))
-}
+use std::ops::Range;
 
 pub fn matches(text: &str, query: &str) -> Vec<Range<usize>> {
     if query.is_empty() {

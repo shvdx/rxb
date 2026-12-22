@@ -443,6 +443,7 @@ struct State {
     notice: Option<String>,
     output: Option<Output>,
 
+    find: String,
     prompt: Option<Prompt>,
     command: Option<CommandLine>,
     commands: Vec<String>,
@@ -467,6 +468,11 @@ impl State {
         branches: Vec<Branch>,
         job: Option<Job>,
     ) -> State {
+        let (commands, notice) = match diff::load_commands() {
+            Ok(commands) => (commands, None),
+            Err(err) => (Vec::new(), Some(format!("command history not read: {err}"))),
+        };
+
         State {
             work: Screen::new(patch),
             opened: None,
@@ -477,12 +483,13 @@ impl State {
             pulls: Pulls::new(),
 
             job,
-            notice: None,
+            notice,
             output: None,
 
+            find: String::new(),
             prompt: None,
             command: None,
-            commands: diff::load_commands(),
+            commands,
 
             drawn: Vec::new(),
             spots: Vec::new(),
@@ -562,6 +569,7 @@ fn event_loop(
 
     if !state.prs_only {
         stamp = diff::stamp().ok();
+        state.history.head = diff::head_branch();
         state.history.sync = diff::ahead_behind();
     }
 
@@ -776,7 +784,7 @@ fn layout(state: &mut State, size: Size) -> Layout {
             pair_height(lines, marks, colors, rows[at], view_width)
                 + row_note_rows(notes, rows[at], view_width).len()
         } else {
-            row(&lines[at], &marks[at], &colors[at], view_width).len()
+            row(&lines[at], &marks[at], &colors[at], "", view_width).len()
                 + note_rows(&notes[at], view_width).len()
         }
     });
@@ -825,10 +833,11 @@ fn draw_frame(frame: &mut Frame, state: &mut State, layout: &Layout) {
             body,
             &state.history,
             &state.branches,
+            &state.find,
             &mut state.spots,
         );
     } else if state.tab == Tab::Prs && state.pulls.screen().is_none() {
-        draw_pulls(frame, body, &mut state.pulls);
+        draw_pulls(frame, body, &mut state.pulls, &state.find);
     } else if state.tab == Tab::Stash {
         draw_placeholder(frame, body, state.tab);
     } else {
@@ -877,7 +886,7 @@ fn frame_block(state: &State, layout: &Layout, width: u16) -> Block<'static> {
         block = block.title_bottom(hints);
     }
 
-    let query = diff::find::query();
+    let query = &state.find;
     let target = state.prompt.as_ref().map_or(
         target_of(
             layout.in_log,
@@ -891,12 +900,12 @@ fn frame_block(state: &State, layout: &Layout, width: u16) -> Block<'static> {
 
     if is_searchable && (state.prompt.is_some() || !query.is_empty()) {
         let count = if state.tab == Tab::Prs && state.pulls.screen().is_none() {
-            pull_count(&state.pulls, &query)
+            pull_count(&state.pulls, query)
         } else {
-            search_count(target, patch, collapsed, *nav, &state.history, &query)
+            search_count(target, patch, collapsed, *nav, &state.history, query)
         };
 
-        block = block.title(find_title(&query, state.prompt.is_some(), &count));
+        block = block.title(find_title(query, state.prompt.is_some(), &count));
     }
 
     block
@@ -939,9 +948,7 @@ fn status_bar(state: &State, layout: &Layout) -> Line<'static> {
     };
 
     if matches!(state.tab, Tab::Diff | Tab::Commits) {
-        status_line
-            .spans
-            .splice(0..0, head_spans(&state.branches, state.history.sync));
+        status_line.spans.splice(0..0, head_spans(&state.history));
     }
 
     status_line.patch_style(Style::new().fg(Color::Reset))
@@ -1006,14 +1013,11 @@ fn status(
     )
 }
 
-fn head_spans(branches: &[Branch], sync: Option<(u32, u32)>) -> Vec<Span<'static>> {
-    let name = branches
-        .iter()
-        .find(|branch| branch.is_head)
-        .map_or("HEAD", |branch| branch.name.as_str());
+fn head_spans(history: &History) -> Vec<Span<'static>> {
+    let name = history.head.as_deref().unwrap_or("HEAD");
     let mut spans = vec![Span::raw(" "), branch_pill(name)];
 
-    if let Some((ahead, behind)) = sync {
+    if let Some((ahead, behind)) = history.sync {
         spans.push(Span::raw(format!(" ↑{ahead} ↓{behind}")));
     }
 
@@ -1198,6 +1202,7 @@ fn reload_all(
 
     history.commits = diff::log(&rev)?;
     history.at = at.min(history.commits.len().saturating_sub(1));
+    history.head = diff::head_branch();
     history.sync = diff::ahead_behind();
 
     Ok(())
@@ -1220,9 +1225,13 @@ fn tick_of(state: &State) -> Duration {
 fn reload_if_changed(state: &mut State, stamp: &mut Option<u64>) {
     let now = diff::stamp().ok();
 
-    if now.is_some() && now != *stamp {
-        *stamp = now;
-        _ = reload_all(&mut state.work, &mut state.history, &mut state.branches);
+    if now.is_none() || now == *stamp {
+        return;
+    }
+
+    match reload_all(&mut state.work, &mut state.history, &mut state.branches) {
+        Ok(()) => *stamp = now,
+        Err(err) => state.notice = Some(failure(&err)),
     }
 }
 

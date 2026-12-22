@@ -181,7 +181,7 @@ fn screen_key(
     if tab == Tab::Commits
         && nav.focus == Focus::List
         && code == KeyCode::Esc
-        && diff::find::query().is_empty()
+        && state.find.is_empty()
     {
         state.opened = None;
         return Ok(());
@@ -201,7 +201,7 @@ fn screen_key(
     if code == KeyCode::Char('/') && (layout.in_branches || has_files) {
         let target = target_of(false, layout.in_branches, state.history.focus, nav.focus);
 
-        state.prompt = Some(Prompt::new(target, nav, &state.history, state.pulls.at));
+        open_prompt(state, target, nav);
         return Ok(());
     }
 
@@ -280,7 +280,10 @@ fn edit_file(terminal: &mut DefaultTerminal, state: &mut State) -> io::Result<St
     let note = suspend(terminal, None, || diff::edit(&path, jump))?;
 
     mouse(true)?;
-    _ = reload_all(&mut state.work, &mut state.history, &mut state.branches);
+
+    if let Err(err) = reload_all(&mut state.work, &mut state.history, &mut state.branches) {
+        return Ok(failure(&err));
+    }
 
     if note == "done" {
         Ok(format!("edited {path}"))
@@ -379,7 +382,14 @@ fn list_focus_key(state: &mut State, code: KeyCode) {
         return;
     }
 
-    let picked = list_key(nav, code, &patch.tree, collapsed, &patch.rows);
+    let picked = list_key(
+        nav,
+        code,
+        &patch.tree,
+        collapsed,
+        &patch.rows,
+        &mut state.find,
+    );
 
     if let Some(picked) = picked
         && !patch.stages.is_empty()
@@ -399,6 +409,7 @@ fn list_key(
     tree: &[Entry],
     collapsed: &mut [bool],
     rows: &[Row],
+    find: &mut String,
 ) -> Option<Vec<usize>> {
     let shown = visible(tree, collapsed);
     let at = shown.iter().position(|&k| k == nav.entry).unwrap_or(0);
@@ -422,14 +433,13 @@ fn list_key(
             }
         }
         KeyCode::Char('n') | KeyCode::Char('N') => {
-            let query = diff::find::query();
-            let hit = |k: usize| name_hit(&tree[shown[k]], &query);
+            let hit = |k: usize| name_hit(&tree[shown[k]], find);
 
             if let Some(k) = step(shown.len(), at, code == KeyCode::Char('n'), hit) {
                 pick(nav, tree, shown[k]);
             }
         }
-        KeyCode::Esc => diff::find::set(""),
+        KeyCode::Esc => find.clear(),
         KeyCode::Char('s') => toggle_split(nav, rows),
         _ => {}
     }
@@ -443,7 +453,8 @@ fn toggle_stage(patch: &Patch, picked: &[usize]) -> io::Result<()> {
         .filter(|&&file| patch.stages[file] == Stage::Unmerged)
     {
         let path = file_path(&patch.lines, patch.files[file]);
-        let text = fs::read_to_string(path).unwrap_or_default();
+        let text =
+            diff::conflict_text(path).map_err(|err| io::Error::other(format!("{path}: {err}")))?;
 
         if diff::has_markers(&text) {
             return Err(io::Error::other(format!(
@@ -488,7 +499,15 @@ fn diff_focus_key(state: &mut State, layout: &Layout, key: KeyEvent) {
         &mut state.work,
     );
     let range = layout.range.clone();
-    let picked = diff_key(nav, key, layout.height, range, &patch.lines, &patch.rows);
+    let picked = diff_key(
+        nav,
+        key,
+        layout.height,
+        range,
+        &patch.lines,
+        &patch.rows,
+        &mut state.find,
+    );
 
     if let Some(picked) = picked
         && !picked.is_empty()
@@ -510,6 +529,7 @@ fn diff_key(
     range: Range<usize>,
     lines: &[diff::Line],
     rows: &[Row],
+    find: &mut String,
 ) -> Option<Vec<usize>> {
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
     let split_rows = if nav.is_split { Some(rows) } else { None };
@@ -517,7 +537,7 @@ fn diff_key(
     match key.code {
         KeyCode::Char(' ') => return Some(picked_lines(*nav, lines, rows)),
         KeyCode::Esc if nav.anchor.is_some() => nav.anchor = None,
-        KeyCode::Esc if !diff::find::query().is_empty() => diff::find::set(""),
+        KeyCode::Esc if !find.is_empty() => find.clear(),
         KeyCode::Esc => {
             nav.focus = Focus::List;
             nav.show_tree = true;
@@ -535,21 +555,18 @@ fn diff_key(
         KeyCode::Char(']') => land(nav, jump(lines, split_rows, nav.cursor, range, true)),
         KeyCode::Char('[') => land(nav, jump(lines, split_rows, nav.cursor, range, false)),
         KeyCode::Char('n') => {
-            let query = diff::find::query();
-
-            if let Some(at) = seek(lines, split_rows, range, nav.cursor + 1, true, &query) {
+            if let Some(at) = seek(lines, split_rows, range, nav.cursor + 1, true, find) {
                 land(nav, at);
             }
         }
         KeyCode::Char('N') => {
-            let query = diff::find::query();
             let from = if nav.cursor > range.start {
                 nav.cursor - 1
             } else {
                 range.end.saturating_sub(1)
             };
 
-            if let Some(at) = seek(lines, split_rows, range, from, false, &query) {
+            if let Some(at) = seek(lines, split_rows, range, from, false, find) {
                 land(nav, at);
             }
         }
@@ -700,12 +717,19 @@ fn wheel(state: &mut State, layout: &Layout, spot: Option<Spot>, down: bool) -> 
             if !visible(&patch.tree, collapsed).is_empty() {
                 state.on_branches = false;
                 nav.focus = Focus::List;
-                list_key(nav, step, &patch.tree, collapsed, &patch.rows);
+                list_key(
+                    nav,
+                    step,
+                    &patch.tree,
+                    collapsed,
+                    &patch.rows,
+                    &mut state.find,
+                );
             }
         }
         Some(Spot::Branches | Spot::Branch(_)) if layout.in_log => {
             state.history.focus = Pane::Branches;
-            history_key(&mut state.history, step, &state.branches)?;
+            history_key(&mut state.history, step, &state.branches, &mut state.find)?;
         }
         Some(Spot::Branches | Spot::Branch(_)) if !state.history.rows().is_empty() => {
             state.work.nav.focus = Focus::List;

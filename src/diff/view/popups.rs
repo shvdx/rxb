@@ -144,12 +144,22 @@ pub fn command_key(
 fn run_command(terminal: &mut DefaultTerminal, state: &mut State) -> io::Result<()> {
     let line = state.command.take().expect("run box is open").typed;
 
-    match diff::save_command(&line) {
-        Ok(list) => state.commands = list,
-        Err(_) => diff::remember(&mut state.commands, &line),
-    }
+    let unsaved = match diff::save_command(&line) {
+        Ok(list) => {
+            state.commands = list;
+            None
+        }
+        Err(err) => {
+            diff::remember(&mut state.commands, &line);
+            Some(format!("command history not saved: {err}"))
+        }
+    };
+    let note = suspend(terminal, Some(&line), || diff::shell(&line))?;
 
-    state.notice = Some(suspend(terminal, Some(&line), || diff::shell(&line))?);
+    state.notice = Some(match unsaved {
+        Some(unsaved) => format!("{note} · {unsaved}"),
+        None => note,
+    });
     mouse(true)?;
 
     if let Err(err) = reload_all(&mut state.work, &mut state.history, &mut state.branches) {

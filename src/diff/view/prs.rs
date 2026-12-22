@@ -308,7 +308,7 @@ pub fn draw_pulls_popup(frame: &mut Frame, area: Rect, pulls: &Pulls) {
     }
 }
 
-pub fn draw_pulls(frame: &mut Frame, area: Rect, pulls: &mut Pulls) {
+pub fn draw_pulls(frame: &mut Frame, area: Rect, pulls: &mut Pulls, find: &str) {
     if let Some(opened) = pulls.opened.as_mut() {
         draw_pull(frame, area, opened);
         pulls.mark_clicks(area);
@@ -340,7 +340,7 @@ pub fn draw_pulls(frame: &mut Frame, area: Rect, pulls: &mut Pulls) {
     };
 
     let filters = draw_filters(frame, pane, pulls, &authors);
-    let rows = draw_pull_rows(frame, list, pulls);
+    let rows = draw_pull_rows(frame, list, pulls, find);
 
     pulls.clicks = filters
         .into_iter()
@@ -478,7 +478,7 @@ fn draw_filter_row(frame: &mut Frame, area: Rect, name: &str, count: &str, is_pi
     frame.render_widget(count.right_aligned(), area);
 }
 
-fn draw_pull_rows(frame: &mut Frame, area: Rect, pulls: &Pulls) -> Vec<(Rect, usize)> {
+fn draw_pull_rows(frame: &mut Frame, area: Rect, pulls: &Pulls, find: &str) -> Vec<(Rect, usize)> {
     let shown = pulls.shown();
 
     if let Some(message) = pulls_message(pulls, shown.is_empty()) {
@@ -511,7 +511,7 @@ fn draw_pull_rows(frame: &mut Frame, area: Rect, pulls: &Pulls) -> Vec<(Rect, us
             width: rect.width.saturating_sub(1),
             ..rect
         };
-        let (line, branch) = pull_line(&pulls.prs[k], cols, area.width as usize);
+        let (line, branch) = pull_line(&pulls.prs[k], cols, area.width as usize, find);
 
         frame.render_widget(line, rect);
         frame.render_widget(branch.right_aligned(), branch_rect);
@@ -585,7 +585,7 @@ fn pulls_message(pulls: &Pulls, is_empty: bool) -> Option<String> {
     Some(format!("no {} pull requests", name.to_lowercase()))
 }
 
-fn pull_line(pr: &Pr, cols: PullCols, width: usize) -> (Line<'static>, Line<'static>) {
+fn pull_line(pr: &Pr, cols: PullCols, width: usize, find: &str) -> (Line<'static>, Line<'static>) {
     let number = format!("{:<cols$}", format!("#{}", pr.number), cols = cols.number);
     let age = format!("{:<cols$}", pr.age, cols = cols.age);
     let author = clip(&pr.author, cols.author);
@@ -594,9 +594,9 @@ fn pull_line(pr: &Pr, cols: PullCols, width: usize) -> (Line<'static>, Line<'sta
 
     let mut spans = vec![Span::raw(" ")];
 
-    spans.extend(lit(&number, Style::new().fg(Color::Yellow)));
+    spans.extend(lit(&number, Style::new().fg(Color::Yellow), find));
     spans.extend([Span::raw("  "), Span::styled(age, muted), Span::raw("  ")]);
-    spans.extend(lit(&author, Style::new().fg(Color::Blue)));
+    spans.extend(lit(&author, Style::new().fg(Color::Blue), find));
     spans.extend([Span::raw("  "), check_span(pr.checks), Span::raw(" ")]);
 
     if pr.is_draft {
@@ -615,9 +615,9 @@ fn pull_line(pr: &Pr, cols: PullCols, width: usize) -> (Line<'static>, Line<'sta
 
     let title = clip(&pr.title, room.saturating_sub(branch.width() + gap));
 
-    spans.extend(lit(title, Style::new()));
+    spans.extend(lit(title, Style::new(), find));
 
-    let branch = Line::from(lit(branch, Style::new().fg(Color::Magenta)));
+    let branch = Line::from(lit(branch, Style::new().fg(Color::Magenta), find));
 
     (Line::from(spans), branch)
 }
@@ -657,6 +657,10 @@ pub fn prs_key(
     height: usize,
 ) -> io::Result<bool> {
     if let Some(opened) = state.pulls.opened.as_mut() {
+        if code == KeyCode::Esc && !state.find.is_empty() && opened.in_files() {
+            return Ok(false);
+        }
+
         return match pull_key(opened, code) {
             PullFlow::Close => {
                 state.pulls.opened = None;
@@ -671,16 +675,12 @@ pub fn prs_key(
         };
     }
 
-    let pulls = &state.pulls;
-
-    if code == KeyCode::Char('/') && pulls.side == Side::List {
-        let prompt = Prompt::new(Target::Pulls, state.work.nav, &state.history, pulls.at);
-
-        state.prompt = Some(prompt);
+    if code == KeyCode::Char('/') && state.pulls.side == Side::List {
+        open_prompt(state, Target::Pulls, state.work.nav);
         return Ok(true);
     }
 
-    pulls_key(&mut state.pulls, code, height);
+    pulls_key(&mut state.pulls, code, height, &mut state.find);
 
     Ok(true)
 }
@@ -752,14 +752,14 @@ fn opened_in_browser(url: &str) -> String {
     }
 }
 
-fn pulls_key(pulls: &mut Pulls, code: KeyCode, height: usize) {
+fn pulls_key(pulls: &mut Pulls, code: KeyCode, height: usize, find: &mut String) {
     match (pulls.side, code) {
         (Side::Filters, KeyCode::Char('l') | KeyCode::Right) => pulls.side = Side::List,
         (Side::Filters, KeyCode::Enter) => {
             pick_filter(pulls, pulls.filter);
             pulls.side = Side::List;
         }
-        (_, KeyCode::Esc) if !diff::find::query().is_empty() => diff::find::set(""),
+        (_, KeyCode::Esc) if !find.is_empty() => find.clear(),
         (Side::List, KeyCode::Char('h') | KeyCode::Left | KeyCode::Esc) => {
             pulls.side = Side::Filters;
         }
@@ -769,9 +769,8 @@ fn pulls_key(pulls: &mut Pulls, code: KeyCode, height: usize) {
             None => {}
         },
         (Side::List, KeyCode::Char(key @ ('n' | 'N'))) => {
-            let query = diff::find::query();
             let shown = pulls.shown();
-            let hit = |k: usize| pull_hit(&pulls.prs[shown[k]], &query);
+            let hit = |k: usize| pull_hit(&pulls.prs[shown[k]], find);
 
             if let Some(at) = step(shown.len(), pulls.at, key == 'n', hit) {
                 pulls.at = at;
@@ -873,7 +872,7 @@ pub fn pulls_mouse(state: &mut State, height: usize, event: MouseEvent) -> bool 
     };
 
     let Some(opened) = pulls.opened.as_mut() else {
-        list_mouse(pulls, spot, wheel, height);
+        list_mouse(pulls, spot, wheel, height, &mut state.find);
         return true;
     };
 
@@ -886,7 +885,13 @@ pub fn pulls_mouse(state: &mut State, height: usize, event: MouseEvent) -> bool 
     true
 }
 
-fn list_mouse(pulls: &mut Pulls, spot: PullSpot, wheel: Option<bool>, height: usize) {
+fn list_mouse(
+    pulls: &mut Pulls,
+    spot: PullSpot,
+    wheel: Option<bool>,
+    height: usize,
+    find: &mut String,
+) {
     let side = match spot {
         PullSpot::Filter(_) => Side::Filters,
         _ => Side::List,
@@ -900,7 +905,7 @@ fn list_mouse(pulls: &mut Pulls, spot: PullSpot, wheel: Option<bool>, height: us
         };
 
         pulls.side = side;
-        pulls_key(pulls, step, height);
+        pulls_key(pulls, step, height, find);
         return;
     }
 
@@ -908,10 +913,10 @@ fn list_mouse(pulls: &mut Pulls, spot: PullSpot, wheel: Option<bool>, height: us
         PullSpot::Filter(k) => {
             pulls.side = Side::Filters;
             pulls.filter = k;
-            pulls_key(pulls, KeyCode::Enter, height);
+            pulls_key(pulls, KeyCode::Enter, height, find);
         }
         PullSpot::Pull(row) if pulls.side == Side::List && pulls.at == row => {
-            pulls_key(pulls, KeyCode::Enter, height);
+            pulls_key(pulls, KeyCode::Enter, height, find);
         }
         PullSpot::Pull(row) => {
             pulls.side = Side::List;
@@ -970,6 +975,10 @@ mod tests {
         pulls
     }
 
+    fn press(pulls: &mut Pulls, code: KeyCode, height: usize) {
+        pulls_key(pulls, code, height, &mut String::new());
+    }
+
     #[test]
     fn authors_list_only_the_status_shown_most_first() {
         let mut pulls = pulls();
@@ -985,19 +994,43 @@ mod tests {
     fn a_click_applies_a_filter_and_picks_a_row() {
         let mut pulls = pulls();
 
-        list_mouse(&mut pulls, PullSpot::Filter(1), None, 10);
+        list_mouse(
+            &mut pulls,
+            PullSpot::Filter(1),
+            None,
+            10,
+            &mut String::new(),
+        );
 
         assert_eq!(pulls.status, PrState::Merged);
         assert_eq!(pulls.side, Side::List);
 
-        list_mouse(&mut pulls, PullSpot::Filter(0), None, 10);
-        list_mouse(&mut pulls, PullSpot::Pull(2), None, 10);
+        list_mouse(
+            &mut pulls,
+            PullSpot::Filter(0),
+            None,
+            10,
+            &mut String::new(),
+        );
+        list_mouse(&mut pulls, PullSpot::Pull(2), None, 10, &mut String::new());
 
         assert_eq!((pulls.side, pulls.at), (Side::List, 2));
         assert!(pulls.opened.is_none());
 
-        list_mouse(&mut pulls, PullSpot::Pull(2), Some(false), 10);
-        list_mouse(&mut pulls, PullSpot::Filter(0), Some(true), 10);
+        list_mouse(
+            &mut pulls,
+            PullSpot::Pull(2),
+            Some(false),
+            10,
+            &mut String::new(),
+        );
+        list_mouse(
+            &mut pulls,
+            PullSpot::Filter(0),
+            Some(true),
+            10,
+            &mut String::new(),
+        );
 
         assert_eq!((pulls.side, pulls.at, pulls.filter), (Side::Filters, 1, 1));
         assert_eq!(pulls.status, PrState::Open);
@@ -1026,7 +1059,7 @@ mod tests {
 
         pulls.side = Side::List;
         pulls.at = 199;
-        pulls_key(&mut pulls, KeyCode::Char('j'), 10);
+        press(&mut pulls, KeyCode::Char('j'), 10);
 
         assert_eq!(pulls.at, 200);
 
@@ -1098,42 +1131,42 @@ mod tests {
             pulls.shown().iter().map(|&k| pulls.prs[k].number).collect()
         };
 
-        pulls_key(&mut pulls, KeyCode::Char('j'), 10);
+        press(&mut pulls, KeyCode::Char('j'), 10);
 
         assert_eq!(pulls.filter, 1);
         assert_eq!(pulls.status, PrState::Open);
         assert_eq!(numbers(&pulls), [5, 3, 2]);
 
-        pulls_key(&mut pulls, KeyCode::Enter, 10);
+        press(&mut pulls, KeyCode::Enter, 10);
 
         assert_eq!(pulls.status, PrState::Merged);
         assert_eq!(pulls.side, Side::List);
         assert_eq!(numbers(&pulls), [4]);
 
-        pulls_key(&mut pulls, KeyCode::Char('h'), 10);
+        press(&mut pulls, KeyCode::Char('h'), 10);
 
         assert_eq!(pulls.side, Side::Filters);
 
-        pulls_key(&mut pulls, KeyCode::Char('G'), 10);
-        pulls_key(&mut pulls, KeyCode::Enter, 10);
-        pulls_key(&mut pulls, KeyCode::Char('h'), 10);
+        press(&mut pulls, KeyCode::Char('G'), 10);
+        press(&mut pulls, KeyCode::Enter, 10);
+        press(&mut pulls, KeyCode::Char('h'), 10);
 
         assert_eq!(pulls.filter, 4);
         assert_eq!(pulls.status, PrState::Merged);
         assert_eq!(pulls.author.as_deref(), Some("al"));
         assert_eq!(numbers(&pulls), [4]);
 
-        pulls_key(&mut pulls, KeyCode::Char('g'), 10);
-        pulls_key(&mut pulls, KeyCode::Enter, 10);
-        pulls_key(&mut pulls, KeyCode::Char('h'), 10);
+        press(&mut pulls, KeyCode::Char('g'), 10);
+        press(&mut pulls, KeyCode::Enter, 10);
+        press(&mut pulls, KeyCode::Char('h'), 10);
 
         assert_eq!(pulls.status, PrState::Open);
         assert_eq!(pulls.author.as_deref(), Some("al"));
         assert_eq!(numbers(&pulls), [3]);
 
-        pulls_key(&mut pulls, KeyCode::Char('G'), 10);
-        pulls_key(&mut pulls, KeyCode::Char('k'), 10);
-        pulls_key(&mut pulls, KeyCode::Enter, 10);
+        press(&mut pulls, KeyCode::Char('G'), 10);
+        press(&mut pulls, KeyCode::Char('k'), 10);
+        press(&mut pulls, KeyCode::Enter, 10);
 
         assert_eq!(pulls.author.as_deref(), Some("bo"));
         assert_eq!(numbers(&pulls), [5, 2]);
@@ -1157,25 +1190,25 @@ mod tests {
     fn the_list_moves_only_once_focused_and_keeps_the_cursor_shown() {
         let mut pulls = pulls();
 
-        pulls_key(&mut pulls, KeyCode::Char('l'), 2);
-        pulls_key(&mut pulls, KeyCode::Char('j'), 2);
+        press(&mut pulls, KeyCode::Char('l'), 2);
+        press(&mut pulls, KeyCode::Char('j'), 2);
 
         assert_eq!(pulls.side, Side::List);
         assert_eq!(pulls.status, PrState::Open);
         assert_eq!(pulls.at, 1);
 
-        pulls_key(&mut pulls, KeyCode::Char('G'), 2);
+        press(&mut pulls, KeyCode::Char('G'), 2);
 
         assert_eq!(pulls.at, 2);
         assert_eq!(pulls.top, 1);
 
-        pulls_key(&mut pulls, KeyCode::Char('j'), 2);
-        pulls_key(&mut pulls, KeyCode::Char('g'), 2);
+        press(&mut pulls, KeyCode::Char('j'), 2);
+        press(&mut pulls, KeyCode::Char('g'), 2);
 
         assert_eq!(pulls.at, 0);
         assert_eq!(pulls.top, 0);
 
-        pulls_key(&mut pulls, KeyCode::Char('h'), 2);
+        press(&mut pulls, KeyCode::Char('h'), 2);
 
         assert_eq!(pulls.side, Side::Filters);
     }
@@ -1186,7 +1219,9 @@ mod tests {
 
         pulls.load = Load::Done;
 
-        let buffer = rendered(120, 8, |frame| draw_pulls(frame, frame.area(), &mut pulls));
+        let buffer = rendered(120, 8, |frame| {
+            draw_pulls(frame, frame.area(), &mut pulls, "")
+        });
         let row = row_text(&buffer, 0);
         let at = |text: &str| row.find(text).expect("text on the row") as u16;
 
@@ -1219,31 +1254,31 @@ mod tests {
     #[test]
     fn n_steps_through_matches_in_the_list_only() {
         let mut pulls = pulls();
+        let mut find = "bo".to_owned();
 
-        diff::find::set("bo");
-        pulls_key(&mut pulls, KeyCode::Char('n'), 10);
+        pulls_key(&mut pulls, KeyCode::Char('n'), 10, &mut find);
 
         assert_eq!(pulls.at, 0);
 
         pulls.side = Side::List;
-        pulls_key(&mut pulls, KeyCode::Char('n'), 10);
+        pulls_key(&mut pulls, KeyCode::Char('n'), 10, &mut find);
 
         assert_eq!(pulls.at, 2);
 
-        pulls_key(&mut pulls, KeyCode::Char('n'), 10);
+        pulls_key(&mut pulls, KeyCode::Char('n'), 10, &mut find);
 
         assert_eq!(pulls.at, 0);
 
-        pulls_key(&mut pulls, KeyCode::Char('N'), 10);
+        pulls_key(&mut pulls, KeyCode::Char('N'), 10, &mut find);
 
         assert_eq!(pulls.at, 2);
 
-        pulls_key(&mut pulls, KeyCode::Esc, 10);
+        pulls_key(&mut pulls, KeyCode::Esc, 10, &mut find);
 
-        assert_eq!(diff::find::query(), "");
+        assert_eq!(find, "");
         assert_eq!(pulls.side, Side::List);
 
-        pulls_key(&mut pulls, KeyCode::Esc, 10);
+        pulls_key(&mut pulls, KeyCode::Esc, 10, &mut find);
 
         assert_eq!(pulls.side, Side::Filters);
     }

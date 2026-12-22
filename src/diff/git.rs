@@ -124,11 +124,18 @@ pub fn is_merging(root: &Path) -> bool {
     .is_ok()
 }
 
-pub fn has_commits(root: &Path) -> bool {
-    git(root, &[0], |cmd| {
-        cmd.args(["rev-parse", "-q", "--verify", "HEAD"])
+pub fn head_branch(root: &Path) -> io::Result<String> {
+    git(root, &[0, 1], |cmd| {
+        cmd.args(["symbolic-ref", "-q", "--short", "HEAD"])
     })
-    .is_ok()
+}
+
+pub fn has_commits(root: &Path) -> io::Result<bool> {
+    let sha = git(root, &[0, 1], |cmd| {
+        cmd.args(["rev-parse", "-q", "--verify", "HEAD"])
+    })?;
+
+    Ok(!sha.is_empty())
 }
 
 pub fn editor(root: &Path) -> io::Result<String> {
@@ -348,11 +355,12 @@ mod tests {
         let root = dir.path();
         let status = || git(root, &[0], |cmd| cmd.args(["status", "--porcelain"]));
 
-        git(root, &[0], |cmd| cmd.args(["init", "-q"])).expect("init");
+        git(root, &[0], |cmd| cmd.args(["init", "-q", "-b", "first"])).expect("init");
         fs::write(root.join("a.txt"), "hi\n").expect("write");
         stage(root, &["a.txt"]).expect("stage");
 
-        assert!(!has_commits(root));
+        assert!(!has_commits(root).expect("rev-parse"));
+        assert_eq!(head_branch(root).expect("symbolic-ref"), "first");
         assert_eq!(status().expect("status"), "A  a.txt");
         assert!(unstage(root, &["a.txt"]).is_err());
 

@@ -22,10 +22,10 @@ pub struct Prompt {
 }
 
 impl Prompt {
-    pub fn new(target: Target, nav: Nav, history: &History, pull: usize) -> Prompt {
+    fn new(target: Target, nav: Nav, history: &History, pull: usize, find: &str) -> Prompt {
         Prompt {
             typed: String::new(),
-            before: diff::find::query(),
+            before: find.to_owned(),
             target,
 
             nav,
@@ -42,6 +42,16 @@ impl Prompt {
         history.at = self.at;
         history.top = self.top;
     }
+}
+
+pub fn open_prompt(state: &mut State, target: Target, nav: Nav) {
+    state.prompt = Some(Prompt::new(
+        target,
+        nav,
+        &state.history,
+        state.pulls.at,
+        &state.find,
+    ));
 }
 
 pub fn prompt_key(state: &mut State, layout: &Layout, code: KeyCode) -> io::Result<()> {
@@ -71,7 +81,7 @@ pub fn prompt_key(state: &mut State, layout: &Layout, code: KeyCode) -> io::Resu
         &prompt.typed
     };
 
-    diff::find::set(query);
+    state.find.clone_from(query);
     state.pulls.at = prompt.pull;
 
     let Screen {
@@ -348,8 +358,8 @@ pub fn find_title(query: &str, is_typing: bool, count: &str) -> Line<'static> {
     .right_aligned()
 }
 
-pub fn lit(text: &str, style: Style) -> Vec<Span<'static>> {
-    let found = diff::find::ranges(text);
+pub fn lit(text: &str, style: Style, find: &str) -> Vec<Span<'static>> {
+    let found = diff::find::matches(text, find);
     let hit = Style {
         bg: Some(palette::tints().found),
         ..style

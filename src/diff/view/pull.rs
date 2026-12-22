@@ -250,6 +250,10 @@ impl Opened {
         self.changes().is_some_and(|view| view.in_commits)
     }
 
+    pub fn in_files(&self) -> bool {
+        !self.is_asking() && self.changes().is_some_and(|view| !view.in_commits)
+    }
+
     pub fn add_draft(&mut self, span: LineSpan, body: String) -> io::Result<usize> {
         let view = self
             .view
@@ -1297,7 +1301,7 @@ fn hunk_lines(thread: &gh::Thread, indent: &str, cols: usize) -> Vec<Line<'stati
     assert!(tail.len() <= HUNK_LINES_MAX);
 
     tail.iter()
-        .flat_map(|line| row(line, &[], &[], cols))
+        .flat_map(|line| row(line, &[], &[], "", cols))
         .map(|shown| owned_row(shown, indent, cols))
         .collect()
 }
@@ -1482,11 +1486,8 @@ fn ask_finish(is_running: bool, view: &PullView, finish: &mut Option<FinishAsk>)
 fn changes_key(view: &mut PullView, code: KeyCode) -> PullFlow {
     if !view.in_commits {
         let screen = view.screens[view.pick].as_ref().unwrap_or(&view.blank);
-        let is_back = code == KeyCode::Esc
-            && screen.nav.focus == Focus::List
-            && diff::find::query().is_empty();
 
-        if is_back {
+        if code == KeyCode::Esc && screen.nav.focus == Focus::List {
             view.in_commits = true;
             return PullFlow::Done;
         }

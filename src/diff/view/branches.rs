@@ -52,7 +52,7 @@ fn remote_split(branch: &Branch) -> Option<(&str, &str)> {
 pub fn branch_width(tree: &[Entry], width: usize) -> usize {
     let widest = tree
         .iter()
-        .map(|entry| branch_label(entry, false, false, false).width())
+        .map(|entry| branch_label(entry, false, false, false, "").width())
         .max()
         .unwrap_or(0);
 
@@ -63,12 +63,18 @@ pub fn branch_width_of(history: &History) -> usize {
     history
         .rows()
         .into_iter()
-        .map(|k| branch_label(&history.tree[k], false, false, false).width())
+        .map(|k| branch_label(&history.tree[k], false, false, false, "").width())
         .max()
         .unwrap_or(0)
 }
 
-fn branch_label(entry: &Entry, is_shown: bool, is_head: bool, is_collapsed: bool) -> Line<'_> {
+fn branch_label<'a>(
+    entry: &'a Entry,
+    is_shown: bool,
+    is_head: bool,
+    is_collapsed: bool,
+    find: &str,
+) -> Line<'a> {
     let marker = if is_shown { "▌" } else { " " };
     let mut spans = vec![
         Span::styled(marker, Style::new().fg(Color::Magenta)),
@@ -77,13 +83,11 @@ fn branch_label(entry: &Entry, is_shown: bool, is_head: bool, is_collapsed: bool
 
     if entry.file.is_none() {
         let chevron = if is_collapsed { "▸ " } else { "▾ " };
+        let bold = Style::new().add_modifier(Modifier::BOLD);
 
-        spans.push(Span::styled(
-            chevron,
-            Style::new().add_modifier(Modifier::DIM),
-        ));
-        spans.extend(lit(&entry.name, Style::new().add_modifier(Modifier::BOLD)));
-        spans.push(Span::styled("/", Style::new().add_modifier(Modifier::BOLD)));
+        spans.push(Span::styled(chevron, palette::muted()));
+        spans.extend(lit(&entry.name, bold, find));
+        spans.push(Span::styled("/", bold));
 
         return Line::from(spans);
     }
@@ -99,7 +103,7 @@ fn branch_label(entry: &Entry, is_shown: bool, is_head: bool, is_collapsed: bool
     }
 
     spans.push(Span::raw("  "));
-    spans.extend(lit(&entry.name, style));
+    spans.extend(lit(&entry.name, style, find));
 
     Line::from(spans)
 }
@@ -109,6 +113,7 @@ pub fn draw_branches(
     area: Rect,
     history: &History,
     branches: &[Branch],
+    find: &str,
 ) -> Vec<(Rect, Spot)> {
     if area.width == 0 {
         return Vec::new();
@@ -118,7 +123,6 @@ pub fn draw_branches(
         .borders(Borders::RIGHT)
         .border_style(palette::rule());
     let inner = block.inner(area);
-    let shown = history.rows();
     let cursor = (history.focus == Pane::Branches).then_some(palette::tints().branch_select);
 
     frame.render_widget(block, area);
@@ -128,9 +132,9 @@ pub fn draw_branches(
         inner,
         history,
         branches,
-        &shown,
         cursor,
         history.branch,
+        find,
     )
 }
 
@@ -139,10 +143,11 @@ pub fn draw_branch_rows(
     area: Rect,
     history: &History,
     branches: &[Branch],
-    shown: &[usize],
     cursor: Option<Color>,
     marked: Option<usize>,
+    find: &str,
 ) -> Vec<(Rect, Spot)> {
+    let shown = history.rows();
     let at = shown.iter().position(|&k| k == history.entry).unwrap_or(0);
     let first = at.saturating_sub((area.height as usize).saturating_sub(1));
     let mut rows = Vec::new();
@@ -155,7 +160,7 @@ pub fn draw_branch_rows(
             None => entry.file.is_some() && entry.file == marked,
         };
         let is_head = entry.file.is_some_and(|branch| branches[branch].is_head);
-        let label = branch_label(entry, is_marked, is_head, history.collapsed[k]);
+        let label = branch_label(entry, is_marked, is_head, history.collapsed[k], find);
 
         frame.render_widget(label, rect);
 
@@ -223,7 +228,7 @@ pub fn branches_key(state: &mut State, code: KeyCode) {
         }
         (KeyCode::Char('l'), Some(_)) => {}
         (code, _) => {
-            if let Err(err) = branch_key(history, code, &state.branches) {
+            if let Err(err) = branch_key(history, code, &state.branches, &mut state.find) {
                 state.notice = Some(failure(&err));
             }
         }
@@ -234,6 +239,7 @@ pub fn branch_key(
     history: &mut History,
     code: KeyCode,
     branches: &[Branch],
+    find: &mut String,
 ) -> io::Result<Option<usize>> {
     if history.tree.is_empty() {
         return Ok(None);
@@ -245,14 +251,13 @@ pub fn branch_key(
 
     match code {
         KeyCode::Char('n') | KeyCode::Char('N') => {
-            let query = diff::find::query();
-            let hit = |k: usize| name_hit(&history.tree[shown[k]], &query);
+            let hit = |k: usize| name_hit(&history.tree[shown[k]], find);
 
             if let Some(k) = step(shown.len(), at, code == KeyCode::Char('n'), hit) {
                 history.entry = shown[k];
             }
         }
-        KeyCode::Esc => diff::find::set(""),
+        KeyCode::Esc => find.clear(),
         KeyCode::Char('j') | KeyCode::Down => history.entry = shown[(at + 1).min(shown.len() - 1)],
         KeyCode::Char('k') | KeyCode::Up => history.entry = shown[at.saturating_sub(1)],
         KeyCode::Char('g') | KeyCode::Home => history.entry = shown[0],
