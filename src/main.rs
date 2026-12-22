@@ -21,7 +21,7 @@ enum Commands {
     },
     Task {
         #[command(subcommand)]
-        cmd: tasker::Cmd,
+        cmd: Option<tasker::Cmd>,
     },
     Upgrade,
 }

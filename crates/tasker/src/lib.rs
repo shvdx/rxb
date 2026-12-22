@@ -9,6 +9,7 @@ use rusqlite::Connection;
 use unicode_width::UnicodeWidthStr;
 
 mod db;
+mod view;
 
 use db::{Project, State, Task};
 
@@ -29,14 +30,21 @@ pub enum Cmd {
     Mv { id: String, state: State },
 }
 
-pub fn run(cmd: Cmd) -> io::Result<()> {
+pub fn run(cmd: Option<Cmd>) -> io::Result<()> {
     let conn = db::open(&db_path()?).map_err(io::Error::other)?;
+
+    let Some(cmd) = cmd else {
+        return view::run(&conn);
+    };
 
     match cmd {
         Cmd::Init { key, name } => init(&conn, &key, name),
         Cmd::Add { title } => add(&conn, &title),
         Cmd::Ls => ls(&conn),
-        Cmd::Mv { id, state } => mv(&conn, &id, state),
+        Cmd::Mv { id, state } => {
+            println!("{} => {}", move_task(&conn, &id, state)?, state.as_str());
+            Ok(())
+        }
     }
 }
 
@@ -154,7 +162,7 @@ fn pad(text: &str, width: usize) -> String {
     format!("{text}{}", " ".repeat(gap))
 }
 
-fn mv(conn: &Connection, id: &str, state: State) -> io::Result<()> {
+fn move_task(conn: &Connection, id: &str, state: State) -> io::Result<String> {
     let (key, num) = parse_id(id).ok_or_else(|| {
         io::Error::other(format!("{id:?} is not a task id, they look like RXB-1"))
     })?;
@@ -163,8 +171,7 @@ fn mv(conn: &Connection, id: &str, state: State) -> io::Result<()> {
         return Err(io::Error::other(format!("no task {key}-{num}")));
     }
 
-    println!("{key}-{num} => {}", state.as_str());
-    Ok(())
+    Ok(format!("{key}-{num}"))
 }
 
 fn parse_id(id: &str) -> Option<(String, u32)> {
