@@ -23,14 +23,19 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use crate::{
     Columns, GROUPS, NO_PROJECT, add_task, current_project,
     db::{self, Project, State, Task},
+    delete_task,
     input::Input,
     move_task, pad, rename_task,
 };
 
 const REFRESH: Duration = Duration::from_secs(1);
-const KEYS: &str = " a add · e edit · b backlog · n next · s doing · d done · p project · q quit";
+const KEYS: [&str; 2] = [
+    " j/k move · a add · e edit · x delete · p project · q quit",
+    " b backlog · n next · s doing · d done",
+];
 const CHOOSE_KEYS: &str = " j/k move · enter choose · esc cancel";
 const WRITE_KEYS: &str = " enter save · esc cancel";
+const DELETE_KEYS: &str = " x delete · esc cancel";
 const CHOICE_ROWS_MAX: usize = 8;
 const TITLE_WIDTH_MIN: usize = 24;
 
@@ -46,6 +51,10 @@ enum Mode {
     Write {
         target: Target,
         input: Input,
+    },
+    Delete {
+        id: String,
+        title: String,
     },
 }
 
@@ -172,6 +181,10 @@ impl Today {
                 self.write_key(conn, key.code);
                 true
             }
+            Mode::Delete { .. } => {
+                self.delete_key(conn, key.code);
+                true
+            }
         }
     }
 
@@ -182,6 +195,7 @@ impl Today {
             KeyCode::Char('k') | KeyCode::Up => self.pick(self.picked.saturating_sub(1)),
             KeyCode::Char('a') => self.start_add(conn),
             KeyCode::Char('e') => self.start_edit(),
+            KeyCode::Char('x') => self.start_delete(),
             KeyCode::Char('p') => self.start_show(conn),
             KeyCode::Char('b') => self.move_picked(conn, State::Backlog),
             KeyCode::Char('n') => self.move_picked(conn, State::Next),
@@ -333,6 +347,33 @@ impl Today {
         }
     }
 
+    fn start_delete(&mut self) {
+        if let Some(task) = self.tasks.get(self.picked) {
+            self.mode = Mode::Delete {
+                id: task.id.clone(),
+                title: task.title.clone(),
+            };
+        }
+    }
+
+    fn delete_key(&mut self, conn: &Connection, code: KeyCode) {
+        let Mode::Delete { id, .. } = &self.mode else {
+            return;
+        };
+
+        match code {
+            KeyCode::Char('x') => {
+                let result = delete_task(conn, id);
+
+                self.mode = Mode::List;
+                self.refresh(conn);
+                self.action_error = result.err().map(|err| err.to_string());
+            }
+            KeyCode::Esc => self.mode = Mode::List,
+            _ => {}
+        }
+    }
+
     fn paste(&mut self, text: &str) {
         if let Mode::Write { input, .. } = &mut self.mode {
             input.paste(text);
@@ -410,7 +451,10 @@ fn foot_lines(today: &Today, width: usize) -> (Vec<Line<'static>>, Option<u16>) 
     let mut cursor = None;
 
     let keys = match &today.mode {
-        Mode::List => KEYS,
+        Mode::List => {
+            lines.push(Line::from(KEYS[0]));
+            KEYS[1]
+        }
         Mode::Choose {
             question,
             choices,
@@ -428,6 +472,13 @@ fn foot_lines(today: &Today, width: usize) -> (Vec<Line<'static>>, Option<u16>) 
             cursor = u16::try_from((label.width() + column).min(width.saturating_sub(1))).ok();
             lines.push(Line::from(format!("{label}{text}")));
             WRITE_KEYS
+        }
+        Mode::Delete { id, title } => {
+            let label = format!(" delete {id} ");
+            let title = shorten(title, width.saturating_sub(label.width() + 3));
+
+            lines.push(Line::from(format!("{label}\"{title}\"?")).bold());
+            DELETE_KEYS
         }
     };
 
@@ -625,7 +676,7 @@ mod tests {
             " Backlog 1",
             "   APP-1   Login            app",
         ];
-        assert_eq!(screen(&mut today, 31, 9)[..7], expected);
+        assert_eq!(screen(&mut today, 31, 10)[..7], expected);
     }
 
     #[test]
@@ -693,6 +744,22 @@ mod tests {
 
         today.on_key(&conn, KeyCode::Enter.into());
         assert_eq!(today.tasks[0].title, "Fix login");
+    }
+
+    #[test]
+    fn deleting_takes_two_presses() {
+        let conn = conn_with(&["Login", "Upload"]);
+        let mut today = Today::default();
+        today.load(&conn).unwrap();
+
+        press(&mut today, &conn, "xd");
+        assert_eq!(screen(&mut today, 60, 12)[10], " delete APP-1 \"Login\"?");
+        assert_eq!(today.tasks.len(), 2);
+
+        press(&mut today, &conn, "x");
+        assert_eq!(today.tasks.len(), 1);
+        assert_eq!(today.tasks[today.picked].id, "APP-2");
+        assert!(today.tasks[0].state == State::Backlog);
     }
 
     #[test]

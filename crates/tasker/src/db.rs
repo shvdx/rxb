@@ -2,36 +2,11 @@ use std::path::Path;
 
 use clap::ValueEnum;
 use rusqlite::{
-    Connection, OptionalExtension, Result, Row, Transaction, TransactionBehavior, params,
+    Connection, OptionalExtension, Result, Row, params,
     types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, ValueRef},
 };
 
-const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS project (
-  id   INTEGER PRIMARY KEY,
-  key  TEXT NOT NULL UNIQUE,
-  name TEXT NOT NULL,
-  root TEXT NOT NULL UNIQUE
-);
-CREATE TABLE IF NOT EXISTS task (
-  id      INTEGER PRIMARY KEY,
-  project INTEGER NOT NULL REFERENCES project(id),
-  num     INTEGER NOT NULL,
-  title   TEXT NOT NULL,
-  state   TEXT NOT NULL DEFAULT 'backlog'
-          CHECK (state IN ('backlog', 'next', 'doing', 'done')),
-  created INTEGER NOT NULL DEFAULT (unixepoch()),
-  done_at INTEGER,
-  UNIQUE (project, num)
-);
-";
-
-const ADD_UPDATED: &str = "
-ALTER TABLE task ADD COLUMN updated INTEGER NOT NULL DEFAULT 0;
-UPDATE task SET updated = COALESCE(done_at, created);
-";
-
-const VERSION: i64 = 1;
+use crate::migrations;
 
 #[derive(Clone)]
 pub struct Project {
@@ -96,24 +71,7 @@ pub fn open(path: &Path) -> Result<Connection> {
 
 fn init(conn: &Connection) -> Result<()> {
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
-
-    if version(conn)? >= VERSION {
-        return Ok(());
-    }
-
-    let change = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
-
-    if version(&change)? < 1 {
-        change.execute_batch(SCHEMA)?;
-        change.execute_batch(ADD_UPDATED)?;
-    }
-
-    change.pragma_update(None, "user_version", VERSION)?;
-    change.commit()
-}
-
-fn version(conn: &Connection) -> Result<i64> {
-    conn.query_row("PRAGMA user_version", [], |row| row.get(0))
+    migrations::run(conn)
 }
 
 pub fn key_owner(conn: &Connection, key: &str) -> Result<Option<String>> {
@@ -174,8 +132,9 @@ pub fn recent_tasks(conn: &Connection) -> Result<Vec<Task>> {
                 strftime('%Y-%m-%d %H:%M', t.updated, 'unixepoch', 'localtime'),
                 p.id, p.key, p.name
          FROM task t JOIN project p ON p.id = t.project
-         WHERE t.state <> 'done'
-            OR t.done_at >= unixepoch('now', 'localtime', 'start of day', '-1 day', 'utc')
+         WHERE t.deleted_at IS NULL
+           AND (t.state <> 'done'
+                OR t.done_at >= unixepoch('now', 'localtime', 'start of day', '-1 day', 'utc'))
          ORDER BY t.done_at DESC, t.id",
     )?;
 
@@ -202,7 +161,8 @@ pub fn set_state(conn: &Connection, key: &str, num: u32, state: State) -> Result
          SET state = ?3,
              updated = CASE WHEN state = ?3 THEN updated ELSE unixepoch() END,
              done_at = CASE WHEN ?3 = 'done' THEN COALESCE(done_at, unixepoch()) END
-         WHERE num = ?2 AND project = (SELECT id FROM project WHERE key = ?1)",
+         WHERE num = ?2 AND project = (SELECT id FROM project WHERE key = ?1)
+           AND deleted_at IS NULL",
         params![key, num, state],
     )?;
 
@@ -214,8 +174,21 @@ pub fn set_title(conn: &Connection, key: &str, num: u32, title: &str) -> Result<
         "UPDATE task
          SET title = ?3,
              updated = CASE WHEN title = ?3 THEN updated ELSE unixepoch() END
-         WHERE num = ?2 AND project = (SELECT id FROM project WHERE key = ?1)",
+         WHERE num = ?2 AND project = (SELECT id FROM project WHERE key = ?1)
+           AND deleted_at IS NULL",
         params![key, num, title],
+    )?;
+
+    Ok(changed == 1)
+}
+
+pub fn delete(conn: &Connection, key: &str, num: u32) -> Result<bool> {
+    let changed = conn.execute(
+        "UPDATE task
+         SET deleted_at = unixepoch()
+         WHERE num = ?2 AND project = (SELECT id FROM project WHERE key = ?1)
+           AND deleted_at IS NULL",
+        params![key, num],
     )?;
 
     Ok(changed == 1)
@@ -249,27 +222,22 @@ mod tests {
     }
 
     #[test]
-    fn an_older_database_gets_the_updated_time() {
+    fn only_a_real_change_updates_the_time() {
         let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(SCHEMA).unwrap();
+        init(&conn).unwrap();
+
         register(&conn, "ONE", "one", "/one").unwrap();
-        conn.execute_batch(
-            "INSERT INTO task (project, num, title, state, created, done_at)
-             VALUES (1, 1, 'open', 'next', 100, NULL), (1, 2, 'finished', 'done', 100, 200);",
-        )
-        .unwrap();
+        let project = project_at(&conn, "/one").unwrap().unwrap();
+        add(&conn, project.id, "a").unwrap();
+        conn.execute_batch("UPDATE task SET updated = 100;")
+            .unwrap();
 
-        init(&conn).unwrap();
-        init(&conn).unwrap();
-
-        assert_eq!(updated_of(&conn, 1), 100);
-        assert_eq!(updated_of(&conn, 2), 200);
-
-        set_state(&conn, "ONE", 1, State::Next).unwrap();
+        set_state(&conn, "ONE", 1, State::Backlog).unwrap();
+        set_title(&conn, "ONE", 1, "a").unwrap();
         assert_eq!(updated_of(&conn, 1), 100);
 
-        set_state(&conn, "ONE", 1, State::Doing).unwrap();
-        assert!(updated_of(&conn, 1) > 200);
+        set_title(&conn, "ONE", 1, "b").unwrap();
+        assert!(updated_of(&conn, 1) > 100);
     }
 
     fn updated_of(conn: &Connection, num: i64) -> i64 {
@@ -277,6 +245,25 @@ mod tests {
             row.get(0)
         })
         .unwrap()
+    }
+
+    #[test]
+    fn a_deleted_task_is_hidden_and_its_number_stays_taken() {
+        let conn = Connection::open_in_memory().unwrap();
+        init(&conn).unwrap();
+
+        register(&conn, "ONE", "one", "/one").unwrap();
+        let project = project_at(&conn, "/one").unwrap().unwrap();
+        add(&conn, project.id, "a").unwrap();
+        add(&conn, project.id, "b").unwrap();
+
+        assert!(delete(&conn, "ONE", 2).unwrap());
+
+        assert!(!delete(&conn, "ONE", 2).unwrap());
+        assert!(!set_state(&conn, "ONE", 2, State::Done).unwrap());
+        assert!(!set_title(&conn, "ONE", 2, "c").unwrap());
+        assert_eq!(recent_tasks(&conn).unwrap().len(), 1);
+        assert_eq!(add(&conn, project.id, "d").unwrap(), 3);
     }
 
     #[test]

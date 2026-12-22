@@ -10,6 +10,7 @@ use unicode_width::UnicodeWidthStr;
 
 mod db;
 mod input;
+mod migrations;
 mod view;
 
 use db::{Project, State, Task};
@@ -212,6 +213,13 @@ fn rename_task(conn: &Connection, id: &str, title: &str) -> io::Result<String> {
     let title = checked_title(title)?;
     let (key, num) = parse_id(id)?;
     let found = db::set_title(conn, &key, num, title).map_err(io::Error::other)?;
+
+    found_id(found, &key, num)
+}
+
+fn delete_task(conn: &Connection, id: &str) -> io::Result<String> {
+    let (key, num) = parse_id(id)?;
+    let found = db::delete(conn, &key, num).map_err(io::Error::other)?;
 
     found_id(found, &key, num)
 }
