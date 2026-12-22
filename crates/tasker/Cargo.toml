@@ -1,0 +1,9 @@
+[package]
+name = "tasker"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+clap.workspace = true
+rusqlite = { version = "0.44.0", features = ["bundled"] }
