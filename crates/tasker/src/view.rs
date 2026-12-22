@@ -33,15 +33,25 @@ use crate::{
 
 const REFRESH: Duration = Duration::from_secs(1);
 const KEYS: [&str; 2] = [
-    " j/k move · J/K reorder · a add · e edit · o notes · x delete",
+    " j/k move · J/K reorder · a add · e edit · o notes · x delete · / search",
     " b backlog · n next · s doing · d done · p project · q quit",
 ];
 const CHOOSE_KEYS: &str = " j/k move · enter choose · esc cancel";
 const WRITE_KEYS: &str = " enter save · esc cancel";
+const SEARCH_KEYS: &str = " enter keep · esc clear";
 const DELETE_KEYS: &str = " x delete · esc cancel";
 const LIST_ROWS_MIN: u16 = 8;
 const CHOICE_ROWS_MAX: usize = 8;
 const TITLE_WIDTH_MIN: usize = 24;
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    #[default]
+    Today,
+    All,
+}
+
+const TABS: [(Tab, &str); 2] = [(Tab::Today, " 1 Today "), (Tab::All, " 2 All ")];
 
 #[derive(Default)]
 enum Mode {
@@ -60,6 +70,7 @@ enum Mode {
         id: String,
         title: String,
     },
+    Search(Input),
 }
 
 impl Mode {
@@ -109,10 +120,12 @@ impl Choice {
 
 #[derive(Default)]
 struct Today {
+    tab: Tab,
     tasks: Vec<Task>,
     picked: usize,
     top: usize,
     only: Option<Project>,
+    find: String,
     mode: Mode,
     action_error: Option<String>,
     read_error: Option<String>,
@@ -163,7 +176,7 @@ fn event_loop(
         let event = event::read()?;
 
         if let Event::Paste(text) = &event {
-            today.paste(text);
+            today.paste(conn, text);
         }
 
         let Event::Key(key) = event else {
@@ -228,6 +241,7 @@ impl Today {
             Mode::Choose { .. } => self.choose_key(conn, key.code),
             Mode::Write { .. } => self.write_key(conn, key.code),
             Mode::Delete { .. } => self.delete_key(conn, key.code),
+            Mode::Search(_) => self.search_key(conn, key.code),
         }
 
         After::Nothing
@@ -237,6 +251,10 @@ impl Today {
         match code {
             KeyCode::Char('q') => return After::Quit,
             KeyCode::Char('o') => return After::EditNotes,
+            KeyCode::Char('1') => self.open_tab(conn, Tab::Today),
+            KeyCode::Char('2') => self.open_tab(conn, Tab::All),
+            KeyCode::Char('/') => self.start_search(conn),
+            KeyCode::Esc => self.search(conn, String::new()),
             KeyCode::Char('j') | KeyCode::Down => self.pick(self.picked + 1),
             KeyCode::Char('k') | KeyCode::Up => self.pick(self.picked.saturating_sub(1)),
             KeyCode::Char('J') => self.reorder(conn, self.picked.checked_add(1)),
@@ -408,7 +426,11 @@ impl Today {
                 Ok(id) => {
                     self.mode = Mode::List;
                     self.refresh(conn);
-                    self.pick_id(&id);
+
+                    if !self.pick_id(&id) {
+                        self.search(conn, String::new());
+                        self.pick_id(&id);
+                    }
                 }
                 Err(err) => self.action_error = Some(err.to_string()),
             },
@@ -443,9 +465,56 @@ impl Today {
         }
     }
 
-    fn paste(&mut self, text: &str) {
-        if let Mode::Write { input, .. } = &mut self.mode {
-            input.paste(text);
+    fn open_tab(&mut self, conn: &Connection, tab: Tab) {
+        self.tab = tab;
+
+        if tab == Tab::Today {
+            self.find.clear();
+        }
+
+        self.refresh(conn);
+    }
+
+    fn start_search(&mut self, conn: &Connection) {
+        self.mode = Mode::Search(Input::new(&self.find));
+        self.open_tab(conn, Tab::All);
+    }
+
+    fn search_key(&mut self, conn: &Connection, code: KeyCode) {
+        let Mode::Search(input) = &mut self.mode else {
+            return;
+        };
+
+        match code {
+            KeyCode::Enter => self.mode = Mode::List,
+            KeyCode::Esc => {
+                self.mode = Mode::List;
+                self.search(conn, String::new());
+            }
+            _ => {
+                input.on_key(code);
+                let find = input.text().to_owned();
+                self.search(conn, find);
+            }
+        }
+    }
+
+    fn search(&mut self, conn: &Connection, find: String) {
+        if self.find != find {
+            self.find = find;
+            self.refresh(conn);
+        }
+    }
+
+    fn paste(&mut self, conn: &Connection, text: &str) {
+        match &mut self.mode {
+            Mode::Write { input, .. } => input.paste(text),
+            Mode::Search(input) => {
+                input.paste(text);
+                let find = input.text().to_owned();
+                self.search(conn, find);
+            }
+            _ => {}
         }
     }
 
@@ -460,7 +529,13 @@ impl Today {
     fn load(&mut self, conn: &Connection) -> io::Result<()> {
         let picked = self.tasks.get(self.picked).map(|task| task.id.clone());
 
-        self.tasks = db::recent_tasks(conn).map_err(io::Error::other)?;
+        let tasks = match self.tab {
+            Tab::Today => db::recent_tasks(conn),
+            Tab::All => db::all_tasks(conn),
+        };
+
+        self.tasks = tasks.map_err(io::Error::other)?;
+        self.tasks.retain(|task| is_match(task, &self.find));
 
         if let Some(only) = &self.only {
             self.tasks.retain(|task| task.project.id == only.id);
@@ -478,15 +553,27 @@ impl Today {
         Ok(())
     }
 
-    fn pick_id(&mut self, id: &str) {
-        if let Some(index) = self.tasks.iter().position(|task| task.id == id) {
+    fn pick_id(&mut self, id: &str) -> bool {
+        let index = self.tasks.iter().position(|task| task.id == id);
+
+        if let Some(index) = index {
             self.picked = index;
         }
+
+        index.is_some()
     }
 
     fn count(&self, state: State) -> usize {
         self.tasks.iter().filter(|task| task.state == state).count()
     }
+}
+
+fn is_match(task: &Task, find: &str) -> bool {
+    let text = format!("{} {} {}", task.id, task.title, task.notes).to_lowercase();
+
+    find.to_lowercase()
+        .split_whitespace()
+        .all(|word| text.contains(word))
 }
 
 fn draw(frame: &mut Frame, today: &mut Today) {
@@ -515,7 +602,7 @@ fn draw(frame: &mut Frame, today: &mut Today) {
     let visible = lines.into_iter().skip(today.top).take(body.height.into());
 
     frame.render_widget(
-        Paragraph::new(vec![summary(today), date_labels(&columns)]),
+        Paragraph::new(vec![header(today), date_labels(&columns)]),
         head,
     );
     frame.render_widget(Paragraph::new(visible.collect::<Vec<_>>()), body);
@@ -548,13 +635,18 @@ fn foot_lines(today: &Today, width: usize) -> (Vec<Line<'static>>, Option<u16>) 
             CHOOSE_KEYS
         }
         Mode::Write { target, input } => {
-            let label = target.label();
-            let room = width.saturating_sub(label.width() + 1);
-            let (text, column) = input.visible(room);
+            let (line, column) = input_line(&target.label(), input, width);
 
-            cursor = u16::try_from((label.width() + column).min(width.saturating_sub(1))).ok();
-            lines.push(Line::from(format!("{label}{text}")));
+            cursor = column;
+            lines.push(line);
             WRITE_KEYS
+        }
+        Mode::Search(input) => {
+            let (line, column) = input_line(" search: ", input, width);
+
+            cursor = column;
+            lines.push(line);
+            SEARCH_KEYS
         }
         Mode::Delete { id, title } => {
             let label = format!(" delete {id} ");
@@ -576,6 +668,17 @@ fn foot_lines(today: &Today, width: usize) -> (Vec<Line<'static>>, Option<u16>) 
     (lines, cursor)
 }
 
+fn input_line(label: &str, input: &Input, width: usize) -> (Line<'static>, Option<u16>) {
+    let room = width.saturating_sub(label.width() + 1);
+    let (text, column) = input.visible(room);
+    let column = (label.width() + column).min(width.saturating_sub(1));
+
+    (
+        Line::from(format!("{label}{text}")),
+        u16::try_from(column).ok(),
+    )
+}
+
 fn choice_lines(choices: &[Choice], picked: usize) -> Vec<Line<'static>> {
     let key_width = choices.iter().map(|choice| choice.label().0.width()).max();
     let top = (picked + 1).saturating_sub(CHOICE_ROWS_MAX);
@@ -592,20 +695,49 @@ fn choice_lines(choices: &[Choice], picked: usize) -> Vec<Line<'static>> {
         .collect()
 }
 
-fn summary(today: &Today) -> Line<'static> {
-    let doing = today.count(State::Doing);
-    let done = today.count(State::Done);
-    let project = match &today.only {
-        Some(project) => format!(" · {}", project.name),
-        None => String::new(),
-    };
+fn header(today: &Today) -> Line<'static> {
+    let bands = theme::tints().tab_bands;
+    let mut spans = vec![Span::raw(" ")];
 
-    Line::from(vec![
-        Span::from(" Today").bold(),
-        Span::from(format!(
-            "{project} · {doing} in progress · {done} done since yesterday"
-        )),
-    ])
+    for ((tab, name), (bg, text)) in TABS.into_iter().zip(bands) {
+        let style = if tab == today.tab {
+            Style::new().fg(text).bg(bg).bold()
+        } else {
+            Style::new()
+        };
+
+        spans.push(Span::styled(name, style));
+        spans.push(Span::raw(" "));
+    }
+
+    spans.push(Span::raw(format!(" {}", summary(today))));
+    Line::from(spans)
+}
+
+fn summary(today: &Today) -> String {
+    let done = today.count(State::Done);
+    let mut parts = Vec::new();
+
+    if let Some(project) = &today.only {
+        parts.push(project.name.clone());
+    }
+
+    match today.tab {
+        Tab::Today => {
+            parts.push(format!("{} in progress", today.count(State::Doing)));
+            parts.push(format!("{done} done since yesterday"));
+        }
+        Tab::All => {
+            parts.push(format!("{} open", today.tasks.len() - done));
+            parts.push(format!("{done} done"));
+        }
+    }
+
+    if !today.find.is_empty() && matches!(today.mode, Mode::List) {
+        parts.push(format!("search \"{}\", esc clears it", today.find));
+    }
+
+    parts.join(" · ")
 }
 
 fn date_labels(columns: &Columns) -> Line<'static> {
@@ -638,7 +770,11 @@ fn fitted_columns(tasks: &[Task], width: usize) -> Columns {
 
 fn body_lines(today: &Today, columns: &Columns) -> (Vec<Line<'static>>, usize) {
     if today.tasks.is_empty() {
-        let hint = " no open or recent tasks, press a to add one";
+        let hint = match (today.find.is_empty(), today.tab) {
+            (false, _) => " nothing matches",
+            (true, Tab::Today) => " no open or recent tasks, press a to add one",
+            (true, Tab::All) => " no tasks yet, press a to add one",
+        };
         return (vec![Line::from(hint)], 0);
     }
 
@@ -652,7 +788,7 @@ fn body_lines(today: &Today, columns: &Columns) -> (Vec<Line<'static>>, usize) {
                 lines.push(Line::default());
             }
 
-            lines.push(heading_line(task.state, today.count(task.state)));
+            lines.push(heading_line(task.state, today));
             heading = Some(task.state);
         }
 
@@ -674,15 +810,17 @@ fn body_lines(today: &Today, columns: &Columns) -> (Vec<Line<'static>>, usize) {
     (lines, picked_at)
 }
 
-fn heading_line(state: State, count: usize) -> Line<'static> {
-    let name = GROUPS
-        .iter()
-        .find(|(_, group)| *group == state)
-        .map_or("", |(name, _)| name);
+fn heading_line(state: State, today: &Today) -> Line<'static> {
+    let group = GROUPS.iter().find(|(_, group)| *group == state);
+
+    let name = match (today.tab, state) {
+        (Tab::All, State::Done) => "Done",
+        _ => group.map_or("", |(name, _)| name),
+    };
 
     Line::from(vec![
         Span::styled(format!(" {name}"), Style::new().fg(color_of(state)).bold()),
-        Span::from(format!(" {count}")),
+        Span::from(format!(" {}", today.count(state))),
     ])
 }
 
@@ -776,7 +914,7 @@ mod tests {
         press(&mut today, &conn, "js");
 
         let expected = [
-            " Today · 1 in progress · 0 done",
+            "  1 Today   2 All   1 in progre",
             "",
             " In progress 1",
             " ▌ APP-2   A title that…    app",
@@ -803,7 +941,7 @@ mod tests {
         press(&mut today, &conn, "j");
         today.on_key(&conn, KeyCode::Enter.into());
         press(&mut today, &conn, "quit");
-        today.paste("ting\nsd");
+        today.paste(&conn, "ting\nsd");
         assert_eq!(
             screen(&mut today, 40, 12)[10],
             " new task in ARC: quitting sd"
@@ -826,7 +964,9 @@ mod tests {
         press(&mut today, &conn, "pj");
         today.on_key(&conn, KeyCode::Enter.into());
         assert!(today.tasks.is_empty());
-        assert!(screen(&mut today, 60, 14)[0].starts_with(" Today · arc · 0 in progress"));
+        assert!(
+            screen(&mut today, 60, 14)[0].starts_with("  1 Today   2 All   arc · 0 in progress")
+        );
 
         press(&mut today, &conn, "aUpload");
         today.on_key(&conn, KeyCode::Enter.into());
@@ -911,6 +1051,33 @@ mod tests {
 
         let rows = screen(&mut today, 80, 19);
         assert!(!rows.iter().any(|row| row.contains("token")));
+    }
+
+    #[test]
+    fn all_shows_old_tasks_and_search_looks_there() {
+        let conn = conn_with(&["Login page", "Upload", "Old login"]);
+        move_task(&conn, "APP-3", State::Done).unwrap();
+        save_notes(&conn, "APP-2", "same page as the login").unwrap();
+        conn.execute_batch("UPDATE task SET done_at = 1 WHERE num = 3;")
+            .unwrap();
+        let mut today = Today::default();
+        today.load(&conn).unwrap();
+        assert_eq!(today.tasks.len(), 2);
+
+        press(&mut today, &conn, "/LOGIN page");
+        assert_eq!(titles(&today), ["Login page", "Upload"]);
+
+        today.on_key(&conn, KeyCode::Esc.into());
+        assert_eq!(titles(&today), ["Login page", "Upload", "Old login"]);
+
+        press(&mut today, &conn, "/old");
+        today.on_key(&conn, KeyCode::Enter.into());
+        press(&mut today, &conn, "aNew one");
+        today.on_key(&conn, KeyCode::Enter.into());
+        assert_eq!(today.tasks[today.picked].title, "New one");
+
+        press(&mut today, &conn, "1");
+        assert_eq!(today.tasks.len(), 3);
     }
 
     #[test]

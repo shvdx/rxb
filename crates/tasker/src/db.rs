@@ -130,6 +130,14 @@ pub fn add(conn: &Connection, project: i64, title: &str) -> Result<i64> {
 }
 
 pub fn recent_tasks(conn: &Connection) -> Result<Vec<Task>> {
+    tasks(conn, false)
+}
+
+pub fn all_tasks(conn: &Connection) -> Result<Vec<Task>> {
+    tasks(conn, true)
+}
+
+fn tasks(conn: &Connection, with_old_done: bool) -> Result<Vec<Task>> {
     let mut query = conn.prepare(
         "SELECT p.key || '-' || t.num, t.title, t.state,
                 t.updated,
@@ -137,12 +145,12 @@ pub fn recent_tasks(conn: &Connection) -> Result<Vec<Task>> {
                 strftime('%Y-%m-%d', t.created, 'unixepoch', 'localtime'), t.notes
          FROM task t JOIN project p ON p.id = t.project
          WHERE t.deleted_at IS NULL
-           AND (t.state <> 'done'
+           AND (?1 OR t.state <> 'done'
                 OR t.done_at >= unixepoch('now', 'localtime', 'start of day', '-1 day', 'utc'))
          ORDER BY t.done_at DESC, t.position",
     )?;
 
-    let tasks = query.query_map([], |row| {
+    let tasks = query.query_map([with_old_done], |row| {
         Ok(Task {
             id: row.get(0)?,
             title: one_line(row.get(1)?),
