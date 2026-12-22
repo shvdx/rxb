@@ -38,6 +38,12 @@ pub struct Activity {
     pub entry: Entry,
 }
 
+impl Activity {
+    pub fn is_comment(&self) -> bool {
+        matches!(self.entry, Entry::Comment(_))
+    }
+}
+
 pub enum Entry {
     Added,
     Comment(String),

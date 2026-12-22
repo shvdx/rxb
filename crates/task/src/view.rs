@@ -421,7 +421,7 @@ impl View {
         };
 
         match db::activity(conn, task.row_id, &self.author) {
-            Ok(activity) => self.page = Some(Page::new(task.clone(), activity)),
+            Ok(activity) => self.page = Some(Page::new(task.clone(), activity, &self.author)),
             Err(err) => self.action_error = Some(err.to_string()),
         }
 
@@ -1392,8 +1392,8 @@ mod tests {
         assert_eq!(rows[7], " me added it · just now");
         assert_eq!(rows[8], " me moved it to done · just now");
         assert_eq!(
-            rows[10..12],
-            [" claude (rxb-tm) · just now · new", "   see #16"]
+            rows[11..13],
+            [" claude (rxb-tm) · just now · new", " │ see #16"]
         );
 
         press(&mut view, &conn, "jd");
