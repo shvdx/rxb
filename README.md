@@ -150,8 +150,8 @@ deleted tasks are never used again.
 
 | Key                   | Does                                       |
 | --------------------- | ------------------------------------------ |
-| `1` / `2`             | Today, All                                 |
-| `j` / `k`             | move                                       |
+| `tab` / `S-tab`       | switch between Today and All               |
+| `j` / `k`, `gg` / `G` | move, top, bottom                          |
 | `J` / `K`             | move the task down or up in its group      |
 | `b` / `n` / `s` / `d` | to backlog, up next, in progress, done     |
 | `a`                   | add a task                                 |

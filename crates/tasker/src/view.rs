@@ -1,5 +1,6 @@
 use std::{
     io::{self, IsTerminal},
+    mem,
     time::Duration,
 };
 
@@ -34,7 +35,7 @@ use crate::{
 const REFRESH: Duration = Duration::from_secs(1);
 const KEYS: [&str; 2] = [
     " j/k move · J/K reorder · a add · e edit · o notes · x delete · / search",
-    " b backlog · n next · s doing · d done · p project · q quit",
+    " b backlog · n next · s doing · d done · p project · tab tabs · q quit",
 ];
 const CHOOSE_KEYS: &str = " j/k move · enter choose · esc cancel";
 const WRITE_KEYS: &str = " enter save · esc cancel";
@@ -51,7 +52,7 @@ enum Tab {
     All,
 }
 
-const TABS: [(Tab, &str); 2] = [(Tab::Today, " 1 Today "), (Tab::All, " 2 All ")];
+const TABS: [(Tab, &str); 2] = [(Tab::Today, " Today "), (Tab::All, " All ")];
 
 #[derive(Default)]
 enum Mode {
@@ -126,6 +127,7 @@ struct Today {
     top: usize,
     only: Option<Project>,
     find: String,
+    pending_g: bool,
     mode: Mode,
     action_error: Option<String>,
     read_error: Option<String>,
@@ -248,11 +250,18 @@ impl Today {
     }
 
     fn list_key(&mut self, conn: &Connection, code: KeyCode) -> After {
+        let after_g = mem::take(&mut self.pending_g);
+
         match code {
             KeyCode::Char('q') => return After::Quit,
             KeyCode::Char('o') => return After::EditNotes,
-            KeyCode::Char('1') => self.open_tab(conn, Tab::Today),
-            KeyCode::Char('2') => self.open_tab(conn, Tab::All),
+            KeyCode::Tab | KeyCode::BackTab => match self.tab {
+                Tab::Today => self.open_tab(conn, Tab::All),
+                Tab::All => self.open_tab(conn, Tab::Today),
+            },
+            KeyCode::Char('g') if !after_g => self.pending_g = true,
+            KeyCode::Char('g') | KeyCode::Home => self.pick(0),
+            KeyCode::Char('G') | KeyCode::End => self.pick(usize::MAX),
             KeyCode::Char('/') => self.start_search(conn),
             KeyCode::Esc => self.search(conn, String::new()),
             KeyCode::Char('j') | KeyCode::Down => self.pick(self.picked + 1),
@@ -914,7 +923,7 @@ mod tests {
         press(&mut today, &conn, "js");
 
         let expected = [
-            "  1 Today   2 All   1 in progre",
+            "  Today   All   1 in progress ·",
             "",
             " In progress 1",
             " ▌ APP-2   A title that…    app",
@@ -964,9 +973,7 @@ mod tests {
         press(&mut today, &conn, "pj");
         today.on_key(&conn, KeyCode::Enter.into());
         assert!(today.tasks.is_empty());
-        assert!(
-            screen(&mut today, 60, 14)[0].starts_with("  1 Today   2 All   arc · 0 in progress")
-        );
+        assert!(screen(&mut today, 60, 14)[0].starts_with("  Today   All   arc · 0 in progress"));
 
         press(&mut today, &conn, "aUpload");
         today.on_key(&conn, KeyCode::Enter.into());
@@ -1076,7 +1083,12 @@ mod tests {
         today.on_key(&conn, KeyCode::Enter.into());
         assert_eq!(today.tasks[today.picked].title, "New one");
 
-        press(&mut today, &conn, "1");
+        press(&mut today, &conn, "ggj");
+        assert_eq!(today.picked, 1);
+        press(&mut today, &conn, "Gg");
+        assert_eq!(today.picked, 3);
+
+        today.on_key(&conn, KeyCode::BackTab.into());
         assert_eq!(today.tasks.len(), 3);
     }
 
