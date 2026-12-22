@@ -1,0 +1,3 @@
+ALTER TABLE activity ADD COLUMN seen INTEGER NOT NULL DEFAULT 0;
+
+UPDATE activity SET seen = 1;

@@ -10,7 +10,7 @@ use crate::{
     ago,
     db::{Activity, Entry, Task},
     detail::{about_line, state_name, wrap},
-    view::color_of,
+    view::{UNREAD_COLOR, color_of},
 };
 
 pub struct Page {
@@ -18,20 +18,41 @@ pub struct Page {
     pub activity: Vec<Activity>,
     pub picked: usize,
     pub top: usize,
+    fresh: Vec<i64>,
     items: Vec<Range<usize>>,
     height: usize,
 }
 
 impl Page {
     pub fn new(task: Task, activity: Vec<Activity>) -> Page {
-        Page {
+        let mut page = Page {
             task,
-            activity,
+            activity: Vec::new(),
             picked: 0,
             top: 0,
+            fresh: Vec::new(),
             items: Vec::new(),
             height: 0,
-        }
+        };
+
+        page.set_activity(activity);
+        page
+    }
+
+    pub fn set_activity(&mut self, activity: Vec<Activity>) {
+        let unread = activity.iter().filter(|entry| entry.is_unread);
+        let fresh = unread
+            .map(|entry| entry.id)
+            .filter(|id| !self.fresh.contains(id));
+
+        self.fresh.extend(fresh.collect::<Vec<_>>());
+        self.activity = activity;
+    }
+
+    pub fn newest_unread(&self) -> Option<i64> {
+        let unread = self.activity.iter().filter(|entry| entry.is_unread);
+
+        unread.map(|entry| entry.id).max()
     }
 
     pub fn picked_activity(&self) -> Option<&Activity> {
@@ -133,7 +154,9 @@ impl Page {
             let start = lines.len();
             let mark = if self.picked == index + 1 { "▌" } else { " " };
 
-            lines.extend(activity_lines(activity, mark, room));
+            let is_new = self.fresh.contains(&activity.id);
+
+            lines.extend(activity_lines(activity, mark, is_new, room));
             self.items.push(start..lines.len());
         }
 
@@ -174,23 +197,29 @@ fn activity_heading(count: usize, room: usize) -> Line<'static> {
     ])
 }
 
-fn activity_lines(activity: &Activity, mark: &str, room: usize) -> Vec<Line<'static>> {
+fn activity_lines(
+    activity: &Activity,
+    mark: &str,
+    is_new: bool,
+    room: usize,
+) -> Vec<Line<'static>> {
     let author = Span::from(activity.author.clone()).bold();
     let age = Span::styled(format!(" · {}", ago(activity.at)), theme::muted());
     let mark = Span::from(mark.to_owned());
+    let new = Span::from(if is_new { " · new" } else { "" }).fg(UNREAD_COLOR);
 
     match &activity.entry {
         Entry::State(state) => {
             let moved = Span::styled(" moved it to ", theme::muted());
             let state = Span::styled(state_name(*state), Style::new().fg(color_of(*state)));
 
-            vec![Line::from(vec![mark, author, moved, state, age])]
+            vec![Line::from(vec![mark, author, moved, state, age, new])]
         }
         Entry::Comment(text) => {
             let rows = text
                 .lines()
                 .flat_map(|line| wrap(line, room.saturating_sub(2)));
-            let mut lines = vec![Line::from(vec![mark.clone(), author, age])];
+            let mut lines = vec![Line::from(vec![mark.clone(), author, age, new])];
 
             lines.extend(rows.map(|row| Line::from(vec![mark.clone(), format!("  {row}").into()])));
             lines
@@ -217,11 +246,13 @@ mod tests {
             created: String::new(),
             updated: 0,
             notes: "1\n2\n3\n4".to_owned(),
+            is_unread: false,
         };
         let comments = comments.iter().map(|text| Activity {
             id: 1,
             author: "me".to_owned(),
             at: 0,
+            is_unread: false,
             entry: Entry::Comment((*text).to_owned()),
         });
 

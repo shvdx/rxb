@@ -161,7 +161,7 @@ fn current_project(conn: &Connection) -> io::Result<Project> {
 }
 
 fn ls(conn: &Connection) -> io::Result<()> {
-    let tasks = db::open_tasks(conn).map_err(io::Error::other)?;
+    let tasks = db::open_tasks(conn, &login_name()).map_err(io::Error::other)?;
 
     let text = if tasks.is_empty() {
         "no open tasks, add one with `rxb task add <TITLE>`\n".to_owned()
@@ -317,12 +317,12 @@ fn login_name() -> String {
 fn show(conn: &Connection, id: &str) -> io::Result<()> {
     let (key, num) = parse_id(id)?;
     let id = format!("{key}-{num}");
-    let tasks = db::all_tasks(conn).map_err(io::Error::other)?;
+    let tasks = db::all_tasks(conn, &login_name()).map_err(io::Error::other)?;
 
     let Some(task) = tasks.iter().find(|task| task.id == id) else {
         return Err(io::Error::other(format!("no task {id}")));
     };
-    let activity = db::activity(conn, task.row_id).map_err(io::Error::other)?;
+    let activity = db::activity(conn, task.row_id, &login_name()).map_err(io::Error::other)?;
 
     io::stdout().write_all(task_text(task, &activity).as_bytes())
 }
@@ -502,6 +502,7 @@ mod tests {
             created: "2026-12-20".to_owned(),
             updated: i64::MAX,
             notes: String::new(),
+            is_unread: false,
         }
     }
 
@@ -538,6 +539,7 @@ mod tests {
             id: 1,
             author: "me".to_owned(),
             at: i64::MAX,
+            is_unread: false,
             entry,
         });
 

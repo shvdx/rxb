@@ -80,6 +80,7 @@ const HELP_HINTS: &[&str] = &["j/k scroll", "esc close"];
 
 const LIST_ROWS_MIN: u16 = 8;
 const CHOICE_ROWS_MAX: usize = 8;
+pub const UNREAD_COLOR: Color = Color::Cyan;
 const TITLE_WIDTH_MIN: usize = 24;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -89,7 +90,7 @@ enum Tab {
     Done,
 }
 
-const TABS: [(Tab, &str); 2] = [(Tab::Open, " Open "), (Tab::Done, " Done ")];
+const TABS: [(Tab, &str); 2] = [(Tab::Open, "Open"), (Tab::Done, "Done")];
 
 impl Tab {
     fn of(state: State) -> Tab {
@@ -187,6 +188,8 @@ struct View {
     list_rows: usize,
     open_count: usize,
     done_count: usize,
+    unread_open: usize,
+    unread_done: usize,
     notice: Option<String>,
     mode: Mode,
     action_error: Option<String>,
@@ -374,6 +377,8 @@ impl View {
     }
 
     fn page_key(&mut self, conn: &Connection, code: KeyCode) -> After {
+        self.mark_read(conn);
+
         let Some(page) = &mut self.page else {
             return After::Nothing;
         };
@@ -405,8 +410,24 @@ impl View {
             return;
         };
 
-        match db::activity(conn, task.row_id) {
+        match db::activity(conn, task.row_id, &self.author) {
             Ok(activity) => self.page = Some(Page::new(task.clone(), activity)),
+            Err(err) => self.action_error = Some(err.to_string()),
+        }
+
+        self.mark_read(conn);
+    }
+
+    fn mark_read(&mut self, conn: &Connection) {
+        let Some(page) = &self.page else {
+            return;
+        };
+        let Some(newest) = page.newest_unread() else {
+            return;
+        };
+
+        match db::mark_read(conn, page.task.row_id, newest) {
+            Ok(_) => self.refresh(conn),
             Err(err) => self.action_error = Some(err.to_string()),
         }
     }
@@ -763,7 +784,7 @@ impl View {
     fn load(&mut self, conn: &Connection) -> io::Result<()> {
         let picked = self.tasks.get(self.picked).map(|task| task.id.clone());
 
-        self.tasks = db::all_tasks(conn).map_err(io::Error::other)?;
+        self.tasks = db::all_tasks(conn, &self.author).map_err(io::Error::other)?;
         self.load_page(conn)?;
         self.tasks.retain(|task| is_match(task, &self.find));
 
@@ -773,6 +794,8 @@ impl View {
 
         self.done_count = self.count(State::Done);
         self.open_count = self.tasks.len() - self.done_count;
+        self.unread_open = self.unread_count(Tab::Open);
+        self.unread_done = self.unread_count(Tab::Done);
 
         self.tasks.retain(|task| Tab::of(task.state) == self.tab);
         self.tasks
@@ -787,6 +810,12 @@ impl View {
         Ok(())
     }
 
+    fn unread_count(&self, tab: Tab) -> usize {
+        let unread = self.tasks.iter().filter(|task| task.is_unread);
+
+        unread.filter(|task| Tab::of(task.state) == tab).count()
+    }
+
     fn load_page(&mut self, conn: &Connection) -> io::Result<()> {
         let Some(page) = &mut self.page else {
             return Ok(());
@@ -795,7 +824,8 @@ impl View {
         match self.tasks.iter().find(|task| task.id == page.task.id) {
             Some(task) => {
                 page.task = task.clone();
-                page.activity = db::activity(conn, task.row_id).map_err(io::Error::other)?;
+                let activity = db::activity(conn, task.row_id, &self.author);
+                page.set_activity(activity.map_err(io::Error::other)?);
             }
             None => {
                 self.notice = Some(format!("{} was deleted", page.task.id));
@@ -831,7 +861,7 @@ fn is_match(task: &Task, find: &str) -> bool {
 
 fn draw(frame: &mut Frame, view: &mut View) {
     let area = frame.area();
-    let block = frame::outer(tab_line(view.tab), &summary(view), hints(view), area.width);
+    let block = frame::outer(tab_line(view), &summary(view), hints(view), area.width);
     let inside = block.inner(area);
 
     frame.render_widget(block, area);
@@ -975,18 +1005,28 @@ fn choice_lines(choices: &[Choice], picked: usize) -> Vec<Line<'static>> {
         .collect()
 }
 
-fn tab_line(active: Tab) -> Line<'static> {
+fn tab_line(view: &View) -> Line<'static> {
     let [green, yellow, ..] = theme::tints().tab_bands;
     let mut spans = vec![Span::raw(" ")];
 
     for ((tab, name), (bg, text)) in TABS.into_iter().zip([yellow, green]) {
-        let style = if tab == active {
-            Style::new().fg(text).bg(bg).bold()
+        let (style, dot) = if tab == view.tab {
+            let style = Style::new().fg(text).bg(bg).bold();
+            (style, style)
         } else {
-            Style::new()
+            (Style::new(), Style::new().fg(UNREAD_COLOR))
+        };
+        let unread = match tab {
+            Tab::Open => view.unread_open,
+            Tab::Done => view.unread_done,
         };
 
-        spans.push(Span::styled(name, style));
+        spans.push(Span::styled(format!(" {name} "), style));
+
+        if unread > 0 {
+            spans.push(Span::styled(format!("●{unread} "), dot));
+        }
+
         spans.push(Span::raw(" "));
     }
 
@@ -1078,6 +1118,13 @@ fn body_lines(view: &View, columns: &Columns) -> (Vec<Line<'static>>, usize) {
         let text = Span::from(columns.row(task, &title));
         let dates = columns.dates(&task.created, &ago(task.updated));
         let mut line = picked_line(text, color_of(task.state), is_picked);
+
+        if task.is_unread {
+            let mark = if is_picked { " ▌" } else { "  " };
+
+            line.spans[0] = Span::from(mark).fg(color_of(task.state));
+            line.spans.insert(1, Span::from("●").fg(UNREAD_COLOR));
+        }
 
         line.push_span(Span::styled(dates, theme::muted()));
         lines.push(line);
@@ -1330,7 +1377,10 @@ mod tests {
         let rows = screen(&mut view, 80, 14);
         assert!(rows[6].starts_with(" Activity 3 ──"));
         assert_eq!(rows[7], " me moved it to done · just now");
-        assert_eq!(rows[9..11], [" claude (rxb-tm) · just now", "   see #16"]);
+        assert_eq!(
+            rows[9..11],
+            [" claude (rxb-tm) · just now · new", "   see #16"]
+        );
 
         press(&mut view, &conn, "jd");
         assert!(matches!(view.mode, Mode::List));
@@ -1340,6 +1390,30 @@ mod tests {
         press(&mut view, &conn, "ggdd");
         assert!(view.page.is_none());
         assert_eq!(titles(&view), ["Login"]);
+    }
+
+    #[test]
+    fn unread_marks_wait_until_the_task_is_opened() {
+        let conn = conn_with(&["Login", "Upload"]);
+        move_task(&conn, "APP-2", State::Done, "claude").unwrap();
+        add_comment(&conn, "APP-1", "claude", "look here").unwrap();
+        let mut view = View::new("me".to_owned());
+        view.load(&conn).unwrap();
+
+        assert_eq!(tab_line(&view).to_string(), "  Open ●1   Done ●1  ");
+        assert!(screen(&mut view, 60, 14)[2].starts_with(" ▌●APP-1"));
+
+        view.on_key(&conn, KeyCode::Enter.into());
+        assert_eq!(tab_line(&view).to_string(), "  Open   Done ●1  ");
+
+        add_comment(&conn, "APP-1", "claude", "while it is open").unwrap();
+        view.refresh(&conn);
+        assert_eq!(tab_line(&view).to_string(), "  Open ●1   Done ●1  ");
+        let rows = screen(&mut view, 60, 14);
+        assert_eq!(rows.iter().filter(|row| row.ends_with("· new")).count(), 2);
+
+        press(&mut view, &conn, "j");
+        assert_eq!(tab_line(&view).to_string(), "  Open   Done ●1  ");
     }
 
     #[test]
