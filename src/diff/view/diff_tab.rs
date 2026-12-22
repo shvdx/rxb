@@ -131,7 +131,7 @@ pub fn list_width(patch: &Patch, branch_cols: usize, width: usize) -> usize {
     let widest = patch
         .tree
         .iter()
-        .map(|entry| entry_label(entry, patch, false, false).width())
+        .map(|entry| entry_label(entry, patch, false, false, "").width())
         .max()
         .unwrap_or(0)
         .max(branch_cols);
@@ -144,6 +144,7 @@ fn entry_label<'a>(
     patch: &Patch,
     is_current: bool,
     is_collapsed: bool,
+    find: &str,
 ) -> Line<'a> {
     let marker = if is_current { "▌" } else { " " };
     let marker_color = match entry.file.and_then(|file| patch.stages.get(file)) {
@@ -159,10 +160,11 @@ fn entry_label<'a>(
 
     let Some(file) = entry.file else {
         let chevron = if is_collapsed { "▸ " } else { "▾ " };
+        let bold = Style::new().add_modifier(Modifier::BOLD);
 
         spans.push(Span::styled(chevron, palette::muted()));
-        spans.extend(lit(&entry.name, Style::new().add_modifier(Modifier::BOLD)));
-        spans.push(Span::styled("/", Style::new().add_modifier(Modifier::BOLD)));
+        spans.extend(lit(&entry.name, bold, find));
+        spans.push(Span::styled("/", bold));
 
         return Line::from(spans);
     };
@@ -188,7 +190,7 @@ fn entry_label<'a>(
         spans.push(Span::raw("  "));
     }
 
-    spans.extend(lit(&entry.name, name_style));
+    spans.extend(lit(&entry.name, name_style, find));
 
     if stat.added > 0 {
         spans.push(Span::styled(
@@ -220,22 +222,23 @@ pub fn pane_width(widest: usize, width: usize) -> usize {
 pub fn draw_files(
     frame: &mut Frame,
     area: Rect,
-    patch: &Patch,
-    collapsed: &[bool],
-    nav: Nav,
+    screen: &Screen,
     branch_part: Option<(&History, &[Branch], bool)>,
+    find: &str,
     spots: &mut Vec<(Rect, Spot)>,
 ) {
     if area.width == 0 {
         return;
     }
 
+    let Screen { patch, nav, .. } = screen;
+
     let block = Block::new()
         .borders(Borders::RIGHT)
         .border_style(palette::rule());
     let inner = block.inner(area);
 
-    let shown = visible(&patch.tree, collapsed);
+    let shown = visible(&patch.tree, &screen.collapsed);
     let changes_at = shown.partition_point(|&k| k < patch.changes_at);
     let staged_at = shown.partition_point(|&k| k < patch.staged_at);
 
@@ -268,21 +271,19 @@ pub fn draw_files(
     ] {
         let cursor = (has_cursor && !in_branches).then_some(color);
 
-        spots.extend(draw_entries(
-            frame, list, patch, collapsed, nav, part, cursor,
-        ));
+        spots.extend(draw_entries(frame, list, screen, part, cursor, find));
     }
 
     if let Some((history, branches, in_branches)) = branch_part {
         let cursor = (has_cursor && in_branches).then_some(tints.branch_select);
-        let section = (history, branches, &branch_rows[..]);
 
         spots.extend(draw_branch_section(
             frame,
             areas[3],
-            section,
+            (history, branches),
             !shown.is_empty(),
             cursor,
+            find,
         ));
     }
 }
@@ -290,9 +291,10 @@ pub fn draw_files(
 fn draw_branch_section(
     frame: &mut Frame,
     area: Rect,
-    (history, branches, rows): (&History, &[Branch], &[usize]),
+    (history, branches): (&History, &[Branch]),
     has_above: bool,
     cursor: Option<Color>,
+    find: &str,
 ) -> Vec<(Rect, Spot)> {
     let list = draw_band(
         frame,
@@ -305,7 +307,7 @@ fn draw_branch_section(
     let mut spots = vec![(area, Spot::Branches)];
 
     spots.extend(draw_branch_rows(
-        frame, list, history, branches, rows, cursor, head,
+        frame, list, history, branches, cursor, head, find,
     ));
 
     spots
@@ -396,12 +398,17 @@ pub fn draw_band(
 fn draw_entries(
     frame: &mut Frame,
     area: Rect,
-    patch: &Patch,
-    collapsed: &[bool],
-    nav: Nav,
+    screen: &Screen,
     part: &[usize],
     cursor: Option<Color>,
+    find: &str,
 ) -> Vec<(Rect, Spot)> {
+    let Screen {
+        patch,
+        nav,
+        collapsed,
+        ..
+    } = screen;
     let at = part.iter().position(|&k| k == nav.entry);
     let first = at.map_or(0, |at| {
         at.saturating_sub((area.height as usize).saturating_sub(1))
@@ -412,7 +419,7 @@ fn draw_entries(
         let rect = row_rect(area, y);
         let entry = &patch.tree[k];
         let is_current = entry.file == Some(nav.selected);
-        let label = entry_label(entry, patch, is_current, collapsed[k]);
+        let label = entry_label(entry, patch, is_current, collapsed[k], find);
 
         frame.render_widget(label, rect);
 
@@ -475,7 +482,7 @@ mod tests {
         assert_eq!(files_under(&patch.tree, 1), [1, 2]);
         assert_eq!(files_under(&patch.tree, 4), [0]);
 
-        let label = |k: usize| entry_label(&patch.tree[k], &patch, false, false);
+        let label = |k: usize| entry_label(&patch.tree[k], &patch, false, false, "");
         let name_style = |k: usize| {
             label(k)
                 .spans
@@ -500,15 +507,7 @@ mod tests {
         let screen = Screen::new(patch);
 
         let buffer = rendered(30, 12, |f| {
-            draw_files(
-                f,
-                f.area(),
-                &screen.patch,
-                &screen.collapsed,
-                screen.nav,
-                None,
-                &mut Vec::new(),
-            )
+            draw_files(f, f.area(), &screen, None, "", &mut Vec::new())
         });
         let row = |y: u16| row_text(&buffer, y);
 
@@ -537,7 +536,7 @@ mod tests {
             (Stage::Untracked, Vec::new()),
         ]);
         let names: Vec<&str> = patch.tree.iter().map(|e| e.name.as_str()).collect();
-        let label = entry_label(&patch.tree[0], &patch, false, false);
+        let label = entry_label(&patch.tree[0], &patch, false, false, "");
 
         assert_eq!(names, ["z.txt", "a.rs", "s.rs"]);
         assert_eq!((patch.changes_at, patch.staged_at), (1, 2));
@@ -558,15 +557,7 @@ mod tests {
         let part = Some((&history, &branches[..], false));
 
         let buffer = rendered(30, 12, |f| {
-            draw_files(
-                f,
-                f.area(),
-                &screen.patch,
-                &screen.collapsed,
-                screen.nav,
-                part,
-                &mut Vec::new(),
-            )
+            draw_files(f, f.area(), &screen, part, "", &mut Vec::new())
         });
         let row = |y: u16| row_text(&buffer, y);
 

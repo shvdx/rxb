@@ -443,6 +443,7 @@ struct State {
     notice: Option<String>,
     output: Option<Output>,
 
+    find: String,
     prompt: Option<Prompt>,
     command: Option<CommandLine>,
     commands: Vec<String>,
@@ -485,6 +486,7 @@ impl State {
             notice,
             output: None,
 
+            find: String::new(),
             prompt: None,
             command: None,
             commands,
@@ -782,7 +784,7 @@ fn layout(state: &mut State, size: Size) -> Layout {
             pair_height(lines, marks, colors, rows[at], view_width)
                 + row_note_rows(notes, rows[at], view_width).len()
         } else {
-            row(&lines[at], &marks[at], &colors[at], view_width).len()
+            row(&lines[at], &marks[at], &colors[at], "", view_width).len()
                 + note_rows(&notes[at], view_width).len()
         }
     });
@@ -831,10 +833,11 @@ fn draw_frame(frame: &mut Frame, state: &mut State, layout: &Layout) {
             body,
             &state.history,
             &state.branches,
+            &state.find,
             &mut state.spots,
         );
     } else if state.tab == Tab::Prs && state.pulls.screen().is_none() {
-        draw_pulls(frame, body, &mut state.pulls);
+        draw_pulls(frame, body, &mut state.pulls, &state.find);
     } else if state.tab == Tab::Stash {
         draw_placeholder(frame, body, state.tab);
     } else {
@@ -883,7 +886,7 @@ fn frame_block(state: &State, layout: &Layout, width: u16) -> Block<'static> {
         block = block.title_bottom(hints);
     }
 
-    let query = diff::find::query();
+    let query = &state.find;
     let target = state.prompt.as_ref().map_or(
         target_of(
             layout.in_log,
@@ -897,12 +900,12 @@ fn frame_block(state: &State, layout: &Layout, width: u16) -> Block<'static> {
 
     if is_searchable && (state.prompt.is_some() || !query.is_empty()) {
         let count = if state.tab == Tab::Prs && state.pulls.screen().is_none() {
-            pull_count(&state.pulls, &query)
+            pull_count(&state.pulls, query)
         } else {
-            search_count(target, patch, collapsed, *nav, &state.history, &query)
+            search_count(target, patch, collapsed, *nav, &state.history, query)
         };
 
-        block = block.title(find_title(&query, state.prompt.is_some(), &count));
+        block = block.title(find_title(query, state.prompt.is_some(), &count));
     }
 
     block

@@ -513,10 +513,10 @@ pub fn pair_height(
         Row::Wide(_) => 1,
         Row::Pair(old, new) => {
             let left = old.map_or(0, |i| {
-                side(&lines[i], &marks[i], &colors[i], true, left_cols).len()
+                side(&lines[i], &marks[i], &colors[i], true, "", left_cols).len()
             });
             let right = new.map_or(0, |i| {
-                side(&lines[i], &marks[i], &colors[i], false, right_cols).len()
+                side(&lines[i], &marks[i], &colors[i], false, "", right_cols).len()
             });
 
             left.max(right)

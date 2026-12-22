@@ -4,6 +4,14 @@ const NOTE_GUTTER_COLS: usize = "1234 1234 ".len();
 const SIDE_GUTTER_COLS: usize = "1234 ".len();
 const THREAD_HINT: &str = " enter reply · resolve ";
 
+#[derive(Clone, Copy)]
+struct Code<'a, 'b> {
+    text: &'a str,
+    marks: &'b [Range<usize>],
+    colors: &'b [(Range<usize>, Color)],
+    find: &'b str,
+}
+
 pub fn draw_screen(
     frame: &mut Frame,
     area: Rect,
@@ -11,12 +19,10 @@ pub fn draw_screen(
     layout: &Layout,
     spots: &mut Vec<(Rect, Spot)>,
 ) -> Vec<(usize, Rect)> {
+    let screen = current(state);
     let Screen {
-        patch,
-        nav,
-        collapsed,
-        head,
-    } = current(state);
+        patch, nav, head, ..
+    } = screen;
     let nav = *nav;
 
     let head_area = Rect {
@@ -46,13 +52,13 @@ pub fn draw_screen(
     draw_head(frame, head_area, head);
     spots.push((list, Spot::Files));
     spots.push((view, Spot::View));
-    draw_files(frame, list, patch, collapsed, nav, branch_part, spots);
+    draw_files(frame, list, screen, branch_part, &state.find, spots);
 
     let visible = nav.top..layout.range.end;
     let drawn = if nav.is_split {
-        draw_split(frame, view, patch, visible)
+        draw_split(frame, view, patch, visible, &state.find)
     } else {
-        draw(frame, view, patch, visible)
+        draw(frame, view, patch, visible, &state.find)
     };
 
     if nav.focus == Focus::Diff {
@@ -151,7 +157,13 @@ fn note_color(kind: NoteKind) -> Color {
     }
 }
 
-fn draw(frame: &mut Frame, area: Rect, patch: &Patch, visible: Range<usize>) -> Vec<(usize, Rect)> {
+fn draw(
+    frame: &mut Frame,
+    area: Rect,
+    patch: &Patch,
+    visible: Range<usize>,
+    find: &str,
+) -> Vec<(usize, Rect)> {
     let Patch {
         lines,
         marks,
@@ -169,7 +181,7 @@ fn draw(frame: &mut Frame, area: Rect, patch: &Patch, visible: Range<usize>) -> 
             break;
         }
 
-        let shown = row(&lines[i], &marks[i], &colors[i], cols);
+        let shown = row(&lines[i], &marks[i], &colors[i], find, cols);
         let used = draw_lines(frame, area, y, shown);
 
         drawn.push((
@@ -206,8 +218,16 @@ pub fn row<'a>(
     line: &'a diff::Line,
     marks: &[Range<usize>],
     colors: &[(Range<usize>, Color)],
+    find: &str,
     cols: usize,
 ) -> Vec<Line<'a>> {
+    let code = |text: &'a str| Code {
+        text,
+        marks,
+        colors,
+        find,
+    };
+
     match line {
         diff::Line::File(path) => vec![
             Line::styled(path.as_ref(), Style::new().fg(Color::Cyan)).add_modifier(Modifier::BOLD),
@@ -216,27 +236,24 @@ pub fn row<'a>(
         diff::Line::Same { old, new, line } => wrapped(
             gutter(Some(*old), Some(*new)),
             ' ',
-            line.as_ref(),
-            &[],
-            colors,
+            Code {
+                marks: &[],
+                ..code(line)
+            },
             Style::new(),
             cols,
         ),
         diff::Line::Add { new, line } => wrapped(
             gutter(None, Some(*new)),
             '▌',
-            line.as_ref(),
-            marks,
-            colors,
+            code(line),
             Style::new().fg(Color::Green).bg(palette::tints().add),
             cols,
         ),
         diff::Line::Del { old, line } => wrapped(
             gutter(Some(*old), None),
             '▌',
-            line.as_ref(),
-            marks,
-            colors,
+            code(line),
             Style::new().fg(Color::Red).bg(palette::tints().del),
             cols,
         ),
@@ -306,14 +323,12 @@ fn gutter(old: Option<u32>, new: Option<u32>) -> String {
 fn wrapped<'a>(
     gutter: String,
     mark: char,
-    text: &'a str,
-    marks: &[Range<usize>],
-    colors: &[(Range<usize>, Color)],
+    code: Code<'a, '_>,
     style: Style,
     cols: usize,
 ) -> Vec<Line<'a>> {
     let blank = " ".repeat(gutter.len());
-    let pieces = breaks(text, cols.saturating_sub(gutter.len() + 2));
+    let pieces = breaks(code.text, cols.saturating_sub(gutter.len() + 2));
 
     pieces
         .into_iter()
@@ -330,7 +345,7 @@ fn wrapped<'a>(
                 Span::styled(gutter, palette::muted()),
                 Span::styled(mark, style),
             ];
-            spans.extend(split(text, piece, marks, colors, style));
+            spans.extend(split(code, piece, style));
 
             tinted(Line::from(spans), style)
         })
@@ -364,14 +379,14 @@ fn tinted(line: Line<'_>, style: Style) -> Line<'_> {
     }
 }
 
-pub fn split<'a>(
-    text: &'a str,
-    window: Range<usize>,
-    marks: &[Range<usize>],
-    colors: &[(Range<usize>, Color)],
-    style: Style,
-) -> Vec<Span<'a>> {
-    let found = diff::find::ranges(text);
+fn split<'a>(code: Code<'a, '_>, window: Range<usize>, style: Style) -> Vec<Span<'a>> {
+    let Code {
+        text,
+        marks,
+        colors,
+        find,
+    } = code;
+    let found = diff::find::matches(text, find);
     let mut cuts: Vec<usize> = colors
         .iter()
         .map(|(span, _)| span.start)
@@ -418,6 +433,7 @@ fn draw_split(
     area: Rect,
     patch: &Patch,
     visible: Range<usize>,
+    find: &str,
 ) -> Vec<(usize, Rect)> {
     let Patch {
         lines,
@@ -438,16 +454,16 @@ fn draw_split(
 
         let used = match rows[at] {
             Row::Wide(i) => {
-                let shown = row(&lines[i], &marks[i], &colors[i], area.width as usize);
+                let shown = row(&lines[i], &marks[i], &colors[i], find, area.width as usize);
 
                 draw_lines(frame, area, y, shown)
             }
             Row::Pair(old, new) => {
                 let left = old.map_or_else(Vec::new, |i| {
-                    side(&lines[i], &marks[i], &colors[i], true, left_cols)
+                    side(&lines[i], &marks[i], &colors[i], true, find, left_cols)
                 });
                 let right = new.map_or_else(Vec::new, |i| {
-                    side(&lines[i], &marks[i], &colors[i], false, right_cols)
+                    side(&lines[i], &marks[i], &colors[i], false, find, right_cols)
                 });
 
                 draw_pair(frame, area, y, left_cols, left, right)
@@ -532,6 +548,7 @@ pub fn side<'a>(
     marks: &[Range<usize>],
     colors: &[(Range<usize>, Color)],
     is_old: bool,
+    find: &str,
     cols: usize,
 ) -> Vec<Line<'a>> {
     let (n, mark, text, marks, style) = match line {
@@ -557,7 +574,14 @@ pub fn side<'a>(
         _ => unreachable!("pair holds content lines"),
     };
 
-    wrapped(format!("{n:>4} "), mark, text, marks, colors, style, cols)
+    let code = Code {
+        text,
+        marks,
+        colors,
+        find,
+    };
+
+    wrapped(format!("{n:>4} "), mark, code, style, cols)
 }
 
 fn mark_cursor(

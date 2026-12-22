@@ -109,6 +109,7 @@ pub fn draw_log(
     area: Rect,
     history: &History,
     branches: &[Branch],
+    find: &str,
     spots: &mut Vec<(Rect, Spot)>,
 ) {
     let pane_cols = if history.show_branches {
@@ -128,13 +129,14 @@ pub fn draw_log(
 
     spots.push((pane, Spot::Branches));
     spots.push((log, Spot::Log));
-    spots.extend(draw_branches(frame, pane, history, branches));
+    spots.extend(draw_branches(frame, pane, history, branches, find));
     spots.extend(draw_commits(
         frame,
         log,
         &history.commits,
         history.top,
         history.at,
+        find,
     ));
 }
 
@@ -144,6 +146,7 @@ fn draw_commits(
     commits: &[Commit],
     top: usize,
     at: usize,
+    find: &str,
 ) -> Vec<(Rect, Spot)> {
     let graph = graph_rows(commits);
     let cols = LogCols {
@@ -165,7 +168,7 @@ fn draw_commits(
             width: rect.width.saturating_sub(1),
             ..rect
         };
-        let (line, refs) = commit_line(commit, &graph[k], cols, area.width as usize);
+        let (line, refs) = commit_line(commit, &graph[k], cols, area.width as usize, find);
 
         frame.render_widget(line, rect);
         frame.render_widget(refs.right_aligned(), refs_rect);
@@ -185,6 +188,7 @@ fn commit_line(
     cells: &[Cell],
     cols: LogCols,
     width: usize,
+    find: &str,
 ) -> (Line<'static>, Line<'static>) {
     let sha = commit.sha.get(..7).unwrap_or(&commit.sha);
     let age = format!("{:<cols$}", commit.age, cols = cols.age);
@@ -192,13 +196,13 @@ fn commit_line(
 
     let mut spans = vec![Span::raw(" ")];
 
-    spans.extend(lit(sha, Style::new().fg(Color::Yellow)));
+    spans.extend(lit(sha, Style::new().fg(Color::Yellow), find));
     spans.extend([
         Span::raw("  "),
         Span::styled(age, palette::muted()),
         Span::raw("  "),
     ]);
-    spans.extend(lit(&author, Style::new().fg(Color::Blue)));
+    spans.extend(lit(&author, Style::new().fg(Color::Blue), find));
     spans.push(Span::raw("  "));
 
     for &(glyph, fill, lane) in cells {
@@ -216,9 +220,9 @@ fn commit_line(
     let gap = if refs.is_empty() { 0 } else { 1 };
     let subject = clip(&commit.subject, room.saturating_sub(refs.width() + gap));
 
-    spans.extend(lit(subject, Style::new()));
+    spans.extend(lit(subject, Style::new(), find));
 
-    let refs = Line::from(lit(&refs, Style::new().fg(Color::Magenta)));
+    let refs = Line::from(lit(&refs, Style::new().fg(Color::Magenta), find));
 
     (Line::from(spans), refs)
 }
@@ -384,11 +388,11 @@ pub fn log_key(state: &mut State, code: KeyCode) {
         let nav = state.work.nav;
         let target = target_of(true, false, state.history.focus, nav.focus);
 
-        state.prompt = Some(Prompt::new(target, nav, &state.history, state.pulls.at));
+        open_prompt(state, target, nav);
         return;
     }
 
-    match history_key(&mut state.history, code, &state.branches) {
+    match history_key(&mut state.history, code, &state.branches, &mut state.find) {
         Ok(Act::Open) => {
             if let Some(commit) = state.history.commits.get(state.history.at) {
                 match open_commit(commit) {
@@ -407,7 +411,12 @@ pub fn log_key(state: &mut State, code: KeyCode) {
     }
 }
 
-pub fn history_key(history: &mut History, code: KeyCode, branches: &[Branch]) -> io::Result<Act> {
+pub fn history_key(
+    history: &mut History,
+    code: KeyCode,
+    branches: &[Branch],
+    find: &mut String,
+) -> io::Result<Act> {
     if code == KeyCode::Char('\\') {
         history.show_branches = !history.show_branches;
         history.focus = if history.show_branches {
@@ -422,22 +431,21 @@ pub fn history_key(history: &mut History, code: KeyCode, branches: &[Branch]) ->
         Pane::Commits => match code {
             KeyCode::Enter => return Ok(Act::Open),
             KeyCode::Char('n') | KeyCode::Char('N') => {
-                let query = diff::find::query();
-                let hit = |k: usize| commit_hit(&history.commits[k], &query);
+                let hit = |k: usize| commit_hit(&history.commits[k], find);
                 let forward = code == KeyCode::Char('n');
 
                 if let Some(k) = step(history.commits.len(), history.at, forward, hit) {
                     history.at = k;
                 }
             }
-            KeyCode::Esc if !diff::find::query().is_empty() => diff::find::set(""),
+            KeyCode::Esc if !find.is_empty() => find.clear(),
             KeyCode::Esc | KeyCode::Char('h') if history.show_branches => {
                 history.focus = Pane::Branches
             }
             _ => history.at = commit_key(history.at, code, history.commits.len()),
         },
         Pane::Branches => {
-            if let Some(branch) = branch_key(history, code, branches)? {
+            if let Some(branch) = branch_key(history, code, branches, find)? {
                 return Ok(Act::Switch(branch));
             }
 
