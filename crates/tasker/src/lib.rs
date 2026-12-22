@@ -13,7 +13,6 @@ mod db;
 mod detail;
 mod frame;
 mod input;
-mod migrations;
 mod notes;
 mod view;
 
