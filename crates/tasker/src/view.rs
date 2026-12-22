@@ -4,13 +4,16 @@ use std::{
 };
 
 use ratatui::{
-    DefaultTerminal, Frame,
+    DefaultTerminal, Frame, Terminal,
+    backend::CrosstermBackend,
     crossterm::{
+        cursor::Show,
         event::{
             self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent,
             KeyEventKind, KeyModifiers,
         },
         execute,
+        terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
     },
     layout::{Constraint, Layout},
     style::{Color, Style, Stylize},
@@ -21,21 +24,22 @@ use rusqlite::Connection;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::{
-    Columns, GROUPS, NO_PROJECT, add_task, current_project,
+    Columns, GROUPS, NO_PROJECT, add_task, ago, current_project,
     db::{self, Project, State, Task},
-    delete_task,
+    delete_task, detail,
     input::Input,
-    move_task, pad, rename_task,
+    move_task, notes, pad, rename_task, save_notes,
 };
 
 const REFRESH: Duration = Duration::from_secs(1);
 const KEYS: [&str; 2] = [
-    " j/k move · J/K reorder · a add · e edit · x delete · p project · q quit",
-    " b backlog · n next · s doing · d done",
+    " j/k move · J/K reorder · a add · e edit · o notes · x delete",
+    " b backlog · n next · s doing · d done · p project · q quit",
 ];
 const CHOOSE_KEYS: &str = " j/k move · enter choose · esc cancel";
 const WRITE_KEYS: &str = " enter save · esc cancel";
 const DELETE_KEYS: &str = " x delete · esc cancel";
+const LIST_ROWS_MIN: u16 = 8;
 const CHOICE_ROWS_MAX: usize = 8;
 const TITLE_WIDTH_MIN: usize = 24;
 
@@ -114,6 +118,12 @@ struct Today {
     read_error: Option<String>,
 }
 
+enum After {
+    Nothing,
+    EditNotes,
+    Quit,
+}
+
 pub fn run(conn: &Connection) -> io::Result<()> {
     if !io::stdout().is_terminal() {
         return Err(io::Error::other(
@@ -125,6 +135,8 @@ pub fn run(conn: &Connection) -> io::Result<()> {
     today.load(conn)?;
 
     let mut terminal = ratatui::try_init()?;
+    theme::load();
+
     let result = execute!(io::stdout(), EnableBracketedPaste)
         .and_then(|()| event_loop(&mut terminal, conn, &mut today));
 
@@ -143,6 +155,7 @@ fn event_loop(
         terminal.draw(|frame| draw(frame, today))?;
 
         if !event::poll(REFRESH)? {
+            theme::reload();
             today.refresh(conn);
             continue;
         }
@@ -157,40 +170,73 @@ fn event_loop(
             continue;
         };
 
-        if key.kind == KeyEventKind::Press && !today.on_key(conn, key) {
-            return Ok(());
+        if key.kind != KeyEventKind::Press {
+            continue;
+        }
+
+        match today.on_key(conn, key) {
+            After::Nothing => {}
+            After::EditNotes => edit_notes(terminal, conn, today)?,
+            After::Quit => return Ok(()),
         }
     }
 }
 
+fn edit_notes(
+    terminal: &mut DefaultTerminal,
+    conn: &Connection,
+    today: &mut Today,
+) -> io::Result<()> {
+    let Some(task) = today.tasks.get(today.picked) else {
+        return Ok(());
+    };
+
+    disable_raw_mode()?;
+    execute!(
+        io::stdout(),
+        DisableBracketedPaste,
+        LeaveAlternateScreen,
+        Show
+    )?;
+
+    let result = notes::edit(&task.id, &task.notes, |text| {
+        save_notes(conn, &task.id, text)
+    });
+
+    enable_raw_mode()?;
+    execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste)?;
+    *terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+
+    today.refresh(conn);
+    today.action_error = result.err().map(|err| err.to_string());
+    Ok(())
+}
+
 impl Today {
-    fn on_key(&mut self, conn: &Connection, key: KeyEvent) -> bool {
+    fn on_key(&mut self, conn: &Connection, key: KeyEvent) -> After {
         if key.modifiers.contains(KeyModifiers::CONTROL) {
-            return key.code != KeyCode::Char('c');
+            return match key.code {
+                KeyCode::Char('c') => After::Quit,
+                _ => After::Nothing,
+            };
         }
 
         self.action_error = None;
 
         match self.mode {
-            Mode::List => self.list_key(conn, key.code),
-            Mode::Choose { .. } => {
-                self.choose_key(conn, key.code);
-                true
-            }
-            Mode::Write { .. } => {
-                self.write_key(conn, key.code);
-                true
-            }
-            Mode::Delete { .. } => {
-                self.delete_key(conn, key.code);
-                true
-            }
+            Mode::List => return self.list_key(conn, key.code),
+            Mode::Choose { .. } => self.choose_key(conn, key.code),
+            Mode::Write { .. } => self.write_key(conn, key.code),
+            Mode::Delete { .. } => self.delete_key(conn, key.code),
         }
+
+        After::Nothing
     }
 
-    fn list_key(&mut self, conn: &Connection, code: KeyCode) -> bool {
+    fn list_key(&mut self, conn: &Connection, code: KeyCode) -> After {
         match code {
-            KeyCode::Char('q') => return false,
+            KeyCode::Char('q') => return After::Quit,
+            KeyCode::Char('o') => return After::EditNotes,
             KeyCode::Char('j') | KeyCode::Down => self.pick(self.picked + 1),
             KeyCode::Char('k') | KeyCode::Up => self.pick(self.picked.saturating_sub(1)),
             KeyCode::Char('J') => self.reorder(conn, self.picked.checked_add(1)),
@@ -206,7 +252,7 @@ impl Today {
             _ => {}
         }
 
-        true
+        After::Nothing
     }
 
     fn pick(&mut self, index: usize) {
@@ -447,19 +493,33 @@ fn draw(frame: &mut Frame, today: &mut Today) {
     let (foot_lines, cursor) = foot_lines(today, frame.area().width.into());
     let foot_height = u16::try_from(foot_lines.len()).unwrap_or(u16::MAX);
 
-    let [head, body, foot] = Layout::vertical([
+    let detail_lines = match today.tasks.get(today.picked) {
+        Some(task) => detail::lines(task, frame.area().width.into()),
+        None => Vec::new(),
+    };
+    let rows_needed = 2 + LIST_ROWS_MIN + detail::HEIGHT + foot_height;
+    let has_detail = !detail_lines.is_empty() && frame.area().height >= rows_needed;
+    let detail_height = if has_detail { detail::HEIGHT } else { 0 };
+
+    let [head, body, detail, foot] = Layout::vertical([
         Constraint::Length(2),
         Constraint::Min(0),
+        Constraint::Length(detail_height),
         Constraint::Length(foot_height),
     ])
     .areas(frame.area());
 
-    let (lines, picked_line) = body_lines(today, body.width.into());
+    let columns = fitted_columns(&today.tasks, body.width.into());
+    let (lines, picked_line) = body_lines(today, &columns);
     today.top = scroll_top(today.top, picked_line, lines.len(), body.height.into());
     let visible = lines.into_iter().skip(today.top).take(body.height.into());
 
-    frame.render_widget(Paragraph::new(summary(today)), head);
+    frame.render_widget(
+        Paragraph::new(vec![summary(today), date_labels(&columns)]),
+        head,
+    );
     frame.render_widget(Paragraph::new(visible.collect::<Vec<_>>()), body);
+    frame.render_widget(Paragraph::new(detail_lines), detail);
     frame.render_widget(Paragraph::new(foot_lines), foot);
 
     if let Some(column) = cursor
@@ -475,7 +535,7 @@ fn foot_lines(today: &Today, width: usize) -> (Vec<Line<'static>>, Option<u16>) 
 
     let keys = match &today.mode {
         Mode::List => {
-            lines.push(Line::from(KEYS[0]));
+            lines.push(Line::styled(KEYS[0], theme::muted()));
             KEYS[1]
         }
         Mode::Choose {
@@ -505,12 +565,13 @@ fn foot_lines(today: &Today, width: usize) -> (Vec<Line<'static>>, Option<u16>) 
         }
     };
 
-    lines.push(
-        match today.read_error.as_ref().or(today.action_error.as_ref()) {
-            Some(error) => Line::from(format!(" {error}")).fg(Color::Red),
-            None => Line::from(keys),
-        },
-    );
+    match today.read_error.as_ref().or(today.action_error.as_ref()) {
+        Some(error) => {
+            let rows = detail::wrap(error, width.saturating_sub(2)).into_iter();
+            lines.extend(rows.map(|row| Line::from(format!(" {row}")).fg(Color::Red)));
+        }
+        None => lines.push(Line::styled(keys, theme::muted())),
+    }
 
     (lines, cursor)
 }
@@ -547,20 +608,39 @@ fn summary(today: &Today) -> Line<'static> {
     ])
 }
 
-fn body_lines(today: &Today, width: usize) -> (Vec<Line<'static>>, usize) {
-    if today.tasks.is_empty() {
-        let hint = " no open or recent tasks, press a to add one";
-        return (vec![Line::from(hint)], 0);
+fn date_labels(columns: &Columns) -> Line<'static> {
+    let before = 3 + columns.id + columns.title + columns.project + 6;
+    let labels = columns.dates("created", "updated");
+
+    Line::styled(format!("{}{labels}", " ".repeat(before)), theme::muted())
+}
+
+fn fitted_columns(tasks: &[Task], width: usize) -> Columns {
+    let mut columns = Columns::of(tasks);
+    let room = |columns: &Columns| width.saturating_sub(3 + columns.width_beside_title());
+    let title_min = columns.title.min(TITLE_WIDTH_MIN);
+
+    if columns.updated > 0 {
+        columns.updated = columns.updated.max("updated".width());
     }
 
-    let mut columns = Columns::of(&today.tasks);
-    let room = |columns: &Columns| width.saturating_sub(3 + columns.width_beside_title());
+    if room(&columns) < title_min {
+        columns.created = 0;
+    }
 
-    if room(&columns) < columns.title.min(TITLE_WIDTH_MIN) {
+    if room(&columns) < title_min {
         columns.updated = 0;
     }
 
     columns.title = columns.title.min(room(&columns));
+    columns
+}
+
+fn body_lines(today: &Today, columns: &Columns) -> (Vec<Line<'static>>, usize) {
+    if today.tasks.is_empty() {
+        let hint = " no open or recent tasks, press a to add one";
+        return (vec![Line::from(hint)], 0);
+    }
 
     let mut lines = Vec::new();
     let mut picked_at = 0;
@@ -584,7 +664,11 @@ fn body_lines(today: &Today, width: usize) -> (Vec<Line<'static>>, usize) {
 
         let title = shorten(&task.title, columns.title);
         let text = Span::from(columns.row(task, &title));
-        lines.push(picked_line(text, color_of(task.state), is_picked));
+        let dates = columns.dates(&task.created, &ago(task.updated));
+        let mut line = picked_line(text, color_of(task.state), is_picked);
+
+        line.push_span(Span::styled(dates, theme::muted()));
+        lines.push(line);
     }
 
     (lines, picked_at)
@@ -619,7 +703,7 @@ fn color_of(state: State) -> Color {
     }
 }
 
-fn shorten(text: &str, width: usize) -> String {
+pub fn shorten(text: &str, width: usize) -> String {
     if text.width() <= width {
         return text.to_owned();
     }
@@ -649,7 +733,7 @@ fn scroll_top(top: usize, picked_line: usize, count: usize, height: usize) -> us
 
 #[cfg(test)]
 mod tests {
-    use ratatui::{Terminal, backend::TestBackend};
+    use ratatui::backend::TestBackend;
 
     use super::*;
 
@@ -667,7 +751,8 @@ mod tests {
 
     fn press(today: &mut Today, conn: &Connection, keys: &str) {
         for key in keys.chars() {
-            assert!(today.on_key(conn, KeyCode::Char(key).into()));
+            let after = today.on_key(conn, KeyCode::Char(key).into());
+            assert!(matches!(after, After::Nothing));
         }
     }
 
@@ -810,6 +895,22 @@ mod tests {
         let titles = today.tasks.iter().map(|task| task.title.as_str());
 
         titles.collect()
+    }
+
+    #[test]
+    fn the_detail_pane_needs_a_tall_window() {
+        let conn = conn_with(&["Login"]);
+        save_notes(&conn, "APP-1", "Check the token first.").unwrap();
+        let mut today = Today::default();
+        today.load(&conn).unwrap();
+
+        let rows = screen(&mut today, 80, 20);
+        assert_eq!(rows[11], " Login");
+        assert!(rows[12].starts_with(" APP-1 · backlog · app · created 20"));
+        assert_eq!(rows[13], " Check the token first.");
+
+        let rows = screen(&mut today, 80, 19);
+        assert!(!rows.iter().any(|row| row.contains("token")));
     }
 
     #[test]

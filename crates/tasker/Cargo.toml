@@ -6,6 +6,8 @@ publish = false
 
 [dependencies]
 clap.workspace = true
-ratatui = "0.30.2"
+ratatui.workspace = true
 rusqlite = { version = "0.44.0", features = ["bundled"] }
+tempfile = "3.27.0"
+theme = { path = "../theme" }
 unicode-width = "0.2.3"

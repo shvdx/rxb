@@ -2,6 +2,7 @@ use std::{
     env, fs,
     io::{self, Write},
     path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use clap::Subcommand;
@@ -9,8 +10,10 @@ use rusqlite::Connection;
 use unicode_width::UnicodeWidthStr;
 
 mod db;
+mod detail;
 mod input;
 mod migrations;
+mod notes;
 mod view;
 
 use db::{Project, State, Task};
@@ -144,7 +147,11 @@ fn task_list(tasks: &[Task]) -> String {
         let rows: Vec<String> = tasks
             .iter()
             .filter(|task| task.state == state)
-            .map(|task| format!("  {}\n", columns.row(task, &task.title)))
+            .map(|task| {
+                let row = columns.row(task, &task.title);
+                let dates = columns.dates(&task.created, &ago(task.updated));
+                format!("  {row}{dates}\n")
+            })
             .collect();
 
         if !rows.is_empty() {
@@ -159,21 +166,23 @@ struct Columns {
     id: usize,
     title: usize,
     project: usize,
+    created: usize,
     updated: usize,
 }
 
 impl Columns {
     fn of(tasks: &[Task]) -> Columns {
-        let widest = |text: fn(&Task) -> &str| {
+        let widest = |text: fn(&Task) -> String| {
             let widths = tasks.iter().map(|task| text(task).width());
             widths.max().unwrap_or(0)
         };
 
         Columns {
-            id: widest(|task| &task.id),
-            title: widest(|task| &task.title),
-            project: widest(|task| &task.project.name),
-            updated: widest(|task| &task.updated),
+            id: widest(|task| task.id.clone()),
+            title: widest(|task| task.title.clone()),
+            project: widest(|task| task.project.name.clone()),
+            created: widest(|task| task.created.clone()),
+            updated: widest(|task| ago(task.updated)),
         }
     }
 
@@ -182,17 +191,52 @@ impl Columns {
         let title = pad(title, self.title);
         let project = pad(&task.project.name, self.project);
 
-        if self.updated == 0 {
-            return format!("{id}   {title}   {project}");
+        format!("{id}   {title}   {project}")
+    }
+
+    fn dates(&self, created: &str, updated: &str) -> String {
+        let mut dates = String::new();
+
+        for (text, width) in [(created, self.created), (updated, self.updated)] {
+            if width > 0 {
+                dates.push_str("   ");
+                dates.push_str(&pad(text, width));
+            }
         }
 
-        format!("{id}   {title}   {project}   {}", task.updated)
+        dates.trim_end().to_owned()
     }
 
     fn width_beside_title(&self) -> usize {
-        let gaps = if self.updated == 0 { 6 } else { 9 };
+        let dates = [self.created, self.updated].into_iter();
+        let dates: usize = dates
+            .filter(|width| *width > 0)
+            .map(|width| width + 3)
+            .sum();
 
-        self.id + self.project + self.updated + gaps
+        self.id + self.project + 6 + dates
+    }
+}
+
+fn ago(updated: i64) -> String {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let now = now.map_or(0, |time| time.as_secs().cast_signed());
+
+    age_text(now.saturating_sub(updated))
+}
+
+fn age_text(seconds: i64) -> String {
+    const MINUTE: i64 = 60;
+    const HOUR: i64 = 60 * MINUTE;
+    const DAY: i64 = 24 * HOUR;
+
+    match seconds {
+        ..MINUTE => "just now".to_owned(),
+        MINUTE..HOUR => format!("{}m ago", seconds / MINUTE),
+        HOUR..DAY => format!("{}h ago", seconds / HOUR),
+        _ if seconds < 30 * DAY => format!("{}d ago", seconds / DAY),
+        _ if seconds < 365 * DAY => format!("{}mo ago", seconds / (30 * DAY)),
+        _ => format!("{}y ago", seconds / (365 * DAY)),
     }
 }
 
@@ -215,6 +259,14 @@ fn rename_task(conn: &Connection, id: &str, title: &str) -> io::Result<String> {
     let found = db::set_title(conn, &key, num, title).map_err(io::Error::other)?;
 
     found_id(found, &key, num)
+}
+
+fn save_notes(conn: &Connection, id: &str, notes: &str) -> io::Result<()> {
+    let (key, num) = parse_id(id)?;
+    let found = db::set_notes(conn, &key, num, notes).map_err(io::Error::other)?;
+
+    found_id(found, &key, num)?;
+    Ok(())
 }
 
 fn delete_task(conn: &Connection, id: &str) -> io::Result<String> {
@@ -282,7 +334,9 @@ mod tests {
                 name: "app".to_owned(),
             },
             state,
-            updated: "2026-12-22 10:00".to_owned(),
+            created: "2026-12-20".to_owned(),
+            updated: i64::MAX,
+            notes: String::new(),
         }
     }
 
@@ -293,9 +347,22 @@ mod tests {
             task("APP-10", "Login", State::Doing),
         ];
 
-        let expected = "In progress 1\n  APP-10   Login   app   2026-12-22 10:00\n\n\
-                        Backlog 1\n  APP-1    日本    app   2026-12-22 10:00\n";
+        let expected = "In progress 1\n  APP-10   Login   app   2026-12-20   just now\n\n\
+                        Backlog 1\n  APP-1    日本    app   2026-12-20   just now\n";
 
         assert_eq!(task_list(&tasks), expected);
+    }
+
+    #[test]
+    fn ages_use_the_largest_whole_unit() {
+        let ages = [-5, 59, 60, 3599, 7200, 86_400, 2_592_000, 31_536_000].map(age_text);
+
+        assert_eq!(
+            ages,
+            [
+                "just now", "just now", "1m ago", "59m ago", "2h ago", "1d ago", "1mo ago",
+                "1y ago"
+            ]
+        );
     }
 }

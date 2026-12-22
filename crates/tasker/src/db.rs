@@ -21,7 +21,9 @@ pub struct Task {
     pub title: String,
     pub project: Project,
     pub state: State,
-    pub updated: String,
+    pub created: String,
+    pub updated: i64,
+    pub notes: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -130,8 +132,9 @@ pub fn add(conn: &Connection, project: i64, title: &str) -> Result<i64> {
 pub fn recent_tasks(conn: &Connection) -> Result<Vec<Task>> {
     let mut query = conn.prepare(
         "SELECT p.key || '-' || t.num, t.title, t.state,
-                strftime('%Y-%m-%d %H:%M', t.updated, 'unixepoch', 'localtime'),
-                p.id, p.key, p.name, t.id
+                t.updated,
+                p.id, p.key, p.name, t.id,
+                strftime('%Y-%m-%d', t.created, 'unixepoch', 'localtime'), t.notes
          FROM task t JOIN project p ON p.id = t.project
          WHERE t.deleted_at IS NULL
            AND (t.state <> 'done'
@@ -147,6 +150,8 @@ pub fn recent_tasks(conn: &Connection) -> Result<Vec<Task>> {
             updated: row.get(3)?,
             project: project_from(row, 4)?,
             row_id: row.get(7)?,
+            created: row.get(8)?,
+            notes: row.get(9)?,
         })
     })?;
 
@@ -206,6 +211,19 @@ pub fn set_title(conn: &Connection, key: &str, num: u32, title: &str) -> Result<
          WHERE num = ?2 AND project = (SELECT id FROM project WHERE key = ?1)
            AND deleted_at IS NULL",
         params![key, num, title],
+    )?;
+
+    Ok(changed == 1)
+}
+
+pub fn set_notes(conn: &Connection, key: &str, num: u32, notes: &str) -> Result<bool> {
+    let changed = conn.execute(
+        "UPDATE task
+         SET notes = ?3,
+             updated = CASE WHEN notes = ?3 THEN updated ELSE unixepoch() END
+         WHERE num = ?2 AND project = (SELECT id FROM project WHERE key = ?1)
+           AND deleted_at IS NULL",
+        params![key, num, notes],
     )?;
 
     Ok(changed == 1)

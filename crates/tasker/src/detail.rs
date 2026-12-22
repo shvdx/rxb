@@ -1,0 +1,125 @@
+use std::mem;
+
+use ratatui::{
+    style::Stylize,
+    text::{Line, Span},
+};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+use crate::{
+    ago,
+    db::{State, Task},
+    view::shorten,
+};
+
+const NOTE_ROWS: usize = 4;
+pub const HEIGHT: u16 = NOTE_ROWS as u16 + 3;
+
+pub fn lines(task: &Task, width: usize) -> Vec<Line<'static>> {
+    let room = width.saturating_sub(2);
+    let title = shorten(&task.title, room);
+
+    let about = format!(
+        " {} · {} · {} · created {} · updated {}",
+        task.id,
+        state_name(task.state),
+        task.project.name,
+        task.created,
+        ago(task.updated),
+    );
+
+    let mut lines = vec![
+        Line::styled(format!(" {}", "─".repeat(room)), theme::rule()),
+        Line::from(Span::from(format!(" {title}")).bold()),
+        Line::styled(about, theme::muted()),
+    ];
+
+    if task.notes.is_empty() {
+        lines.push(Line::styled(
+            " no notes, press o to write some",
+            theme::muted(),
+        ));
+    } else {
+        let rows = note_rows(&task.notes, room);
+        lines.extend(rows.into_iter().map(|row| Line::from(format!(" {row}"))));
+    }
+
+    lines
+}
+
+fn state_name(state: State) -> &'static str {
+    match state {
+        State::Backlog => "backlog",
+        State::Next => "up next",
+        State::Doing => "in progress",
+        State::Done => "done",
+    }
+}
+
+fn note_rows(notes: &str, width: usize) -> Vec<String> {
+    let mut rows = Vec::new();
+
+    for line in notes.lines() {
+        rows.extend(wrap(line, width));
+
+        if rows.len() > NOTE_ROWS {
+            break;
+        }
+    }
+
+    if rows.len() > NOTE_ROWS {
+        rows.truncate(NOTE_ROWS);
+
+        if let Some(last) = rows.last_mut() {
+            let kept = shorten(last, width.saturating_sub(2));
+            *last = format!("{} …", kept.trim_end_matches('…').trim_end());
+        }
+    }
+
+    rows
+}
+
+pub fn wrap(line: &str, width: usize) -> Vec<String> {
+    let line = line.replace('\t', "    ").replace(char::is_control, " ");
+    let mut rows = Vec::new();
+    let mut row = String::new();
+
+    for word in line.split_inclusive(' ') {
+        if !row.is_empty() && row.width() + word.trim_end().width() > width {
+            rows.push(mem::take(&mut row));
+        }
+
+        for letter in word.chars() {
+            let is_full = row.width() + letter.width().unwrap_or(0) > width;
+
+            if is_full && letter != ' ' && !row.is_empty() {
+                rows.push(mem::take(&mut row));
+            }
+
+            row.push(letter);
+        }
+    }
+
+    rows.push(row);
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notes_wrap_at_words_and_split_long_ones() {
+        assert_eq!(wrap("fix the crash", 8), ["fix the ", "crash"]);
+        assert_eq!(wrap("a verylongword", 6), ["a ", "verylo", "ngword"]);
+        assert_eq!(wrap("日本語", 4), ["日本", "語"]);
+        assert_eq!(wrap("", 4), [""]);
+    }
+
+    #[test]
+    fn cut_notes_end_with_a_mark() {
+        assert_eq!(note_rows("1\n2\n3\n4", 10), ["1", "2", "3", "4"]);
+        assert_eq!(note_rows("1\n2\n3\n4\n5", 10), ["1", "2", "3", "4 …"]);
+        assert_eq!(note_rows("1\n2\n3\n0123456789\n5", 10)[3], "0123456 …");
+    }
+}
