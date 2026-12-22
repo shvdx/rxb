@@ -1046,7 +1046,7 @@ mod tests {
 
         let rows = screen(&mut today, 80, 20);
         assert_eq!(rows[11], " Login");
-        assert!(rows[12].starts_with(" APP-1 · backlog · app · created 20"));
+        assert!(rows[12].starts_with(" APP-1 · backlog · app · created "));
         assert_eq!(rows[13], " Check the token first.");
 
         let rows = screen(&mut today, 80, 19);

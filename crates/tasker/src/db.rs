@@ -8,6 +8,10 @@ use rusqlite::{
 
 use crate::migrations;
 
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
 #[derive(Clone)]
 pub struct Project {
     pub id: i64,
@@ -142,7 +146,7 @@ fn tasks(conn: &Connection, with_old_done: bool) -> Result<Vec<Task>> {
         "SELECT p.key || '-' || t.num, t.title, t.state,
                 t.updated,
                 p.id, p.key, p.name, t.id,
-                strftime('%Y-%m-%d', t.created, 'unixepoch', 'localtime'), t.notes
+                strftime('%d %m %Y %I:%M %p', t.created, 'unixepoch', 'localtime'), t.notes
          FROM task t JOIN project p ON p.id = t.project
          WHERE t.deleted_at IS NULL
            AND (?1 OR t.state <> 'done'
@@ -158,12 +162,30 @@ fn tasks(conn: &Connection, with_old_done: bool) -> Result<Vec<Task>> {
             updated: row.get(3)?,
             project: project_from(row, 4)?,
             row_id: row.get(7)?,
-            created: row.get(8)?,
+            created: short_date(row.get(8)?),
             notes: row.get(9)?,
         })
     })?;
 
     tasks.collect()
+}
+
+fn short_date(date: String) -> String {
+    let parts: Vec<&str> = date.split(' ').collect();
+
+    let [day, month, year, clock, half] = parts[..] else {
+        return date;
+    };
+    let month = month
+        .parse()
+        .ok()
+        .and_then(|month: usize| month.checked_sub(1));
+    let Some(month) = month.and_then(|index| MONTHS.get(index)) else {
+        return date;
+    };
+    let year = year.get(2..).unwrap_or(year);
+
+    format!("{day} {month}'{year} {clock} {half}")
 }
 
 fn one_line(text: String) -> String {
@@ -319,6 +341,31 @@ mod tests {
         assert!(!set_title(&conn, "ONE", 2, "c").unwrap());
         assert_eq!(recent_tasks(&conn).unwrap().len(), 1);
         assert_eq!(add(&conn, project.id, "d").unwrap(), 3);
+    }
+
+    #[test]
+    fn created_reads_as_a_short_date() {
+        let conn = Connection::open_in_memory().unwrap();
+        init(&conn).unwrap();
+        register(&conn, "ONE", "one", "/one").unwrap();
+
+        for time in ["2026-08-26 15:45", "2026-01-06 00:05", "2026-12-31 12:00"] {
+            conn.execute(
+                "INSERT INTO task (project, num, title, created, position)
+                 SELECT 1, COUNT(*) + 1, 'a', unixepoch(?1, 'utc'), COUNT(*) FROM task",
+                [time],
+            )
+            .unwrap();
+        }
+
+        let tasks = recent_tasks(&conn).unwrap();
+        let created: Vec<&str> = tasks.iter().map(|task| task.created.as_str()).collect();
+        let expected = [
+            "26 Aug'26 03:45 PM",
+            "06 Jan'26 12:05 AM",
+            "31 Dec'26 12:00 PM",
+        ];
+        assert_eq!(created, expected);
     }
 
     #[test]
