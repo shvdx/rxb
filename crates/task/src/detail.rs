@@ -56,9 +56,12 @@ pub fn about(task: &Task) -> String {
 pub fn state_name(state: State) -> &'static str {
     match state {
         State::Backlog => "backlog",
-        State::Next => "up next",
-        State::Doing => "in progress",
+        State::Todo => "todo",
+        State::Progress => "in progress",
+        State::Review => "in review",
         State::Done => "done",
+        State::Canceled => "canceled",
+        State::Duplicate => "duplicate",
     }
 }
 

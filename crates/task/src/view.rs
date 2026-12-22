@@ -39,7 +39,7 @@ const LIST_HINTS: &[&str] = &[
     "j/k",
     "enter open",
     "space done",
-    "b/n/s move",
+    "b/t/s/r move",
     "a add",
     "e edit",
     "d d delete",
@@ -66,7 +66,7 @@ const PAGE_HINTS: &[&str] = &[
     "e edit",
     "c comment",
     "space done",
-    "b/n/s move",
+    "b/t/s/r move",
     "d d delete",
     "j/k",
     "? help",
@@ -104,9 +104,10 @@ const TABS: [(Tab, &str); 2] = [(Tab::Open, "Open"), (Tab::Done, "Done")];
 
 impl Tab {
     fn of(state: State) -> Tab {
-        match state {
-            State::Done => Tab::Done,
-            State::Backlog | State::Next | State::Doing => Tab::Open,
+        if state.is_closed() {
+            Tab::Done
+        } else {
+            Tab::Open
         }
     }
 }
@@ -478,8 +479,9 @@ impl View {
             KeyCode::Char('e') => self.start_edit(),
             KeyCode::Char('p') => self.start_show(conn),
             KeyCode::Char('b') => self.move_picked(conn, State::Backlog),
-            KeyCode::Char('n') => self.move_picked(conn, State::Next),
-            KeyCode::Char('s') => self.move_picked(conn, State::Doing),
+            KeyCode::Char('t' | 'n') => self.move_picked(conn, State::Todo),
+            KeyCode::Char('s') => self.move_picked(conn, State::Progress),
+            KeyCode::Char('r') => self.move_picked(conn, State::Review),
             KeyCode::Char(' ') => self.toggle_done(conn),
             KeyCode::Char('d') => self.start_delete(),
             KeyCode::Char('?') => self.mode = Mode::Help { top: 0 },
@@ -498,8 +500,8 @@ impl View {
             return;
         };
 
-        if task.state == State::Done {
-            self.action_error = Some("done tasks stay sorted by finish time".to_owned());
+        if task.state.is_closed() {
+            self.action_error = Some("closed tasks stay sorted by finish time".to_owned());
             return;
         }
 
@@ -518,7 +520,7 @@ impl View {
         let state = self.current().map(|task| task.state);
 
         match state {
-            Some(State::Done) => self.move_picked(conn, State::Doing),
+            Some(state) if state.is_closed() => self.move_picked(conn, State::Progress),
             Some(_) => self.move_picked(conn, State::Done),
             None => {}
         }
@@ -802,7 +804,8 @@ impl View {
             self.tasks.retain(|task| task.project.id == only.id);
         }
 
-        self.done_count = self.count(State::Done);
+        let closed = self.tasks.iter().filter(|task| task.state.is_closed());
+        self.done_count = closed.count();
         self.open_count = self.tasks.len() - self.done_count;
         self.unread_open = self.unread_count(Tab::Open);
         self.unread_done = self.unread_count(Tab::Done);
@@ -886,7 +889,7 @@ fn hints(view: &View) -> &'static [&'static str] {
     let page_state = view.page.as_ref().map(|page| page.task.state);
 
     match view.mode {
-        Mode::List if page_state == Some(State::Done) => DONE_PAGE_HINTS,
+        Mode::List if page_state.is_some_and(State::is_closed) => DONE_PAGE_HINTS,
         Mode::List if page_state.is_some() => PAGE_HINTS,
         Mode::List if view.tab == Tab::Done => DONE_HINTS,
         Mode::List => LIST_HINTS,
@@ -1168,10 +1171,11 @@ fn picked_line(text: Span<'static>, color: Color, is_picked: bool) -> Line<'stat
 
 pub fn color_of(state: State) -> Color {
     match state {
-        State::Doing => Color::Yellow,
-        State::Next => Color::Blue,
+        State::Progress => Color::Yellow,
+        State::Todo => Color::Blue,
         State::Backlog => Color::Magenta,
-        State::Done => Color::Green,
+        State::Review | State::Done => Color::Green,
+        State::Canceled | State::Duplicate => theme::tints().muted,
     }
 }
 
@@ -1431,6 +1435,27 @@ mod tests {
     }
 
     #[test]
+    fn closed_tasks_share_the_done_tab() {
+        let conn = conn_with(&["a", "b", "c", "d"]);
+        move_task(&conn, "APP-1", State::Duplicate, "me").unwrap();
+        move_task(&conn, "APP-2", State::Canceled, "me").unwrap();
+        move_task(&conn, "APP-3", State::Done, "me").unwrap();
+        let mut view = View::new("me".to_owned());
+        view.load(&conn).unwrap();
+
+        press(&mut view, &conn, "r");
+        assert_eq!(view.tasks[0].state, State::Review);
+        assert_eq!(summary(&view), "1 open · 3 done");
+
+        view.on_key(&conn, KeyCode::Tab.into());
+        assert_eq!(titles(&view), ["c", "b", "a"]);
+
+        press(&mut view, &conn, "j ");
+        assert_eq!(titles(&view), ["c", "a"]);
+        assert_eq!(summary(&view), "2 open · 2 done · APP-2 is in progress");
+    }
+
+    #[test]
     fn half_pages_follow_the_window() {
         let conn = conn_with(&["a"; 30]);
         let mut view = View::new("me".to_owned());
@@ -1461,7 +1486,7 @@ mod tests {
 
         press(&mut view, &conn, "kknjjn");
         assert_eq!(titles(&view), ["b", "a", "c"]);
-        assert_eq!(view.count(State::Next), 2);
+        assert_eq!(view.count(State::Todo), 2);
 
         press(&mut view, &conn, "J");
         assert_eq!(titles(&view), ["b", "a", "c"]);

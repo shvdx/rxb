@@ -290,7 +290,7 @@ mod tests {
                 key: "APP".to_owned(),
                 name: "app".to_owned(),
             },
-            state: State::Doing,
+            state: State::Progress,
             created: String::new(),
             updated: 0,
             notes: "1\n2\n3\n4".to_owned(),
@@ -311,7 +311,7 @@ mod tests {
     fn comments_stand_apart_and_others_have_colors() {
         let mut page = page(&["look", "done"]);
         page.activity[1].author = "claude".to_owned();
-        let moves = [State::Doing, State::Done].map(|state| Activity {
+        let moves = [State::Progress, State::Done].map(|state| Activity {
             id: 1,
             author: "codex".to_owned(),
             at: 0,

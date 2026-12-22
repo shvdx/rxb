@@ -53,18 +53,34 @@ pub enum Entry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum State {
     Backlog,
-    Next,
-    Doing,
+    #[value(alias = "next")]
+    Todo,
+    #[value(alias = "doing")]
+    Progress,
+    Review,
     Done,
+    #[value(alias = "cancelled")]
+    Canceled,
+    Duplicate,
 }
 
 impl State {
     pub fn as_str(self) -> &'static str {
         match self {
             State::Backlog => "backlog",
-            State::Next => "next",
-            State::Doing => "doing",
+            State::Todo => "todo",
+            State::Progress => "progress",
+            State::Review => "review",
             State::Done => "done",
+            State::Canceled => "canceled",
+            State::Duplicate => "duplicate",
+        }
+    }
+
+    pub fn is_closed(self) -> bool {
+        match self {
+            State::Backlog | State::Todo | State::Progress | State::Review => false,
+            State::Done | State::Canceled | State::Duplicate => true,
         }
     }
 }
@@ -79,9 +95,12 @@ impl FromSql for State {
     fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
         match value.as_str()? {
             "backlog" => Ok(State::Backlog),
-            "next" => Ok(State::Next),
-            "doing" => Ok(State::Doing),
+            "todo" => Ok(State::Todo),
+            "progress" => Ok(State::Progress),
+            "review" => Ok(State::Review),
             "done" => Ok(State::Done),
+            "canceled" => Ok(State::Canceled),
+            "duplicate" => Ok(State::Duplicate),
             other => Err(FromSqlError::Other(
                 format!("unknown task state {other:?}").into(),
             )),
@@ -104,7 +123,7 @@ fn init(conn: &Connection) -> Result<()> {
 mod migrations {
     use rusqlite::{Connection, Result, Transaction, TransactionBehavior};
 
-    const MIGRATIONS: [&str; 7] = [
+    const MIGRATIONS: [&str; 8] = [
         include_str!("../migrations/1_tables.sql"),
         include_str!("../migrations/2_deleted.sql"),
         include_str!("../migrations/3_position.sql"),
@@ -112,6 +131,7 @@ mod migrations {
         include_str!("../migrations/5_activity.sql"),
         include_str!("../migrations/6_seen.sql"),
         include_str!("../migrations/7_added.sql"),
+        include_str!("../migrations/8_states.sql"),
     ];
 
     pub fn run(conn: &Connection) -> Result<()> {
@@ -159,6 +179,35 @@ mod migrations {
                 .unwrap();
             assert_eq!(tasks, 2);
             assert_eq!(version(&conn).unwrap(), MIGRATIONS.len());
+        }
+
+        #[test]
+        fn old_states_get_their_new_names() {
+            let conn = Connection::open_in_memory().unwrap();
+            conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+            conn.execute_batch(&MIGRATIONS[..7].concat()).unwrap();
+            conn.execute_batch(
+                "PRAGMA user_version = 7;
+                 INSERT INTO project (key, name, root) VALUES ('ONE', 'one', '/one');
+                 INSERT INTO task (project, num, title, state, notes, position)
+                 VALUES (1, 1, 'a', 'next', 'why', 5), (1, 2, 'b', 'doing', '', 6);
+                 INSERT INTO activity (id, task, author, state, comment, seen)
+                 VALUES (3, 1, 'me', 'next', NULL, 1), (9, 2, 'claude', NULL, 'look', 0);",
+            )
+            .unwrap();
+
+            run(&conn).unwrap();
+
+            let rows = |sql: &str| -> Vec<String> {
+                let mut query = conn.prepare(sql).unwrap();
+                let rows = query.query_map([], |row| row.get(0)).unwrap();
+                rows.map(Result::unwrap).collect()
+            };
+            let tasks = "SELECT concat_ws(' ', id, title, state, notes, position) FROM task";
+            assert_eq!(rows(tasks), ["1 a todo why 5", "2 b progress  6"]);
+            let activity = "SELECT concat_ws(' ', id, task, state, comment, seen) FROM activity";
+            assert_eq!(rows(activity), ["3 1 todo 1", "9 2 look 0"]);
+            assert!(conn.execute("DELETE FROM task WHERE id = 1", []).is_err());
         }
     }
 }
@@ -225,28 +274,26 @@ pub fn add(conn: &Connection, project: i64, title: &str, notes: &str, author: &s
 }
 
 pub fn open_tasks(conn: &Connection, me: &str) -> Result<Vec<Task>> {
-    tasks(conn, false, me)
+    let mut tasks = all_tasks(conn, me)?;
+    tasks.retain(|task| !task.state.is_closed());
+
+    Ok(tasks)
 }
 
 pub fn all_tasks(conn: &Connection, me: &str) -> Result<Vec<Task>> {
-    tasks(conn, true, me)
-}
-
-fn tasks(conn: &Connection, with_done: bool, me: &str) -> Result<Vec<Task>> {
     let mut query = conn.prepare(
         "SELECT p.key || '-' || t.num, t.title, t.state,
                 t.updated,
                 p.id, p.key, p.name, t.id,
                 strftime('%d %m %Y %I:%M %p', t.created, 'unixepoch', 'localtime'), t.notes,
                 EXISTS (SELECT 1 FROM activity a
-                        WHERE a.task = t.id AND a.seen = 0 AND a.author <> ?2)
+                        WHERE a.task = t.id AND a.seen = 0 AND a.author <> ?1)
          FROM task t JOIN project p ON p.id = t.project
          WHERE t.deleted_at IS NULL
-           AND (?1 OR t.state <> 'done')
          ORDER BY t.done_at DESC, t.position",
     )?;
 
-    let tasks = query.query_map(params![with_done, me], |row| {
+    let tasks = query.query_map([me], |row| {
         Ok(Task {
             id: row.get(0)?,
             title: one_line(row.get(1)?),
@@ -307,9 +354,9 @@ pub fn set_state(
          SET state = ?2,
              updated = unixepoch(),
              position = (SELECT MAX(position) + 1 FROM task),
-             done_at = CASE WHEN ?2 = 'done' THEN unixepoch() END
+             done_at = CASE WHEN ?3 THEN unixepoch() END
          WHERE id = ?1",
-        params![row_id, state],
+        params![row_id, state, state.is_closed()],
     )?;
     change.execute(
         "INSERT INTO activity (task, author, state) VALUES (?1, ?2, ?3)",
@@ -474,7 +521,7 @@ mod tests {
         let project = project_at(&conn, "/one").unwrap().unwrap();
         add(&conn, project.id, "a", "", "me").unwrap();
 
-        for state in [State::Doing, State::Done, State::Next] {
+        for state in [State::Progress, State::Done, State::Todo] {
             assert!(set_state(&conn, "ONE", 1, state, "me").unwrap());
 
             let (saved, finished): (State, bool) = conn
@@ -566,8 +613,8 @@ mod tests {
         let project = project_at(&conn, "/one").unwrap().unwrap();
         add(&conn, project.id, "a", "", "me").unwrap();
 
-        set_state(&conn, "ONE", 1, State::Doing, "me").unwrap();
-        set_state(&conn, "ONE", 1, State::Doing, "me").unwrap();
+        set_state(&conn, "ONE", 1, State::Progress, "me").unwrap();
+        set_state(&conn, "ONE", 1, State::Progress, "me").unwrap();
         add_comment(&conn, "ONE", 1, "claude (rxb-tm)", "looked into it").unwrap();
         assert!(!add_comment(&conn, "ONE", 2, "me", "no such task").unwrap());
         assert!(add_comment(&conn, "ONE", 1, &"x".repeat(33), "too long").is_err());
@@ -575,7 +622,7 @@ mod tests {
         let seen = activity(&conn, 1, "me").unwrap();
         assert_eq!(seen.len(), 3);
         assert!(matches!(seen[0].entry, Entry::Added));
-        assert!(matches!(seen[1].entry, Entry::State(State::Doing)));
+        assert!(matches!(seen[1].entry, Entry::State(State::Progress)));
         assert_eq!(seen[2].author, "claude (rxb-tm)");
 
         assert_eq!(delete_comment(&conn, seen[0].id).unwrap(), 0);

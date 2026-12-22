@@ -137,12 +137,16 @@ rxb task                         # opens the task list
 rxb task add "Fix the login"     # adds to the project you're in, from any folder below it
 rxb task add "Fix the login" --notes "Fails after a restart"
 rxb task ls                      # prints the open tasks
-rxb task mv APP-1 doing          # states: backlog, next, doing, done
+rxb task mv APP-1 progress       # moves it to another state
 rxb task show APP-1              # prints one task with its notes and activity
 rxb task comment APP-1 "text"    # adds a comment; without text it reads what you pipe in
 ```
 
-**Open** shows the open tasks of every project, and **Done** the finished ones, newest first. `/`
+The states are the ones Linear uses: `backlog`, `todo`, `progress` and `review`, then `done`,
+`canceled` and `duplicate`, which close a task. `canceled` and `duplicate` have no key, set them
+with `mv`.
+
+**Open** shows the open tasks of every project, and **Done** the closed ones, newest first. `/`
 filters both. In a tall enough window, a pane under the list shows the picked task with the start of
 its notes.
 
@@ -167,7 +171,7 @@ deleted tasks are never used again.
 | `J` / `K`             | move the task down or up in its group      |
 | `^d` / `^u`           | half a page down or up                     |
 | `space`               | done; again to reopen                      |
-| `b` / `n` / `s`       | to backlog, up next, in progress           |
+| `b` / `t` / `s` / `r` | to backlog, todo, in progress, in review   |
 | `a`                   | add a task                                 |
 | `enter` / `esc`       | open the task, go back                     |
 | `e`                   | edit the title; on a page, the whole task  |

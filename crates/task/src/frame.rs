@@ -28,8 +28,9 @@ const HELP: [(&str, &[(&str, &str)]); 3] = [
         "task",
         &[
             ("space", "done; again to reopen"),
+            ("r", "move to in review"),
             ("s", "move to in progress"),
-            ("n", "move to up next"),
+            ("t", "move to todo"),
             ("b", "move to backlog"),
             ("J / K", "move down / up in its group"),
             ("d d", "delete the task, or the comment under the cursor"),

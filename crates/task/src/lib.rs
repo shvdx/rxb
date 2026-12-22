@@ -19,11 +19,14 @@ mod view;
 
 use db::{Activity, Entry, Project, State, Task};
 
-const GROUPS: [(&str, State); 4] = [
-    ("In progress", State::Doing),
-    ("Up next", State::Next),
+const GROUPS: [(&str, State); 7] = [
+    ("In review", State::Review),
+    ("In progress", State::Progress),
+    ("Todo", State::Todo),
     ("Backlog", State::Backlog),
     ("Done", State::Done),
+    ("Canceled", State::Canceled),
+    ("Duplicate", State::Duplicate),
 ];
 
 const NO_PROJECT: &str = "no project here, run `rxb task init <KEY>` in its top folder";
@@ -530,7 +533,7 @@ mod tests {
     fn groups_come_in_order_and_empty_ones_are_left_out() {
         let tasks = [
             task("APP-1", "日本", State::Backlog),
-            task("APP-10", "Login", State::Doing),
+            task("APP-10", "Login", State::Progress),
         ];
 
         let expected = "In progress 1\n  APP-10   Login   app   2026-12-20   just now\n\n\
@@ -549,11 +552,11 @@ mod tests {
 
     #[test]
     fn show_prints_notes_and_activity() {
-        let mut task = task("APP-1", "Login", State::Doing);
+        let mut task = task("APP-1", "Login", State::Progress);
         task.notes = "one\n\ntwo\u{1b}[31m".to_owned();
         let activity = [
             Entry::Added,
-            Entry::State(State::Doing),
+            Entry::State(State::Progress),
             Entry::Comment("a\nb".to_owned()),
         ]
         .map(|entry| Activity {
