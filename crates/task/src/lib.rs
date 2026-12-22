@@ -32,15 +32,12 @@ const GROUPS: [(&str, State); 7] = [
 ];
 
 const NO_PROJECT: &str = "no project here, run `rxb task init <KEY>` in its top folder";
-
 const NO_PARENT: &str = "none";
 
+const AGENT_MARKS: [&str; 2] = ["AI_AGENT", "CLAUDECODE"];
 const AUTHOR_LENGTH_MAX: usize = 32;
 
-const AGENT_MARKS: [&str; 2] = ["AI_AGENT", "CLAUDECODE"];
-
 const COMMENT_BYTES_MAX: u64 = 16 * 1024;
-
 const TITLE_WIDTH_MAX: usize = 60;
 
 #[derive(Debug, Subcommand)]
@@ -91,14 +88,14 @@ pub fn run(cmd: Option<Cmd>) -> io::Result<()> {
     };
 
     match cmd {
-        Cmd::Init { key, name } => init(&conn, &key, name),
+        Cmd::Init { key, name } => init(&conn, &key, name)?,
         Cmd::Add {
             title,
             notes,
             under,
             by,
         } => {
-            let author = checked_author(by, &login_name(), is_agent())?;
+            let author = author_from(by)?;
             let notes = notes.unwrap_or_default();
 
             let id = match under {
@@ -107,21 +104,19 @@ pub fn run(cmd: Option<Cmd>) -> io::Result<()> {
             };
 
             println!("{id}");
-            Ok(())
         }
-        Cmd::Ls => ls(&conn),
-        Cmd::Show { id } => show(&conn, &id),
+        Cmd::Ls => ls(&conn)?,
+        Cmd::Show { id } => show(&conn, &id)?,
         Cmd::Comment { id, text, by } => {
-            let author = checked_author(by, &login_name(), is_agent())?;
+            let author = author_from(by)?;
             let text = text.map_or_else(piped_text, Ok)?;
 
             println!("commented on {}", add_comment(&conn, &id, &author, &text)?);
-            Ok(())
         }
         Cmd::Replies { by } => {
-            let author = checked_author(by, &login_name(), is_agent())?;
+            let text = replies(&conn, &author_from(by)?)?;
 
-            io::stdout().write_all(replies(&conn, &author)?.as_bytes())
+            io::stdout().write_all(text.as_bytes())?;
         }
         Cmd::Mv {
             id,
@@ -129,28 +124,20 @@ pub fn run(cmd: Option<Cmd>) -> io::Result<()> {
             under,
             by,
         } => {
-            let me = login_name();
-            let author = checked_author(by, &me, is_agent())?;
+            let author = author_from(by)?;
 
             if let Some(parent) = under {
-                println!("{}", put_under(&conn, &id, &parent, &author, &me)?);
+                println!("{}", put_under(&conn, &id, &parent, &author)?);
             }
 
-            let Some(state) = state else {
-                return Ok(());
-            };
-
-            check_mover(&conn, &id, state, &author, &me)?;
-            let id = move_task(&conn, &id, state, &author)?;
-
-            println!("{id} => {}", state.as_str());
-
-            if let Some(note) = subs_note(&conn, &id)? {
-                println!("{note}");
+            if let Some(state) = state {
+                check_mover(&conn, &id, state, &author, &login_name())?;
+                println!("{}", moved_text(&conn, &id, state, &author)?);
             }
-            Ok(())
         }
     }
+
+    Ok(())
 }
 
 fn init(conn: &Connection, key: &str, name: Option<String>) -> io::Result<()> {
@@ -172,6 +159,7 @@ fn init(conn: &Connection, key: &str, name: Option<String>) -> io::Result<()> {
     db::register(conn, &key, &name, &root).map_err(io::Error::other)?;
 
     println!("{key} => {root}");
+
     Ok(())
 }
 
@@ -230,13 +218,9 @@ fn add_sub(
     Ok(format!("{}-{num}", project.key))
 }
 
-fn put_under(
-    conn: &Connection,
-    id: &str,
-    parent: &str,
-    author: &str,
-    me: &str,
-) -> io::Result<String> {
+fn put_under(conn: &Connection, id: &str, parent: &str, author: &str) -> io::Result<String> {
+    let me = login_name();
+
     if author != me {
         return Err(io::Error::other(format!(
             "putting a task under another one is up to {me}"
@@ -269,12 +253,12 @@ fn put_under(
     }
 
     db::set_parent(conn, task.row_id, Some(parent.row_id)).map_err(io::Error::other)?;
+
     Ok(format!("{} is under {}", task.id, parent.id))
 }
 
 fn find_task(conn: &Connection, id: &str) -> io::Result<Task> {
-    let (key, num) = parse_id(id)?;
-    let id = format!("{key}-{num}");
+    let id = checked_id(id)?;
     let tasks = db::all_tasks(conn, &login_name()).map_err(io::Error::other)?;
 
     tasks
@@ -283,18 +267,28 @@ fn find_task(conn: &Connection, id: &str) -> io::Result<Task> {
         .ok_or_else(|| io::Error::other(format!("no task {id}")))
 }
 
-fn subs_note(conn: &Connection, id: &str) -> io::Result<Option<String>> {
-    let task = find_task(conn, id)?;
+fn moved_text(conn: &Connection, id: &str, state: State, author: &str) -> io::Result<String> {
+    let id = move_task(conn, id, state, author)?;
+    let task = find_task(conn, &id)?;
+    let note = open_subs_note(&task, state).map_or(String::new(), |note| format!("\n{note}"));
 
-    Ok(open_subs_text(&task).filter(|_| task.state.is_closed()))
+    Ok(format!("{id} => {}{note}", state.as_str()))
 }
 
-fn open_subs_text(task: &Task) -> Option<String> {
-    match task.subs_open() {
-        0 => None,
-        1 => Some("1 sub-issue still open".to_owned()),
-        count => Some(format!("{count} sub-issues still open")),
+fn open_subs_note(task: &Task, state: State) -> Option<String> {
+    let count = task.subs_total - task.subs_closed;
+
+    if !state.is_closed() || count == 0 {
+        return None;
     }
+
+    let noun = if count == 1 {
+        "sub-issue"
+    } else {
+        "sub-issues"
+    };
+
+    Some(format!("{count} {noun} still open"))
 }
 
 fn checked_title(title: &str) -> io::Result<&str> {
@@ -334,6 +328,7 @@ fn ls(conn: &Connection) -> io::Result<()> {
 fn task_list(tasks: Vec<Task>) -> String {
     let tasks = tree_order(tasks);
     let branches = branches(&tasks);
+
     let mut columns = Columns::of(&tasks);
     columns.title = columns.title.min(TITLE_WIDTH_MAX);
 
@@ -351,6 +346,7 @@ fn task_list(tasks: Vec<Task>) -> String {
 
         let row = columns.cells(task, *branch, &task.title).concat();
         let dates = columns.dates(&task.created, &ago(task.updated));
+
         text.push_str(&format!("  {row}{dates}\n"));
     }
 
@@ -574,6 +570,10 @@ fn is_agent() -> bool {
         .any(|name| env::var_os(name).is_some_and(|mark| !mark.is_empty()))
 }
 
+fn author_from(by: Option<String>) -> io::Result<String> {
+    checked_author(by, &login_name(), is_agent())
+}
+
 fn checked_author(by: Option<String>, me: &str, is_agent: bool) -> io::Result<String> {
     match by {
         None if is_agent => Err(io::Error::other(
@@ -605,6 +605,7 @@ fn show(conn: &Connection, id: &str) -> io::Result<()> {
     let activity = db::activity(conn, task.row_id, &login_name()).map_err(io::Error::other)?;
 
     let text = task_text(&task, &subs_of(&tasks, &task.id), &activity);
+
     io::stdout().write_all(text.as_bytes())
 }
 
@@ -615,6 +616,7 @@ fn subs_of(tasks: &[Task], id: &str) -> Vec<Task> {
     let mut subs: Vec<Task> = subs.cloned().collect();
 
     subs.sort_by_key(|task| group_of(task.state));
+
     subs
 }
 
@@ -685,6 +687,7 @@ fn replies(conn: &Connection, me: &str) -> io::Result<String> {
         let Some(last) = activity.iter().rposition(|entry| entry.author == me) else {
             continue;
         };
+
         has_written = true;
 
         let is_open = !task.state.is_closed();
@@ -747,15 +750,16 @@ fn add_comment(conn: &Connection, id: &str, author: &str, text: &str) -> io::Res
 
     if text.len() as u64 > COMMENT_BYTES_MAX {
         let limit = COMMENT_BYTES_MAX / 1024;
+
         return Err(io::Error::other(format!(
             "a comment can be at most {limit} KB"
         )));
     }
 
-    let (key, num) = parse_id(id)?;
-    let found = db::add_comment(conn, &key, num, author, text).map_err(io::Error::other)?;
+    let task = find_task(conn, id)?;
+    db::add_comment(conn, task.row_id, author, text).map_err(io::Error::other)?;
 
-    found_id(found, &key, num)
+    Ok(task.id)
 }
 
 fn check_mover(
@@ -769,10 +773,7 @@ fn check_mover(
         return Ok(());
     }
 
-    let (key, num) = parse_id(id)?;
-    let current = db::state_of(conn, &key, num).map_err(io::Error::other)?;
-
-    if current.is_none_or(|(_, current)| others_may_move(current, state)) {
+    if others_may_move(find_task(conn, id)?.state, state) {
         return Ok(());
     }
 
@@ -790,27 +791,26 @@ fn others_may_move(current: State, target: State) -> bool {
 }
 
 fn move_task(conn: &Connection, id: &str, state: State, author: &str) -> io::Result<String> {
-    let (key, num) = parse_id(id)?;
-    let found = db::set_state(conn, &key, num, state, author).map_err(io::Error::other)?;
+    let task = find_task(conn, id)?;
+    db::set_state(conn, task.row_id, state, author).map_err(io::Error::other)?;
 
-    found_id(found, &key, num)
+    Ok(task.id)
 }
 
 fn rename_task(conn: &Connection, id: &str, title: &str) -> io::Result<String> {
     let title = checked_title(title)?;
-    let (key, num) = parse_id(id)?;
-    let found = db::set_title(conn, &key, num, title).map_err(io::Error::other)?;
+    let task = find_task(conn, id)?;
+    db::set_title(conn, task.row_id, title).map_err(io::Error::other)?;
 
-    found_id(found, &key, num)
+    Ok(task.id)
 }
 
 fn save_text(conn: &Connection, id: &str, text: &str) -> io::Result<()> {
     let (title, notes) = split_text(text);
     let title = checked_title(title)?;
-    let (key, num) = parse_id(id)?;
-    let found = db::set_text(conn, &key, num, title, notes).map_err(io::Error::other)?;
+    let task = find_task(conn, id)?;
+    db::set_text(conn, task.row_id, title, notes).map_err(io::Error::other)?;
 
-    found_id(found, &key, num)?;
     Ok(())
 }
 
@@ -830,17 +830,15 @@ fn trimmed_notes(mut notes: &str) -> &str {
     notes.trim_end()
 }
 
-fn parse_id(id: &str) -> io::Result<(String, u32)> {
+fn checked_id(id: &str) -> io::Result<String> {
     let parts = id.split_once('-');
     let parsed = parts.and_then(|(key, num)| Some((key.to_ascii_uppercase(), num.parse().ok()?)));
 
-    parsed.ok_or_else(|| io::Error::other(format!("{id:?} is not a task id, they look like RXB-1")))
-}
-
-fn found_id(found: bool, key: &str, num: u32) -> io::Result<String> {
-    if !found {
-        return Err(io::Error::other(format!("no task {key}-{num}")));
-    }
+    let Some((key, num)): Option<(String, u32)> = parsed else {
+        return Err(io::Error::other(format!(
+            "{id:?} is not a task id, they look like RXB-1"
+        )));
+    };
 
     Ok(format!("{key}-{num}"))
 }
@@ -879,6 +877,22 @@ mod tests {
 
     use super::*;
 
+    fn conn_with(titles: &[&str]) -> Connection {
+        let conn = db::open(":memory:".as_ref()).unwrap();
+        add_project(&conn, "APP", titles);
+
+        conn
+    }
+
+    fn add_project(conn: &Connection, key: &str, titles: &[&str]) {
+        db::register(conn, key, "app", key).unwrap();
+        let project = db::project_at(conn, key).unwrap().unwrap();
+
+        for title in titles {
+            add_task(conn, &project, title, "", "me").unwrap();
+        }
+    }
+
     fn task(id: &str, title: &str, state: State) -> Task {
         Task {
             row_id: 0,
@@ -915,12 +929,7 @@ mod tests {
 
     #[test]
     fn sub_issues_follow_their_task() {
-        let conn = db::open(":memory:".as_ref()).unwrap();
-        db::register(&conn, "APP", "app", "/app").unwrap();
-        let project = db::project_at(&conn, "/app").unwrap().unwrap();
-        for title in ["Login", "Upload"] {
-            add_task(&conn, &project, title, "", "me").unwrap();
-        }
+        let conn = conn_with(&["Login", "Upload"]);
         for title in ["Form", "Token", "Logout"] {
             add_sub(&conn, "app-1", title, "", "me").unwrap();
         }
@@ -939,10 +948,9 @@ mod tests {
         assert!(err.to_string().contains("sub-issue of APP-1"));
         assert!(add_sub(&conn, "APP-9", "no parent", "", "me").is_err());
 
-        assert_eq!(subs_note(&conn, "APP-1").unwrap(), None);
-        move_task(&conn, "APP-1", State::Done, "me").unwrap();
-        let note = subs_note(&conn, "APP-1").unwrap();
-        assert_eq!(note.as_deref(), Some("2 sub-issues still open"));
+        let moved = |state| moved_text(&conn, "APP-1", state, "me").unwrap();
+        assert_eq!(moved(State::Todo), "APP-1 => todo");
+        assert_eq!(moved(State::Done), "APP-1 => done\n2 sub-issues still open");
 
         let text = task_list(db::open_tasks(&conn, "me").unwrap());
         assert!(text.contains("APP-4   Token  ‹ APP-1"));
@@ -950,18 +958,12 @@ mod tests {
 
     #[test]
     fn a_task_can_be_put_under_another_and_taken_out() {
-        let conn = db::open(":memory:".as_ref()).unwrap();
-        for (key, root) in [("APP", "/app"), ("ARC", "/arc")] {
-            db::register(&conn, key, key, root).unwrap();
-            let project = db::project_at(&conn, root).unwrap().unwrap();
-            for title in ["a", "b", "c"] {
-                add_task(&conn, &project, title, "", "me").unwrap();
-            }
-        }
-        let put = |id, parent| put_under(&conn, id, parent, "me", "me");
+        let conn = conn_with(&["a", "b", "c"]);
+        add_project(&conn, "ARC", &["a"]);
+        let put = |id, parent| put_under(&conn, id, parent, &login_name());
         let parent = |id| find_task(&conn, id).unwrap().parent;
 
-        assert!(put_under(&conn, "APP-2", "APP-1", "claude", "me").is_err());
+        assert!(put_under(&conn, "APP-2", "APP-1", "claude").is_err());
         assert_eq!(put("app-2", "app-1").unwrap(), "APP-2 is under APP-1");
         assert_eq!(parent("APP-2").as_deref(), Some("APP-1"));
 
@@ -1035,12 +1037,7 @@ mod tests {
 
     #[test]
     fn replies_are_what_others_did_after_your_last_entry() {
-        let conn = db::open(":memory:".as_ref()).unwrap();
-        db::register(&conn, "APP", "app", "/app").unwrap();
-        let project = db::project_at(&conn, "/app").unwrap().unwrap();
-        for title in ["Login", "Upload", "Search"] {
-            db::add(&conn, project.id, None, title, "", "me").unwrap();
-        }
+        let conn = conn_with(&["Login", "Upload", "Search"]);
         assert_eq!(
             replies(&conn, "claude").unwrap(),
             "claude has not written on any task yet\n"
@@ -1083,10 +1080,7 @@ mod tests {
 
     #[test]
     fn others_can_only_queue_a_task_or_hand_it_over() {
-        let conn = db::open(":memory:".as_ref()).unwrap();
-        db::register(&conn, "APP", "app", "/app").unwrap();
-        let project = db::project_at(&conn, "/app").unwrap().unwrap();
-        db::add(&conn, project.id, None, "a", "", "me").unwrap();
+        let conn = conn_with(&["a"]);
 
         for current in State::value_variants() {
             move_task(&conn, "APP-1", *current, "me").unwrap();

@@ -146,6 +146,7 @@ fn wrap_words(line: &str, width: usize) -> Vec<String> {
     }
 
     rows.push(row);
+
     rows
 }
 

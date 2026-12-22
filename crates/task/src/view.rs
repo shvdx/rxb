@@ -29,12 +29,13 @@ use crate::{
     db::{self, Entry, Project, State, Task},
     detail, editor, frame, group_name,
     input::Input,
-    login_name, move_task, open_subs_text, pad,
+    login_name, move_task, open_subs_note, pad,
     page::Page,
     rename_task, root_count, save_text, subs_of, title_note, tree_order,
 };
 
 const REFRESH: Duration = Duration::from_secs(1);
+
 const LIST_HINTS: &[&str] = &[
     "j/k",
     "enter open",
@@ -51,6 +52,7 @@ const LIST_HINTS: &[&str] = &[
     "? help",
     "q quit",
 ];
+
 const CLOSED_HINTS: &[&str] = &[
     "j/k",
     "enter open",
@@ -62,6 +64,7 @@ const CLOSED_HINTS: &[&str] = &[
     "? help",
     "q quit",
 ];
+
 const PAGE_HINTS: &[&str] = &[
     "esc back",
     "e edit",
@@ -75,6 +78,7 @@ const PAGE_HINTS: &[&str] = &[
     "? help",
     "q quit",
 ];
+
 const CLOSED_PAGE_HINTS: &[&str] = &[
     "esc back",
     "e edit",
@@ -86,6 +90,7 @@ const CLOSED_PAGE_HINTS: &[&str] = &[
     "? help",
     "q quit",
 ];
+
 const SUB_HINTS: &[&str] = &[
     "esc back",
     "enter open",
@@ -97,15 +102,18 @@ const SUB_HINTS: &[&str] = &[
     "? help",
     "q quit",
 ];
+
 const CHOOSE_HINTS: &[&str] = &["j/k", "enter choose", "esc cancel"];
 const WRITE_HINTS: &[&str] = &["enter save", "esc cancel"];
 const SEARCH_HINTS: &[&str] = &["enter keep", "esc clear"];
 const DELETE_HINTS: &[&str] = &["d delete", "esc cancel"];
 const HELP_HINTS: &[&str] = &["j/k scroll", "esc close"];
 
+const TABS: [(Tab, &str); 2] = [(Tab::Open, "Open"), (Tab::Closed, "Closed")];
+pub const UNREAD_COLOR: Color = Color::Cyan;
+
 const LIST_ROWS_MIN: u16 = 8;
 const CHOICE_ROWS_MAX: usize = 8;
-pub const UNREAD_COLOR: Color = Color::Cyan;
 const TITLE_WIDTH_MIN: usize = 24;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -114,8 +122,6 @@ enum Tab {
     Open,
     Closed,
 }
-
-const TABS: [(Tab, &str); 2] = [(Tab::Open, "Open"), (Tab::Closed, "Closed")];
 
 impl Tab {
     fn of(state: State) -> Tab {
@@ -203,22 +209,27 @@ impl Choice {
 #[derive(Default)]
 struct View {
     author: String,
-    page: Option<Page>,
-    parent_page: Option<Page>,
+    mode: Mode,
+    pending_g: bool,
+
     tab: Tab,
+    only: Option<Project>,
+    find: String,
+
     tasks: Vec<Task>,
     picked: usize,
     top: usize,
-    only: Option<Project>,
-    find: String,
-    pending_g: bool,
     list_rows: usize,
+
+    page: Option<Page>,
+    parent_page: Option<Page>,
+
     open_count: usize,
     closed_count: usize,
     unread_open: usize,
     unread_closed: usize,
+
     notice: Option<String>,
-    mode: Mode,
     action_error: Option<String>,
     read_error: Option<String>,
 }
@@ -303,6 +314,7 @@ fn edit_page(terminal: &mut DefaultTerminal, conn: &Connection, view: &mut View)
 
     view.refresh(conn);
     view.action_error = result.err().map(|err| err.to_string());
+
     Ok(())
 }
 
@@ -324,7 +336,7 @@ fn write_comment(
     view.refresh(conn);
 
     match (result, &mut view.page) {
-        (Err(err), _) => view.action_error = Some(err.to_string()),
+        (Err(err), _) => view.fail(err),
         (Ok(()), Some(page)) if page.task.id == task.id => page.go_bottom(),
         (Ok(()), _) => {}
     }
@@ -447,7 +459,7 @@ impl View {
                 self.parent_page = self.page.replace(page);
                 self.refresh(conn);
             }
-            Err(err) => self.action_error = Some(err.to_string()),
+            Err(err) => self.fail(err),
         }
 
         self.mark_read(conn);
@@ -457,13 +469,14 @@ impl View {
         let Some(page) = &self.page else {
             return;
         };
+
         let Some(newest) = page.newest_unread() else {
             return;
         };
 
         match db::mark_read(conn, page.task.row_id, newest) {
             Ok(_) => self.refresh(conn),
-            Err(err) => self.action_error = Some(err.to_string()),
+            Err(err) => self.fail(err),
         }
     }
 
@@ -527,6 +540,10 @@ impl View {
         After::Nothing
     }
 
+    fn fail(&mut self, err: impl ToString) {
+        self.action_error = Some(err.to_string());
+    }
+
     fn pick(&mut self, index: usize) {
         self.picked = index.min(self.tasks.len().saturating_sub(1));
     }
@@ -537,7 +554,7 @@ impl View {
         };
 
         if task.state.is_closed() {
-            self.action_error = Some("closed tasks stay sorted by finish time".to_owned());
+            self.fail("closed tasks stay sorted by finish time");
             return;
         }
 
@@ -556,13 +573,14 @@ impl View {
         } else {
             (0..self.picked).rev().find(is_beside)
         };
+
         let Some(other) = other.map(|index| &self.tasks[index]) else {
             return;
         };
 
         match db::swap(conn, task.row_id, other.row_id) {
             Ok(()) => self.refresh(conn),
-            Err(err) => self.action_error = Some(err.to_string()),
+            Err(err) => self.fail(err),
         }
     }
 
@@ -582,17 +600,14 @@ impl View {
         };
 
         let is_leaving = Tab::of(state) != self.tab;
-        let open_subs = open_subs_text(task).filter(|_| state.is_closed());
+        let name = named_state(task, state);
 
         match move_task(conn, &task.id, state, &self.author) {
             Ok(id) => {
-                self.notice = is_leaving.then(|| {
-                    let open_subs = open_subs.map_or(String::new(), |text| format!(", {text}"));
-                    format!("{id} is {}{open_subs}", detail::state_name(state))
-                });
+                self.notice = is_leaving.then(|| format!("{id} is {name}"));
                 self.refresh(conn);
             }
-            Err(err) => self.action_error = Some(err.to_string()),
+            Err(err) => self.fail(err),
         }
     }
 
@@ -669,12 +684,12 @@ impl View {
     fn projects(&mut self, conn: &Connection) -> Option<Vec<Project>> {
         match db::projects(conn) {
             Ok(projects) if projects.is_empty() => {
-                self.action_error = Some(NO_PROJECT.to_owned());
+                self.fail(NO_PROJECT);
                 None
             }
             Ok(projects) => Some(projects),
             Err(err) => {
-                self.action_error = Some(err.to_string());
+                self.fail(err);
                 None
             }
         }
@@ -757,7 +772,7 @@ impl View {
                         self.pick_id(&id);
                     }
                 }
-                Err(err) => self.action_error = Some(err.to_string()),
+                Err(err) => self.fail(err),
             },
             _ => input.on_key(code),
         }
@@ -767,7 +782,7 @@ impl View {
         let picked = self.page.as_ref().and_then(Page::picked_activity);
 
         let Some(activity) = picked else {
-            self.action_error = Some("tasks can't be deleted, press c to close it".to_owned());
+            self.fail("tasks can't be deleted, press c to close it");
             return;
         };
 
@@ -781,7 +796,7 @@ impl View {
                 };
             }
             Entry::Added | Entry::State(_) => {
-                self.action_error = Some("only comments can be deleted here".to_owned());
+                self.fail("only comments can be deleted here");
             }
         }
     }
@@ -822,6 +837,7 @@ impl View {
             }
             _ => {
                 input.on_key(code);
+
                 let find = input.text().to_owned();
                 self.search(conn, find);
             }
@@ -855,6 +871,7 @@ impl View {
             Mode::Write { input, .. } => input.paste(text),
             Mode::Search(input) => {
                 input.paste(text);
+
                 let find = input.text().to_owned();
                 self.search(conn, find);
             }
@@ -875,6 +892,7 @@ impl View {
 
         self.tasks = db::all_tasks(conn, &self.author).map_err(io::Error::other)?;
         self.load_page(conn)?;
+
         self.tasks.retain(|task| is_match(task, &self.find));
 
         if let Some(only) = &self.only {
@@ -884,6 +902,7 @@ impl View {
         let closed = self.tasks.iter().filter(|task| task.state.is_closed());
         self.closed_count = closed.count();
         self.open_count = self.tasks.len() - self.closed_count;
+
         self.unread_open = self.unread_count(Tab::Open);
         self.unread_closed = self.unread_count(Tab::Closed);
 
@@ -914,6 +933,7 @@ impl View {
             Some(task) => {
                 page.task = task.clone();
                 page.set_subs(subs_of(&self.tasks, &task.id));
+
                 let activity = db::activity(conn, task.row_id, &self.author);
                 page.set_activity(activity.map_err(io::Error::other)?);
             }
@@ -980,53 +1000,55 @@ fn draw_inside(frame: &mut Frame, view: &mut View, area: Rect) {
     let (foot_lines, cursor) = foot_lines(view, area.width.into());
     let foot_height = u16::try_from(foot_lines.len()).unwrap_or(u16::MAX);
 
-    if let Some(page) = &mut view.page {
-        let [body, foot] =
-            Layout::vertical([Constraint::Min(0), Constraint::Length(foot_height)]).areas(area);
-        let lines = page.visible_lines(body.width.into(), body.height.into());
+    let foot_rows = Constraint::Length(foot_height);
+    let [above, foot] = Layout::vertical([Constraint::Min(0), foot_rows]).areas(area);
 
-        frame.render_widget(Paragraph::new(lines), body);
-        frame.render_widget(Paragraph::new(foot_lines), foot);
-        place_cursor(frame, foot, cursor);
-        return;
+    match &mut view.page {
+        Some(page) => {
+            let lines = page.visible_lines(above.width.into(), above.height.into());
+
+            frame.render_widget(Paragraph::new(lines), above);
+        }
+        None => draw_list(frame, view, above),
     }
 
-    let detail_lines = match view.tasks.get(view.picked) {
-        Some(task) => detail::lines(task, area.width.into()),
-        None => Vec::new(),
-    };
-    let rows_needed = 1 + LIST_ROWS_MIN + detail::HEIGHT + foot_height;
-    let has_detail = !detail_lines.is_empty() && area.height >= rows_needed;
-    let detail_height = if has_detail { detail::HEIGHT } else { 0 };
-
-    let [labels, body, detail, foot] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Min(0),
-        Constraint::Length(detail_height),
-        Constraint::Length(foot_height),
-    ])
-    .areas(area);
-
-    let columns = fitted_columns(&view.tasks, body.width.into());
-    let (lines, picked_line) = body_lines(view, &columns);
-    view.list_rows = body.height.into();
-    view.top = scroll_top(view.top, picked_line, lines.len(), view.list_rows);
-    let visible = lines.into_iter().skip(view.top).take(view.list_rows);
-
-    frame.render_widget(date_labels(&columns), labels);
-    frame.render_widget(Paragraph::new(visible.collect::<Vec<_>>()), body);
-    frame.render_widget(Paragraph::new(detail_lines), detail);
     frame.render_widget(Paragraph::new(foot_lines), foot);
 
-    place_cursor(frame, foot, cursor);
-}
-
-fn place_cursor(frame: &mut Frame, foot: Rect, cursor: Option<u16>) {
     if let Some(column) = cursor
         && foot.height > 1
     {
         frame.set_cursor_position((foot.x + column, foot.y + 1));
     }
+}
+
+fn draw_list(frame: &mut Frame, view: &mut View, area: Rect) {
+    let detail_lines = match view.tasks.get(view.picked) {
+        Some(task) => detail::lines(task, area.width.into()),
+        None => Vec::new(),
+    };
+
+    let rows_needed = 1 + LIST_ROWS_MIN + detail::HEIGHT;
+    let has_detail = !detail_lines.is_empty() && area.height >= rows_needed;
+    let detail_height = if has_detail { detail::HEIGHT } else { 0 };
+
+    let [labels, body, detail] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(0),
+        Constraint::Length(detail_height),
+    ])
+    .areas(area);
+
+    let columns = fitted_columns(&view.tasks, body.width.into());
+    let (lines, picked_line) = body_lines(view, &columns);
+
+    view.list_rows = body.height.into();
+    view.top = scroll_top(view.top, picked_line, lines.len(), view.list_rows);
+
+    let visible = lines.into_iter().skip(view.top).take(view.list_rows);
+
+    frame.render_widget(date_labels(&columns), labels);
+    frame.render_widget(Paragraph::new(visible.collect::<Vec<_>>()), body);
+    frame.render_widget(Paragraph::new(detail_lines), detail);
 }
 
 fn foot_lines(view: &View, width: usize) -> (Vec<Line<'static>>, Option<u16>) {
@@ -1112,6 +1134,7 @@ fn tab_line(view: &View) -> Line<'static> {
         } else {
             (Style::new(), Style::new().fg(UNREAD_COLOR))
         };
+
         let unread = match tab {
             Tab::Open => view.unread_open,
             Tab::Closed => view.unread_closed,
@@ -1133,14 +1156,13 @@ fn summary(view: &View) -> String {
     if let Some(page) = &view.page {
         if let Some(sub) = page.picked_sub() {
             let state = detail::state_name(sub.state);
+
             return format!("{} › {} · {state}", page.task.id, sub.id);
         }
 
-        let state = detail::state_name(page.task.state);
-        let open_subs = open_subs_text(&page.task).filter(|_| page.task.state.is_closed());
-        let open_subs = open_subs.map_or(String::new(), |text| format!(", {text}"));
+        let state = named_state(&page.task, page.task.state);
 
-        return format!("{} · {state}{open_subs}", page.task.id);
+        return format!("{} · {state}", page.task.id);
     }
 
     let mut parts = Vec::new();
@@ -1157,7 +1179,14 @@ fn summary(view: &View) -> String {
     }
 
     parts.extend(view.notice.clone());
+
     parts.join(" · ")
+}
+
+fn named_state(task: &Task, state: State) -> String {
+    let note = open_subs_note(task, state).map_or(String::new(), |note| format!(", {note}"));
+
+    format!("{}{note}", detail::state_name(state))
 }
 
 fn date_labels(columns: &Columns) -> Line<'static> {
@@ -1185,6 +1214,7 @@ fn fitted_columns(tasks: &[Task], width: usize) -> Columns {
     }
 
     columns.title = columns.title.min(room(&columns));
+
     columns
 }
 
@@ -1195,13 +1225,15 @@ fn body_lines(view: &View, columns: &Columns) -> (Vec<Line<'static>>, usize) {
             (true, Tab::Open) => " no open tasks, press a to add one",
             (true, Tab::Closed) => " nothing closed yet",
         };
+
         return (vec![Line::from(hint)], 0);
     }
+
+    let branches = branches(&view.tasks);
 
     let mut lines = Vec::new();
     let mut picked_at = 0;
     let mut heading = None;
-    let branches = branches(&view.tasks);
 
     for (index, (task, branch)) in view.tasks.iter().zip(&branches).enumerate() {
         if *branch == Branch::Root && heading != Some(task.state) {
@@ -1220,33 +1252,41 @@ fn body_lines(view: &View, columns: &Columns) -> (Vec<Line<'static>>, usize) {
             picked_at = lines.len();
         }
 
-        let note_width = title_note(task, *branch).width();
-        let title = shorten(&task.title, columns.title.saturating_sub(note_width));
-        let [text, note, last] = columns.cells(task, *branch, &title);
-        let dates = columns.dates(&task.created, &ago(task.updated));
-        let mut line = picked_line(text.into(), color_of(task.state), is_picked);
-
-        if task.is_unread {
-            let mark = if is_picked { " ▌" } else { "  " };
-
-            line.spans[0] = Span::from(mark).fg(color_of(task.state));
-            line.spans.insert(1, Span::from("●").fg(UNREAD_COLOR));
-        }
-
-        let last = Span::from(last);
-        let last = match branch {
-            Branch::Root if is_picked => last.bold(),
-            Branch::Root => last,
-            Branch::Middle | Branch::Last => last.fg(color_of(task.state)),
-        };
-
-        line.push_span(Span::styled(note, theme::muted()));
-        line.push_span(last);
-        line.push_span(Span::styled(dates, theme::muted()));
-        lines.push(line);
+        lines.push(task_line(task, *branch, columns, is_picked));
     }
 
     (lines, picked_at)
+}
+
+fn task_line(task: &Task, branch: Branch, columns: &Columns, is_picked: bool) -> Line<'static> {
+    let color = color_of(task.state);
+
+    let note_width = title_note(task, branch).width();
+    let title = shorten(&task.title, columns.title.saturating_sub(note_width));
+    let [text, note, last] = columns.cells(task, branch, &title);
+    let dates = columns.dates(&task.created, &ago(task.updated));
+
+    let last = Span::from(last);
+    let last = match branch {
+        Branch::Root if is_picked => last.bold(),
+        Branch::Root => last,
+        Branch::Middle | Branch::Last => last.fg(color),
+    };
+
+    let mut line = picked_line(text.into(), color, is_picked);
+
+    if task.is_unread {
+        let mark = if is_picked { " ▌" } else { "  " };
+
+        line.spans[0] = Span::from(mark).fg(color);
+        line.spans.insert(1, Span::from("●").fg(UNREAD_COLOR));
+    }
+
+    line.push_span(Span::styled(note, theme::muted()));
+    line.push_span(last);
+    line.push_span(Span::styled(dates, theme::muted()));
+
+    line
 }
 
 fn heading_line(state: State, count: usize) -> Line<'static> {
