@@ -567,6 +567,7 @@ fn event_loop(
 
     if !state.prs_only {
         stamp = diff::stamp().ok();
+        state.history.head = diff::head_branch();
         state.history.sync = diff::ahead_behind();
     }
 
@@ -944,9 +945,7 @@ fn status_bar(state: &State, layout: &Layout) -> Line<'static> {
     };
 
     if matches!(state.tab, Tab::Diff | Tab::Commits) {
-        status_line
-            .spans
-            .splice(0..0, head_spans(&state.branches, state.history.sync));
+        status_line.spans.splice(0..0, head_spans(&state.history));
     }
 
     status_line.patch_style(Style::new().fg(Color::Reset))
@@ -1011,14 +1010,11 @@ fn status(
     )
 }
 
-fn head_spans(branches: &[Branch], sync: Option<(u32, u32)>) -> Vec<Span<'static>> {
-    let name = branches
-        .iter()
-        .find(|branch| branch.is_head)
-        .map_or("HEAD", |branch| branch.name.as_str());
+fn head_spans(history: &History) -> Vec<Span<'static>> {
+    let name = history.head.as_deref().unwrap_or("HEAD");
     let mut spans = vec![Span::raw(" "), branch_pill(name)];
 
-    if let Some((ahead, behind)) = sync {
+    if let Some((ahead, behind)) = history.sync {
         spans.push(Span::raw(format!(" ↑{ahead} ↓{behind}")));
     }
 
@@ -1203,6 +1199,7 @@ fn reload_all(
 
     history.commits = diff::log(&rev)?;
     history.at = at.min(history.commits.len().saturating_sub(1));
+    history.head = diff::head_branch();
     history.sync = diff::ahead_behind();
 
     Ok(())

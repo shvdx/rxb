@@ -78,10 +78,7 @@ fn branch_label(entry: &Entry, is_shown: bool, is_head: bool, is_collapsed: bool
     if entry.file.is_none() {
         let chevron = if is_collapsed { "▸ " } else { "▾ " };
 
-        spans.push(Span::styled(
-            chevron,
-            Style::new().add_modifier(Modifier::DIM),
-        ));
+        spans.push(Span::styled(chevron, palette::muted()));
         spans.extend(lit(&entry.name, Style::new().add_modifier(Modifier::BOLD)));
         spans.push(Span::styled("/", Style::new().add_modifier(Modifier::BOLD)));
 

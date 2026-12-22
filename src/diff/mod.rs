@@ -678,6 +678,12 @@ fn is_merging() -> bool {
     git::is_merging(root())
 }
 
+fn head_branch() -> Option<String> {
+    git::head_branch(root())
+        .ok()
+        .filter(|name| !name.is_empty())
+}
+
 fn ahead_behind() -> Option<(u32, u32)> {
     let out = git::ahead_behind(root()).ok()?;
     let (behind, ahead) = out.split_once('\t')?;

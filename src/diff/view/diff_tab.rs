@@ -160,10 +160,7 @@ fn entry_label<'a>(
     let Some(file) = entry.file else {
         let chevron = if is_collapsed { "▸ " } else { "▾ " };
 
-        spans.push(Span::styled(
-            chevron,
-            Style::new().add_modifier(Modifier::DIM),
-        ));
+        spans.push(Span::styled(chevron, palette::muted()));
         spans.extend(lit(&entry.name, Style::new().add_modifier(Modifier::BOLD)));
         spans.push(Span::styled("/", Style::new().add_modifier(Modifier::BOLD)));
 
@@ -178,7 +175,7 @@ fn entry_label<'a>(
     }
 
     if patch.stages.get(file) == Some(&Stage::Untracked) {
-        name_style = name_style.add_modifier(Modifier::DIM);
+        name_style = name_style.fg(palette::tints().muted);
     }
 
     if patch.stages.get(file) == Some(&Stage::Unmerged) {
@@ -489,8 +486,8 @@ mod tests {
         };
 
         assert!(label(1).to_string().ends_with("src/"));
-        assert!(name_style(0).add_modifier.contains(Modifier::DIM));
-        assert!(!name_style(2).add_modifier.contains(Modifier::DIM));
+        assert_eq!(name_style(0).fg, Some(palette::tints().muted));
+        assert_eq!(name_style(2).fg, None);
     }
 
     #[test]

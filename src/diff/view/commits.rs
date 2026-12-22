@@ -38,6 +38,7 @@ pub struct History {
     pub focus: Pane,
     pub show_branches: bool,
 
+    pub head: Option<String>,
     pub sync: Option<(u32, u32)>,
     is_local: Vec<bool>,
     pub local_only: bool,
@@ -62,6 +63,7 @@ impl History {
             focus: Pane::Branches,
             show_branches: true,
 
+            head: None,
             sync: None,
             is_local: Vec::new(),
             local_only: false,
@@ -193,7 +195,7 @@ fn commit_line(
     spans.extend(lit(sha, Style::new().fg(Color::Yellow)));
     spans.extend([
         Span::raw("  "),
-        Span::styled(age, Style::new().add_modifier(Modifier::DIM)),
+        Span::styled(age, palette::muted()),
         Span::raw("  "),
     ]);
     spans.extend(lit(&author, Style::new().fg(Color::Blue)));
