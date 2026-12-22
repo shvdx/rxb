@@ -1,6 +1,6 @@
 use std::{
     env, fs,
-    io::{self, Write},
+    io::{self, IsTerminal, Read, Write},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -17,7 +17,7 @@ mod input;
 mod page;
 mod view;
 
-use db::{Project, State, Task};
+use db::{Activity, Entry, Project, State, Task};
 
 const GROUPS: [(&str, State); 4] = [
     ("In progress", State::Doing),
@@ -29,6 +29,8 @@ const GROUPS: [(&str, State); 4] = [
 const NO_PROJECT: &str = "no project here, run `rxb task init <KEY>` in its top folder";
 
 const AUTHOR_LENGTH_MAX: usize = 32;
+
+const COMMENT_BYTES_MAX: u64 = 16 * 1024;
 
 const TITLE_WIDTH_MAX: usize = 60;
 
@@ -42,6 +44,15 @@ pub enum Cmd {
         title: String,
     },
     Ls,
+    Show {
+        id: String,
+    },
+    Comment {
+        id: String,
+        text: Option<String>,
+        #[arg(long, value_parser = author)]
+        by: Option<String>,
+    },
     Mv {
         id: String,
         state: State,
@@ -64,6 +75,14 @@ pub fn run(cmd: Option<Cmd>) -> io::Result<()> {
             Ok(())
         }
         Cmd::Ls => ls(&conn),
+        Cmd::Show { id } => show(&conn, &id),
+        Cmd::Comment { id, text, by } => {
+            let text = text.map_or_else(piped_text, Ok)?;
+            let author = by.unwrap_or_else(login_name);
+
+            println!("commented on {}", add_comment(&conn, &id, &author, &text)?);
+            Ok(())
+        }
         Cmd::Mv { id, state, by } => {
             let author = by.unwrap_or_else(login_name);
             let id = move_task(&conn, &id, state, &author)?;
@@ -295,18 +314,87 @@ fn login_name() -> String {
     found.unwrap_or_else(|| "me".to_owned())
 }
 
-fn add_comment(conn: &Connection, id: &str, author: &str, text: &str) -> io::Result<()> {
+fn show(conn: &Connection, id: &str) -> io::Result<()> {
+    let (key, num) = parse_id(id)?;
+    let id = format!("{key}-{num}");
+    let tasks = db::all_tasks(conn).map_err(io::Error::other)?;
+
+    let Some(task) = tasks.iter().find(|task| task.id == id) else {
+        return Err(io::Error::other(format!("no task {id}")));
+    };
+    let activity = db::activity(conn, task.row_id).map_err(io::Error::other)?;
+
+    io::stdout().write_all(task_text(task, &activity).as_bytes())
+}
+
+fn task_text(task: &Task, activity: &[Activity]) -> String {
+    let mut text = format!("{}\n{}\n", task.title, detail::about(task));
+
+    if !task.notes.is_empty() {
+        text.push_str(&format!("\n{}\n", printable(&task.notes)));
+    }
+
+    for Activity {
+        author, at, entry, ..
+    } in activity
+    {
+        let age = ago(*at);
+
+        text.push_str(&match entry {
+            Entry::State(state) => {
+                let state = detail::state_name(*state);
+                format!("\n{author} moved it to {state} · {age}\n")
+            }
+            Entry::Comment(comment) => {
+                let comment = printable(comment).replace('\n', "\n  ");
+                format!("\n{author} · {age}\n  {comment}\n")
+            }
+        });
+    }
+
+    text
+}
+
+fn printable(text: &str) -> String {
+    text.replace(
+        |letter: char| letter.is_control() && !matches!(letter, '\n' | '\t'),
+        " ",
+    )
+}
+
+fn piped_text() -> io::Result<String> {
+    let input = io::stdin();
+
+    if input.is_terminal() {
+        return Err(io::Error::other("give the comment as text, or pipe it in"));
+    }
+
+    let mut text = String::new();
+    input
+        .take(COMMENT_BYTES_MAX + 1)
+        .read_to_string(&mut text)?;
+
+    Ok(text)
+}
+
+fn add_comment(conn: &Connection, id: &str, author: &str, text: &str) -> io::Result<String> {
     let text = text.trim();
 
     if text.is_empty() {
         return Err(io::Error::other("the comment is empty"));
     }
 
+    if text.len() as u64 > COMMENT_BYTES_MAX {
+        let limit = COMMENT_BYTES_MAX / 1024;
+        return Err(io::Error::other(format!(
+            "a comment can be at most {limit} KB"
+        )));
+    }
+
     let (key, num) = parse_id(id)?;
     let found = db::add_comment(conn, &key, num, author, text).map_err(io::Error::other)?;
 
-    found_id(found, &key, num)?;
-    Ok(())
+    found_id(found, &key, num)
 }
 
 fn move_task(conn: &Connection, id: &str, state: State, author: &str) -> io::Result<String> {
@@ -436,6 +524,29 @@ mod tests {
         assert_eq!(split_text("Title\nnotes"), ("Title", "notes"));
         assert_eq!(split_text("Title"), ("Title", ""));
         assert_eq!(split_text("\nnotes"), ("", "notes"));
+    }
+
+    #[test]
+    fn show_prints_notes_and_activity() {
+        let mut task = task("APP-1", "Login", State::Doing);
+        task.notes = "one\n\ntwo\u{1b}[31m".to_owned();
+        let activity = [
+            Entry::State(State::Doing),
+            Entry::Comment("a\nb".to_owned()),
+        ]
+        .map(|entry| Activity {
+            id: 1,
+            author: "me".to_owned(),
+            at: i64::MAX,
+            entry,
+        });
+
+        let expected = "Login\n\
+                        APP-1 · in progress · app · created 2026-12-20 · updated just now\n\
+                        \none\n\ntwo [31m\n\
+                        \nme moved it to in progress · just now\n\
+                        \nme · just now\n  a\n  b\n";
+        assert_eq!(task_text(&task, &activity), expected);
     }
 
     #[test]

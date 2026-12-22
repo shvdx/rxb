@@ -137,6 +137,8 @@ rxb task                         # opens the task list
 rxb task add "Fix the login"     # adds to the project you're in, from any folder below it
 rxb task ls                      # prints the open tasks
 rxb task mv APP-1 doing          # states: backlog, next, doing, done
+rxb task show APP-1              # prints one task with its notes and activity
+rxb task comment APP-1 "text"    # adds a comment; without text it reads what you pipe in
 ```
 
 **Open** shows the open tasks of every project, and **Done** the finished ones, newest first. `/`
@@ -146,7 +148,7 @@ its notes.
 `enter` opens a task on its own page. `e` there opens it in `$VISUAL` or `$EDITOR`: the first line
 is the title, everything after it the notes. `c` adds a comment the same way. Below the notes, the
 page lists comments and every change of state, with who did it and when. That name is your login, or
-whatever `rxb task mv APP-1 done --by "someone"` says, up to 32 characters.
+whatever `--by "someone"` says on `mv` and `comment`, up to 32 characters.
 
 New tasks go to the backlog. A task that changes state goes to the bottom of its new group. Ids of
 deleted tasks are never used again.

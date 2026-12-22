@@ -287,7 +287,7 @@ fn write_comment(
 
     let result = outside(terminal, || {
         editor::edit(&format!("{}-comment", task.id), "", |text| {
-            add_comment(conn, &task.id, &view.author, text)
+            add_comment(conn, &task.id, &view.author, text).map(|_| ())
         })
     })?;
 

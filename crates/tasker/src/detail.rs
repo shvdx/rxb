@@ -39,16 +39,18 @@ pub fn lines(task: &Task, width: usize) -> Vec<Line<'static>> {
 }
 
 pub fn about_line(task: &Task) -> Line<'static> {
-    let about = format!(
-        " {} · {} · {} · created {} · updated {}",
+    Line::styled(format!(" {}", about(task)), theme::muted())
+}
+
+pub fn about(task: &Task) -> String {
+    format!(
+        "{} · {} · {} · created {} · updated {}",
         task.id,
         state_name(task.state),
         task.project.name,
         task.created,
         ago(task.updated),
-    );
-
-    Line::styled(about, theme::muted())
+    )
 }
 
 pub fn state_name(state: State) -> &'static str {
