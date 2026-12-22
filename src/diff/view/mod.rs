@@ -467,6 +467,11 @@ impl State {
         branches: Vec<Branch>,
         job: Option<Job>,
     ) -> State {
+        let (commands, notice) = match diff::load_commands() {
+            Ok(commands) => (commands, None),
+            Err(err) => (Vec::new(), Some(format!("command history not read: {err}"))),
+        };
+
         State {
             work: Screen::new(patch),
             opened: None,
@@ -477,12 +482,12 @@ impl State {
             pulls: Pulls::new(),
 
             job,
-            notice: None,
+            notice,
             output: None,
 
             prompt: None,
             command: None,
-            commands: diff::load_commands(),
+            commands,
 
             drawn: Vec::new(),
             spots: Vec::new(),
@@ -1220,9 +1225,13 @@ fn tick_of(state: &State) -> Duration {
 fn reload_if_changed(state: &mut State, stamp: &mut Option<u64>) {
     let now = diff::stamp().ok();
 
-    if now.is_some() && now != *stamp {
-        *stamp = now;
-        _ = reload_all(&mut state.work, &mut state.history, &mut state.branches);
+    if now.is_none() || now == *stamp {
+        return;
+    }
+
+    match reload_all(&mut state.work, &mut state.history, &mut state.branches) {
+        Ok(()) => *stamp = now,
+        Err(err) => state.notice = Some(failure(&err)),
     }
 }
 

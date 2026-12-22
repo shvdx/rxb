@@ -280,7 +280,10 @@ fn edit_file(terminal: &mut DefaultTerminal, state: &mut State) -> io::Result<St
     let note = suspend(terminal, None, || diff::edit(&path, jump))?;
 
     mouse(true)?;
-    _ = reload_all(&mut state.work, &mut state.history, &mut state.branches);
+
+    if let Err(err) = reload_all(&mut state.work, &mut state.history, &mut state.branches) {
+        return Ok(failure(&err));
+    }
 
     if note == "done" {
         Ok(format!("edited {path}"))
@@ -443,7 +446,8 @@ fn toggle_stage(patch: &Patch, picked: &[usize]) -> io::Result<()> {
         .filter(|&&file| patch.stages[file] == Stage::Unmerged)
     {
         let path = file_path(&patch.lines, patch.files[file]);
-        let text = fs::read_to_string(path).unwrap_or_default();
+        let text =
+            diff::conflict_text(path).map_err(|err| io::Error::other(format!("{path}: {err}")))?;
 
         if diff::has_markers(&text) {
             return Err(io::Error::other(format!(
