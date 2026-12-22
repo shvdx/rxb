@@ -381,11 +381,22 @@ fn one_line(text: String) -> String {
     text.replace(char::is_control, " ")
 }
 
-pub fn set_state(conn: &Connection, row_id: i64, state: State, author: &str) -> Result<()> {
+pub fn set_state(
+    conn: &Connection,
+    row_id: i64,
+    state: State,
+    author: &str,
+    is_allowed: impl Fn(State) -> bool,
+) -> Result<bool> {
     let change = begin(conn)?;
+    let current = state_of(&change, row_id)?;
 
-    if state_of(&change, row_id)? == state {
-        return Ok(());
+    if !is_allowed(current) {
+        return Ok(false);
+    }
+
+    if current == state {
+        return Ok(true);
     }
 
     change.execute(
@@ -403,7 +414,9 @@ pub fn set_state(conn: &Connection, row_id: i64, state: State, author: &str) -> 
         params![row_id, author, state],
     )?;
 
-    change.commit()
+    change.commit()?;
+
+    Ok(true)
 }
 
 fn state_of(conn: &Connection, row_id: i64) -> Result<State> {
@@ -534,7 +547,7 @@ mod tests {
         add(&conn, project.id, None, "a", "", "me").unwrap();
 
         for state in [State::Progress, State::Done, State::Todo] {
-            set_state(&conn, 1, state, "me").unwrap();
+            set_state(&conn, 1, state, "me", |_| true).unwrap();
 
             let (saved, finished): (State, bool) = conn
                 .query_row("SELECT state, done_at IS NOT NULL FROM task", [], |row| {
@@ -554,7 +567,7 @@ mod tests {
         conn.execute_batch("UPDATE task SET updated = 100;")
             .unwrap();
 
-        set_state(&conn, 1, State::Backlog, "me").unwrap();
+        set_state(&conn, 1, State::Backlog, "me", |_| true).unwrap();
         set_title(&conn, 1, "a").unwrap();
         assert_eq!(updated_of(&conn, 1), 100);
 
@@ -610,8 +623,8 @@ mod tests {
         let (conn, project) = conn_with_project();
         add(&conn, project.id, None, "a", "", "me").unwrap();
 
-        set_state(&conn, 1, State::Progress, "me").unwrap();
-        set_state(&conn, 1, State::Progress, "me").unwrap();
+        set_state(&conn, 1, State::Progress, "me", |_| true).unwrap();
+        set_state(&conn, 1, State::Progress, "me", |_| true).unwrap();
         add_comment(&conn, 1, "claude (rxb-tm)", "looked into it").unwrap();
         assert!(add_comment(&conn, 2, "me", "no such task").is_err());
         assert!(add_comment(&conn, 1, &"x".repeat(33), "too long").is_err());
@@ -628,6 +641,18 @@ mod tests {
     }
 
     #[test]
+    fn a_move_that_is_not_allowed_changes_nothing() {
+        let (conn, project) = conn_with_project();
+        add(&conn, project.id, None, "a", "", "me").unwrap();
+
+        let from_todo = |current| current == State::Todo;
+        assert!(!set_state(&conn, 1, State::Review, "claude", from_todo).unwrap());
+
+        assert_eq!(activity(&conn, 1, "me").unwrap().len(), 1);
+        assert_eq!(state_of(&conn, 1).unwrap(), State::Backlog);
+    }
+
+    #[test]
     fn only_what_others_wrote_since_is_unread() {
         let (conn, project) = conn_with_project();
         add(&conn, project.id, None, "a", "", "me").unwrap();
@@ -640,7 +665,7 @@ mod tests {
         assert!(is_unread());
 
         let newest = activity(&conn, 1, "me").unwrap()[2].id;
-        set_state(&conn, 1, State::Done, "claude").unwrap();
+        set_state(&conn, 1, State::Done, "claude", |_| true).unwrap();
         mark_read(&conn, 1, newest).unwrap();
         assert!(is_unread());
 

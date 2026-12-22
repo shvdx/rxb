@@ -1,8 +1,6 @@
 use std::{env, io};
 
-use rusqlite::Connection;
-
-use crate::{db::State, find_task};
+use crate::db::State;
 
 const AGENT_MARKS: [&str; 2] = ["AI_AGENT", "CLAUDECODE"];
 const AUTHOR_LENGTH_MAX: usize = 32;
@@ -63,27 +61,7 @@ pub fn valid_name(name: &str) -> Result<String, String> {
     Ok(name.to_owned())
 }
 
-pub fn check_mover(
-    conn: &Connection,
-    id: &str,
-    state: State,
-    author: &str,
-    me: &str,
-) -> io::Result<()> {
-    if author == me {
-        return Ok(());
-    }
-
-    if others_may_move(find_task(conn, id)?.state, state) {
-        return Ok(());
-    }
-
-    Err(io::Error::other(format!(
-        "{author} can only move a task to review, or from backlog to todo, the rest is up to {me}"
-    )))
-}
-
-fn others_may_move(current: State, target: State) -> bool {
+pub fn may_move(current: State, target: State) -> bool {
     match target {
         State::Review => true,
         State::Todo => matches!(current, State::Backlog | State::Todo),
@@ -96,7 +74,7 @@ mod tests {
     use clap::ValueEnum;
 
     use super::*;
-    use crate::{move_task, tests::conn_with};
+    use crate::{move_task, moved_text, tests::conn_with};
 
     #[test]
     fn agents_need_a_name_of_their_own() {
@@ -117,19 +95,18 @@ mod tests {
         let conn = conn_with(&["a"]);
 
         for current in State::value_variants() {
-            move_task(&conn, "APP-1", *current, "me").unwrap();
-
             for target in State::value_variants() {
-                let is_allowed =
-                    |author| check_mover(&conn, "APP-1", *target, author, "me").is_ok();
+                move_task(&conn, "APP-1", *current, "me").unwrap();
+
+                let is_allowed = |author| moved_text(&conn, "APP-1", *target, author, "me").is_ok();
                 let expected = match target {
                     State::Review => true,
                     State::Todo => [State::Backlog, State::Todo].contains(current),
                     _ => false,
                 };
 
-                assert!(is_allowed("me"));
                 assert_eq!(is_allowed("claude"), expected);
+                assert!(is_allowed("me"));
             }
         }
     }

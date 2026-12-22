@@ -280,7 +280,7 @@ mod tests {
         assert!(err.to_string().contains("sub-issue of APP-1"));
         assert!(add_sub(&conn, "APP-9", "no parent", "", "me").is_err());
 
-        let moved = |state| moved_text(&conn, "APP-1", state, "me").unwrap();
+        let moved = |state| moved_text(&conn, "APP-1", state, "me", "me").unwrap();
         assert_eq!(moved(State::Todo), "APP-1 => todo");
         assert_eq!(moved(State::Done), "APP-1 => done\n2 sub-issues still open");
 

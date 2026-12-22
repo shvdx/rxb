@@ -19,7 +19,7 @@ use std::{
 use clap::Subcommand;
 use rusqlite::Connection;
 
-use author::{author_from, check_mover, login_name, valid_name};
+use author::{author_from, login_name, may_move, valid_name};
 use db::{Activity, Entry, Project, State, Task};
 use text::{ago, printable};
 use tree::{sub_cells, subs_heading, subs_of, task_list};
@@ -119,8 +119,7 @@ pub fn run(cmd: Option<Cmd>) -> io::Result<()> {
             }
 
             if let Some(state) = state {
-                check_mover(&conn, &id, state, &author, &login_name())?;
-                println!("{}", moved_text(&conn, &id, state, &author)?);
+                println!("{}", moved_text(&conn, &id, state, &author, &login_name())?);
             }
         }
     }
@@ -468,17 +467,31 @@ fn put_under(conn: &Connection, id: &str, parent: &str, author: &str) -> io::Res
     Ok(format!("{} is under {}", task.id, parent.id))
 }
 
-fn moved_text(conn: &Connection, id: &str, state: State, author: &str) -> io::Result<String> {
-    let id = move_task(conn, id, state, author)?;
-    let task = find_task(conn, &id)?;
+fn moved_text(
+    conn: &Connection,
+    id: &str,
+    state: State,
+    author: &str,
+    me: &str,
+) -> io::Result<String> {
+    let task = find_task(conn, id)?;
+    let is_allowed = |current| author == me || may_move(current, state);
+
+    if !db::set_state(conn, task.row_id, state, author, is_allowed).map_err(io::Error::other)? {
+        return Err(io::Error::other(format!(
+            "{author} can only move a task to review, or from backlog to todo, \
+             the rest is up to {me}"
+        )));
+    }
+
     let note = open_subs_note(&task, state).map_or(String::new(), |note| format!("\n{note}"));
 
-    Ok(format!("{id} => {}{note}", state.as_str()))
+    Ok(format!("{} => {}{note}", task.id, state.as_str()))
 }
 
 fn move_task(conn: &Connection, id: &str, state: State, author: &str) -> io::Result<String> {
     let task = find_task(conn, id)?;
-    db::set_state(conn, task.row_id, state, author).map_err(io::Error::other)?;
+    db::set_state(conn, task.row_id, state, author, |_| true).map_err(io::Error::other)?;
 
     Ok(task.id)
 }
