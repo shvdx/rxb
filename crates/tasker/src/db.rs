@@ -22,6 +22,11 @@ CREATE TABLE IF NOT EXISTS task (
 );
 ";
 
+pub struct Project {
+    pub id: i64,
+    pub key: String,
+}
+
 pub fn open(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path)?;
     init(&conn)?;
@@ -51,9 +56,48 @@ pub fn register(conn: &Connection, key: &str, name: &str, root: &str) -> Result<
     Ok(())
 }
 
+pub fn project_at(conn: &Connection, root: &str) -> Result<Option<Project>> {
+    conn.query_row(
+        "SELECT id, key FROM project WHERE root = ?1",
+        [root],
+        |row| {
+            Ok(Project {
+                id: row.get(0)?,
+                key: row.get(1)?,
+            })
+        },
+    )
+    .optional()
+}
+
+pub fn add(conn: &Connection, project: i64, title: &str) -> Result<i64> {
+    conn.query_row(
+        "INSERT INTO task (project, num, title)
+         VALUES (?1, (SELECT COALESCE(MAX(num), 0) + 1 FROM task WHERE project = ?1), ?2)
+         RETURNING num",
+        params![project, title],
+        |row| row.get(0),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbers_count_per_project() {
+        let conn = Connection::open_in_memory().unwrap();
+        init(&conn).unwrap();
+
+        register(&conn, "ONE", "one", "/one").unwrap();
+        register(&conn, "TWO", "two", "/two").unwrap();
+        let one = project_at(&conn, "/one").unwrap().unwrap();
+        let two = project_at(&conn, "/two").unwrap().unwrap();
+
+        assert_eq!(add(&conn, one.id, "a").unwrap(), 1);
+        assert_eq!(add(&conn, one.id, "b").unwrap(), 2);
+        assert_eq!(add(&conn, two.id, "c").unwrap(), 1);
+    }
 
     #[test]
     fn registering_a_folder_again_renames_it() {

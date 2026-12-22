@@ -8,9 +8,12 @@ use rusqlite::Connection;
 
 mod db;
 
+use db::Project;
+
 #[derive(Debug, Subcommand)]
 pub enum Cmd {
     Init { key: String, name: Option<String> },
+    Add { title: String },
 }
 
 pub fn run(cmd: Cmd) -> io::Result<()> {
@@ -18,6 +21,7 @@ pub fn run(cmd: Cmd) -> io::Result<()> {
 
     match cmd {
         Cmd::Init { key, name } => init(&conn, &key, name),
+        Cmd::Add { title } => add(&conn, &title),
     }
 }
 
@@ -57,6 +61,34 @@ fn folder_name(root: &str) -> String {
     Path::new(root)
         .file_name()
         .map_or_else(|| root.to_owned(), |name| name.to_string_lossy().into())
+}
+
+fn add(conn: &Connection, title: &str) -> io::Result<()> {
+    let title = title.trim();
+
+    if title.is_empty() {
+        return Err(io::Error::other("the title is empty"));
+    }
+
+    let project = current_project(conn)?;
+    let num = db::add(conn, project.id, title).map_err(io::Error::other)?;
+
+    println!("{}-{num}", project.key);
+    Ok(())
+}
+
+fn current_project(conn: &Connection) -> io::Result<Project> {
+    let folder = current_folder()?;
+
+    for root in Path::new(&folder).ancestors().filter_map(Path::to_str) {
+        if let Some(project) = db::project_at(conn, root).map_err(io::Error::other)? {
+            return Ok(project);
+        }
+    }
+
+    Err(io::Error::other(
+        "no project here, run `rxb task init <KEY>` in its top folder",
+    ))
 }
 
 fn db_path() -> io::Result<PathBuf> {
