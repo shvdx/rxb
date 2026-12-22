@@ -143,6 +143,9 @@ rxb task mv APP-1 doing          # states: backlog, next, doing, done
 filters both. In a tall enough window, a pane under the list shows the picked task with the start of
 its notes.
 
+`enter` opens a task on its own page. `e` there opens it in `$VISUAL` or `$EDITOR`: the first line
+is the title, everything after it the notes.
+
 New tasks go to the backlog. A task that changes state goes to the bottom of its new group. Ids of
 deleted tasks are never used again.
 
@@ -157,8 +160,8 @@ deleted tasks are never used again.
 | `space`               | done; again to reopen                      |
 | `b` / `n` / `s`       | to backlog, up next, in progress           |
 | `a`                   | add a task                                 |
-| `e`                   | edit the title                             |
-| `o`                   | edit the notes in `$VISUAL` or `$EDITOR`   |
+| `enter` / `esc`       | open the task, go back                     |
+| `e`                   | edit the title; on a page, the whole task  |
 | `d` `d`               | delete                                     |
 | `/`                   | search ids, titles and notes; `esc` clears |
 | `p`                   | show one project, or all                   |

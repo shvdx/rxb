@@ -17,6 +17,7 @@ pub struct Project {
     pub name: String,
 }
 
+#[derive(Clone)]
 pub struct Task {
     pub row_id: i64,
     pub id: String,
@@ -302,14 +303,15 @@ pub fn set_title(conn: &Connection, key: &str, num: u32, title: &str) -> Result<
     Ok(changed == 1)
 }
 
-pub fn set_notes(conn: &Connection, key: &str, num: u32, notes: &str) -> Result<bool> {
+pub fn set_text(conn: &Connection, key: &str, num: u32, title: &str, notes: &str) -> Result<bool> {
     let changed = conn.execute(
         "UPDATE task
-         SET notes = ?3,
-             updated = CASE WHEN notes = ?3 THEN updated ELSE unixepoch() END
+         SET title = ?3,
+             notes = ?4,
+             updated = CASE WHEN title = ?3 AND notes = ?4 THEN updated ELSE unixepoch() END
          WHERE num = ?2 AND project = (SELECT id FROM project WHERE key = ?1)
            AND deleted_at IS NULL",
-        params![key, num, notes],
+        params![key, num, title, notes],
     )?;
 
     Ok(changed == 1)

@@ -11,9 +11,9 @@ use unicode_width::UnicodeWidthStr;
 
 mod db;
 mod detail;
+mod editor;
 mod frame;
 mod input;
-mod notes;
 mod view;
 
 use db::{Project, State, Task};
@@ -261,12 +261,26 @@ fn rename_task(conn: &Connection, id: &str, title: &str) -> io::Result<String> {
     found_id(found, &key, num)
 }
 
-fn save_notes(conn: &Connection, id: &str, notes: &str) -> io::Result<()> {
+fn save_text(conn: &Connection, id: &str, text: &str) -> io::Result<()> {
+    let (title, notes) = split_text(text);
+    let title = checked_title(title)?;
     let (key, num) = parse_id(id)?;
-    let found = db::set_notes(conn, &key, num, notes).map_err(io::Error::other)?;
+    let found = db::set_text(conn, &key, num, title, notes).map_err(io::Error::other)?;
 
     found_id(found, &key, num)?;
     Ok(())
+}
+
+fn split_text(text: &str) -> (&str, &str) {
+    let (title, mut notes) = text.split_once('\n').unwrap_or((text, ""));
+
+    while let Some((line, rest)) = notes.split_once('\n')
+        && line.trim().is_empty()
+    {
+        notes = rest;
+    }
+
+    (title, notes.trim_end())
 }
 
 fn delete_task(conn: &Connection, id: &str) -> io::Result<String> {
@@ -351,6 +365,14 @@ mod tests {
                         Backlog 1\n  APP-1    日本    app   2026-12-20   just now\n";
 
         assert_eq!(task_list(&tasks), expected);
+    }
+
+    #[test]
+    fn the_first_line_is_the_title() {
+        assert_eq!(split_text("Title\n\n\n  a\n\nb\n\n"), ("Title", "  a\n\nb"));
+        assert_eq!(split_text("Title\nnotes"), ("Title", "notes"));
+        assert_eq!(split_text("Title"), ("Title", ""));
+        assert_eq!(split_text("\nnotes"), ("", "notes"));
     }
 
     #[test]

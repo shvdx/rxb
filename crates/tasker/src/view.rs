@@ -27,19 +27,19 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use crate::{
     Columns, GROUPS, NO_PROJECT, add_task, ago, current_project,
     db::{self, Project, State, Task},
-    delete_task, detail, frame,
+    delete_task, detail, editor, frame,
     input::Input,
-    move_task, notes, pad, rename_task, save_notes,
+    move_task, pad, rename_task, save_text,
 };
 
 const REFRESH: Duration = Duration::from_secs(1);
 const LIST_HINTS: &[&str] = &[
     "j/k",
+    "enter open",
     "space done",
     "b/n/s move",
     "a add",
     "e edit",
-    "o notes",
     "d d delete",
     "/ find",
     "p project",
@@ -50,12 +50,22 @@ const LIST_HINTS: &[&str] = &[
 ];
 const DONE_HINTS: &[&str] = &[
     "j/k",
+    "enter open",
     "space reopen",
-    "o notes",
     "d d delete",
     "/ find",
     "p project",
     "tab tabs",
+    "? help",
+    "q quit",
+];
+const PAGE_HINTS: &[&str] = &[
+    "esc back",
+    "e edit",
+    "space done",
+    "b/n/s move",
+    "d d delete",
+    "j/k scroll",
     "? help",
     "q quit",
 ];
@@ -155,8 +165,14 @@ impl Choice {
     }
 }
 
+struct Page {
+    task: Task,
+    top: usize,
+}
+
 #[derive(Default)]
 struct View {
+    page: Option<Page>,
     tab: Tab,
     tasks: Vec<Task>,
     picked: usize,
@@ -175,7 +191,7 @@ struct View {
 
 enum After {
     Nothing,
-    EditNotes,
+    EditPage,
     Quit,
 }
 
@@ -231,20 +247,19 @@ fn event_loop(
 
         match view.on_key(conn, key) {
             After::Nothing => {}
-            After::EditNotes => edit_notes(terminal, conn, view)?,
+            After::EditPage => edit_page(terminal, conn, view)?,
             After::Quit => return Ok(()),
         }
     }
 }
 
-fn edit_notes(
-    terminal: &mut DefaultTerminal,
-    conn: &Connection,
-    view: &mut View,
-) -> io::Result<()> {
-    let Some(task) = view.tasks.get(view.picked) else {
+fn edit_page(terminal: &mut DefaultTerminal, conn: &Connection, view: &mut View) -> io::Result<()> {
+    let Some(Page { task, .. }) = &view.page else {
         return Ok(());
     };
+
+    let text = format!("{}\n\n{}", task.title, task.notes);
+    let text = format!("{}\n", text.trim_end());
 
     disable_raw_mode()?;
     execute!(
@@ -254,9 +269,7 @@ fn edit_notes(
         Show
     )?;
 
-    let result = notes::edit(&task.id, &task.notes, |text| {
-        save_notes(conn, &task.id, text)
-    });
+    let result = editor::edit(&task.id, &text, |edited| save_text(conn, &task.id, edited));
 
     enable_raw_mode()?;
     execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste)?;
@@ -277,6 +290,7 @@ impl View {
         self.notice = None;
 
         match self.mode {
+            Mode::List if self.page.is_some() => return self.page_key(conn, key.code),
             Mode::List => return self.list_key(conn, key.code),
             Mode::Choose { .. } => self.choose_key(conn, key.code),
             Mode::Write { .. } => self.write_key(conn, key.code),
@@ -293,12 +307,54 @@ impl View {
 
         match (&self.mode, code) {
             (_, KeyCode::Char('c')) => return After::Quit,
-            (Mode::List, KeyCode::Char('d')) => self.pick(self.picked + half),
-            (Mode::List, KeyCode::Char('u')) => self.pick(self.picked.saturating_sub(half)),
+            (Mode::List, KeyCode::Char('d')) => self.step(|at| at.saturating_add(half)),
+            (Mode::List, KeyCode::Char('u')) => self.step(|at| at.saturating_sub(half)),
             _ => {}
         }
 
         After::Nothing
+    }
+
+    fn step(&mut self, next: impl Fn(usize) -> usize) {
+        match &mut self.page {
+            Some(page) => page.top = next(page.top),
+            None => self.pick(next(self.picked)),
+        }
+    }
+
+    fn page_key(&mut self, conn: &Connection, code: KeyCode) -> After {
+        match code {
+            KeyCode::Char('e') => return After::EditPage,
+            KeyCode::Esc => self.close_page(),
+            KeyCode::Char('/' | 'a' | 'p' | 'J' | 'K') | KeyCode::Enter => {}
+            KeyCode::Tab | KeyCode::BackTab => {
+                self.close_page();
+                return self.list_key(conn, code);
+            }
+            _ => return self.list_key(conn, code),
+        }
+
+        After::Nothing
+    }
+
+    fn open_page(&mut self) {
+        self.page = self.tasks.get(self.picked).map(|task| Page {
+            task: task.clone(),
+            top: 0,
+        });
+    }
+
+    fn close_page(&mut self) {
+        if let Some(page) = self.page.take() {
+            self.pick_id(&page.task.id);
+        }
+    }
+
+    fn current(&self) -> Option<&Task> {
+        match &self.page {
+            Some(page) => Some(&page.task),
+            None => self.tasks.get(self.picked),
+        }
     }
 
     fn list_key(&mut self, conn: &Connection, code: KeyCode) -> After {
@@ -306,18 +362,18 @@ impl View {
 
         match code {
             KeyCode::Char('q') => return After::Quit,
-            KeyCode::Char('o') => return After::EditNotes,
+            KeyCode::Enter => self.open_page(),
             KeyCode::Tab | KeyCode::BackTab => match self.tab {
                 Tab::Open => self.open_tab(conn, Tab::Done),
                 Tab::Done => self.open_tab(conn, Tab::Open),
             },
             KeyCode::Char('g') if !after_g => self.pending_g = true,
-            KeyCode::Char('g') | KeyCode::Home => self.pick(0),
-            KeyCode::Char('G') | KeyCode::End => self.pick(usize::MAX),
+            KeyCode::Char('g') | KeyCode::Home => self.step(|_| 0),
+            KeyCode::Char('G') | KeyCode::End => self.step(|_| usize::MAX),
             KeyCode::Char('/') => self.mode = Mode::Search(Input::new(&self.find)),
             KeyCode::Esc => self.search(conn, String::new()),
-            KeyCode::Char('j') | KeyCode::Down => self.pick(self.picked + 1),
-            KeyCode::Char('k') | KeyCode::Up => self.pick(self.picked.saturating_sub(1)),
+            KeyCode::Char('j') | KeyCode::Down => self.step(|at| at.saturating_add(1)),
+            KeyCode::Char('k') | KeyCode::Up => self.step(|at| at.saturating_sub(1)),
             KeyCode::Char('J') => self.reorder(conn, self.picked.checked_add(1)),
             KeyCode::Char('K') => self.reorder(conn, self.picked.checked_sub(1)),
             KeyCode::Char('a') => self.start_add(conn),
@@ -361,7 +417,7 @@ impl View {
     }
 
     fn toggle_done(&mut self, conn: &Connection) {
-        let state = self.tasks.get(self.picked).map(|task| task.state);
+        let state = self.current().map(|task| task.state);
 
         match state {
             Some(State::Done) => self.move_picked(conn, State::Doing),
@@ -371,7 +427,7 @@ impl View {
     }
 
     fn move_picked(&mut self, conn: &Connection, state: State) {
-        let Some(task) = self.tasks.get(self.picked) else {
+        let Some(task) = self.current() else {
             return;
         };
 
@@ -520,7 +576,7 @@ impl View {
     }
 
     fn start_delete(&mut self) {
-        if let Some(task) = self.tasks.get(self.picked) {
+        if let Some(task) = self.current() {
             self.mode = Mode::Delete {
                 id: task.id.clone(),
                 title: task.title.clone(),
@@ -616,6 +672,7 @@ impl View {
         let picked = self.tasks.get(self.picked).map(|task| task.id.clone());
 
         self.tasks = db::all_tasks(conn).map_err(io::Error::other)?;
+        self.load_page();
         self.tasks.retain(|task| is_match(task, &self.find));
 
         if let Some(only) = &self.only {
@@ -636,6 +693,20 @@ impl View {
         }
 
         Ok(())
+    }
+
+    fn load_page(&mut self) {
+        let Some(page) = &mut self.page else {
+            return;
+        };
+
+        match self.tasks.iter().find(|task| task.id == page.task.id) {
+            Some(task) => page.task = task.clone(),
+            None => {
+                self.notice = Some(format!("{} was deleted", page.task.id));
+                self.page = None;
+            }
+        }
     }
 
     fn pick_id(&mut self, id: &str) -> bool {
@@ -676,6 +747,7 @@ fn draw(frame: &mut Frame, view: &mut View) {
 
 fn hints(view: &View) -> &'static [&'static str] {
     match view.mode {
+        Mode::List if view.page.is_some() => PAGE_HINTS,
         Mode::List if view.tab == Tab::Done => DONE_HINTS,
         Mode::List => LIST_HINTS,
         Mode::Choose { .. } => CHOOSE_HINTS,
@@ -689,6 +761,20 @@ fn hints(view: &View) -> &'static [&'static str] {
 fn draw_inside(frame: &mut Frame, view: &mut View, area: Rect) {
     let (foot_lines, cursor) = foot_lines(view, area.width.into());
     let foot_height = u16::try_from(foot_lines.len()).unwrap_or(u16::MAX);
+
+    if let Some(page) = &mut view.page {
+        let [body, foot] =
+            Layout::vertical([Constraint::Min(0), Constraint::Length(foot_height)]).areas(area);
+        let lines = detail::page_lines(&page.task, body.width.into());
+
+        view.list_rows = body.height.into();
+        page.top = page.top.min(lines.len().saturating_sub(view.list_rows));
+        let visible: Vec<Line> = lines.into_iter().skip(page.top).collect();
+
+        frame.render_widget(Paragraph::new(visible), body);
+        frame.render_widget(Paragraph::new(foot_lines), foot);
+        return;
+    }
 
     let detail_lines = match view.tasks.get(view.picked) {
         Some(task) => detail::lines(task, area.width.into()),
@@ -816,6 +902,11 @@ fn tab_line(active: Tab) -> Line<'static> {
 }
 
 fn summary(view: &View) -> String {
+    if let Some(page) = &view.page {
+        let state = detail::state_name(page.task.state);
+        return format!("{} · {state}", page.task.id);
+    }
+
     let mut parts = Vec::new();
 
     if let Some(project) = &view.only {
@@ -1121,6 +1212,34 @@ mod tests {
     }
 
     #[test]
+    fn a_page_keeps_its_task_while_it_changes() {
+        let conn = conn_with(&["Login", "Upload"]);
+        save_text(&conn, "APP-2", "Upload\n\none\ntwo").unwrap();
+        let mut view = View::default();
+        view.load(&conn).unwrap();
+
+        press(&mut view, &conn, "j");
+        view.on_key(&conn, KeyCode::Enter.into());
+        let rows = screen(&mut view, 80, 8);
+        assert_eq!(rows[0], " Upload");
+        assert!(rows[1].starts_with(" APP-2 · backlog · app"));
+        assert_eq!(rows[3..5], [" one", " two"]);
+
+        press(&mut view, &conn, " ");
+        assert_eq!(summary(&view), "APP-2 · done");
+        press(&mut view, &conn, "s");
+        assert_eq!(summary(&view), "APP-2 · in progress");
+
+        view.on_key(&conn, KeyCode::Esc.into());
+        assert_eq!(view.tasks[view.picked].id, "APP-2");
+
+        view.on_key(&conn, KeyCode::Enter.into());
+        press(&mut view, &conn, "dd");
+        assert!(view.page.is_none());
+        assert_eq!(titles(&view), ["Login"]);
+    }
+
+    #[test]
     fn half_pages_follow_the_window() {
         let conn = conn_with(&["a"; 30]);
         let mut view = View::default();
@@ -1166,7 +1285,7 @@ mod tests {
     #[test]
     fn the_detail_pane_needs_a_tall_window() {
         let conn = conn_with(&["Login"]);
-        save_notes(&conn, "APP-1", "Check the token first.").unwrap();
+        save_text(&conn, "APP-1", "Login\n\nCheck the token first.").unwrap();
         let mut view = View::default();
         view.load(&conn).unwrap();
 
@@ -1183,7 +1302,7 @@ mod tests {
     fn search_filters_both_tabs() {
         let conn = conn_with(&["Login page", "Upload", "Old login", "Docs"]);
         move_task(&conn, "APP-3", State::Done).unwrap();
-        save_notes(&conn, "APP-2", "same page as the login").unwrap();
+        save_text(&conn, "APP-2", "Upload\nsame page as the login").unwrap();
         conn.execute_batch("UPDATE task SET done_at = 1 WHERE num = 3;")
             .unwrap();
         let mut view = View::default();

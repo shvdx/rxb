@@ -19,6 +19,46 @@ pub fn lines(task: &Task, width: usize) -> Vec<Line<'static>> {
     let room = width.saturating_sub(2);
     let title = shorten(&task.title, room);
 
+    let mut lines = vec![
+        Line::styled(format!(" {}", "─".repeat(room)), theme::rule()),
+        Line::from(Span::from(format!(" {title}")).bold()),
+        about_line(task),
+    ];
+
+    if task.notes.is_empty() {
+        lines.push(Line::styled(
+            " no notes yet, enter opens the task",
+            theme::muted(),
+        ));
+    } else {
+        let rows = note_rows(&task.notes, room);
+        lines.extend(rows.into_iter().map(|row| Line::from(format!(" {row}"))));
+    }
+
+    lines
+}
+
+pub fn page_lines(task: &Task, width: usize) -> Vec<Line<'static>> {
+    let room = width.saturating_sub(2);
+    let title = wrap(&task.title, room).into_iter();
+
+    let mut lines: Vec<Line> = title
+        .map(|row| Line::from(format!(" {row}")).bold())
+        .collect();
+    lines.extend([about_line(task), Line::default()]);
+
+    if task.notes.is_empty() {
+        let hint = " no notes yet, press e to write some";
+        lines.push(Line::styled(hint, theme::muted()));
+    } else {
+        let rows = task.notes.lines().flat_map(|line| wrap(line, room));
+        lines.extend(rows.map(|row| Line::from(format!(" {row}"))));
+    }
+
+    lines
+}
+
+fn about_line(task: &Task) -> Line<'static> {
     let about = format!(
         " {} · {} · {} · created {} · updated {}",
         task.id,
@@ -28,23 +68,7 @@ pub fn lines(task: &Task, width: usize) -> Vec<Line<'static>> {
         ago(task.updated),
     );
 
-    let mut lines = vec![
-        Line::styled(format!(" {}", "─".repeat(room)), theme::rule()),
-        Line::from(Span::from(format!(" {title}")).bold()),
-        Line::styled(about, theme::muted()),
-    ];
-
-    if task.notes.is_empty() {
-        lines.push(Line::styled(
-            " no notes, press o to write some",
-            theme::muted(),
-        ));
-    } else {
-        let rows = note_rows(&task.notes, room);
-        lines.extend(rows.into_iter().map(|row| Line::from(format!(" {row}"))));
-    }
-
-    lines
+    Line::styled(about, theme::muted())
 }
 
 pub fn state_name(state: State) -> &'static str {
