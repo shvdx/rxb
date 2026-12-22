@@ -153,13 +153,16 @@ deleted tasks are never used again.
 | `tab` / `S-tab`       | switch between Today and All               |
 | `j` / `k`, `gg` / `G` | move, top, bottom                          |
 | `J` / `K`             | move the task down or up in its group      |
-| `b` / `n` / `s` / `d` | to backlog, up next, in progress, done     |
+| `^d` / `^u`           | half a page down or up                     |
+| `space`               | done; again to reopen                      |
+| `b` / `n` / `s`       | to backlog, up next, in progress           |
 | `a`                   | add a task                                 |
 | `e`                   | edit the title                             |
 | `o`                   | edit the notes in `$VISUAL` or `$EDITOR`   |
-| `x` `x`               | delete                                     |
+| `d` `d`               | delete                                     |
 | `/`                   | search ids, titles and notes; `esc` clears |
 | `p`                   | show one project, or all                   |
+| `?`                   | every key                                  |
 | `q`                   | quit                                       |
 
 ### Where it's stored

@@ -16,7 +16,7 @@ use ratatui::{
         execute,
         terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
     },
-    layout::{Constraint, Layout},
+    layout::{Constraint, Layout, Rect},
     style::{Color, Style, Stylize},
     text::{Line, Span},
     widgets::Paragraph,
@@ -27,20 +27,33 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use crate::{
     Columns, GROUPS, NO_PROJECT, add_task, ago, current_project,
     db::{self, Project, State, Task},
-    delete_task, detail,
+    delete_task, detail, frame,
     input::Input,
     move_task, notes, pad, rename_task, save_notes,
 };
 
 const REFRESH: Duration = Duration::from_secs(1);
-const KEYS: [&str; 2] = [
-    " j/k move · J/K reorder · a add · e edit · o notes · x delete · / search",
-    " b backlog · n next · s doing · d done · p project · tab tabs · q quit",
+const LIST_HINTS: &[&str] = &[
+    "j/k",
+    "space done",
+    "b/n/s move",
+    "a add",
+    "e edit",
+    "o notes",
+    "d d delete",
+    "/ find",
+    "p project",
+    "J/K reorder",
+    "tab tabs",
+    "? help",
+    "q quit",
 ];
-const CHOOSE_KEYS: &str = " j/k move · enter choose · esc cancel";
-const WRITE_KEYS: &str = " enter save · esc cancel";
-const SEARCH_KEYS: &str = " enter keep · esc clear";
-const DELETE_KEYS: &str = " x delete · esc cancel";
+const CHOOSE_HINTS: &[&str] = &["j/k", "enter choose", "esc cancel"];
+const WRITE_HINTS: &[&str] = &["enter save", "esc cancel"];
+const SEARCH_HINTS: &[&str] = &["enter keep", "esc clear"];
+const DELETE_HINTS: &[&str] = &["d delete", "esc cancel"];
+const HELP_HINTS: &[&str] = &["j/k scroll", "esc close"];
+
 const LIST_ROWS_MIN: u16 = 8;
 const CHOICE_ROWS_MAX: usize = 8;
 const TITLE_WIDTH_MIN: usize = 24;
@@ -72,6 +85,9 @@ enum Mode {
         title: String,
     },
     Search(Input),
+    Help {
+        top: usize,
+    },
 }
 
 impl Mode {
@@ -128,6 +144,7 @@ struct Today {
     only: Option<Project>,
     find: String,
     pending_g: bool,
+    list_rows: usize,
     mode: Mode,
     action_error: Option<String>,
     read_error: Option<String>,
@@ -230,10 +247,7 @@ fn edit_notes(
 impl Today {
     fn on_key(&mut self, conn: &Connection, key: KeyEvent) -> After {
         if key.modifiers.contains(KeyModifiers::CONTROL) {
-            return match key.code {
-                KeyCode::Char('c') => After::Quit,
-                _ => After::Nothing,
-            };
+            return self.ctrl_key(key.code);
         }
 
         self.action_error = None;
@@ -244,6 +258,20 @@ impl Today {
             Mode::Write { .. } => self.write_key(conn, key.code),
             Mode::Delete { .. } => self.delete_key(conn, key.code),
             Mode::Search(_) => self.search_key(conn, key.code),
+            Mode::Help { .. } => self.help_key(key.code),
+        }
+
+        After::Nothing
+    }
+
+    fn ctrl_key(&mut self, code: KeyCode) -> After {
+        let half = (self.list_rows / 2).max(1);
+
+        match (&self.mode, code) {
+            (_, KeyCode::Char('c')) => return After::Quit,
+            (Mode::List, KeyCode::Char('d')) => self.pick(self.picked + half),
+            (Mode::List, KeyCode::Char('u')) => self.pick(self.picked.saturating_sub(half)),
+            _ => {}
         }
 
         After::Nothing
@@ -270,12 +298,13 @@ impl Today {
             KeyCode::Char('K') => self.reorder(conn, self.picked.checked_sub(1)),
             KeyCode::Char('a') => self.start_add(conn),
             KeyCode::Char('e') => self.start_edit(),
-            KeyCode::Char('x') => self.start_delete(),
             KeyCode::Char('p') => self.start_show(conn),
             KeyCode::Char('b') => self.move_picked(conn, State::Backlog),
             KeyCode::Char('n') => self.move_picked(conn, State::Next),
             KeyCode::Char('s') => self.move_picked(conn, State::Doing),
-            KeyCode::Char('d') => self.move_picked(conn, State::Done),
+            KeyCode::Char(' ') => self.toggle_done(conn),
+            KeyCode::Char('d') => self.start_delete(),
+            KeyCode::Char('?') => self.mode = Mode::Help { top: 0 },
             _ => {}
         }
 
@@ -304,6 +333,16 @@ impl Today {
         match db::swap(conn, task.row_id, other.row_id) {
             Ok(()) => self.refresh(conn),
             Err(err) => self.action_error = Some(err.to_string()),
+        }
+    }
+
+    fn toggle_done(&mut self, conn: &Connection) {
+        let state = self.tasks.get(self.picked).map(|task| task.state);
+
+        match state {
+            Some(State::Done) => self.move_picked(conn, State::Doing),
+            Some(_) => self.move_picked(conn, State::Done),
+            None => {}
         }
     }
 
@@ -462,7 +501,7 @@ impl Today {
         };
 
         match code {
-            KeyCode::Char('x') => {
+            KeyCode::Char('d') => {
                 let result = delete_task(conn, id);
 
                 self.mode = Mode::List;
@@ -512,6 +551,21 @@ impl Today {
         if self.find != find {
             self.find = find;
             self.refresh(conn);
+        }
+    }
+
+    fn help_key(&mut self, code: KeyCode) {
+        let Mode::Help { top } = &mut self.mode else {
+            return;
+        };
+
+        match code {
+            KeyCode::Char('j') | KeyCode::Down => *top = top.saturating_add(1),
+            KeyCode::Char('k') | KeyCode::Up => *top = top.saturating_sub(1),
+            KeyCode::Char('g') | KeyCode::Home => *top = 0,
+            KeyCode::Char('G') | KeyCode::End => *top = usize::MAX,
+            KeyCode::Esc | KeyCode::Char('?' | 'q') => self.mode = Mode::List,
+            _ => {}
         }
     }
 
@@ -586,34 +640,61 @@ fn is_match(task: &Task, find: &str) -> bool {
 }
 
 fn draw(frame: &mut Frame, today: &mut Today) {
-    let (foot_lines, cursor) = foot_lines(today, frame.area().width.into());
+    let area = frame.area();
+    let block = frame::outer(
+        tab_line(today.tab),
+        &summary(today),
+        hints(today),
+        area.width,
+    );
+    let inside = block.inner(area);
+
+    frame.render_widget(block, area);
+    draw_inside(frame, today, inside);
+
+    if let Mode::Help { top } = &mut today.mode {
+        frame::draw_help(frame, top);
+    }
+}
+
+fn hints(today: &Today) -> &'static [&'static str] {
+    match today.mode {
+        Mode::List => LIST_HINTS,
+        Mode::Choose { .. } => CHOOSE_HINTS,
+        Mode::Write { .. } => WRITE_HINTS,
+        Mode::Search(_) => SEARCH_HINTS,
+        Mode::Delete { .. } => DELETE_HINTS,
+        Mode::Help { .. } => HELP_HINTS,
+    }
+}
+
+fn draw_inside(frame: &mut Frame, today: &mut Today, area: Rect) {
+    let (foot_lines, cursor) = foot_lines(today, area.width.into());
     let foot_height = u16::try_from(foot_lines.len()).unwrap_or(u16::MAX);
 
     let detail_lines = match today.tasks.get(today.picked) {
-        Some(task) => detail::lines(task, frame.area().width.into()),
+        Some(task) => detail::lines(task, area.width.into()),
         None => Vec::new(),
     };
-    let rows_needed = 2 + LIST_ROWS_MIN + detail::HEIGHT + foot_height;
-    let has_detail = !detail_lines.is_empty() && frame.area().height >= rows_needed;
+    let rows_needed = 1 + LIST_ROWS_MIN + detail::HEIGHT + foot_height;
+    let has_detail = !detail_lines.is_empty() && area.height >= rows_needed;
     let detail_height = if has_detail { detail::HEIGHT } else { 0 };
 
-    let [head, body, detail, foot] = Layout::vertical([
-        Constraint::Length(2),
+    let [labels, body, detail, foot] = Layout::vertical([
+        Constraint::Length(1),
         Constraint::Min(0),
         Constraint::Length(detail_height),
         Constraint::Length(foot_height),
     ])
-    .areas(frame.area());
+    .areas(area);
 
     let columns = fitted_columns(&today.tasks, body.width.into());
     let (lines, picked_line) = body_lines(today, &columns);
-    today.top = scroll_top(today.top, picked_line, lines.len(), body.height.into());
-    let visible = lines.into_iter().skip(today.top).take(body.height.into());
+    today.list_rows = body.height.into();
+    today.top = scroll_top(today.top, picked_line, lines.len(), today.list_rows);
+    let visible = lines.into_iter().skip(today.top).take(today.list_rows);
 
-    frame.render_widget(
-        Paragraph::new(vec![header(today), date_labels(&columns)]),
-        head,
-    );
+    frame.render_widget(date_labels(&columns), labels);
     frame.render_widget(Paragraph::new(visible.collect::<Vec<_>>()), body);
     frame.render_widget(Paragraph::new(detail_lines), detail);
     frame.render_widget(Paragraph::new(foot_lines), foot);
@@ -626,14 +707,11 @@ fn draw(frame: &mut Frame, today: &mut Today) {
 }
 
 fn foot_lines(today: &Today, width: usize) -> (Vec<Line<'static>>, Option<u16>) {
-    let mut lines = vec![Line::default()];
+    let mut lines = Vec::new();
     let mut cursor = None;
 
-    let keys = match &today.mode {
-        Mode::List => {
-            lines.push(Line::styled(KEYS[0], theme::muted()));
-            KEYS[1]
-        }
+    match &today.mode {
+        Mode::List | Mode::Help { .. } => {}
         Mode::Choose {
             question,
             choices,
@@ -641,37 +719,34 @@ fn foot_lines(today: &Today, width: usize) -> (Vec<Line<'static>>, Option<u16>) 
         } => {
             lines.push(Line::from(*question).bold());
             lines.extend(choice_lines(choices, *picked));
-            CHOOSE_KEYS
         }
         Mode::Write { target, input } => {
             let (line, column) = input_line(&target.label(), input, width);
 
             cursor = column;
             lines.push(line);
-            WRITE_KEYS
         }
         Mode::Search(input) => {
-            let (line, column) = input_line(" search: ", input, width);
+            let (line, column) = input_line(" / ", input, width);
 
             cursor = column;
             lines.push(line);
-            SEARCH_KEYS
         }
         Mode::Delete { id, title } => {
             let label = format!(" delete {id} ");
             let title = shorten(title, width.saturating_sub(label.width() + 3));
 
             lines.push(Line::from(format!("{label}\"{title}\"?")).bold());
-            DELETE_KEYS
         }
-    };
+    }
 
-    match today.read_error.as_ref().or(today.action_error.as_ref()) {
-        Some(error) => {
-            let rows = detail::wrap(error, width.saturating_sub(2)).into_iter();
-            lines.extend(rows.map(|row| Line::from(format!(" {row}")).fg(Color::Red)));
-        }
-        None => lines.push(Line::styled(keys, theme::muted())),
+    if let Some(error) = today.read_error.as_ref().or(today.action_error.as_ref()) {
+        let rows = detail::wrap(error, width.saturating_sub(2)).into_iter();
+        lines.extend(rows.map(|row| Line::from(format!(" {row}")).fg(Color::Red)));
+    }
+
+    if !lines.is_empty() {
+        lines.insert(0, Line::default());
     }
 
     (lines, cursor)
@@ -704,12 +779,12 @@ fn choice_lines(choices: &[Choice], picked: usize) -> Vec<Line<'static>> {
         .collect()
 }
 
-fn header(today: &Today) -> Line<'static> {
+fn tab_line(active: Tab) -> Line<'static> {
     let bands = theme::tints().tab_bands;
     let mut spans = vec![Span::raw(" ")];
 
     for ((tab, name), (bg, text)) in TABS.into_iter().zip(bands) {
-        let style = if tab == today.tab {
+        let style = if tab == active {
             Style::new().fg(text).bg(bg).bold()
         } else {
             Style::new()
@@ -719,7 +794,6 @@ fn header(today: &Today) -> Line<'static> {
         spans.push(Span::raw(" "));
     }
 
-    spans.push(Span::raw(format!(" {}", summary(today))));
     Line::from(spans)
 }
 
@@ -732,18 +806,14 @@ fn summary(today: &Today) -> String {
     }
 
     match today.tab {
-        Tab::Today => {
-            parts.push(format!("{} in progress", today.count(State::Doing)));
-            parts.push(format!("{done} done since yesterday"));
-        }
-        Tab::All => {
-            parts.push(format!("{} open", today.tasks.len() - done));
-            parts.push(format!("{done} done"));
-        }
+        Tab::Today => parts.push(format!("{} in progress", today.count(State::Doing))),
+        Tab::All => parts.push(format!("{} open", today.tasks.len() - done)),
     }
 
+    parts.push(format!("{done} done"));
+
     if !today.find.is_empty() && matches!(today.mode, Mode::List) {
-        parts.push(format!("search \"{}\", esc clears it", today.find));
+        parts.push(format!("/{} · esc clears", today.find));
     }
 
     parts.join(" · ")
@@ -904,13 +974,15 @@ mod tests {
     }
 
     fn screen(today: &mut Today, width: u16, height: u16) -> Vec<String> {
-        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        let mut terminal = Terminal::new(TestBackend::new(width + 2, height + 2)).unwrap();
         terminal.draw(|frame| draw(frame, today)).unwrap();
 
         let buffer = terminal.backend().buffer();
-        let rows = buffer.content().chunks(width.into());
-        rows.map(|row| row.iter().map(|cell| cell.symbol()).collect::<String>())
-            .map(|row| row.trim_end().to_owned())
+        let rows = buffer.content().chunks(usize::from(width) + 2);
+        rows.skip(1)
+            .take(height.into())
+            .map(|row| row[1..row.len() - 1].iter().map(|cell| cell.symbol()))
+            .map(|row| row.collect::<String>().trim_end().to_owned())
             .collect()
     }
 
@@ -923,7 +995,6 @@ mod tests {
         press(&mut today, &conn, "js");
 
         let expected = [
-            "  Today   All   1 in progress ·",
             "",
             " In progress 1",
             " ▌ APP-2   A title that…    app",
@@ -931,7 +1002,7 @@ mod tests {
             " Backlog 1",
             "   APP-1   Login            app",
         ];
-        assert_eq!(screen(&mut today, 31, 10)[..7], expected);
+        assert_eq!(screen(&mut today, 31, 10)[..6], expected);
     }
 
     #[test]
@@ -945,14 +1016,14 @@ mod tests {
 
         press(&mut today, &conn, "a");
         let rows = screen(&mut today, 50, 14);
-        assert_eq!(rows[11..13], [" ▌ APP   app", "   ARC   arc"]);
+        assert_eq!(rows[12..14], [" ▌ APP   app", "   ARC   arc"]);
 
         press(&mut today, &conn, "j");
         today.on_key(&conn, KeyCode::Enter.into());
         press(&mut today, &conn, "quit");
         today.paste(&conn, "ting\nsd");
         assert_eq!(
-            screen(&mut today, 40, 12)[10],
+            screen(&mut today, 40, 12)[11],
             " new task in ARC: quitting sd"
         );
 
@@ -973,7 +1044,7 @@ mod tests {
         press(&mut today, &conn, "pj");
         today.on_key(&conn, KeyCode::Enter.into());
         assert!(today.tasks.is_empty());
-        assert!(screen(&mut today, 60, 14)[0].starts_with("  Today   All   arc · 0 in progress"));
+        assert_eq!(summary(&today), "arc · 0 in progress · 0 done");
 
         press(&mut today, &conn, "aUpload");
         today.on_key(&conn, KeyCode::Enter.into());
@@ -995,7 +1066,7 @@ mod tests {
         today.on_key(&conn, KeyCode::Home.into());
         today.on_key(&conn, KeyCode::Right.into());
         press(&mut today, &conn, "i");
-        assert_eq!(screen(&mut today, 60, 12)[10], " edit APP-1: Fix login");
+        assert_eq!(screen(&mut today, 60, 12)[11], " edit APP-1: Fix login");
 
         today.on_key(&conn, KeyCode::Enter.into());
         assert_eq!(today.tasks[0].title, "Fix login");
@@ -1007,14 +1078,43 @@ mod tests {
         let mut today = Today::default();
         today.load(&conn).unwrap();
 
-        press(&mut today, &conn, "xd");
-        assert_eq!(screen(&mut today, 60, 12)[10], " delete APP-1 \"Login\"?");
+        press(&mut today, &conn, "dx ");
+        assert_eq!(screen(&mut today, 60, 12)[11], " delete APP-1 \"Login\"?");
         assert_eq!(today.tasks.len(), 2);
 
-        press(&mut today, &conn, "x");
+        press(&mut today, &conn, "d");
         assert_eq!(today.tasks.len(), 1);
         assert_eq!(today.tasks[today.picked].id, "APP-2");
         assert!(today.tasks[0].state == State::Backlog);
+    }
+
+    #[test]
+    fn space_finishes_a_task_and_reopens_it() {
+        let conn = conn_with(&["Login"]);
+        let mut today = Today::default();
+        today.load(&conn).unwrap();
+
+        press(&mut today, &conn, " ");
+        assert!(today.tasks[0].state == State::Done);
+
+        press(&mut today, &conn, " ");
+        assert!(today.tasks[0].state == State::Doing);
+    }
+
+    #[test]
+    fn half_pages_follow_the_window() {
+        let conn = conn_with(&["a"; 30]);
+        let mut today = Today::default();
+        today.load(&conn).unwrap();
+        screen(&mut today, 40, 11);
+
+        for (key, picked) in [('d', 5), ('d', 10), ('u', 5), ('u', 0), ('u', 0)] {
+            today.on_key(
+                &conn,
+                KeyEvent::new(KeyCode::Char(key), KeyModifiers::CONTROL),
+            );
+            assert_eq!(today.picked, picked);
+        }
     }
 
     #[test]
@@ -1051,12 +1151,12 @@ mod tests {
         let mut today = Today::default();
         today.load(&conn).unwrap();
 
-        let rows = screen(&mut today, 80, 20);
-        assert_eq!(rows[11], " Login");
-        assert!(rows[12].starts_with(" APP-1 · backlog · app · created "));
-        assert_eq!(rows[13], " Check the token first.");
+        let rows = screen(&mut today, 80, 16);
+        assert_eq!(rows[10], " Login");
+        assert!(rows[11].starts_with(" APP-1 · backlog · app · created "));
+        assert_eq!(rows[12], " Check the token first.");
 
-        let rows = screen(&mut today, 80, 19);
+        let rows = screen(&mut today, 80, 15);
         assert!(!rows.iter().any(|row| row.contains("token")));
     }
 
@@ -1110,6 +1210,6 @@ mod tests {
             assert!(rows.iter().any(|row| row.contains('▌')), "{rows:#?}");
         }
 
-        assert_eq!(screen(&mut today, 40, 10)[2], " Backlog 30");
+        assert_eq!(screen(&mut today, 40, 10)[1], " Backlog 30");
     }
 }

@@ -11,6 +11,7 @@ use unicode_width::UnicodeWidthStr;
 
 mod db;
 mod detail;
+mod frame;
 mod input;
 mod migrations;
 mod notes;
