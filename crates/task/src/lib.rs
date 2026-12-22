@@ -33,6 +33,8 @@ const GROUPS: [(&str, State); 7] = [
 
 const NO_PROJECT: &str = "no project here, run `rxb task init <KEY>` in its top folder";
 
+const NO_PARENT: &str = "none";
+
 const AUTHOR_LENGTH_MAX: usize = 32;
 
 const AGENT_MARKS: [&str; 2] = ["AI_AGENT", "CLAUDECODE"];
@@ -72,7 +74,10 @@ pub enum Cmd {
     },
     Mv {
         id: String,
-        state: State,
+        #[arg(required_unless_present = "under")]
+        state: Option<State>,
+        #[arg(long)]
+        under: Option<String>,
         #[arg(long, value_parser = author)]
         by: Option<String>,
     },
@@ -118,11 +123,24 @@ pub fn run(cmd: Option<Cmd>) -> io::Result<()> {
 
             io::stdout().write_all(replies(&conn, &author)?.as_bytes())
         }
-        Cmd::Mv { id, state, by } => {
+        Cmd::Mv {
+            id,
+            state,
+            under,
+            by,
+        } => {
             let me = login_name();
             let author = checked_author(by, &me, is_agent())?;
-            check_mover(&conn, &id, state, &author, &me)?;
 
+            if let Some(parent) = under {
+                println!("{}", put_under(&conn, &id, &parent, &author, &me)?);
+            }
+
+            let Some(state) = state else {
+                return Ok(());
+            };
+
+            check_mover(&conn, &id, state, &author, &me)?;
             let id = move_task(&conn, &id, state, &author)?;
 
             println!("{id} => {}", state.as_str());
@@ -210,6 +228,48 @@ fn add_sub(
         .map_err(io::Error::other)?;
 
     Ok(format!("{}-{num}", project.key))
+}
+
+fn put_under(
+    conn: &Connection,
+    id: &str,
+    parent: &str,
+    author: &str,
+    me: &str,
+) -> io::Result<String> {
+    if author != me {
+        return Err(io::Error::other(format!(
+            "putting a task under another one is up to {me}"
+        )));
+    }
+
+    let task = find_task(conn, id)?;
+
+    if parent == NO_PARENT {
+        db::set_parent(conn, task.row_id, None).map_err(io::Error::other)?;
+        return Ok(format!("{} stands alone", task.id));
+    }
+
+    let parent = find_task(conn, parent)?;
+
+    let problem = if parent.id == task.id {
+        Some("a task can't be under itself".to_owned())
+    } else if parent.project.id != task.project.id {
+        Some(format!("{} is in another project", parent.id))
+    } else if let Some(top) = &parent.parent {
+        Some(format!("{} is a sub-issue of {top}", parent.id))
+    } else if task.subs_total > 0 {
+        Some(format!("{} has sub-issues of its own", task.id))
+    } else {
+        None
+    };
+
+    if let Some(problem) = problem {
+        return Err(io::Error::other(problem));
+    }
+
+    db::set_parent(conn, task.row_id, Some(parent.row_id)).map_err(io::Error::other)?;
+    Ok(format!("{} is under {}", task.id, parent.id))
 }
 
 fn find_task(conn: &Connection, id: &str) -> io::Result<Task> {
@@ -886,6 +946,39 @@ mod tests {
 
         let text = task_list(db::open_tasks(&conn, "me").unwrap());
         assert!(text.contains("APP-4   Token  ‹ APP-1"));
+    }
+
+    #[test]
+    fn a_task_can_be_put_under_another_and_taken_out() {
+        let conn = db::open(":memory:".as_ref()).unwrap();
+        for (key, root) in [("APP", "/app"), ("ARC", "/arc")] {
+            db::register(&conn, key, key, root).unwrap();
+            let project = db::project_at(&conn, root).unwrap().unwrap();
+            for title in ["a", "b", "c"] {
+                add_task(&conn, &project, title, "", "me").unwrap();
+            }
+        }
+        let put = |id, parent| put_under(&conn, id, parent, "me", "me");
+        let parent = |id| find_task(&conn, id).unwrap().parent;
+
+        assert!(put_under(&conn, "APP-2", "APP-1", "claude", "me").is_err());
+        assert_eq!(put("app-2", "app-1").unwrap(), "APP-2 is under APP-1");
+        assert_eq!(parent("APP-2").as_deref(), Some("APP-1"));
+
+        for (id, target) in [
+            ("APP-1", "APP-1"),
+            ("APP-3", "ARC-1"),
+            ("APP-3", "APP-2"),
+            ("APP-1", "APP-3"),
+            ("APP-3", "APP-9"),
+        ] {
+            assert!(put(id, target).is_err(), "{id} under {target}");
+            assert_eq!(parent(id), None);
+        }
+
+        assert_eq!(put("APP-2", "none").unwrap(), "APP-2 stands alone");
+        assert_eq!(parent("APP-2"), None);
+        assert!(put("APP-1", "APP-3").is_ok());
     }
 
     #[test]

@@ -86,6 +86,17 @@ const CLOSED_PAGE_HINTS: &[&str] = &[
     "? help",
     "q quit",
 ];
+const SUB_HINTS: &[&str] = &[
+    "esc back",
+    "enter open",
+    "e edit",
+    "m comment",
+    "c close",
+    "b/t/s/r move",
+    "j/k",
+    "? help",
+    "q quit",
+];
 const CHOOSE_HINTS: &[&str] = &["j/k", "enter choose", "esc cancel"];
 const WRITE_HINTS: &[&str] = &["enter save", "esc cancel"];
 const SEARCH_HINTS: &[&str] = &["enter keep", "esc clear"];
@@ -193,6 +204,7 @@ impl Choice {
 struct View {
     author: String,
     page: Option<Page>,
+    parent_page: Option<Page>,
     tab: Tab,
     tasks: Vec<Task>,
     picked: usize,
@@ -278,7 +290,7 @@ fn event_loop(
 }
 
 fn edit_page(terminal: &mut DefaultTerminal, conn: &Connection, view: &mut View) -> io::Result<()> {
-    let Some(Page { task, .. }) = &view.page else {
+    let Some(task) = view.current().cloned() else {
         return Ok(());
     };
 
@@ -299,7 +311,7 @@ fn write_comment(
     conn: &Connection,
     view: &mut View,
 ) -> io::Result<()> {
-    let Some(Page { task, .. }) = &view.page else {
+    let Some(task) = view.current().cloned() else {
         return Ok(());
     };
 
@@ -313,8 +325,8 @@ fn write_comment(
 
     match (result, &mut view.page) {
         (Err(err), _) => view.action_error = Some(err.to_string()),
-        (Ok(()), Some(page)) => page.go_bottom(),
-        (Ok(()), None) => {}
+        (Ok(()), Some(page)) if page.task.id == task.id => page.go_bottom(),
+        (Ok(()), _) => {}
     }
 
     Ok(())
@@ -409,10 +421,16 @@ impl View {
             KeyCode::Char('m') => return After::Comment,
             KeyCode::Char('d') => self.start_delete(),
             KeyCode::Char('e') => return After::EditPage,
-            KeyCode::Esc => self.close_page(),
-            KeyCode::Char('/' | 'a' | 'p' | 'J' | 'K') | KeyCode::Enter => {}
+            KeyCode::Esc => self.close_page(conn),
+            KeyCode::Enter => {
+                if let Some(sub) = page.picked_sub().cloned() {
+                    self.open_page(conn, &sub);
+                }
+            }
+            KeyCode::Char('/' | 'a' | 'p' | 'J' | 'K') => {}
             KeyCode::Tab | KeyCode::BackTab => {
-                self.close_page();
+                self.close_page(conn);
+                self.close_page(conn);
                 return self.list_key(conn, code);
             }
             _ => return self.list_key(conn, code),
@@ -421,14 +439,12 @@ impl View {
         After::Nothing
     }
 
-    fn open_page(&mut self, conn: &Connection) {
-        let Some(task) = self.tasks.get(self.picked) else {
-            return;
-        };
-
+    fn open_page(&mut self, conn: &Connection, task: &Task) {
         match db::activity(conn, task.row_id, &self.author) {
             Ok(activity) => {
-                self.page = Some(Page::new(task.clone(), activity, &self.author));
+                let page = Page::new(task.clone(), activity, &self.author);
+
+                self.parent_page = self.page.replace(page);
                 self.refresh(conn);
             }
             Err(err) => self.action_error = Some(err.to_string()),
@@ -451,15 +467,22 @@ impl View {
         }
     }
 
-    fn close_page(&mut self) {
-        if let Some(page) = self.page.take() {
-            self.pick_id(&page.task.id);
+    fn close_page(&mut self, conn: &Connection) {
+        let Some(page) = self.page.take() else {
+            return;
+        };
+
+        self.pick_id(&page.task.id);
+
+        if self.parent_page.is_some() {
+            self.page = self.parent_page.take();
+            self.refresh(conn);
         }
     }
 
     fn current(&self) -> Option<&Task> {
         match &self.page {
-            Some(page) => Some(&page.task),
+            Some(page) => Some(page.picked_sub().unwrap_or(&page.task)),
             None => self.tasks.get(self.picked),
         }
     }
@@ -469,7 +492,11 @@ impl View {
 
         match code {
             KeyCode::Char('q') => return After::Quit,
-            KeyCode::Enter => self.open_page(conn),
+            KeyCode::Enter => {
+                if let Some(task) = self.tasks.get(self.picked).cloned() {
+                    self.open_page(conn, &task);
+                }
+            }
             KeyCode::Tab | KeyCode::BackTab => match self.tab {
                 Tab::Open => self.open_tab(conn, Tab::Closed),
                 Tab::Closed => self.open_tab(conn, Tab::Open),
@@ -886,13 +913,13 @@ impl View {
         match self.tasks.iter().find(|task| task.id == page.task.id) {
             Some(task) => {
                 page.task = task.clone();
-                page.subs = subs_of(&self.tasks, &task.id);
+                page.set_subs(subs_of(&self.tasks, &task.id));
                 let activity = db::activity(conn, task.row_id, &self.author);
                 page.set_activity(activity.map_err(io::Error::other)?);
             }
             None => {
                 self.notice = Some(format!("{} was deleted", page.task.id));
-                self.page = None;
+                self.page = self.parent_page.take();
             }
         }
 
@@ -933,8 +960,10 @@ fn draw(frame: &mut Frame, view: &mut View) {
 
 fn hints(view: &View) -> &'static [&'static str] {
     let page_state = view.page.as_ref().map(|page| page.task.state);
+    let sub = view.page.as_ref().and_then(Page::picked_sub);
 
     match view.mode {
+        Mode::List if sub.is_some() => SUB_HINTS,
         Mode::List if page_state.is_some_and(State::is_closed) => CLOSED_PAGE_HINTS,
         Mode::List if page_state.is_some() => PAGE_HINTS,
         Mode::List if view.tab == Tab::Closed => CLOSED_HINTS,
@@ -1102,6 +1131,11 @@ fn tab_line(view: &View) -> Line<'static> {
 
 fn summary(view: &View) -> String {
     if let Some(page) = &view.page {
+        if let Some(sub) = page.picked_sub() {
+            let state = detail::state_name(sub.state);
+            return format!("{} › {} · {state}", page.task.id, sub.id);
+        }
+
         let state = detail::state_name(page.task.state);
         let open_subs = open_subs_text(&page.task).filter(|_| page.task.state.is_closed());
         let open_subs = open_subs.map_or(String::new(), |text| format!(", {text}"));
@@ -1547,12 +1581,31 @@ mod tests {
         view.on_key(&conn, KeyCode::Enter.into());
         let rows = screen(&mut view, 60, 16);
         assert!(rows[5].starts_with(" Sub-issues 1/2 ──"));
-        let expected = [" APP-3   backlog   Form", " APP-4   done      Token"];
+        let expected = ["  APP-3   backlog   Form", "  APP-4   done      Token"];
         assert_eq!(rows[6..8], expected);
 
         press(&mut view, &conn, "AMore");
         view.on_key(&conn, KeyCode::Enter.into());
         assert_eq!(view.page.as_ref().unwrap().subs.len(), 3);
+
+        press(&mut view, &conn, "js");
+        assert_eq!(summary(&view), "APP-1 › APP-3 · in progress");
+        press(&mut view, &conn, "jr");
+        assert_eq!(summary(&view), "APP-1 › APP-5 · in review");
+        assert_eq!(view.page.as_ref().unwrap().picked, 1);
+
+        view.on_key(&conn, KeyCode::Enter.into());
+        assert_eq!(summary(&view), "APP-5 · in review");
+        view.on_key(&conn, KeyCode::Esc.into());
+        assert_eq!(summary(&view), "APP-1 › APP-5 · in review");
+
+        press(&mut view, &conn, "jjj");
+        let page = view.page.as_ref().unwrap();
+        assert!(matches!(
+            page.picked_activity().unwrap().entry,
+            Entry::Added
+        ));
+        press(&mut view, &conn, "gg");
         press(&mut view, &conn, " ");
         assert_eq!(summary(&view), "APP-1 · done, 2 sub-issues still open");
     }

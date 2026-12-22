@@ -409,6 +409,13 @@ pub fn set_state(
     Ok(true)
 }
 
+pub fn set_parent(conn: &Connection, row_id: i64, parent: Option<i64>) -> Result<usize> {
+    conn.execute(
+        "UPDATE task SET parent = ?2, updated = unixepoch() WHERE id = ?1 AND parent IS NOT ?2",
+        params![row_id, parent],
+    )
+}
+
 pub fn state_of(conn: &Connection, key: &str, num: u32) -> Result<Option<(i64, State)>> {
     conn.query_row(
         "SELECT id, state FROM task

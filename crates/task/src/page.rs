@@ -67,8 +67,31 @@ impl Page {
         unread.map(|entry| entry.id).max()
     }
 
+    pub fn set_subs(&mut self, subs: Vec<Task>) {
+        let picked_id = self.picked_sub().map(|sub| sub.id.clone());
+        let entry = self.picked.checked_sub(self.subs.len() + 1);
+
+        self.subs = subs;
+
+        if let Some(entry) = entry {
+            self.picked = entry + self.subs.len() + 1;
+        } else if let Some(id) = picked_id {
+            let index = self.subs.iter().position(|sub| sub.id == id);
+            self.picked = index.map_or(0, |index| index + 1);
+        }
+    }
+
+    pub fn picked_sub(&self) -> Option<&Task> {
+        self.subs.get(self.picked.checked_sub(1)?)
+    }
+
     pub fn picked_activity(&self) -> Option<&Activity> {
-        self.activity.get(self.picked.checked_sub(1)?)
+        self.activity
+            .get(self.picked.checked_sub(self.subs.len() + 1)?)
+    }
+
+    fn last_item(&self) -> usize {
+        self.subs.len() + self.activity.len()
     }
 
     pub fn go_top(&mut self) {
@@ -76,7 +99,7 @@ impl Page {
     }
 
     pub fn go_bottom(&mut self) {
-        (self.picked, self.top) = (self.activity.len(), usize::MAX);
+        (self.picked, self.top) = (self.last_item(), usize::MAX);
     }
 
     pub fn down(&mut self) {
@@ -88,7 +111,7 @@ impl Page {
 
         if has_more {
             self.top += 1;
-        } else if self.picked < self.activity.len() {
+        } else if self.picked < self.last_item() {
             self.picked += 1;
             self.show_picked();
         }
@@ -148,7 +171,7 @@ impl Page {
         let lines = self.lines(width);
 
         self.height = height;
-        self.picked = self.picked.min(self.activity.len());
+        self.picked = self.picked.min(self.last_item());
         self.top = self.top.min(lines.len().saturating_sub(height));
 
         lines.into_iter().skip(self.top).take(height).collect()
@@ -158,11 +181,19 @@ impl Page {
         let room = width.saturating_sub(2);
         let text_room = room.min(TEXT_WIDTH_MAX);
         let mut lines = task_lines(&self.task, text_room);
-        lines.extend(sub_lines(&self.task, &self.subs, room));
+        self.items.clear();
+
+        if !self.subs.is_empty() {
+            lines.extend([Line::default(), heading(&subs_heading(&self.task), room)]);
+        }
+
+        for line in sub_lines(&self.subs, self.picked, room) {
+            self.items.push(self.items_end()..lines.len());
+            lines.push(line);
+        }
 
         lines.extend([Line::default(), activity_heading(self.activity.len(), room)]);
-        self.items.clear();
-        self.items.push(0..lines.len());
+        self.items.push(self.items_end()..lines.len());
         let others = self.others();
 
         for (index, activity) in self.activity.iter().enumerate() {
@@ -173,7 +204,8 @@ impl Page {
             }
 
             let start = lines.len();
-            let mark = if self.picked == index + 1 { "▌" } else { " " };
+            let is_picked = self.picked == index + self.subs.len() + 1;
+            let mark = if is_picked { "▌" } else { " " };
             let is_new = self.fresh.contains(&activity.id);
 
             let color = author_color(&others, &activity.author);
@@ -182,6 +214,10 @@ impl Page {
         }
 
         lines
+    }
+
+    fn items_end(&self) -> usize {
+        self.items.last().map_or(0, |item| item.end)
     }
 
     fn others(&self) -> Vec<String> {
@@ -232,26 +268,24 @@ fn activity_heading(count: usize, room: usize) -> Line<'static> {
     heading(&format!("Activity {count}"), room)
 }
 
-fn sub_lines(task: &Task, subs: &[Task], room: usize) -> Vec<Line<'static>> {
-    if subs.is_empty() {
-        return Vec::new();
-    }
+fn sub_lines(subs: &[Task], picked: usize, room: usize) -> Vec<Line<'static>> {
+    let rows = subs.iter().zip(sub_cells(subs)).enumerate();
 
-    let mut lines = vec![Line::default(), heading(&subs_heading(task), room)];
-
-    for (sub, [id, state]) in subs.iter().zip(sub_cells(subs)) {
-        let start = format!(" {id}   ");
-        let title_room = room.saturating_sub(start.width() + state.width() + 2);
+    rows.map(|(index, (sub, [id, state]))| {
+        let mark = if picked == index + 1 { "▌" } else { " " };
+        let dot = if sub.is_unread { "●" } else { " " };
+        let title_room = room.saturating_sub(id.width() + state.width() + 8);
         let title = shorten(&sub.title, title_room);
 
-        lines.push(Line::from(vec![
-            Span::from(start),
+        Line::from(vec![
+            Span::from(mark),
+            Span::from(dot).fg(UNREAD_COLOR),
+            Span::from(format!("{id}   ")),
             Span::from(state).fg(color_of(sub.state)),
             Span::from(format!("   {title}")),
-        ]));
-    }
-
-    lines
+        ])
+    })
+    .collect()
 }
 
 fn heading(name: &str, room: usize) -> Line<'static> {

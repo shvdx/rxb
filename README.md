@@ -139,6 +139,7 @@ rxb task add "Fix the login" --notes "Fails after a restart"
 rxb task add "Test it" --under APP-1   # adds a sub-issue
 rxb task ls                      # prints the open tasks
 rxb task mv APP-1 progress       # moves it to another state
+rxb task mv APP-2 --under APP-1  # makes it a sub-issue; `--under none` takes it out
 rxb task show APP-1              # prints one task with its notes and activity
 rxb task comment APP-1 "text"    # adds a comment; without text it reads what you pipe in
 rxb task replies --by "claude"   # what others wrote or moved since claude's last entry
@@ -149,7 +150,8 @@ The states are the ones Linear uses: `backlog`, `todo`, `progress` and `review`,
 
 A task can have sub-issues, one level deep. They're listed right under it, each with its own state,
 and the task shows how many are closed, like `2/5`. A sub-issue whose task isn't in the same tab
-stands alone with that task's id. Closing a task leaves its sub-issues open and says how many.
+stands alone with that task's id. Closing a task leaves its sub-issues open and says how many. On a
+task's page, `enter` opens the sub-issue under the cursor, and the other keys act on it too.
 
 **Open** shows the open tasks of every project, and **Closed** the rest, newest first. `/`
 filters both. In a tall enough window, a pane under the list shows the picked task with the start of
