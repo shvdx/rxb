@@ -7,11 +7,11 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 
 use crate::{
-    ago,
     db::{Activity, Entry, Task},
-    detail::{about_line, state_name, wrap},
-    sub_cells, subs_heading,
-    view::{UNREAD_COLOR, color_of, shorten},
+    detail::{about_line, state_name},
+    text::{ago, shorten, wrap},
+    tree::{sub_cells, subs_heading},
+    view::{UNREAD_COLOR, color_of},
 };
 
 const TEXT_WIDTH_MAX: usize = 100;
