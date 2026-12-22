@@ -144,7 +144,9 @@ filters both. In a tall enough window, a pane under the list shows the picked ta
 its notes.
 
 `enter` opens a task on its own page. `e` there opens it in `$VISUAL` or `$EDITOR`: the first line
-is the title, everything after it the notes.
+is the title, everything after it the notes. `c` adds a comment the same way. Below the notes, the
+page lists comments and every change of state, with who did it and when. That name is your login, or
+whatever `rxb task mv APP-1 done --by "someone"` says, up to 32 characters.
 
 New tasks go to the backlog. A task that changes state goes to the bottom of its new group. Ids of
 deleted tasks are never used again.
@@ -162,6 +164,7 @@ deleted tasks are never used again.
 | `a`                   | add a task                                 |
 | `enter` / `esc`       | open the task, go back                     |
 | `e`                   | edit the title; on a page, the whole task  |
+| `c`                   | on a page: comment                         |
 | `d` `d`               | delete                                     |
 | `/`                   | search ids, titles and notes; `esc` clears |
 | `p`                   | show one project, or all                   |

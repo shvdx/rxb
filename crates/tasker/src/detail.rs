@@ -38,27 +38,7 @@ pub fn lines(task: &Task, width: usize) -> Vec<Line<'static>> {
     lines
 }
 
-pub fn page_lines(task: &Task, width: usize) -> Vec<Line<'static>> {
-    let room = width.saturating_sub(2);
-    let title = wrap(&task.title, room).into_iter();
-
-    let mut lines: Vec<Line> = title
-        .map(|row| Line::from(format!(" {row}")).bold())
-        .collect();
-    lines.extend([about_line(task), Line::default()]);
-
-    if task.notes.is_empty() {
-        let hint = " no notes yet, press e to write some";
-        lines.push(Line::styled(hint, theme::muted()));
-    } else {
-        let rows = task.notes.lines().flat_map(|line| wrap(line, room));
-        lines.extend(rows.map(|row| Line::from(format!(" {row}"))));
-    }
-
-    lines
-}
-
-fn about_line(task: &Task) -> Line<'static> {
+pub fn about_line(task: &Task) -> Line<'static> {
     let about = format!(
         " {} · {} · {} · created {} · updated {}",
         task.id,

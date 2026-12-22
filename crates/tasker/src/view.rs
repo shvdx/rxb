@@ -25,11 +25,13 @@ use rusqlite::Connection;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::{
-    Columns, GROUPS, NO_PROJECT, add_task, ago, current_project,
-    db::{self, Project, State, Task},
+    Columns, GROUPS, NO_PROJECT, add_comment, add_task, ago, current_project,
+    db::{self, Entry, Project, State, Task},
     delete_task, detail, editor, frame,
     input::Input,
-    move_task, pad, rename_task, save_text,
+    login_name, move_task, pad,
+    page::Page,
+    rename_task, save_text,
 };
 
 const REFRESH: Duration = Duration::from_secs(1);
@@ -62,10 +64,11 @@ const DONE_HINTS: &[&str] = &[
 const PAGE_HINTS: &[&str] = &[
     "esc back",
     "e edit",
+    "c comment",
     "space done",
     "b/n/s move",
     "d d delete",
-    "j/k scroll",
+    "j/k",
     "? help",
     "q quit",
 ];
@@ -111,8 +114,8 @@ enum Mode {
         input: Input,
     },
     Delete {
-        id: String,
-        title: String,
+        doomed: Doomed,
+        name: String,
     },
     Search(Input),
     Help {
@@ -165,13 +168,14 @@ impl Choice {
     }
 }
 
-struct Page {
-    task: Task,
-    top: usize,
+enum Doomed {
+    Task(String),
+    Comment(i64),
 }
 
 #[derive(Default)]
 struct View {
+    author: String,
     page: Option<Page>,
     tab: Tab,
     tasks: Vec<Task>,
@@ -192,6 +196,7 @@ struct View {
 enum After {
     Nothing,
     EditPage,
+    Comment,
     Quit,
 }
 
@@ -202,7 +207,7 @@ pub fn run(conn: &Connection) -> io::Result<()> {
         ));
     }
 
-    let mut view = View::default();
+    let mut view = View::new(login_name());
     view.load(conn)?;
 
     let mut terminal = ratatui::try_init()?;
@@ -248,6 +253,7 @@ fn event_loop(
         match view.on_key(conn, key) {
             After::Nothing => {}
             After::EditPage => edit_page(terminal, conn, view)?,
+            After::Comment => write_comment(terminal, conn, view)?,
             After::Quit => return Ok(()),
         }
     }
@@ -261,6 +267,42 @@ fn edit_page(terminal: &mut DefaultTerminal, conn: &Connection, view: &mut View)
     let text = format!("{}\n\n{}", task.title, task.notes);
     let text = format!("{}\n", text.trim_end());
 
+    let result = outside(terminal, || {
+        editor::edit(&task.id, &text, |edited| save_text(conn, &task.id, edited))
+    })?;
+
+    view.refresh(conn);
+    view.action_error = result.err().map(|err| err.to_string());
+    Ok(())
+}
+
+fn write_comment(
+    terminal: &mut DefaultTerminal,
+    conn: &Connection,
+    view: &mut View,
+) -> io::Result<()> {
+    let Some(Page { task, .. }) = &view.page else {
+        return Ok(());
+    };
+
+    let result = outside(terminal, || {
+        editor::edit(&format!("{}-comment", task.id), "", |text| {
+            add_comment(conn, &task.id, &view.author, text)
+        })
+    })?;
+
+    view.refresh(conn);
+
+    match (result, &mut view.page) {
+        (Err(err), _) => view.action_error = Some(err.to_string()),
+        (Ok(()), Some(page)) => page.go_bottom(),
+        (Ok(()), None) => {}
+    }
+
+    Ok(())
+}
+
+fn outside<T>(terminal: &mut DefaultTerminal, run: impl FnOnce() -> T) -> io::Result<T> {
     disable_raw_mode()?;
     execute!(
         io::stdout(),
@@ -269,18 +311,23 @@ fn edit_page(terminal: &mut DefaultTerminal, conn: &Connection, view: &mut View)
         Show
     )?;
 
-    let result = editor::edit(&task.id, &text, |edited| save_text(conn, &task.id, edited));
+    let result = run();
 
     enable_raw_mode()?;
     execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste)?;
     *terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
 
-    view.refresh(conn);
-    view.action_error = result.err().map(|err| err.to_string());
-    Ok(())
+    Ok(result)
 }
 
 impl View {
+    fn new(author: String) -> View {
+        View {
+            author,
+            ..View::default()
+        }
+    }
+
     fn on_key(&mut self, conn: &Connection, key: KeyEvent) -> After {
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             return self.ctrl_key(key.code);
@@ -305,25 +352,41 @@ impl View {
     fn ctrl_key(&mut self, code: KeyCode) -> After {
         let half = (self.list_rows / 2).max(1);
 
+        if let (Mode::List, Some(page)) = (&self.mode, &mut self.page) {
+            match code {
+                KeyCode::Char('c') => return After::Quit,
+                KeyCode::Char('d') => page.half_down(),
+                KeyCode::Char('u') => page.half_up(),
+                _ => {}
+            }
+
+            return After::Nothing;
+        }
+
         match (&self.mode, code) {
             (_, KeyCode::Char('c')) => return After::Quit,
-            (Mode::List, KeyCode::Char('d')) => self.step(|at| at.saturating_add(half)),
-            (Mode::List, KeyCode::Char('u')) => self.step(|at| at.saturating_sub(half)),
+            (Mode::List, KeyCode::Char('d')) => self.pick(self.picked + half),
+            (Mode::List, KeyCode::Char('u')) => self.pick(self.picked.saturating_sub(half)),
             _ => {}
         }
 
         After::Nothing
     }
 
-    fn step(&mut self, next: impl Fn(usize) -> usize) {
-        match &mut self.page {
-            Some(page) => page.top = next(page.top),
-            None => self.pick(next(self.picked)),
-        }
-    }
-
     fn page_key(&mut self, conn: &Connection, code: KeyCode) -> After {
+        let Some(page) = &mut self.page else {
+            return After::Nothing;
+        };
+
+        let after_g = mem::take(&mut self.pending_g);
+
         match code {
+            KeyCode::Char('g') if !after_g => self.pending_g = true,
+            KeyCode::Char('g') | KeyCode::Home => page.go_top(),
+            KeyCode::Char('G') | KeyCode::End => page.go_bottom(),
+            KeyCode::Char('j') | KeyCode::Down => page.down(),
+            KeyCode::Char('k') | KeyCode::Up => page.up(),
+            KeyCode::Char('c') => return After::Comment,
             KeyCode::Char('e') => return After::EditPage,
             KeyCode::Esc => self.close_page(),
             KeyCode::Char('/' | 'a' | 'p' | 'J' | 'K') | KeyCode::Enter => {}
@@ -337,11 +400,15 @@ impl View {
         After::Nothing
     }
 
-    fn open_page(&mut self) {
-        self.page = self.tasks.get(self.picked).map(|task| Page {
-            task: task.clone(),
-            top: 0,
-        });
+    fn open_page(&mut self, conn: &Connection) {
+        let Some(task) = self.tasks.get(self.picked) else {
+            return;
+        };
+
+        match db::activity(conn, task.row_id) {
+            Ok(activity) => self.page = Some(Page::new(task.clone(), activity)),
+            Err(err) => self.action_error = Some(err.to_string()),
+        }
     }
 
     fn close_page(&mut self) {
@@ -362,18 +429,18 @@ impl View {
 
         match code {
             KeyCode::Char('q') => return After::Quit,
-            KeyCode::Enter => self.open_page(),
+            KeyCode::Enter => self.open_page(conn),
             KeyCode::Tab | KeyCode::BackTab => match self.tab {
                 Tab::Open => self.open_tab(conn, Tab::Done),
                 Tab::Done => self.open_tab(conn, Tab::Open),
             },
             KeyCode::Char('g') if !after_g => self.pending_g = true,
-            KeyCode::Char('g') | KeyCode::Home => self.step(|_| 0),
-            KeyCode::Char('G') | KeyCode::End => self.step(|_| usize::MAX),
+            KeyCode::Char('g') | KeyCode::Home => self.pick(0),
+            KeyCode::Char('G') | KeyCode::End => self.pick(usize::MAX),
             KeyCode::Char('/') => self.mode = Mode::Search(Input::new(&self.find)),
             KeyCode::Esc => self.search(conn, String::new()),
-            KeyCode::Char('j') | KeyCode::Down => self.step(|at| at.saturating_add(1)),
-            KeyCode::Char('k') | KeyCode::Up => self.step(|at| at.saturating_sub(1)),
+            KeyCode::Char('j') | KeyCode::Down => self.pick(self.picked + 1),
+            KeyCode::Char('k') | KeyCode::Up => self.pick(self.picked.saturating_sub(1)),
             KeyCode::Char('J') => self.reorder(conn, self.picked.checked_add(1)),
             KeyCode::Char('K') => self.reorder(conn, self.picked.checked_sub(1)),
             KeyCode::Char('a') => self.start_add(conn),
@@ -433,7 +500,7 @@ impl View {
 
         let is_leaving = Tab::of(state) != self.tab;
 
-        match move_task(conn, &task.id, state) {
+        match move_task(conn, &task.id, state, &self.author) {
             Ok(id) => {
                 self.notice = is_leaving.then(|| format!("{id} is {}", detail::state_name(state)));
                 self.refresh(conn);
@@ -576,22 +643,47 @@ impl View {
     }
 
     fn start_delete(&mut self) {
+        let picked = self.page.as_ref().and_then(Page::picked_activity);
+
+        if let Some(activity) = picked {
+            match &activity.entry {
+                Entry::Comment(text) => {
+                    let first = text.lines().next().unwrap_or_default();
+
+                    self.mode = Mode::Delete {
+                        doomed: Doomed::Comment(activity.id),
+                        name: format!("comment \"{first}\""),
+                    };
+                }
+                Entry::State(_) => {
+                    self.action_error = Some("only comments can be deleted here".to_owned());
+                }
+            }
+
+            return;
+        }
+
         if let Some(task) = self.current() {
             self.mode = Mode::Delete {
-                id: task.id.clone(),
-                title: task.title.clone(),
+                doomed: Doomed::Task(task.id.clone()),
+                name: format!("{} \"{}\"", task.id, task.title),
             };
         }
     }
 
     fn delete_key(&mut self, conn: &Connection, code: KeyCode) {
-        let Mode::Delete { id, .. } = &self.mode else {
+        let Mode::Delete { doomed, .. } = &self.mode else {
             return;
         };
 
         match code {
             KeyCode::Char('d') => {
-                let result = delete_task(conn, id);
+                let result = match doomed {
+                    Doomed::Task(id) => delete_task(conn, id).map(|_| ()),
+                    Doomed::Comment(id) => db::delete_comment(conn, *id)
+                        .map(|_| ())
+                        .map_err(io::Error::other),
+                };
 
                 self.mode = Mode::List;
                 self.refresh(conn);
@@ -672,7 +764,7 @@ impl View {
         let picked = self.tasks.get(self.picked).map(|task| task.id.clone());
 
         self.tasks = db::all_tasks(conn).map_err(io::Error::other)?;
-        self.load_page();
+        self.load_page(conn)?;
         self.tasks.retain(|task| is_match(task, &self.find));
 
         if let Some(only) = &self.only {
@@ -695,18 +787,23 @@ impl View {
         Ok(())
     }
 
-    fn load_page(&mut self) {
+    fn load_page(&mut self, conn: &Connection) -> io::Result<()> {
         let Some(page) = &mut self.page else {
-            return;
+            return Ok(());
         };
 
         match self.tasks.iter().find(|task| task.id == page.task.id) {
-            Some(task) => page.task = task.clone(),
+            Some(task) => {
+                page.task = task.clone();
+                page.activity = db::activity(conn, task.row_id).map_err(io::Error::other)?;
+            }
             None => {
                 self.notice = Some(format!("{} was deleted", page.task.id));
                 self.page = None;
             }
         }
+
+        Ok(())
     }
 
     fn pick_id(&mut self, id: &str) -> bool {
@@ -765,13 +862,9 @@ fn draw_inside(frame: &mut Frame, view: &mut View, area: Rect) {
     if let Some(page) = &mut view.page {
         let [body, foot] =
             Layout::vertical([Constraint::Min(0), Constraint::Length(foot_height)]).areas(area);
-        let lines = detail::page_lines(&page.task, body.width.into());
+        let lines = page.visible_lines(body.width.into(), body.height.into());
 
-        view.list_rows = body.height.into();
-        page.top = page.top.min(lines.len().saturating_sub(view.list_rows));
-        let visible: Vec<Line> = lines.into_iter().skip(page.top).collect();
-
-        frame.render_widget(Paragraph::new(visible), body);
+        frame.render_widget(Paragraph::new(lines), body);
         frame.render_widget(Paragraph::new(foot_lines), foot);
         return;
     }
@@ -836,11 +929,10 @@ fn foot_lines(view: &View, width: usize) -> (Vec<Line<'static>>, Option<u16>) {
             cursor = column;
             lines.push(line);
         }
-        Mode::Delete { id, title } => {
-            let label = format!(" delete {id} ");
-            let title = shorten(title, width.saturating_sub(label.width() + 3));
+        Mode::Delete { name, .. } => {
+            let name = shorten(name, width.saturating_sub(" delete ? ".width()));
 
-            lines.push(Line::from(format!("{label}\"{title}\"?")).bold());
+            lines.push(Line::from(format!(" delete {name}?")).bold());
         }
     }
 
@@ -1014,7 +1106,7 @@ fn picked_line(text: Span<'static>, color: Color, is_picked: bool) -> Line<'stat
     }
 }
 
-fn color_of(state: State) -> Color {
+pub fn color_of(state: State) -> Color {
     match state {
         State::Doing => Color::Yellow,
         State::Next => Color::Blue,
@@ -1092,7 +1184,7 @@ mod tests {
     #[test]
     fn the_cursor_follows_a_moved_task() {
         let conn = conn_with(&["Login", "A title that is too long"]);
-        let mut view = View::default();
+        let mut view = View::new("me".to_owned());
         view.load(&conn).unwrap();
 
         press(&mut view, &conn, "js");
@@ -1114,7 +1206,7 @@ mod tests {
         db::register(&conn, "ARC", "arc", "/arc").unwrap();
         let arc = db::project_at(&conn, "/arc").unwrap().unwrap();
         db::add(&conn, arc.id, "Upload").unwrap();
-        let mut view = View::default();
+        let mut view = View::new("me".to_owned());
         view.load(&conn).unwrap();
 
         press(&mut view, &conn, "a");
@@ -1141,7 +1233,7 @@ mod tests {
     fn one_project_can_be_shown_and_added_to() {
         let conn = conn_with(&["Login"]);
         db::register(&conn, "ARC", "arc", "/arc").unwrap();
-        let mut view = View::default();
+        let mut view = View::new("me".to_owned());
         view.load(&conn).unwrap();
 
         press(&mut view, &conn, "pj");
@@ -1162,7 +1254,7 @@ mod tests {
     #[test]
     fn a_title_can_be_edited() {
         let conn = conn_with(&["Fx login"]);
-        let mut view = View::default();
+        let mut view = View::new("me".to_owned());
         view.load(&conn).unwrap();
 
         press(&mut view, &conn, "e");
@@ -1178,7 +1270,7 @@ mod tests {
     #[test]
     fn deleting_takes_two_presses() {
         let conn = conn_with(&["Login", "Upload"]);
-        let mut view = View::default();
+        let mut view = View::new("me".to_owned());
         view.load(&conn).unwrap();
 
         press(&mut view, &conn, "dx ");
@@ -1194,7 +1286,7 @@ mod tests {
     #[test]
     fn space_finishes_a_task_and_reopens_it() {
         let conn = conn_with(&["Login"]);
-        let mut view = View::default();
+        let mut view = View::new("me".to_owned());
         view.load(&conn).unwrap();
 
         press(&mut view, &conn, " ");
@@ -1215,7 +1307,7 @@ mod tests {
     fn a_page_keeps_its_task_while_it_changes() {
         let conn = conn_with(&["Login", "Upload"]);
         save_text(&conn, "APP-2", "Upload\n\none\ntwo").unwrap();
-        let mut view = View::default();
+        let mut view = View::new("me".to_owned());
         view.load(&conn).unwrap();
 
         press(&mut view, &conn, "j");
@@ -1233,8 +1325,19 @@ mod tests {
         view.on_key(&conn, KeyCode::Esc.into());
         assert_eq!(view.tasks[view.picked].id, "APP-2");
 
+        add_comment(&conn, "APP-2", "claude (rxb-tm)", "see #16").unwrap();
         view.on_key(&conn, KeyCode::Enter.into());
-        press(&mut view, &conn, "dd");
+        let rows = screen(&mut view, 80, 14);
+        assert!(rows[6].starts_with(" Activity 3 ──"));
+        assert_eq!(rows[7], " me moved it to done · just now");
+        assert_eq!(rows[9..11], [" claude (rxb-tm) · just now", "   see #16"]);
+
+        press(&mut view, &conn, "jd");
+        assert!(matches!(view.mode, Mode::List));
+        press(&mut view, &conn, "Gdd");
+        assert_eq!(view.page.as_ref().unwrap().activity.len(), 2);
+
+        press(&mut view, &conn, "ggdd");
         assert!(view.page.is_none());
         assert_eq!(titles(&view), ["Login"]);
     }
@@ -1242,7 +1345,7 @@ mod tests {
     #[test]
     fn half_pages_follow_the_window() {
         let conn = conn_with(&["a"; 30]);
-        let mut view = View::default();
+        let mut view = View::new("me".to_owned());
         view.load(&conn).unwrap();
         screen(&mut view, 40, 11);
 
@@ -1258,7 +1361,7 @@ mod tests {
     #[test]
     fn tasks_can_be_reordered_within_their_group() {
         let conn = conn_with(&["a", "b", "c"]);
-        let mut view = View::default();
+        let mut view = View::new("me".to_owned());
         view.load(&conn).unwrap();
 
         press(&mut view, &conn, "KJ");
@@ -1286,7 +1389,7 @@ mod tests {
     fn the_detail_pane_needs_a_tall_window() {
         let conn = conn_with(&["Login"]);
         save_text(&conn, "APP-1", "Login\n\nCheck the token first.").unwrap();
-        let mut view = View::default();
+        let mut view = View::new("me".to_owned());
         view.load(&conn).unwrap();
 
         let rows = screen(&mut view, 80, 16);
@@ -1301,11 +1404,11 @@ mod tests {
     #[test]
     fn search_filters_both_tabs() {
         let conn = conn_with(&["Login page", "Upload", "Old login", "Docs"]);
-        move_task(&conn, "APP-3", State::Done).unwrap();
+        move_task(&conn, "APP-3", State::Done, "me").unwrap();
         save_text(&conn, "APP-2", "Upload\nsame page as the login").unwrap();
         conn.execute_batch("UPDATE task SET done_at = 1 WHERE num = 3;")
             .unwrap();
-        let mut view = View::default();
+        let mut view = View::new("me".to_owned());
         view.load(&conn).unwrap();
 
         press(&mut view, &conn, "/LOGIN page");
@@ -1334,7 +1437,7 @@ mod tests {
         let titles: Vec<String> = (1..=30).map(|n| format!("task {n}")).collect();
         let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
         let conn = conn_with(&titles);
-        let mut view = View::default();
+        let mut view = View::new("me".to_owned());
         view.load(&conn).unwrap();
 
         for key in [

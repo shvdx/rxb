@@ -14,6 +14,7 @@ mod detail;
 mod editor;
 mod frame;
 mod input;
+mod page;
 mod view;
 
 use db::{Project, State, Task};
@@ -27,14 +28,26 @@ const GROUPS: [(&str, State); 4] = [
 
 const NO_PROJECT: &str = "no project here, run `rxb task init <KEY>` in its top folder";
 
+const AUTHOR_LENGTH_MAX: usize = 32;
+
 const TITLE_WIDTH_MAX: usize = 60;
 
 #[derive(Debug, Subcommand)]
 pub enum Cmd {
-    Init { key: String, name: Option<String> },
-    Add { title: String },
+    Init {
+        key: String,
+        name: Option<String>,
+    },
+    Add {
+        title: String,
+    },
     Ls,
-    Mv { id: String, state: State },
+    Mv {
+        id: String,
+        state: State,
+        #[arg(long, value_parser = author)]
+        by: Option<String>,
+    },
 }
 
 pub fn run(cmd: Option<Cmd>) -> io::Result<()> {
@@ -51,8 +64,11 @@ pub fn run(cmd: Option<Cmd>) -> io::Result<()> {
             Ok(())
         }
         Cmd::Ls => ls(&conn),
-        Cmd::Mv { id, state } => {
-            println!("{} => {}", move_task(&conn, &id, state)?, state.as_str());
+        Cmd::Mv { id, state, by } => {
+            let author = by.unwrap_or_else(login_name);
+            let id = move_task(&conn, &id, state, &author)?;
+
+            println!("{id} => {}", state.as_str());
             Ok(())
         }
     }
@@ -246,9 +262,56 @@ fn pad(text: &str, width: usize) -> String {
     format!("{text}{}", " ".repeat(gap))
 }
 
-fn move_task(conn: &Connection, id: &str, state: State) -> io::Result<String> {
+fn author(name: &str) -> Result<String, String> {
+    let name = name.trim();
+    let length = name.chars().count();
+
+    if name.is_empty() {
+        return Err("the name is empty".to_owned());
+    }
+
+    if name.contains(char::is_control) {
+        return Err("the name can't have line breaks or control characters".to_owned());
+    }
+
+    if length > AUTHOR_LENGTH_MAX {
+        return Err(format!(
+            "at most {AUTHOR_LENGTH_MAX} characters, this has {length}"
+        ));
+    }
+
+    Ok(name.to_owned())
+}
+
+fn login_name() -> String {
+    let names = ["USER", "USERNAME"].into_iter();
+    let found = names
+        .filter_map(|name| env::var(name).ok())
+        .find_map(|name| {
+            let short: String = name.chars().take(AUTHOR_LENGTH_MAX).collect();
+            author(&short).ok()
+        });
+
+    found.unwrap_or_else(|| "me".to_owned())
+}
+
+fn add_comment(conn: &Connection, id: &str, author: &str, text: &str) -> io::Result<()> {
+    let text = text.trim();
+
+    if text.is_empty() {
+        return Err(io::Error::other("the comment is empty"));
+    }
+
     let (key, num) = parse_id(id)?;
-    let found = db::set_state(conn, &key, num, state).map_err(io::Error::other)?;
+    let found = db::add_comment(conn, &key, num, author, text).map_err(io::Error::other)?;
+
+    found_id(found, &key, num)?;
+    Ok(())
+}
+
+fn move_task(conn: &Connection, id: &str, state: State, author: &str) -> io::Result<String> {
+    let (key, num) = parse_id(id)?;
+    let found = db::set_state(conn, &key, num, state, author).map_err(io::Error::other)?;
 
     found_id(found, &key, num)
 }
@@ -373,6 +436,21 @@ mod tests {
         assert_eq!(split_text("Title\nnotes"), ("Title", "notes"));
         assert_eq!(split_text("Title"), ("Title", ""));
         assert_eq!(split_text("\nnotes"), ("", "notes"));
+    }
+
+    #[test]
+    fn names_have_a_limit_in_characters() {
+        assert_eq!(
+            author(" claude (rxb-tm) ").as_deref(),
+            Ok("claude (rxb-tm)")
+        );
+        assert!(author(&"é".repeat(32)).is_ok());
+        assert_eq!(
+            author(&"é".repeat(33)).unwrap_err(),
+            "at most 32 characters, this has 33"
+        );
+        assert!(author("  ").is_err());
+        assert!(author("a\nb").is_err());
     }
 
     #[test]
