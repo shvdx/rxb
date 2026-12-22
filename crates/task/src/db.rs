@@ -496,18 +496,6 @@ pub fn set_text(conn: &Connection, key: &str, num: u32, title: &str, notes: &str
     Ok(changed == 1)
 }
 
-pub fn delete(conn: &Connection, key: &str, num: u32) -> Result<bool> {
-    let changed = conn.execute(
-        "UPDATE task
-         SET deleted_at = unixepoch()
-         WHERE num = ?2 AND project = (SELECT id FROM project WHERE key = ?1)
-           AND deleted_at IS NULL",
-        params![key, num],
-    )?;
-
-    Ok(changed == 1)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -571,9 +559,9 @@ mod tests {
         add(&conn, project.id, "a", "", "me").unwrap();
         add(&conn, project.id, "b", "", "me").unwrap();
 
-        assert!(delete(&conn, "ONE", 2).unwrap());
+        conn.execute("UPDATE task SET deleted_at = 1 WHERE num = 2", [])
+            .unwrap();
 
-        assert!(!delete(&conn, "ONE", 2).unwrap());
         assert!(!set_state(&conn, "ONE", 2, State::Done, "me").unwrap());
         assert!(!set_title(&conn, "ONE", 2, "c").unwrap());
         assert_eq!(open_tasks(&conn, "me").unwrap().len(), 1);

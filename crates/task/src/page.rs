@@ -222,7 +222,7 @@ fn task_lines(task: &Task, room: usize) -> Vec<Line<'static>> {
 
 fn activity_heading(count: usize, room: usize) -> Line<'static> {
     if count == 0 {
-        return Line::styled(" no activity yet, press c to comment", theme::muted());
+        return Line::styled(" no activity yet, press m to comment", theme::muted());
     }
 
     let name = format!(" Activity {count} ");

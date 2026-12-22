@@ -28,12 +28,12 @@ const HELP: [(&str, &[(&str, &str)]); 3] = [
         "task",
         &[
             ("space", "done; again to reopen"),
+            ("c", "close as done, canceled or duplicate"),
             ("r", "move to in review"),
             ("s", "move to in progress"),
             ("t", "move to todo"),
             ("b", "move to backlog"),
             ("J / K", "move down / up in its group"),
-            ("d d", "delete the task, or the comment under the cursor"),
         ],
     ),
     (
@@ -42,7 +42,11 @@ const HELP: [(&str, &[(&str, &str)]); 3] = [
             ("a", "add a task"),
             ("e", "edit the title"),
             ("e", "in an open task: title and notes, in your editor"),
-            ("c", "in an open task: comment, in your editor"),
+            ("m", "in an open task: comment, in your editor"),
+            (
+                "d d",
+                "in an open task: delete the comment under the cursor",
+            ),
         ],
     ),
 ];

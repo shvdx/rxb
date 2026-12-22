@@ -95,7 +95,10 @@ pub fn run(cmd: Option<Cmd>) -> io::Result<()> {
             Ok(())
         }
         Cmd::Mv { id, state, by } => {
-            let author = by.unwrap_or_else(login_name);
+            let me = login_name();
+            let author = by.unwrap_or_else(|| me.clone());
+            check_mover(&author, &me, state)?;
+
             let id = move_task(&conn, &id, state, &author)?;
 
             println!("{id} => {}", state.as_str());
@@ -416,6 +419,17 @@ fn add_comment(conn: &Connection, id: &str, author: &str, text: &str) -> io::Res
     found_id(found, &key, num)
 }
 
+fn check_mover(author: &str, me: &str, state: State) -> io::Result<()> {
+    if author == me || state == State::Review {
+        return Ok(());
+    }
+
+    Err(io::Error::other(format!(
+        "{author} can only move a task to review, {} is up to {me}",
+        state.as_str()
+    )))
+}
+
 fn move_task(conn: &Connection, id: &str, state: State, author: &str) -> io::Result<String> {
     let (key, num) = parse_id(id)?;
     let found = db::set_state(conn, &key, num, state, author).map_err(io::Error::other)?;
@@ -455,13 +469,6 @@ fn trimmed_notes(mut notes: &str) -> &str {
     }
 
     notes.trim_end()
-}
-
-fn delete_task(conn: &Connection, id: &str) -> io::Result<String> {
-    let (key, num) = parse_id(id)?;
-    let found = db::delete(conn, &key, num).map_err(io::Error::other)?;
-
-    found_id(found, &key, num)
 }
 
 fn parse_id(id: &str) -> io::Result<(String, u32)> {
@@ -509,6 +516,8 @@ fn env_dir(name: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use clap::ValueEnum;
+
     use super::*;
 
     fn task(id: &str, title: &str, state: State) -> Task {
@@ -574,6 +583,16 @@ mod tests {
                         \nme moved it to in progress · just now\n\
                         \nme · just now\n  a\n  b\n";
         assert_eq!(task_text(&task, &activity), expected);
+    }
+
+    #[test]
+    fn others_can_only_move_a_task_to_review() {
+        for state in State::value_variants() {
+            let is_review = *state == State::Review;
+
+            assert!(check_mover("me", "me", *state).is_ok());
+            assert_eq!(check_mover("claude", "me", *state).is_ok(), is_review);
+        }
     }
 
     #[test]
