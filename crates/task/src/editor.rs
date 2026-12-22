@@ -7,30 +7,30 @@ use std::{
 
 use tempfile::TempPath;
 
-pub fn edit(id: &str, notes: &str, save: impl FnOnce(&str) -> io::Result<()>) -> io::Result<()> {
+pub fn edit(id: &str, text: &str, save: impl FnOnce(&str) -> io::Result<()>) -> io::Result<()> {
     let mut file = tempfile::Builder::new()
         .prefix(&format!("{id}-"))
         .suffix(".md")
         .tempfile()?;
-    file.write_all(notes.as_bytes())?;
+    file.write_all(text.as_bytes())?;
 
     let path = file.into_temp_path();
     let result = run_editor(&path).and_then(|()| {
-        let text = fs::read_to_string(&path)?;
-        save(text.trim_end())
+        let edited = fs::read_to_string(&path)?;
+        save(&edited)
     });
 
     match result {
         Ok(()) => Ok(()),
-        Err(err) => Err(with_kept_text(path, notes, &err)),
+        Err(err) => Err(with_kept_text(path, text, &err)),
     }
 }
 
-fn with_kept_text(path: TempPath, notes: &str, err: &io::Error) -> io::Error {
-    let is_unchanged = fs::read(&path).is_ok_and(|text| text == notes.as_bytes());
+fn with_kept_text(path: TempPath, before: &str, err: &io::Error) -> io::Error {
+    let is_unchanged = fs::read(&path).is_ok_and(|text| text == before.as_bytes());
 
     if is_unchanged {
-        return io::Error::other(format!("notes not changed: {err}"));
+        return io::Error::other(format!("nothing changed: {err}"));
     }
 
     match path.keep() {

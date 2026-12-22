@@ -6,8 +6,6 @@ use rusqlite::{
     types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, ValueRef},
 };
 
-use crate::migrations;
-
 const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
@@ -19,6 +17,7 @@ pub struct Project {
     pub name: String,
 }
 
+#[derive(Clone)]
 pub struct Task {
     pub row_id: i64,
     pub id: String,
@@ -28,6 +27,20 @@ pub struct Task {
     pub created: String,
     pub updated: i64,
     pub notes: String,
+    pub is_unread: bool,
+}
+
+pub struct Activity {
+    pub id: i64,
+    pub author: String,
+    pub at: i64,
+    pub is_unread: bool,
+    pub entry: Entry,
+}
+
+pub enum Entry {
+    Comment(String),
+    State(State),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -79,6 +92,67 @@ pub fn open(path: &Path) -> Result<Connection> {
 fn init(conn: &Connection) -> Result<()> {
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
     migrations::run(conn)
+}
+
+mod migrations {
+    use rusqlite::{Connection, Result, Transaction, TransactionBehavior};
+
+    const MIGRATIONS: [&str; 6] = [
+        include_str!("../migrations/1_tables.sql"),
+        include_str!("../migrations/2_deleted.sql"),
+        include_str!("../migrations/3_position.sql"),
+        include_str!("../migrations/4_notes.sql"),
+        include_str!("../migrations/5_activity.sql"),
+        include_str!("../migrations/6_seen.sql"),
+    ];
+
+    pub fn run(conn: &Connection) -> Result<()> {
+        if version(conn)? >= MIGRATIONS.len() {
+            return Ok(());
+        }
+
+        let change = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+        let current = version(&change)?;
+
+        for (index, sql) in MIGRATIONS.iter().enumerate().skip(current) {
+            change.execute_batch(sql)?;
+            change.pragma_update(None, "user_version", index as i64 + 1)?;
+        }
+
+        change.commit()
+    }
+
+    fn version(conn: &Connection) -> Result<usize> {
+        let version: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+
+        Ok(version as usize)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_version_1_database_keeps_its_tasks() {
+            let conn = Connection::open_in_memory().unwrap();
+            conn.execute_batch(MIGRATIONS[0]).unwrap();
+            conn.execute_batch(
+                "PRAGMA user_version = 1;
+                 INSERT INTO project (key, name, root) VALUES ('ONE', 'one', '/one');
+                 INSERT INTO task (project, num, title) VALUES (1, 1, 'a'), (1, 2, 'b');",
+            )
+            .unwrap();
+
+            run(&conn).unwrap();
+            run(&conn).unwrap();
+
+            let tasks: u32 = conn
+                .query_row("SELECT COUNT(*) FROM task", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(tasks, 2);
+            assert_eq!(version(&conn).unwrap(), MIGRATIONS.len());
+        }
+    }
 }
 
 pub fn key_owner(conn: &Connection, key: &str) -> Result<Option<String>> {
@@ -133,27 +207,29 @@ pub fn add(conn: &Connection, project: i64, title: &str) -> Result<i64> {
     )
 }
 
-pub fn open_tasks(conn: &Connection) -> Result<Vec<Task>> {
-    tasks(conn, false)
+pub fn open_tasks(conn: &Connection, me: &str) -> Result<Vec<Task>> {
+    tasks(conn, false, me)
 }
 
-pub fn all_tasks(conn: &Connection) -> Result<Vec<Task>> {
-    tasks(conn, true)
+pub fn all_tasks(conn: &Connection, me: &str) -> Result<Vec<Task>> {
+    tasks(conn, true, me)
 }
 
-fn tasks(conn: &Connection, with_done: bool) -> Result<Vec<Task>> {
+fn tasks(conn: &Connection, with_done: bool, me: &str) -> Result<Vec<Task>> {
     let mut query = conn.prepare(
         "SELECT p.key || '-' || t.num, t.title, t.state,
                 t.updated,
                 p.id, p.key, p.name, t.id,
-                strftime('%d %m %Y %I:%M %p', t.created, 'unixepoch', 'localtime'), t.notes
+                strftime('%d %m %Y %I:%M %p', t.created, 'unixepoch', 'localtime'), t.notes,
+                EXISTS (SELECT 1 FROM activity a
+                        WHERE a.task = t.id AND a.seen = 0 AND a.author <> ?2)
          FROM task t JOIN project p ON p.id = t.project
          WHERE t.deleted_at IS NULL
            AND (?1 OR t.state <> 'done')
          ORDER BY t.done_at DESC, t.position",
     )?;
 
-    let tasks = query.query_map([with_done], |row| {
+    let tasks = query.query_map(params![with_done, me], |row| {
         Ok(Task {
             id: row.get(0)?,
             title: one_line(row.get(1)?),
@@ -163,6 +239,7 @@ fn tasks(conn: &Connection, with_done: bool) -> Result<Vec<Task>> {
             row_id: row.get(7)?,
             created: short_date(row.get(8)?),
             notes: row.get(9)?,
+            is_unread: row.get(10)?,
         })
     })?;
 
@@ -191,20 +268,114 @@ fn one_line(text: String) -> String {
     text.replace(char::is_control, " ")
 }
 
-pub fn set_state(conn: &Connection, key: &str, num: u32, state: State) -> Result<bool> {
-    let changed = conn.execute(
+pub fn set_state(
+    conn: &Connection,
+    key: &str,
+    num: u32,
+    state: State,
+    author: &str,
+) -> Result<bool> {
+    let change = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+
+    let Some((row_id, current)) = state_of(&change, key, num)? else {
+        return Ok(false);
+    };
+
+    if current == state {
+        return Ok(true);
+    }
+
+    change.execute(
         "UPDATE task
-         SET state = ?3,
-             updated = CASE WHEN state = ?3 THEN updated ELSE unixepoch() END,
-             position = CASE WHEN state = ?3 THEN position
-                             ELSE (SELECT MAX(position) + 1 FROM task) END,
-             done_at = CASE WHEN ?3 = 'done' THEN COALESCE(done_at, unixepoch()) END
-         WHERE num = ?2 AND project = (SELECT id FROM project WHERE key = ?1)
-           AND deleted_at IS NULL",
-        params![key, num, state],
+         SET state = ?2,
+             updated = unixepoch(),
+             position = (SELECT MAX(position) + 1 FROM task),
+             done_at = CASE WHEN ?2 = 'done' THEN unixepoch() END
+         WHERE id = ?1",
+        params![row_id, state],
+    )?;
+    change.execute(
+        "INSERT INTO activity (task, author, state) VALUES (?1, ?2, ?3)",
+        params![row_id, author, state],
     )?;
 
-    Ok(changed == 1)
+    change.commit()?;
+    Ok(true)
+}
+
+fn state_of(conn: &Connection, key: &str, num: u32) -> Result<Option<(i64, State)>> {
+    conn.query_row(
+        "SELECT id, state FROM task
+         WHERE num = ?2 AND project = (SELECT id FROM project WHERE key = ?1)
+           AND deleted_at IS NULL",
+        params![key, num],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .optional()
+}
+
+pub fn activity(conn: &Connection, row_id: i64, me: &str) -> Result<Vec<Activity>> {
+    let mut query = conn.prepare(
+        "SELECT id, author, at, comment, state, seen = 0 AND author <> ?2
+         FROM activity WHERE task = ?1 ORDER BY id",
+    )?;
+
+    let activity = query.query_map(params![row_id, me], |row| {
+        let comment: Option<String> = row.get(3)?;
+
+        Ok(Activity {
+            id: row.get(0)?,
+            author: one_line(row.get(1)?),
+            at: row.get(2)?,
+            is_unread: row.get(5)?,
+            entry: match comment {
+                Some(text) => Entry::Comment(text),
+                None => Entry::State(row.get(4)?),
+            },
+        })
+    })?;
+
+    activity.collect()
+}
+
+pub fn add_comment(
+    conn: &Connection,
+    key: &str,
+    num: u32,
+    author: &str,
+    text: &str,
+) -> Result<bool> {
+    let change = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+
+    let Some((row_id, _)) = state_of(&change, key, num)? else {
+        return Ok(false);
+    };
+
+    change.execute(
+        "INSERT INTO activity (task, author, comment) VALUES (?1, ?2, ?3)",
+        params![row_id, author, text],
+    )?;
+    change.execute(
+        "UPDATE task SET updated = unixepoch() WHERE id = ?1",
+        [row_id],
+    )?;
+
+    change.commit()?;
+    Ok(true)
+}
+
+pub fn mark_read(conn: &Connection, row_id: i64, newest: i64) -> Result<usize> {
+    conn.execute(
+        "UPDATE activity SET seen = 1 WHERE task = ?1 AND id <= ?2 AND seen = 0",
+        [row_id, newest],
+    )
+}
+
+pub fn delete_comment(conn: &Connection, id: i64) -> Result<usize> {
+    conn.execute(
+        "DELETE FROM activity WHERE id = ?1 AND comment IS NOT NULL",
+        [id],
+    )
 }
 
 pub fn swap(conn: &Connection, first: i64, second: i64) -> Result<()> {
@@ -245,14 +416,15 @@ pub fn set_title(conn: &Connection, key: &str, num: u32, title: &str) -> Result<
     Ok(changed == 1)
 }
 
-pub fn set_notes(conn: &Connection, key: &str, num: u32, notes: &str) -> Result<bool> {
+pub fn set_text(conn: &Connection, key: &str, num: u32, title: &str, notes: &str) -> Result<bool> {
     let changed = conn.execute(
         "UPDATE task
-         SET notes = ?3,
-             updated = CASE WHEN notes = ?3 THEN updated ELSE unixepoch() END
+         SET title = ?3,
+             notes = ?4,
+             updated = CASE WHEN title = ?3 AND notes = ?4 THEN updated ELSE unixepoch() END
          WHERE num = ?2 AND project = (SELECT id FROM project WHERE key = ?1)
            AND deleted_at IS NULL",
-        params![key, num, notes],
+        params![key, num, title, notes],
     )?;
 
     Ok(changed == 1)
@@ -284,7 +456,7 @@ mod tests {
         add(&conn, project.id, "a").unwrap();
 
         for state in [State::Doing, State::Done, State::Next] {
-            assert!(set_state(&conn, "ONE", 1, state).unwrap());
+            assert!(set_state(&conn, "ONE", 1, state, "me").unwrap());
 
             let (saved, finished): (State, bool) = conn
                 .query_row("SELECT state, done_at IS NOT NULL FROM task", [], |row| {
@@ -308,7 +480,7 @@ mod tests {
         conn.execute_batch("UPDATE task SET updated = 100;")
             .unwrap();
 
-        set_state(&conn, "ONE", 1, State::Backlog).unwrap();
+        set_state(&conn, "ONE", 1, State::Backlog, "me").unwrap();
         set_title(&conn, "ONE", 1, "a").unwrap();
         assert_eq!(updated_of(&conn, 1), 100);
 
@@ -336,9 +508,9 @@ mod tests {
         assert!(delete(&conn, "ONE", 2).unwrap());
 
         assert!(!delete(&conn, "ONE", 2).unwrap());
-        assert!(!set_state(&conn, "ONE", 2, State::Done).unwrap());
+        assert!(!set_state(&conn, "ONE", 2, State::Done, "me").unwrap());
         assert!(!set_title(&conn, "ONE", 2, "c").unwrap());
-        assert_eq!(open_tasks(&conn).unwrap().len(), 1);
+        assert_eq!(open_tasks(&conn, "me").unwrap().len(), 1);
         assert_eq!(add(&conn, project.id, "d").unwrap(), 3);
     }
 
@@ -357,7 +529,7 @@ mod tests {
             .unwrap();
         }
 
-        let tasks = open_tasks(&conn).unwrap();
+        let tasks = open_tasks(&conn, "me").unwrap();
         let created: Vec<&str> = tasks.iter().map(|task| task.created.as_str()).collect();
         let expected = [
             "26 Aug'26 03:45 PM",
@@ -365,6 +537,57 @@ mod tests {
             "31 Dec'26 12:00 PM",
         ];
         assert_eq!(created, expected);
+    }
+
+    #[test]
+    fn activity_keeps_who_did_what_in_order() {
+        let conn = Connection::open_in_memory().unwrap();
+        init(&conn).unwrap();
+        register(&conn, "ONE", "one", "/one").unwrap();
+        let project = project_at(&conn, "/one").unwrap().unwrap();
+        add(&conn, project.id, "a").unwrap();
+
+        set_state(&conn, "ONE", 1, State::Doing, "me").unwrap();
+        set_state(&conn, "ONE", 1, State::Doing, "me").unwrap();
+        add_comment(&conn, "ONE", 1, "claude (rxb-tm)", "looked into it").unwrap();
+        assert!(!add_comment(&conn, "ONE", 2, "me", "no such task").unwrap());
+        assert!(add_comment(&conn, "ONE", 1, &"x".repeat(33), "too long").is_err());
+
+        let seen = activity(&conn, 1, "me").unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(matches!(seen[0].entry, Entry::State(State::Doing)));
+        assert_eq!(seen[1].author, "claude (rxb-tm)");
+
+        assert_eq!(delete_comment(&conn, seen[0].id).unwrap(), 0);
+        assert_eq!(delete_comment(&conn, seen[1].id).unwrap(), 1);
+    }
+
+    #[test]
+    fn only_what_others_wrote_since_is_unread() {
+        let conn = Connection::open_in_memory().unwrap();
+        init(&conn).unwrap();
+        register(&conn, "ONE", "one", "/one").unwrap();
+        let project = project_at(&conn, "/one").unwrap().unwrap();
+        add(&conn, project.id, "a").unwrap();
+        let is_unread = || all_tasks(&conn, "me").unwrap()[0].is_unread;
+
+        add_comment(&conn, "ONE", 1, "me", "mine").unwrap();
+        assert!(!is_unread());
+
+        add_comment(&conn, "ONE", 1, "claude", "theirs").unwrap();
+        assert!(is_unread());
+
+        let newest = activity(&conn, 1, "me").unwrap()[1].id;
+        set_state(&conn, "ONE", 1, State::Done, "claude").unwrap();
+        mark_read(&conn, 1, newest).unwrap();
+        assert!(is_unread());
+
+        mark_read(&conn, 1, newest + 1).unwrap();
+        assert!(!is_unread());
+
+        delete_comment(&conn, newest).unwrap();
+        add_comment(&conn, "ONE", 1, "claude", "again").unwrap();
+        assert!(is_unread());
     }
 
     #[test]

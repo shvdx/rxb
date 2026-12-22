@@ -1,6 +1,6 @@
 use std::{
     env, fs,
-    io::{self, Write},
+    io::{self, IsTerminal, Read, Write},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -11,13 +11,13 @@ use unicode_width::UnicodeWidthStr;
 
 mod db;
 mod detail;
+mod editor;
 mod frame;
 mod input;
-mod migrations;
-mod notes;
+mod page;
 mod view;
 
-use db::{Project, State, Task};
+use db::{Activity, Entry, Project, State, Task};
 
 const GROUPS: [(&str, State); 4] = [
     ("In progress", State::Doing),
@@ -28,14 +28,37 @@ const GROUPS: [(&str, State); 4] = [
 
 const NO_PROJECT: &str = "no project here, run `rxb task init <KEY>` in its top folder";
 
+const AUTHOR_LENGTH_MAX: usize = 32;
+
+const COMMENT_BYTES_MAX: u64 = 16 * 1024;
+
 const TITLE_WIDTH_MAX: usize = 60;
 
 #[derive(Debug, Subcommand)]
 pub enum Cmd {
-    Init { key: String, name: Option<String> },
-    Add { title: String },
+    Init {
+        key: String,
+        name: Option<String>,
+    },
+    Add {
+        title: String,
+    },
     Ls,
-    Mv { id: String, state: State },
+    Show {
+        id: String,
+    },
+    Comment {
+        id: String,
+        text: Option<String>,
+        #[arg(long, value_parser = author)]
+        by: Option<String>,
+    },
+    Mv {
+        id: String,
+        state: State,
+        #[arg(long, value_parser = author)]
+        by: Option<String>,
+    },
 }
 
 pub fn run(cmd: Option<Cmd>) -> io::Result<()> {
@@ -52,8 +75,19 @@ pub fn run(cmd: Option<Cmd>) -> io::Result<()> {
             Ok(())
         }
         Cmd::Ls => ls(&conn),
-        Cmd::Mv { id, state } => {
-            println!("{} => {}", move_task(&conn, &id, state)?, state.as_str());
+        Cmd::Show { id } => show(&conn, &id),
+        Cmd::Comment { id, text, by } => {
+            let text = text.map_or_else(piped_text, Ok)?;
+            let author = by.unwrap_or_else(login_name);
+
+            println!("commented on {}", add_comment(&conn, &id, &author, &text)?);
+            Ok(())
+        }
+        Cmd::Mv { id, state, by } => {
+            let author = by.unwrap_or_else(login_name);
+            let id = move_task(&conn, &id, state, &author)?;
+
+            println!("{id} => {}", state.as_str());
             Ok(())
         }
     }
@@ -127,7 +161,7 @@ fn current_project(conn: &Connection) -> io::Result<Project> {
 }
 
 fn ls(conn: &Connection) -> io::Result<()> {
-    let tasks = db::open_tasks(conn).map_err(io::Error::other)?;
+    let tasks = db::open_tasks(conn, &login_name()).map_err(io::Error::other)?;
 
     let text = if tasks.is_empty() {
         "no open tasks, add one with `rxb task add <TITLE>`\n".to_owned()
@@ -247,9 +281,125 @@ fn pad(text: &str, width: usize) -> String {
     format!("{text}{}", " ".repeat(gap))
 }
 
-fn move_task(conn: &Connection, id: &str, state: State) -> io::Result<String> {
+fn author(name: &str) -> Result<String, String> {
+    let name = name.trim();
+    let length = name.chars().count();
+
+    if name.is_empty() {
+        return Err("the name is empty".to_owned());
+    }
+
+    if name.contains(char::is_control) {
+        return Err("the name can't have line breaks or control characters".to_owned());
+    }
+
+    if length > AUTHOR_LENGTH_MAX {
+        return Err(format!(
+            "at most {AUTHOR_LENGTH_MAX} characters, this has {length}"
+        ));
+    }
+
+    Ok(name.to_owned())
+}
+
+fn login_name() -> String {
+    let names = ["USER", "USERNAME"].into_iter();
+    let found = names
+        .filter_map(|name| env::var(name).ok())
+        .find_map(|name| {
+            let short: String = name.chars().take(AUTHOR_LENGTH_MAX).collect();
+            author(&short).ok()
+        });
+
+    found.unwrap_or_else(|| "me".to_owned())
+}
+
+fn show(conn: &Connection, id: &str) -> io::Result<()> {
     let (key, num) = parse_id(id)?;
-    let found = db::set_state(conn, &key, num, state).map_err(io::Error::other)?;
+    let id = format!("{key}-{num}");
+    let tasks = db::all_tasks(conn, &login_name()).map_err(io::Error::other)?;
+
+    let Some(task) = tasks.iter().find(|task| task.id == id) else {
+        return Err(io::Error::other(format!("no task {id}")));
+    };
+    let activity = db::activity(conn, task.row_id, &login_name()).map_err(io::Error::other)?;
+
+    io::stdout().write_all(task_text(task, &activity).as_bytes())
+}
+
+fn task_text(task: &Task, activity: &[Activity]) -> String {
+    let mut text = format!("{}\n{}\n", task.title, detail::about(task));
+
+    if !task.notes.is_empty() {
+        text.push_str(&format!("\n{}\n", printable(&task.notes)));
+    }
+
+    for Activity {
+        author, at, entry, ..
+    } in activity
+    {
+        let age = ago(*at);
+
+        text.push_str(&match entry {
+            Entry::State(state) => {
+                let state = detail::state_name(*state);
+                format!("\n{author} moved it to {state} · {age}\n")
+            }
+            Entry::Comment(comment) => {
+                let comment = printable(comment).replace('\n', "\n  ");
+                format!("\n{author} · {age}\n  {comment}\n")
+            }
+        });
+    }
+
+    text
+}
+
+fn printable(text: &str) -> String {
+    text.replace(
+        |letter: char| letter.is_control() && !matches!(letter, '\n' | '\t'),
+        " ",
+    )
+}
+
+fn piped_text() -> io::Result<String> {
+    let input = io::stdin();
+
+    if input.is_terminal() {
+        return Err(io::Error::other("give the comment as text, or pipe it in"));
+    }
+
+    let mut text = String::new();
+    input
+        .take(COMMENT_BYTES_MAX + 1)
+        .read_to_string(&mut text)?;
+
+    Ok(text)
+}
+
+fn add_comment(conn: &Connection, id: &str, author: &str, text: &str) -> io::Result<String> {
+    let text = text.trim();
+
+    if text.is_empty() {
+        return Err(io::Error::other("the comment is empty"));
+    }
+
+    if text.len() as u64 > COMMENT_BYTES_MAX {
+        let limit = COMMENT_BYTES_MAX / 1024;
+        return Err(io::Error::other(format!(
+            "a comment can be at most {limit} KB"
+        )));
+    }
+
+    let (key, num) = parse_id(id)?;
+    let found = db::add_comment(conn, &key, num, author, text).map_err(io::Error::other)?;
+
+    found_id(found, &key, num)
+}
+
+fn move_task(conn: &Connection, id: &str, state: State, author: &str) -> io::Result<String> {
+    let (key, num) = parse_id(id)?;
+    let found = db::set_state(conn, &key, num, state, author).map_err(io::Error::other)?;
 
     found_id(found, &key, num)
 }
@@ -262,12 +412,26 @@ fn rename_task(conn: &Connection, id: &str, title: &str) -> io::Result<String> {
     found_id(found, &key, num)
 }
 
-fn save_notes(conn: &Connection, id: &str, notes: &str) -> io::Result<()> {
+fn save_text(conn: &Connection, id: &str, text: &str) -> io::Result<()> {
+    let (title, notes) = split_text(text);
+    let title = checked_title(title)?;
     let (key, num) = parse_id(id)?;
-    let found = db::set_notes(conn, &key, num, notes).map_err(io::Error::other)?;
+    let found = db::set_text(conn, &key, num, title, notes).map_err(io::Error::other)?;
 
     found_id(found, &key, num)?;
     Ok(())
+}
+
+fn split_text(text: &str) -> (&str, &str) {
+    let (title, mut notes) = text.split_once('\n').unwrap_or((text, ""));
+
+    while let Some((line, rest)) = notes.split_once('\n')
+        && line.trim().is_empty()
+    {
+        notes = rest;
+    }
+
+    (title, notes.trim_end())
 }
 
 fn delete_task(conn: &Connection, id: &str) -> io::Result<String> {
@@ -338,6 +502,7 @@ mod tests {
             created: "2026-12-20".to_owned(),
             updated: i64::MAX,
             notes: String::new(),
+            is_unread: false,
         }
     }
 
@@ -352,6 +517,53 @@ mod tests {
                         Backlog 1\n  APP-1    日本    app   2026-12-20   just now\n";
 
         assert_eq!(task_list(&tasks), expected);
+    }
+
+    #[test]
+    fn the_first_line_is_the_title() {
+        assert_eq!(split_text("Title\n\n\n  a\n\nb\n\n"), ("Title", "  a\n\nb"));
+        assert_eq!(split_text("Title\nnotes"), ("Title", "notes"));
+        assert_eq!(split_text("Title"), ("Title", ""));
+        assert_eq!(split_text("\nnotes"), ("", "notes"));
+    }
+
+    #[test]
+    fn show_prints_notes_and_activity() {
+        let mut task = task("APP-1", "Login", State::Doing);
+        task.notes = "one\n\ntwo\u{1b}[31m".to_owned();
+        let activity = [
+            Entry::State(State::Doing),
+            Entry::Comment("a\nb".to_owned()),
+        ]
+        .map(|entry| Activity {
+            id: 1,
+            author: "me".to_owned(),
+            at: i64::MAX,
+            is_unread: false,
+            entry,
+        });
+
+        let expected = "Login\n\
+                        APP-1 · in progress · app · created 2026-12-20 · updated just now\n\
+                        \none\n\ntwo [31m\n\
+                        \nme moved it to in progress · just now\n\
+                        \nme · just now\n  a\n  b\n";
+        assert_eq!(task_text(&task, &activity), expected);
+    }
+
+    #[test]
+    fn names_have_a_limit_in_characters() {
+        assert_eq!(
+            author(" claude (rxb-tm) ").as_deref(),
+            Ok("claude (rxb-tm)")
+        );
+        assert!(author(&"é".repeat(32)).is_ok());
+        assert_eq!(
+            author(&"é".repeat(33)).unwrap_err(),
+            "at most 32 characters, this has 33"
+        );
+        assert!(author("  ").is_err());
+        assert!(author("a\nb").is_err());
     }
 
     #[test]

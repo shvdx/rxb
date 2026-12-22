@@ -19,24 +19,15 @@ pub fn lines(task: &Task, width: usize) -> Vec<Line<'static>> {
     let room = width.saturating_sub(2);
     let title = shorten(&task.title, room);
 
-    let about = format!(
-        " {} · {} · {} · created {} · updated {}",
-        task.id,
-        state_name(task.state),
-        task.project.name,
-        task.created,
-        ago(task.updated),
-    );
-
     let mut lines = vec![
         Line::styled(format!(" {}", "─".repeat(room)), theme::rule()),
         Line::from(Span::from(format!(" {title}")).bold()),
-        Line::styled(about, theme::muted()),
+        about_line(task),
     ];
 
     if task.notes.is_empty() {
         lines.push(Line::styled(
-            " no notes, press o to write some",
+            " no notes yet, enter opens the task",
             theme::muted(),
         ));
     } else {
@@ -45,6 +36,21 @@ pub fn lines(task: &Task, width: usize) -> Vec<Line<'static>> {
     }
 
     lines
+}
+
+pub fn about_line(task: &Task) -> Line<'static> {
+    Line::styled(format!(" {}", about(task)), theme::muted())
+}
+
+pub fn about(task: &Task) -> String {
+    format!(
+        "{} · {} · {} · created {} · updated {}",
+        task.id,
+        state_name(task.state),
+        task.project.name,
+        task.created,
+        ago(task.updated),
+    )
 }
 
 pub fn state_name(state: State) -> &'static str {

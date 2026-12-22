@@ -21,7 +21,7 @@ enum Commands {
     },
     Task {
         #[command(subcommand)]
-        cmd: Option<tasker::Cmd>,
+        cmd: Option<task::Cmd>,
     },
     Upgrade,
 }
@@ -46,7 +46,7 @@ fn main() {
             }
         }
         Commands::Task { cmd } => {
-            if let Err(err) = tasker::run(cmd) {
+            if let Err(err) = task::run(cmd) {
                 eprintln!("rxb: {err}");
                 std::process::exit(1);
             }
