@@ -23,7 +23,7 @@ const GROUPS: [(&str, State); 4] = [
     ("In progress", State::Doing),
     ("Up next", State::Next),
     ("Backlog", State::Backlog),
-    ("Done since yesterday", State::Done),
+    ("Done", State::Done),
 ];
 
 const NO_PROJECT: &str = "no project here, run `rxb task init <KEY>` in its top folder";
@@ -127,10 +127,10 @@ fn current_project(conn: &Connection) -> io::Result<Project> {
 }
 
 fn ls(conn: &Connection) -> io::Result<()> {
-    let tasks = db::recent_tasks(conn).map_err(io::Error::other)?;
+    let tasks = db::open_tasks(conn).map_err(io::Error::other)?;
 
     let text = if tasks.is_empty() {
-        "no open or recent tasks, add one with `rxb task add <TITLE>`\n".to_owned()
+        "no open tasks, add one with `rxb task add <TITLE>`\n".to_owned()
     } else {
         task_list(&tasks)
     };

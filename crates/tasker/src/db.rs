@@ -133,7 +133,7 @@ pub fn add(conn: &Connection, project: i64, title: &str) -> Result<i64> {
     )
 }
 
-pub fn recent_tasks(conn: &Connection) -> Result<Vec<Task>> {
+pub fn open_tasks(conn: &Connection) -> Result<Vec<Task>> {
     tasks(conn, false)
 }
 
@@ -141,7 +141,7 @@ pub fn all_tasks(conn: &Connection) -> Result<Vec<Task>> {
     tasks(conn, true)
 }
 
-fn tasks(conn: &Connection, with_old_done: bool) -> Result<Vec<Task>> {
+fn tasks(conn: &Connection, with_done: bool) -> Result<Vec<Task>> {
     let mut query = conn.prepare(
         "SELECT p.key || '-' || t.num, t.title, t.state,
                 t.updated,
@@ -149,12 +149,11 @@ fn tasks(conn: &Connection, with_old_done: bool) -> Result<Vec<Task>> {
                 strftime('%d %m %Y %I:%M %p', t.created, 'unixepoch', 'localtime'), t.notes
          FROM task t JOIN project p ON p.id = t.project
          WHERE t.deleted_at IS NULL
-           AND (?1 OR t.state <> 'done'
-                OR t.done_at >= unixepoch('now', 'localtime', 'start of day', '-1 day', 'utc'))
+           AND (?1 OR t.state <> 'done')
          ORDER BY t.done_at DESC, t.position",
     )?;
 
-    let tasks = query.query_map([with_old_done], |row| {
+    let tasks = query.query_map([with_done], |row| {
         Ok(Task {
             id: row.get(0)?,
             title: one_line(row.get(1)?),
@@ -339,7 +338,7 @@ mod tests {
         assert!(!delete(&conn, "ONE", 2).unwrap());
         assert!(!set_state(&conn, "ONE", 2, State::Done).unwrap());
         assert!(!set_title(&conn, "ONE", 2, "c").unwrap());
-        assert_eq!(recent_tasks(&conn).unwrap().len(), 1);
+        assert_eq!(open_tasks(&conn).unwrap().len(), 1);
         assert_eq!(add(&conn, project.id, "d").unwrap(), 3);
     }
 
@@ -358,7 +357,7 @@ mod tests {
             .unwrap();
         }
 
-        let tasks = recent_tasks(&conn).unwrap();
+        let tasks = open_tasks(&conn).unwrap();
         let created: Vec<&str> = tasks.iter().map(|task| task.created.as_str()).collect();
         let expected = [
             "26 Aug'26 03:45 PM",

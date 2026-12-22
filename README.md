@@ -135,7 +135,7 @@ A project can be any folder, it doesn't have to be a git repository. Then:
 ```sh
 rxb task                         # opens the task list
 rxb task add "Fix the login"     # adds to the project you're in, from any folder below it
-rxb task ls                      # prints open tasks, and those done since yesterday
+rxb task ls                      # prints the open tasks
 rxb task mv APP-1 doing          # states: backlog, next, doing, done
 ```
 

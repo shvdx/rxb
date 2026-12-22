@@ -909,12 +909,10 @@ fn body_lines(today: &Today, columns: &Columns) -> (Vec<Line<'static>>, usize) {
 }
 
 fn heading_line(state: State, today: &Today) -> Line<'static> {
-    let group = GROUPS.iter().find(|(_, group)| *group == state);
-
-    let name = match state {
-        State::Done => "Done",
-        _ => group.map_or("", |(name, _)| name),
-    };
+    let name = GROUPS
+        .iter()
+        .find(|(_, group)| *group == state)
+        .map_or("", |(name, _)| name);
 
     Line::from(vec![
         Span::styled(format!(" {name}"), Style::new().fg(color_of(state)).bold()),
