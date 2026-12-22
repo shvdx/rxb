@@ -26,8 +26,8 @@ const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
-pub(super) const PRS_PAGE: u32 = 200;
-pub(super) const PRS_MAX: u32 = 1000;
+pub const PRS_PAGE: u32 = 200;
+pub const PRS_MAX: u32 = 1000;
 const PRS_REQUEST: u32 = 100;
 const _: () = assert!(PRS_PAGE.is_multiple_of(PRS_REQUEST));
 const _: () = assert!(PRS_MAX.is_multiple_of(PRS_PAGE));
@@ -80,27 +80,27 @@ const UNRESOLVE_MUTATION: &str = "mutation($thread: ID!) {
 }";
 
 #[derive(Debug)]
-pub(super) struct Pr {
-    pub(super) number: u32,
-    pub(super) title: String,
-    pub(super) author: String,
-    pub(super) branch: String,
+pub struct Pr {
+    pub number: u32,
+    pub title: String,
+    pub author: String,
+    pub branch: String,
 
-    pub(super) state: PrState,
-    pub(super) is_draft: bool,
-    pub(super) checks: Checks,
-    pub(super) age: String,
+    pub state: PrState,
+    pub is_draft: bool,
+    pub checks: Checks,
+    pub age: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum PrState {
+pub enum PrState {
     Open,
     Merged,
     Closed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Checks {
+pub enum Checks {
     None,
     Passed,
     Pending,
@@ -108,36 +108,36 @@ pub(super) enum Checks {
 }
 
 #[derive(Debug)]
-pub(super) struct PrPage {
-    pub(super) state: PrState,
-    pub(super) prs: Vec<Pr>,
-    pub(super) total: u32,
-    pub(super) next: Option<String>,
-    pub(super) is_first: bool,
+pub struct PrPage {
+    pub state: PrState,
+    pub prs: Vec<Pr>,
+    pub total: u32,
+    pub next: Option<String>,
+    pub is_first: bool,
 }
 
 #[derive(Debug)]
-pub(super) struct PrDetail {
-    pub(super) pr: Pr,
-    pub(super) body: String,
+pub struct PrDetail {
+    pub pr: Pr,
+    pub body: String,
 
-    pub(super) base: String,
-    pub(super) head: String,
-    pub(super) url: String,
+    pub base: String,
+    pub head: String,
+    pub url: String,
 
-    pub(super) additions: u32,
-    pub(super) deletions: u32,
-    pub(super) review: Option<Verdict>,
-    pub(super) labels: Vec<String>,
+    pub additions: u32,
+    pub deletions: u32,
+    pub review: Option<Verdict>,
+    pub labels: Vec<String>,
 
-    pub(super) commits: Vec<PrCommit>,
-    pub(super) notes: Vec<Note>,
-    pub(super) threads: Vec<Thread>,
-    pub(super) runs: Vec<Run>,
+    pub commits: Vec<PrCommit>,
+    pub notes: Vec<Note>,
+    pub threads: Vec<Thread>,
+    pub runs: Vec<Run>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Verdict {
+pub enum Verdict {
     Approved,
     ChangesRequested,
     Commented,
@@ -147,81 +147,81 @@ pub(super) enum Verdict {
 }
 
 #[derive(Debug)]
-pub(super) struct PrCommit {
-    pub(super) oid: String,
-    pub(super) sha: String,
-    pub(super) headline: String,
-    pub(super) body: String,
+pub struct PrCommit {
+    pub oid: String,
+    pub sha: String,
+    pub headline: String,
+    pub body: String,
 
-    pub(super) author: String,
-    pub(super) date: String,
-    pub(super) age: String,
+    pub author: String,
+    pub date: String,
+    pub age: String,
 }
 
 #[derive(Debug)]
-pub(super) struct Note {
-    pub(super) author: String,
-    pub(super) age: String,
-    pub(super) at: u64,
+pub struct Note {
+    pub author: String,
+    pub age: String,
+    pub at: u64,
 
-    pub(super) verdict: Option<Verdict>,
-    pub(super) body: String,
-    pub(super) review: Option<String>,
+    pub verdict: Option<Verdict>,
+    pub body: String,
+    pub review: Option<String>,
 }
 
 #[derive(Debug)]
-pub(super) struct Run {
-    pub(super) workflow: String,
-    pub(super) name: String,
-    pub(super) url: String,
-    pub(super) job: Option<u64>,
+pub struct Run {
+    pub workflow: String,
+    pub name: String,
+    pub url: String,
+    pub job: Option<u64>,
 
-    pub(super) checks: Checks,
-    pub(super) seconds: Option<u64>,
+    pub checks: Checks,
+    pub seconds: Option<u64>,
 }
 
 #[derive(Debug)]
-pub(super) struct RunSteps {
-    pub(super) url: String,
-    pub(super) steps: Vec<Step>,
+pub struct RunSteps {
+    pub url: String,
+    pub steps: Vec<Step>,
 }
 
 #[derive(Debug)]
-pub(super) struct Step {
-    pub(super) number: u32,
-    pub(super) name: String,
-    pub(super) checks: Checks,
-    pub(super) seconds: Option<u64>,
+pub struct Step {
+    pub number: u32,
+    pub name: String,
+    pub checks: Checks,
+    pub seconds: Option<u64>,
 }
 
 #[derive(Debug)]
-pub(super) struct Thread {
-    pub(super) id: String,
-    pub(super) path: String,
-    pub(super) start: (Side, u32),
-    pub(super) end: (Side, u32),
+pub struct Thread {
+    pub id: String,
+    pub path: String,
+    pub start: (Side, u32),
+    pub end: (Side, u32),
 
-    pub(super) is_outdated: bool,
-    pub(super) is_resolved: bool,
-    pub(super) can_reply: bool,
-    pub(super) can_resolve: bool,
-    pub(super) can_unresolve: bool,
+    pub is_outdated: bool,
+    pub is_resolved: bool,
+    pub can_reply: bool,
+    pub can_resolve: bool,
+    pub can_unresolve: bool,
 
-    pub(super) hunk: String,
-    pub(super) comments: Vec<ThreadComment>,
+    pub hunk: String,
+    pub comments: Vec<ThreadComment>,
 }
 
 #[derive(Debug)]
-pub(super) struct ThreadComment {
-    pub(super) author: String,
-    pub(super) age: String,
-    pub(super) body: String,
-    pub(super) review: String,
+pub struct ThreadComment {
+    pub author: String,
+    pub age: String,
+    pub body: String,
+    pub review: String,
 }
 
 #[cfg(test)]
 impl Thread {
-    pub(super) fn sample(path: &str, end: (Side, u32), body: &str) -> Thread {
+    pub fn sample(path: &str, end: (Side, u32), body: &str) -> Thread {
         Thread {
             id: format!("PRRT_{path}_{}", end.1),
             path: path.to_owned(),
@@ -246,21 +246,21 @@ impl Thread {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum ThreadAct {
+pub enum ThreadAct {
     Reply(String),
     Resolve,
     Unresolve,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Finish {
+pub enum Finish {
     Merge,
     Squash,
     Rebase,
     Close,
 }
 
-pub(super) fn use_repo(repo: String) {
+pub fn use_repo(repo: String) {
     assert!(!repo.is_empty());
 
     let set = REPO.set(repo);
@@ -343,7 +343,7 @@ fn api_errors(stdout: &[u8]) -> Vec<String> {
         .collect()
 }
 
-pub(super) fn load(
+pub fn load(
     root: &'static Path,
     wanted: Vec<(PrState, Option<String>)>,
 ) -> Receiver<io::Result<Vec<PrPage>>> {
@@ -590,10 +590,7 @@ fn ago(count: u64, unit: &str) -> String {
     format!("{count} {unit}{plural} ago")
 }
 
-pub(super) fn load_pr(
-    root: &'static Path,
-    number: u32,
-) -> Receiver<io::Result<(PrDetail, String)>> {
+pub fn load_pr(root: &'static Path, number: u32) -> Receiver<io::Result<(PrDetail, String)>> {
     let (sender, receiver) = mpsc::channel();
 
     thread::spawn(move || _ = sender.send(pr_with_diff(root, number)));
@@ -940,7 +937,7 @@ fn thread_comment_of(comment: &Value, now: u64) -> io::Result<ThreadComment> {
     })
 }
 
-pub(super) fn load_commit_diff(root: &'static Path, oid: String) -> Receiver<io::Result<String>> {
+pub fn load_commit_diff(root: &'static Path, oid: String) -> Receiver<io::Result<String>> {
     assert!(!oid.is_empty());
 
     let (sender, receiver) = mpsc::channel();
@@ -955,7 +952,7 @@ pub(super) fn load_commit_diff(root: &'static Path, oid: String) -> Receiver<io:
     receiver
 }
 
-pub(super) fn load_steps(root: &'static Path, job: u64) -> Receiver<io::Result<RunSteps>> {
+pub fn load_steps(root: &'static Path, job: u64) -> Receiver<io::Result<RunSteps>> {
     let (sender, receiver) = mpsc::channel();
 
     thread::spawn(move || {
@@ -1003,7 +1000,7 @@ fn parse_steps(json: &str) -> io::Result<RunSteps> {
     })
 }
 
-pub(super) fn submit_review(
+pub fn submit_review(
     root: &'static Path,
     number: u32,
     payload: String,
@@ -1022,7 +1019,7 @@ pub(super) fn submit_review(
     receiver
 }
 
-pub(super) fn post_comment(
+pub fn post_comment(
     root: &'static Path,
     number: u32,
     body: String,
@@ -1048,7 +1045,7 @@ pub(super) fn post_comment(
     receiver
 }
 
-pub(super) fn act_on_thread(
+pub fn act_on_thread(
     root: &'static Path,
     number: u32,
     thread: String,
@@ -1082,11 +1079,7 @@ pub(super) fn act_on_thread(
     receiver
 }
 
-pub(super) fn finish_pr(
-    root: &'static Path,
-    number: u32,
-    finish: Finish,
-) -> Receiver<io::Result<()>> {
+pub fn finish_pr(root: &'static Path, number: u32, finish: Finish) -> Receiver<io::Result<()>> {
     assert!(number > 0);
 
     let (sender, receiver) = mpsc::channel();

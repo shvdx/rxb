@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn on_key(
+pub fn on_key(
     terminal: &mut DefaultTerminal,
     state: &mut State,
     layout: &Layout,
@@ -624,7 +624,7 @@ fn stage_lines(patch: &Patch, file: usize, picked: &[usize]) -> io::Result<()> {
     }
 }
 
-pub(super) fn on_mouse(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Result<()> {
+pub fn on_mouse(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Result<()> {
     if let Some(top) = state.help.as_mut() {
         *top = match event.kind {
             MouseEventKind::ScrollDown => top.saturating_add(WHEEL_ROWS),

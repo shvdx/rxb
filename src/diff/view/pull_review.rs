@@ -6,17 +6,17 @@ use sha2::{Digest, Sha256};
 
 use crate::diff::review::Side;
 
-pub(super) const COMMENT_HEAD: &str =
+pub const COMMENT_HEAD: &str =
     "# Lines starting with # are dropped; an empty comment is discarded.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct LineSpan {
-    pub(super) path: String,
-    pub(super) start: (Side, u32),
-    pub(super) end: (Side, u32),
+pub struct LineSpan {
+    pub path: String,
+    pub start: (Side, u32),
+    pub end: (Side, u32),
 }
 
-pub(super) fn permalink(base: &str, screen: &Screen) -> Option<String> {
+pub fn permalink(base: &str, screen: &Screen) -> Option<String> {
     let Screen { patch, nav, .. } = screen;
     let stat = *patch.files.get(nav.selected)?;
     let path = file_path(&patch.lines, stat);
@@ -36,7 +36,7 @@ pub(super) fn permalink(base: &str, screen: &Screen) -> Option<String> {
     Some(format!("{base}#diff-{}{anchor}", path_hash(&span.path)))
 }
 
-pub(super) fn picked_span(patch: &Patch, nav: Nav) -> Option<LineSpan> {
+pub fn picked_span(patch: &Patch, nav: Nav) -> Option<LineSpan> {
     let stat = *patch.files.get(nav.selected)?;
     let end = patch
         .files
@@ -58,7 +58,7 @@ pub(super) fn picked_span(patch: &Patch, nav: Nav) -> Option<LineSpan> {
     })
 }
 
-pub(super) fn shown_lines(patch: &Patch, nav: Nav, at: usize) -> Vec<usize> {
+pub fn shown_lines(patch: &Patch, nav: Nav, at: usize) -> Vec<usize> {
     if !nav.is_split {
         return vec![at];
     }
@@ -95,7 +95,7 @@ fn path_hash(path: &str) -> String {
     hex
 }
 
-pub(super) fn comment_template(span: &LineSpan, patch: &Patch, nav: Nav) -> String {
+pub fn comment_template(span: &LineSpan, patch: &Patch, nav: Nav) -> String {
     let picked = selection(nav).unwrap_or(nav.cursor..=nav.cursor);
     let code: Vec<String> = picked
         .flat_map(|at| shown_lines(patch, nav, at))
@@ -114,7 +114,7 @@ pub(super) fn comment_template(span: &LineSpan, patch: &Patch, nav: Nav) -> Stri
     )
 }
 
-pub(super) fn span_label(span: &LineSpan) -> String {
+pub fn span_label(span: &LineSpan) -> String {
     let (start, end) = (side_line(span.start), side_line(span.end));
 
     if span.start == span.end {
@@ -124,16 +124,13 @@ pub(super) fn span_label(span: &LineSpan) -> String {
     }
 }
 
-pub(super) fn write_comment(
-    terminal: &mut DefaultTerminal,
-    template: &str,
-) -> io::Result<Option<String>> {
+pub fn write_comment(terminal: &mut DefaultTerminal, template: &str) -> io::Result<Option<String>> {
     let body = edit_text(terminal, template)?;
 
     Ok((!body.is_empty()).then_some(body))
 }
 
-pub(super) fn edit_text(terminal: &mut DefaultTerminal, template: &str) -> io::Result<String> {
+pub fn edit_text(terminal: &mut DefaultTerminal, template: &str) -> io::Result<String> {
     let mut file = tempfile::Builder::new()
         .prefix("rxb-comment-")
         .suffix(".md")
@@ -154,7 +151,7 @@ pub(super) fn edit_text(terminal: &mut DefaultTerminal, template: &str) -> io::R
     Ok(comment_body(&fs::read_to_string(&path)?))
 }
 
-pub(super) fn comment_body(text: &str) -> String {
+pub fn comment_body(text: &str) -> String {
     let kept: Vec<&str> = text.lines().filter(|line| !line.starts_with('#')).collect();
 
     kept.join("\n").trim().to_owned()

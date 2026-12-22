@@ -7,26 +7,26 @@ use crate::diff::gh::{self, Finish};
 const FINISH_PICK: &str = " m merge · s squash · r rebase · x close · esc cancel ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum FinishAsk {
+pub enum FinishAsk {
     Pick,
     Confirm(Finish),
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum FinishStep {
+pub enum FinishStep {
     Ask(FinishAsk),
     Go(Finish),
     Cancel,
 }
 
-pub(super) struct Finishing {
-    pub(super) doing: &'static str,
+pub struct Finishing {
+    pub doing: &'static str,
     done: &'static str,
     failed: &'static str,
     receiver: Receiver<io::Result<()>>,
 }
 
-pub(super) fn finish_key(ask: FinishAsk, code: KeyCode) -> FinishStep {
+pub fn finish_key(ask: FinishAsk, code: KeyCode) -> FinishStep {
     let confirm = |finish| FinishStep::Ask(FinishAsk::Confirm(finish));
 
     match (ask, code) {
@@ -39,7 +39,7 @@ pub(super) fn finish_key(ask: FinishAsk, code: KeyCode) -> FinishStep {
     }
 }
 
-pub(super) fn finishing(number: u32, finish: Finish) -> Finishing {
+pub fn finishing(number: u32, finish: Finish) -> Finishing {
     let (doing, done, failed) = match finish {
         Finish::Merge => ("merging", "merged", "merge failed"),
         Finish::Squash => ("squashing", "squashed and merged", "squash failed"),
@@ -55,7 +55,7 @@ pub(super) fn finishing(number: u32, finish: Finish) -> Finishing {
     }
 }
 
-pub(super) fn sync_finishing(finishing: &mut Option<Finishing>) -> Option<Result<String, Synced>> {
+pub fn sync_finishing(finishing: &mut Option<Finishing>) -> Option<Result<String, Synced>> {
     let running = finishing.as_ref()?;
     let sent = match running.receiver.try_recv() {
         Ok(sent) => sent,
@@ -73,7 +73,7 @@ pub(super) fn sync_finishing(finishing: &mut Option<Finishing>) -> Option<Result
     })
 }
 
-pub(super) fn finish_question(ask: FinishAsk, number: u32, base: &str) -> String {
+pub fn finish_question(ask: FinishAsk, number: u32, base: &str) -> String {
     assert!(number > 0);
 
     let question = match ask {
@@ -87,7 +87,7 @@ pub(super) fn finish_question(ask: FinishAsk, number: u32, base: &str) -> String
     format!(" {question} enter confirms · esc cancels ")
 }
 
-pub(super) fn draw_finish_ask(frame: &mut Frame, area: Rect, text: &str, number: u32) {
+pub fn draw_finish_ask(frame: &mut Frame, area: Rect, text: &str, number: u32) {
     let width = (text.width() as u16 + 2).min(area.width);
     let popup = centered(area, width, 3.min(area.height));
     let inner = draw_popup(frame, popup, &format!("finish #{number}"));

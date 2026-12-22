@@ -31,7 +31,7 @@ enum PullTab {
     Changes,
 }
 
-pub(super) struct Opened {
+pub struct Opened {
     number: u32,
     load: Option<Receiver<io::Result<(PrDetail, String)>>>,
     view: Option<PullView>,
@@ -73,7 +73,7 @@ struct PullView {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum PullFlow {
+pub enum PullFlow {
     Close,
     Done,
     Screen,
@@ -90,13 +90,13 @@ pub(super) enum PullFlow {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) enum Synced {
+pub enum Synced {
     Notice(String),
     Failed { title: String, text: String },
 }
 
 impl Opened {
-    pub(super) fn is_loading(&self) -> bool {
+    pub fn is_loading(&self) -> bool {
         let is_picking = self.view.as_ref().is_some_and(|view| {
             view.commit_load.is_some() || view.checks.is_loading() || view.acting.is_some()
         });
@@ -107,7 +107,7 @@ impl Opened {
         self.load.is_some() || is_posting || is_picking
     }
 
-    pub(super) fn busy(&self) -> Option<&'static str> {
+    pub fn busy(&self) -> Option<&'static str> {
         if self.submitting.is_some() {
             return Some("submitting the review");
         }
@@ -127,7 +127,7 @@ impl Opened {
         self.is_loading().then_some("loading")
     }
 
-    pub(super) fn is_asking(&self) -> bool {
+    pub fn is_asking(&self) -> bool {
         let is_picking = self
             .view
             .as_ref()
@@ -136,11 +136,11 @@ impl Opened {
         self.asking || self.finish.is_some() || is_picking
     }
 
-    pub(super) fn take_finished(&mut self) -> bool {
+    pub fn take_finished(&mut self) -> bool {
         mem::take(&mut self.finished)
     }
 
-    pub(super) fn converse(&mut self, body: String) -> io::Result<String> {
+    pub fn converse(&mut self, body: String) -> io::Result<String> {
         assert!(!body.trim().is_empty());
 
         if self.commenting.is_some() {
@@ -152,7 +152,7 @@ impl Opened {
         Ok("posting the comment".to_owned())
     }
 
-    pub(super) fn act(&mut self, index: usize, act: ThreadAct) -> io::Result<String> {
+    pub fn act(&mut self, index: usize, act: ThreadAct) -> io::Result<String> {
         let view = self
             .view
             .as_mut()
@@ -171,7 +171,7 @@ impl Opened {
         Ok(notice)
     }
 
-    pub(super) fn asks_summary(&self, event: ReviewEvent) -> bool {
+    pub fn asks_summary(&self, event: ReviewEvent) -> bool {
         let has_drafts = self
             .view
             .as_ref()
@@ -183,7 +183,7 @@ impl Opened {
         }
     }
 
-    pub(super) fn review_template(&self, event: ReviewEvent) -> String {
+    pub fn review_template(&self, event: ReviewEvent) -> String {
         let drafts = self.view.as_ref().map_or(&[][..], |view| &view.drafts[..]);
         let verdict = match event {
             ReviewEvent::Comment => "comment",
@@ -208,7 +208,7 @@ impl Opened {
         )
     }
 
-    pub(super) fn submit(&mut self, event: ReviewEvent, body: &str) -> io::Result<()> {
+    pub fn submit(&mut self, event: ReviewEvent, body: &str) -> io::Result<()> {
         let view = self
             .view
             .as_ref()
@@ -227,13 +227,13 @@ impl Opened {
         Ok(())
     }
 
-    pub(super) fn screen(&self) -> Option<&Screen> {
+    pub fn screen(&self) -> Option<&Screen> {
         let view = self.changes()?;
 
         Some(view.screens[view.pick].as_ref().unwrap_or(&view.blank))
     }
 
-    pub(super) fn screen_mut(&mut self) -> Option<&mut Screen> {
+    pub fn screen_mut(&mut self) -> Option<&mut Screen> {
         if PULL_TABS[self.tab].0 != PullTab::Changes {
             return None;
         }
@@ -246,11 +246,11 @@ impl Opened {
         })
     }
 
-    pub(super) fn in_commits(&self) -> bool {
+    pub fn in_commits(&self) -> bool {
         self.changes().is_some_and(|view| view.in_commits)
     }
 
-    pub(super) fn add_draft(&mut self, span: LineSpan, body: String) -> io::Result<usize> {
+    pub fn add_draft(&mut self, span: LineSpan, body: String) -> io::Result<usize> {
         let view = self
             .view
             .as_mut()
@@ -272,11 +272,11 @@ impl Opened {
         Ok(view.drafts.len())
     }
 
-    pub(super) fn on_checks(&self) -> bool {
+    pub fn on_checks(&self) -> bool {
         self.view.is_some() && PULL_TABS[self.tab].0 == PullTab::Checks
     }
 
-    pub(super) fn pick_message(&self) -> Option<String> {
+    pub fn pick_message(&self) -> Option<String> {
         let view = self.changes()?;
 
         if view.screens[view.pick].is_some() {
@@ -301,14 +301,14 @@ impl Opened {
         self.view.as_ref()
     }
 
-    pub(super) fn reload(&mut self) {
+    pub fn reload(&mut self) {
         if self.load.is_none() {
             self.load = Some(gh::load_pr(diff::root(), self.number));
         }
     }
 }
 
-pub(super) fn open_pull(number: u32) -> Opened {
+pub fn open_pull(number: u32) -> Opened {
     assert!(number > 0);
 
     Opened {
@@ -332,7 +332,7 @@ pub(super) fn open_pull(number: u32) -> Opened {
     }
 }
 
-pub(super) fn sync_pull(opened: &mut Opened) -> Option<Synced> {
+pub fn sync_pull(opened: &mut Opened) -> Option<Synced> {
     let mut acted = None;
 
     if let Some(view) = opened.view.as_mut() {
@@ -563,7 +563,7 @@ fn resolved_note(thread: &gh::Thread) -> LineNote {
     }
 }
 
-pub(super) fn line_at(patch: &Patch, path: &str, (side, number): (Side, u32)) -> Option<usize> {
+pub fn line_at(patch: &Patch, path: &str, (side, number): (Side, u32)) -> Option<usize> {
     let file = patch
         .files
         .iter()
@@ -603,7 +603,7 @@ fn sync_commit(view: &mut PullView) {
     }
 }
 
-pub(super) fn prepare_pull(opened: &mut Opened, width: usize, cap: usize) {
+pub fn prepare_pull(opened: &mut Opened, width: usize, cap: usize) {
     let tab = opened.tab;
     let Some(view) = opened.view.as_mut() else {
         return;
@@ -941,7 +941,7 @@ fn message_lines(commit: &PrCommit, width: usize, room: usize) -> Vec<Line<'stat
     lines
 }
 
-pub(super) fn word_wrap(text: &str, cols: usize) -> Vec<String> {
+pub fn word_wrap(text: &str, cols: usize) -> Vec<String> {
     let cols = cols.max(1);
 
     let mut rows = Vec::new();
@@ -981,7 +981,7 @@ pub(super) fn word_wrap(text: &str, cols: usize) -> Vec<String> {
     rows
 }
 
-pub(super) fn draw_pull(frame: &mut Frame, area: Rect, opened: &mut Opened) {
+pub fn draw_pull(frame: &mut Frame, area: Rect, opened: &mut Opened) {
     let Some(view) = &opened.view else {
         let message = opened
             .error
@@ -1319,7 +1319,7 @@ fn owned_row(shown: Line<'_>, indent: &str, cols: usize) -> Line<'static> {
     Line::from(spans)
 }
 
-pub(super) fn draw_pick_message(frame: &mut Frame, area: Rect, head_rows: u16, message: String) {
+pub fn draw_pick_message(frame: &mut Frame, area: Rect, head_rows: u16, message: String) {
     let below = Rect {
         y: area.y + head_rows,
         height: area.height.saturating_sub(head_rows),
@@ -1330,7 +1330,7 @@ pub(super) fn draw_pick_message(frame: &mut Frame, area: Rect, head_rows: u16, m
     draw_message(frame, below, message);
 }
 
-pub(super) fn draw_pull_popup(frame: &mut Frame, area: Rect, opened: &Opened) {
+pub fn draw_pull_popup(frame: &mut Frame, area: Rect, opened: &Opened) {
     if opened.asking {
         draw_review_ask(frame, area);
         return;
@@ -1360,7 +1360,7 @@ fn draw_review_ask(frame: &mut Frame, area: Rect) {
     frame.render_widget(Line::raw(ASK_TEXT), inner);
 }
 
-pub(super) fn pull_key(opened: &mut Opened, code: KeyCode) -> PullFlow {
+pub fn pull_key(opened: &mut Opened, code: KeyCode) -> PullFlow {
     if opened.asking {
         opened.asking = false;
         return review_ask_key(code);
@@ -1677,7 +1677,7 @@ fn jump_to_item(view: &mut PullView, tab: &mut usize, item: OverviewItem) -> Pul
     PullFlow::Done
 }
 
-pub(super) fn pull_clicks(opened: &Opened, area: Rect) -> Vec<(Rect, PullSpot)> {
+pub fn pull_clicks(opened: &Opened, area: Rect) -> Vec<(Rect, PullSpot)> {
     let Some(view) = &opened.view else {
         return Vec::new();
     };
@@ -1722,7 +1722,7 @@ pub(super) fn pull_clicks(opened: &Opened, area: Rect) -> Vec<(Rect, PullSpot)> 
     clicks
 }
 
-pub(super) fn pull_mouse(opened: &mut Opened, spot: PullSpot, wheel: Option<bool>) -> PullFlow {
+pub fn pull_mouse(opened: &mut Opened, spot: PullSpot, wheel: Option<bool>) -> PullFlow {
     let enter = |opened: &mut Opened| pull_key(opened, KeyCode::Enter);
     let Some(view) = opened.view.as_mut() else {
         return PullFlow::Done;
@@ -1775,7 +1775,7 @@ pub(super) fn pull_mouse(opened: &mut Opened, spot: PullSpot, wheel: Option<bool
     }
 }
 
-pub(super) fn pull_status(opened: &Opened, notice: Option<&str>) -> Line<'static> {
+pub fn pull_status(opened: &Opened, notice: Option<&str>) -> Line<'static> {
     let note = notice.map_or(String::new(), |notice| format!(" · {notice}"));
     let tab = PULL_TABS[opened.tab].1.to_lowercase();
 

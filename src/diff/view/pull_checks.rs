@@ -6,7 +6,7 @@ use crate::diff::gh::{self, Checks, Run, RunSteps};
 
 const STEP_INDENT: &str = "      ";
 
-pub(super) struct Checklist {
+pub struct Checklist {
     at: CheckRow,
     open: Vec<bool>,
     steps: Vec<Option<StepsLoad>>,
@@ -28,7 +28,7 @@ enum CheckRow {
 }
 
 impl Checklist {
-    pub(super) fn new(runs: usize) -> Checklist {
+    pub fn new(runs: usize) -> Checklist {
         Checklist {
             at: CheckRow::Run(0),
             open: vec![false; runs],
@@ -36,7 +36,7 @@ impl Checklist {
         }
     }
 
-    pub(super) fn pick_line(&mut self, runs: &[Run], line: usize) -> Option<bool> {
+    pub fn pick_line(&mut self, runs: &[Run], line: usize) -> Option<bool> {
         let row = *check_rows(self, runs).get(line)?;
 
         if !matches!(row, CheckRow::Run(_) | CheckRow::Step(..)) {
@@ -50,14 +50,14 @@ impl Checklist {
         Some(was_picked)
     }
 
-    pub(super) fn is_loading(&self) -> bool {
+    pub fn is_loading(&self) -> bool {
         self.steps
             .iter()
             .any(|steps| matches!(steps, Some(StepsLoad::Loading(_))))
     }
 }
 
-pub(super) fn sync_checklist(list: &mut Checklist) {
+pub fn sync_checklist(list: &mut Checklist) {
     for slot in &mut list.steps {
         let Some(StepsLoad::Loading(receiver)) = slot else {
             continue;
@@ -76,7 +76,7 @@ pub(super) fn sync_checklist(list: &mut Checklist) {
     }
 }
 
-pub(super) fn checklist_lines(list: &Checklist, runs: &[Run]) -> (Vec<Line<'static>>, usize) {
+pub fn checklist_lines(list: &Checklist, runs: &[Run]) -> (Vec<Line<'static>>, usize) {
     let rows = check_rows(list, runs);
     let select = Style::new().bg(palette::tints().select);
     let run_cols = runs.iter().map(|run| run.name.width()).max().unwrap_or(0);
@@ -233,7 +233,7 @@ fn duration_text(seconds: u64) -> String {
     }
 }
 
-pub(super) fn checklist_key(list: &mut Checklist, runs: &[Run], code: KeyCode) -> PullFlow {
+pub fn checklist_key(list: &mut Checklist, runs: &[Run], code: KeyCode) -> PullFlow {
     let picks: Vec<CheckRow> = check_rows(list, runs)
         .into_iter()
         .filter(|row| matches!(row, CheckRow::Run(_) | CheckRow::Step(..)))

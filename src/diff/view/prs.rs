@@ -9,17 +9,17 @@ const STATUSES: [(PrState, &str); 3] = [
     (PrState::Merged, "Merged"),
     (PrState::Closed, "Closed"),
 ];
-pub(super) const PRS_BAND: usize = 2;
+pub const PRS_BAND: usize = 2;
 const BRANCH_COLS_MIN: usize = 4;
 
 const _: () = assert!(matches!(TAGS[PRS_BAND].0, Tab::Prs));
 
-pub(super) struct Pulls {
+pub struct Pulls {
     prs: Vec<Pr>,
     status: PrState,
     author: Option<String>,
 
-    pub(super) at: usize,
+    pub at: usize,
     top: usize,
     filter: usize,
     side: Side,
@@ -46,7 +46,7 @@ enum Load {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PullSpot {
+pub enum PullSpot {
     Filter(usize),
     Pull(usize),
     Tab(usize),
@@ -64,7 +64,7 @@ struct PullCols {
 type FilterRow<'a> = (&'a str, String, bool);
 
 impl Pulls {
-    pub(super) fn new() -> Pulls {
+    pub fn new() -> Pulls {
         Pulls {
             prs: Vec::new(),
             status: PrState::Open,
@@ -108,26 +108,26 @@ impl Pulls {
         self.load = Load::Running(gh::load(diff::root(), vec![(self.status, cursor)]));
     }
 
-    pub(super) fn mark_clicks(&mut self, area: Rect) {
+    pub fn mark_clicks(&mut self, area: Rect) {
         self.clicks = self
             .opened
             .as_ref()
             .map_or_else(Vec::new, |opened| pull_clicks(opened, area));
     }
 
-    pub(super) fn open(&mut self, number: u32) {
+    pub fn open(&mut self, number: u32) {
         assert!(number > 0);
 
         self.opened = Some(open_pull(number));
     }
 
-    pub(super) fn is_loading(&self) -> bool {
+    pub fn is_loading(&self) -> bool {
         let is_opening = self.opened.as_ref().is_some_and(Opened::is_loading);
 
         matches!(self.load, Load::Running(_)) || is_opening
     }
 
-    pub(super) fn busy(&self) -> Option<&'static str> {
+    pub fn busy(&self) -> Option<&'static str> {
         if let Some(busy) = self.opened.as_ref().and_then(Opened::busy) {
             return Some(busy);
         }
@@ -135,41 +135,41 @@ impl Pulls {
         matches!(self.load, Load::Running(_)).then_some("loading")
     }
 
-    pub(super) fn is_asking(&self) -> bool {
+    pub fn is_asking(&self) -> bool {
         self.opened.as_ref().is_some_and(Opened::is_asking)
     }
 
-    pub(super) fn is_open(&self) -> bool {
+    pub fn is_open(&self) -> bool {
         self.opened.is_some()
     }
 
-    pub(super) fn screen(&self) -> Option<&Screen> {
+    pub fn screen(&self) -> Option<&Screen> {
         self.opened.as_ref()?.screen()
     }
 
-    pub(super) fn screen_mut(&mut self) -> Option<&mut Screen> {
+    pub fn screen_mut(&mut self) -> Option<&mut Screen> {
         self.opened.as_mut()?.screen_mut()
     }
 
-    pub(super) fn in_commits(&self) -> bool {
+    pub fn in_commits(&self) -> bool {
         self.opened.as_ref().is_some_and(Opened::in_commits)
     }
 
-    pub(super) fn on_checks(&self) -> bool {
+    pub fn on_checks(&self) -> bool {
         self.opened.as_ref().is_some_and(Opened::on_checks)
     }
 
-    pub(super) fn pick_message(&self) -> Option<String> {
+    pub fn pick_message(&self) -> Option<String> {
         self.opened.as_ref()?.pick_message()
     }
 
-    pub(super) fn prepare(&mut self, width: usize, height: usize) {
+    pub fn prepare(&mut self, width: usize, height: usize) {
         if let Some(opened) = self.opened.as_mut() {
             prepare_pull(opened, width, height);
         }
     }
 
-    pub(super) fn reload(&mut self) {
+    pub fn reload(&mut self) {
         if let Some(opened) = self.opened.as_mut() {
             opened.reload();
             return;
@@ -214,7 +214,7 @@ impl Pulls {
     }
 }
 
-pub(super) fn sync_pulls(pulls: &mut Pulls, tab: Tab) -> Option<Synced> {
+pub fn sync_pulls(pulls: &mut Pulls, tab: Tab) -> Option<Synced> {
     let mut listed = None;
 
     match &pulls.load {
@@ -296,19 +296,19 @@ fn status_index(state: PrState) -> usize {
         .expect("every state is listed")
 }
 
-pub(super) fn gh_failure(err: &io::Error) -> String {
+pub fn gh_failure(err: &io::Error) -> String {
     let text = err.to_string();
 
     text.lines().next().unwrap_or("gh failed").trim().to_owned()
 }
 
-pub(super) fn draw_pulls_popup(frame: &mut Frame, area: Rect, pulls: &Pulls) {
+pub fn draw_pulls_popup(frame: &mut Frame, area: Rect, pulls: &Pulls) {
     if let Some(opened) = &pulls.opened {
         draw_pull_popup(frame, area, opened);
     }
 }
 
-pub(super) fn draw_pulls(frame: &mut Frame, area: Rect, pulls: &mut Pulls) {
+pub fn draw_pulls(frame: &mut Frame, area: Rect, pulls: &mut Pulls) {
     if let Some(opened) = pulls.opened.as_mut() {
         draw_pull(frame, area, opened);
         pulls.mark_clicks(area);
@@ -540,7 +540,7 @@ fn draw_pull_rows(frame: &mut Frame, area: Rect, pulls: &Pulls) -> Vec<(Rect, us
     drawn
 }
 
-pub(super) fn kept_top(top: usize, at: usize, height: usize) -> usize {
+pub fn kept_top(top: usize, at: usize, height: usize) -> usize {
     top.min(at).max((at + 1).saturating_sub(height))
 }
 
@@ -556,7 +556,7 @@ fn more_line(pulls: &Pulls) -> Line<'static> {
     Line::styled(text, Style::new().fg(palette::tints().muted))
 }
 
-pub(super) fn draw_message(frame: &mut Frame, area: Rect, message: String) {
+pub fn draw_message(frame: &mut Frame, area: Rect, message: String) {
     let middle = row_rect(area, area.y + area.height / 2);
     let text = Line::styled(message, Style::new().fg(palette::tints().muted));
 
@@ -622,7 +622,7 @@ fn pull_line(pr: &Pr, cols: PullCols, width: usize) -> (Line<'static>, Line<'sta
     (Line::from(spans), branch)
 }
 
-pub(super) fn check_span(checks: Checks) -> Span<'static> {
+pub fn check_span(checks: Checks) -> Span<'static> {
     match checks {
         Checks::None => Span::raw(" "),
         Checks::Passed => Span::styled("✓", Style::new().fg(Color::Green)),
@@ -631,7 +631,7 @@ pub(super) fn check_span(checks: Checks) -> Span<'static> {
     }
 }
 
-pub(super) fn pulls_status(pulls: &Pulls, notice: Option<&str>) -> Line<'static> {
+pub fn pulls_status(pulls: &Pulls, notice: Option<&str>) -> Line<'static> {
     if let Some(opened) = &pulls.opened {
         return pull_status(opened, notice);
     }
@@ -650,7 +650,7 @@ pub(super) fn pulls_status(pulls: &Pulls, notice: Option<&str>) -> Line<'static>
     Line::from(format!(" {count} pull requests · load more{note} "))
 }
 
-pub(super) fn prs_key(
+pub fn prs_key(
     terminal: &mut DefaultTerminal,
     state: &mut State,
     code: KeyCode,
@@ -792,7 +792,7 @@ fn pulls_key(pulls: &mut Pulls, code: KeyCode, height: usize) {
     pulls.top = kept_top(pulls.top, pulls.at, height);
 }
 
-pub(super) fn moved(at: usize, count: usize, code: KeyCode) -> Option<usize> {
+pub fn moved(at: usize, count: usize, code: KeyCode) -> Option<usize> {
     if count == 0 {
         return None;
     }
@@ -848,7 +848,7 @@ fn pull_hit(pr: &Pr, query: &str) -> bool {
         .any(|text| !diff::find::matches(text, query).is_empty())
 }
 
-pub(super) fn pulls_mouse(state: &mut State, height: usize, event: MouseEvent) -> bool {
+pub fn pulls_mouse(state: &mut State, height: usize, event: MouseEvent) -> bool {
     let pulls = &mut state.pulls;
 
     if pulls.is_asking() {
@@ -921,7 +921,7 @@ fn list_mouse(pulls: &mut Pulls, spot: PullSpot, wheel: Option<bool>, height: us
     }
 }
 
-pub(super) fn seek_pull(pulls: &mut Pulls, query: &str) {
+pub fn seek_pull(pulls: &mut Pulls, query: &str) {
     let shown = pulls.shown();
     let hit = |k: usize| pull_hit(&pulls.prs[shown[k]], query);
 
@@ -930,7 +930,7 @@ pub(super) fn seek_pull(pulls: &mut Pulls, query: &str) {
     }
 }
 
-pub(super) fn pull_count(pulls: &Pulls, query: &str) -> String {
+pub fn pull_count(pulls: &Pulls, query: &str) -> String {
     let shown = pulls.shown();
 
     tally(shown.len(), pulls.at, |k| {

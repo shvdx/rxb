@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn branch_entries(branches: &[Branch]) -> Vec<Entry> {
+pub fn branch_entries(branches: &[Branch]) -> Vec<Entry> {
     let mut out = Vec::new();
     let mut remotes: Vec<&str> = Vec::new();
 
@@ -49,7 +49,7 @@ fn remote_split(branch: &Branch) -> Option<(&str, &str)> {
         .and_then(|rest| rest.split_once('/'))
 }
 
-pub(super) fn branch_width(tree: &[Entry], width: usize) -> usize {
+pub fn branch_width(tree: &[Entry], width: usize) -> usize {
     let widest = tree
         .iter()
         .map(|entry| branch_label(entry, false, false, false).width())
@@ -59,7 +59,7 @@ pub(super) fn branch_width(tree: &[Entry], width: usize) -> usize {
     pane_width(widest, width)
 }
 
-pub(super) fn branch_width_of(history: &History) -> usize {
+pub fn branch_width_of(history: &History) -> usize {
     history
         .rows()
         .into_iter()
@@ -104,7 +104,7 @@ fn branch_label(entry: &Entry, is_shown: bool, is_head: bool, is_collapsed: bool
     Line::from(spans)
 }
 
-pub(super) fn draw_branches(
+pub fn draw_branches(
     frame: &mut Frame,
     area: Rect,
     history: &History,
@@ -134,7 +134,7 @@ pub(super) fn draw_branches(
     )
 }
 
-pub(super) fn draw_branch_rows(
+pub fn draw_branch_rows(
     frame: &mut Frame,
     area: Rect,
     history: &History,
@@ -171,7 +171,7 @@ pub(super) fn draw_branch_rows(
     rows
 }
 
-pub(super) fn jump_to_branches(state: &mut State) {
+pub fn jump_to_branches(state: &mut State) {
     let history = &mut state.history;
     let rows = history.rows();
     let head = rows.iter().copied().find(|&k| {
@@ -188,7 +188,7 @@ pub(super) fn jump_to_branches(state: &mut State) {
     }
 }
 
-pub(super) fn branches_key(state: &mut State, code: KeyCode) {
+pub fn branches_key(state: &mut State, code: KeyCode) {
     let history = &mut state.history;
     let rows = history.rows();
 
@@ -230,7 +230,7 @@ pub(super) fn branches_key(state: &mut State, code: KeyCode) {
     }
 }
 
-pub(super) fn branch_key(
+pub fn branch_key(
     history: &mut History,
     code: KeyCode,
     branches: &[Branch],
@@ -287,7 +287,7 @@ pub(super) fn branch_key(
     Ok(None)
 }
 
-pub(super) fn start_switch(
+pub fn start_switch(
     job: &mut Option<Job>,
     history: &mut History,
     branches: &[Branch],

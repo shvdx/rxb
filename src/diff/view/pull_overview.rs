@@ -2,10 +2,10 @@ use super::*;
 
 use std::ops::Range;
 
-pub(super) type PageItem = (Range<usize>, OverviewItem);
+pub type PageItem = (Range<usize>, OverviewItem);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum OverviewItem {
+pub enum OverviewItem {
     Top,
     Note,
     Comment(usize),
@@ -13,19 +13,19 @@ pub(super) enum OverviewItem {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-pub(super) struct OverviewNav {
+pub struct OverviewNav {
     at: usize,
     top: usize,
-    pub(super) rows: usize,
-    pub(super) cols: usize,
+    pub rows: usize,
+    pub cols: usize,
 }
 
 impl OverviewNav {
-    pub(super) fn top(&self) -> usize {
+    pub fn top(&self) -> usize {
         self.top
     }
 
-    pub(super) fn pick_line(&mut self, items: &[PageItem], line: usize) -> Option<bool> {
+    pub fn pick_line(&mut self, items: &[PageItem], line: usize) -> Option<bool> {
         let at = items.iter().position(|(range, _)| range.contains(&line))?;
         let was_picked = self.at == at;
 
@@ -35,7 +35,7 @@ impl OverviewNav {
     }
 }
 
-pub(super) fn overview_key(nav: &mut OverviewNav, items: &[PageItem], code: KeyCode) -> PullFlow {
+pub fn overview_key(nav: &mut OverviewNav, items: &[PageItem], code: KeyCode) -> PullFlow {
     assert!(!items.is_empty());
 
     let ranges: Vec<Range<usize>> = items.iter().map(|(range, _)| range.clone()).collect();
@@ -115,13 +115,13 @@ fn shown_top(range: &Range<usize>, top: usize, height: usize) -> usize {
     top.clamp(range.start, range.end - height)
 }
 
-pub(super) fn converse_template(number: u32) -> String {
+pub fn converse_template(number: u32) -> String {
     assert!(number > 0);
 
     format!("\n# Comment on #{number}; it posts right away.\n{COMMENT_HEAD}\n")
 }
 
-pub(super) fn draw_overview(
+pub fn draw_overview(
     frame: &mut Frame,
     area: Rect,
     page: (Vec<Line<'static>>, Vec<PageItem>),

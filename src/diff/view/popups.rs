@@ -7,20 +7,20 @@ const COMMAND_ROWS_MAX: usize = 8;
 const OUTPUT_LIVE_COLS: u16 = 100;
 const OUTPUT_LIVE_ROWS: u16 = 16;
 
-pub(super) struct CommandLine {
-    pub(super) typed: String,
-    pub(super) pick: Option<usize>,
+pub struct CommandLine {
+    pub typed: String,
+    pub pick: Option<usize>,
 }
 
-pub(super) struct Output {
-    pub(super) title: String,
-    pub(super) text: String,
-    pub(super) top: usize,
-    pub(super) follow: bool,
-    pub(super) is_live: bool,
+pub struct Output {
+    pub title: String,
+    pub text: String,
+    pub top: usize,
+    pub follow: bool,
+    pub is_live: bool,
 }
 
-pub(super) fn draw_help(frame: &mut Frame, top: Option<&mut usize>) {
+pub fn draw_help(frame: &mut Frame, top: Option<&mut usize>) {
     let Some(top) = top else {
         return;
     };
@@ -71,7 +71,7 @@ fn help_lines() -> Vec<Line<'static>> {
     lines
 }
 
-pub(super) fn centered(area: Rect, width: u16, height: u16) -> Rect {
+pub fn centered(area: Rect, width: u16, height: u16) -> Rect {
     assert!(width <= area.width);
     assert!(height <= area.height);
 
@@ -83,7 +83,7 @@ pub(super) fn centered(area: Rect, width: u16, height: u16) -> Rect {
     }
 }
 
-pub(super) fn draw_popup(frame: &mut Frame, popup: Rect, title: &str) -> Rect {
+pub fn draw_popup(frame: &mut Frame, popup: Rect, title: &str) -> Rect {
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(palette::tints().rule))
@@ -99,7 +99,7 @@ pub(super) fn draw_popup(frame: &mut Frame, popup: Rect, title: &str) -> Rect {
     inner
 }
 
-pub(super) fn command_key(
+pub fn command_key(
     terminal: &mut DefaultTerminal,
     state: &mut State,
     code: KeyCode,
@@ -159,7 +159,7 @@ fn run_command(terminal: &mut DefaultTerminal, state: &mut State) -> io::Result<
     Ok(())
 }
 
-pub(super) fn draw_command(frame: &mut Frame, command: Option<&CommandLine>, commands: &[String]) {
+pub fn draw_command(frame: &mut Frame, command: Option<&CommandLine>, commands: &[String]) {
     let Some(command) = command else {
         return;
     };
@@ -197,7 +197,7 @@ pub(super) fn draw_command(frame: &mut Frame, command: Option<&CommandLine>, com
     }
 }
 
-pub(super) fn output_key(state: &mut State, code: KeyCode) -> io::Result<()> {
+pub fn output_key(state: &mut State, code: KeyCode) -> io::Result<()> {
     let Some(output) = state.output.as_mut() else {
         return Ok(());
     };
@@ -224,7 +224,7 @@ pub(super) fn output_key(state: &mut State, code: KeyCode) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) fn draw_output(frame: &mut Frame, output: Option<&mut Output>) {
+pub fn draw_output(frame: &mut Frame, output: Option<&mut Output>) {
     let Some(output) = output else {
         return;
     };

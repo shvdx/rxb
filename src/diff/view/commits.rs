@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) const AUTHOR_COLS_MAX: usize = 20;
+pub const AUTHOR_COLS_MAX: usize = 20;
 const REFS_COLS_MIN: usize = 4;
 const HEAD_TAIL: usize = 3;
 
@@ -25,26 +25,26 @@ struct LogCols {
     author: usize,
 }
 
-pub(super) struct History {
-    pub(super) commits: Vec<Commit>,
-    pub(super) at: usize,
-    pub(super) top: usize,
+pub struct History {
+    pub commits: Vec<Commit>,
+    pub at: usize,
+    pub top: usize,
 
-    pub(super) tree: Vec<Entry>,
-    pub(super) collapsed: Vec<bool>,
-    pub(super) entry: usize,
+    pub tree: Vec<Entry>,
+    pub collapsed: Vec<bool>,
+    pub entry: usize,
 
-    pub(super) branch: Option<usize>,
-    pub(super) focus: Pane,
-    pub(super) show_branches: bool,
+    pub branch: Option<usize>,
+    pub focus: Pane,
+    pub show_branches: bool,
 
-    pub(super) sync: Option<(u32, u32)>,
+    pub sync: Option<(u32, u32)>,
     is_local: Vec<bool>,
-    pub(super) local_only: bool,
+    pub local_only: bool,
 }
 
 impl History {
-    pub(super) fn new(commits: Vec<Commit>, branches: &[Branch]) -> History {
+    pub fn new(commits: Vec<Commit>, branches: &[Branch]) -> History {
         let head = branches
             .iter()
             .find(|branch| branch.is_head)
@@ -72,7 +72,7 @@ impl History {
         history
     }
 
-    pub(super) fn rows(&self) -> Vec<usize> {
+    pub fn rows(&self) -> Vec<usize> {
         let mut rows = visible(&self.tree, &self.collapsed);
 
         if self.local_only {
@@ -82,7 +82,7 @@ impl History {
         rows
     }
 
-    pub(super) fn set_branches(&mut self, branches: &[Branch], shown: Option<&str>) {
+    pub fn set_branches(&mut self, branches: &[Branch], shown: Option<&str>) {
         self.tree = branch_entries(branches);
         self.collapsed = vec![false; self.tree.len()];
         self.is_local = (0..self.tree.len())
@@ -102,7 +102,7 @@ impl History {
     }
 }
 
-pub(super) fn draw_log(
+pub fn draw_log(
     frame: &mut Frame,
     area: Rect,
     history: &History,
@@ -327,7 +327,7 @@ fn refs_label(refs: &str, cols: usize) -> String {
     }
 }
 
-pub(super) fn clip(text: &str, cols: usize) -> &str {
+pub fn clip(text: &str, cols: usize) -> &str {
     let mut used = 0;
 
     for (i, c) in text.char_indices() {
@@ -341,7 +341,7 @@ pub(super) fn clip(text: &str, cols: usize) -> &str {
     text
 }
 
-pub(super) fn draw_head(frame: &mut Frame, area: Rect, head: &[Line<'static>]) {
+pub fn draw_head(frame: &mut Frame, area: Rect, head: &[Line<'static>]) {
     if area.height == 0 {
         return;
     }
@@ -377,7 +377,7 @@ fn head_picks(len: usize, room: usize) -> Vec<Option<usize>> {
     out
 }
 
-pub(super) fn log_key(state: &mut State, code: KeyCode) {
+pub fn log_key(state: &mut State, code: KeyCode) {
     if code == KeyCode::Char('/') {
         let nav = state.work.nav;
         let target = target_of(true, false, state.history.focus, nav.focus);
@@ -405,11 +405,7 @@ pub(super) fn log_key(state: &mut State, code: KeyCode) {
     }
 }
 
-pub(super) fn history_key(
-    history: &mut History,
-    code: KeyCode,
-    branches: &[Branch],
-) -> io::Result<Act> {
+pub fn history_key(history: &mut History, code: KeyCode, branches: &[Branch]) -> io::Result<Act> {
     if code == KeyCode::Char('\\') {
         history.show_branches = !history.show_branches;
         history.focus = if history.show_branches {
@@ -462,7 +458,7 @@ fn commit_key(at: usize, code: KeyCode, count: usize) -> usize {
     }
 }
 
-pub(super) fn follow_branch(history: &mut History, branches: &[Branch]) -> io::Result<()> {
+pub fn follow_branch(history: &mut History, branches: &[Branch]) -> io::Result<()> {
     if let Some(branch) = history.tree.get(history.entry).and_then(|entry| entry.file)
         && history.branch != Some(branch)
     {
@@ -472,11 +468,7 @@ pub(super) fn follow_branch(history: &mut History, branches: &[Branch]) -> io::R
     Ok(())
 }
 
-pub(super) fn show_branch(
-    history: &mut History,
-    branches: &[Branch],
-    branch: usize,
-) -> io::Result<()> {
+pub fn show_branch(history: &mut History, branches: &[Branch], branch: usize) -> io::Result<()> {
     history.commits = diff::log(&branches[branch].refname)?;
     history.branch = Some(branch);
     history.at = 0;
@@ -546,7 +538,7 @@ fn commit_head(commit: &Commit, detail: &Detail, files: &[FileStat]) -> Vec<Line
     out
 }
 
-pub(super) fn trailer_start(body: &[&str]) -> usize {
+pub fn trailer_start(body: &[&str]) -> usize {
     let start = body
         .iter()
         .rposition(|line| line.trim().is_empty())
@@ -582,7 +574,7 @@ fn tags(refs: &str) -> String {
     }
 }
 
-pub(super) fn scroll_log(history: &mut History, height: usize, down: bool) {
+pub fn scroll_log(history: &mut History, height: usize, down: bool) {
     let top_max = history.commits.len().saturating_sub(height);
 
     history.top = if down {

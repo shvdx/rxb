@@ -8,27 +8,27 @@ use serde_json::{Value, json};
 use crate::diff::state_dir;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Side {
+pub enum Side {
     Left,
     Right,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ReviewEvent {
+pub enum ReviewEvent {
     Comment,
     Approve,
     RequestChanges,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Draft {
-    pub(super) path: String,
-    pub(super) start: (Side, u32),
-    pub(super) end: (Side, u32),
-    pub(super) body: String,
+pub struct Draft {
+    pub path: String,
+    pub start: (Side, u32),
+    pub end: (Side, u32),
+    pub body: String,
 }
 
-pub(super) fn review_key(url: &str) -> Option<String> {
+pub fn review_key(url: &str) -> Option<String> {
     let rest = url.strip_prefix("https://")?;
     let parts: Vec<&str> = rest.split('/').collect();
 
@@ -41,7 +41,7 @@ pub(super) fn review_key(url: &str) -> Option<String> {
     Some(format!("{host}-{owner}-{repo}-{number}"))
 }
 
-pub(super) fn load_drafts(key: &str) -> io::Result<Vec<Draft>> {
+pub fn load_drafts(key: &str) -> io::Result<Vec<Draft>> {
     let Some(path) = drafts_path(key) else {
         return Ok(Vec::new());
     };
@@ -90,7 +90,7 @@ fn parse_draft(item: &Value) -> io::Result<Draft> {
     })
 }
 
-pub(super) fn side_of(name: &str) -> io::Result<Side> {
+pub fn side_of(name: &str) -> io::Result<Side> {
     match name {
         "LEFT" => Ok(Side::Left),
         "RIGHT" => Ok(Side::Right),
@@ -98,7 +98,7 @@ pub(super) fn side_of(name: &str) -> io::Result<Side> {
     }
 }
 
-pub(super) fn save_drafts(key: &str, drafts: &[Draft]) -> io::Result<()> {
+pub fn save_drafts(key: &str, drafts: &[Draft]) -> io::Result<()> {
     let Some(path) = drafts_path(key) else {
         return Err(io::Error::other("no state directory for pending comments"));
     };
@@ -143,12 +143,7 @@ fn side_name(side: Side) -> &'static str {
     }
 }
 
-pub(super) fn review_payload(
-    head: &str,
-    event: ReviewEvent,
-    body: &str,
-    drafts: &[Draft],
-) -> String {
+pub fn review_payload(head: &str, event: ReviewEvent, body: &str, drafts: &[Draft]) -> String {
     assert!(!head.is_empty());
 
     let event = match event {

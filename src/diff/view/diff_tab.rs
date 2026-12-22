@@ -5,7 +5,7 @@ const PANE_COLS_MAX: usize = 40;
 const _: () = assert!(PANE_COLS_MIN <= PANE_COLS_MAX);
 const SECTION_BANDS: [u16; 4] = [1, 0, 1, 1];
 
-pub(super) fn sections_tree(
+pub fn sections_tree(
     lines: &[diff::Line],
     files: &[FileStat],
     stages: &[Stage],
@@ -50,7 +50,7 @@ fn part_tree(lines: &[diff::Line], files: &[FileStat], mut picked: Vec<usize>) -
         .collect()
 }
 
-pub(super) fn files_under(tree: &[Entry], entry: usize) -> Vec<usize> {
+pub fn files_under(tree: &[Entry], entry: usize) -> Vec<usize> {
     if let Some(file) = tree[entry].file {
         return vec![file];
     }
@@ -64,7 +64,7 @@ pub(super) fn files_under(tree: &[Entry], entry: usize) -> Vec<usize> {
         .collect()
 }
 
-pub(super) fn reload_work(work: &mut Screen, keep_file: bool) -> io::Result<()> {
+pub fn reload_work(work: &mut Screen, keep_file: bool) -> io::Result<()> {
     let patch = Patch::work(diff::work()?);
     let old = mem::replace(work, Screen::new(patch));
     let tree = &work.patch.tree;
@@ -127,7 +127,7 @@ fn same_file(old: &Patch, file: usize, new: &Patch) -> Option<usize> {
         .find(|&file| new.stages[file] == stage && file_path(&new.lines, new.files[file]) == path)
 }
 
-pub(super) fn list_width(patch: &Patch, branch_cols: usize, width: usize) -> usize {
+pub fn list_width(patch: &Patch, branch_cols: usize, width: usize) -> usize {
     let widest = patch
         .tree
         .iter()
@@ -210,7 +210,7 @@ fn entry_label<'a>(
     Line::from(spans)
 }
 
-pub(super) fn pane_width(widest: usize, width: usize) -> usize {
+pub fn pane_width(widest: usize, width: usize) -> usize {
     if width < 80 {
         return 0;
     }
@@ -220,7 +220,7 @@ pub(super) fn pane_width(widest: usize, width: usize) -> usize {
         .min(width / 3)
 }
 
-pub(super) fn draw_files(
+pub fn draw_files(
     frame: &mut Frame,
     area: Rect,
     patch: &Patch,
@@ -367,7 +367,7 @@ fn section_heights<const N: usize>(height: u16, needs: [u16; N]) -> [u16; N] {
     out
 }
 
-pub(super) fn draw_band(
+pub fn draw_band(
     frame: &mut Frame,
     area: Rect,
     title: &str,

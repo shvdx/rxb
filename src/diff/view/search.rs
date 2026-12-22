@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Target {
+pub enum Target {
     Diff,
     Files,
     Branches,
@@ -9,10 +9,10 @@ pub(super) enum Target {
     Pulls,
 }
 
-pub(super) struct Prompt {
+pub struct Prompt {
     typed: String,
     before: String,
-    pub(super) target: Target,
+    pub target: Target,
 
     nav: Nav,
     entry: usize,
@@ -22,7 +22,7 @@ pub(super) struct Prompt {
 }
 
 impl Prompt {
-    pub(super) fn new(target: Target, nav: Nav, history: &History, pull: usize) -> Prompt {
+    pub fn new(target: Target, nav: Nav, history: &History, pull: usize) -> Prompt {
         Prompt {
             typed: String::new(),
             before: diff::find::query(),
@@ -44,7 +44,7 @@ impl Prompt {
     }
 }
 
-pub(super) fn prompt_key(state: &mut State, layout: &Layout, code: KeyCode) -> io::Result<()> {
+pub fn prompt_key(state: &mut State, layout: &Layout, code: KeyCode) -> io::Result<()> {
     let Some(prompt) = state.prompt.as_mut() else {
         return Ok(());
     };
@@ -174,7 +174,7 @@ fn prompt_seek(
     }
 }
 
-pub(super) fn seek(
+pub fn seek(
     lines: &[diff::Line],
     split_rows: Option<&[Row]>,
     range: Range<usize>,
@@ -215,7 +215,7 @@ fn is_hit(lines: &[diff::Line], split_rows: Option<&[Row]>, at: usize, query: &s
     }
 }
 
-pub(super) fn seek_list(
+pub fn seek_list(
     count: usize,
     from: usize,
     forward: bool,
@@ -237,12 +237,7 @@ pub(super) fn seek_list(
     }
 }
 
-pub(super) fn step(
-    count: usize,
-    at: usize,
-    forward: bool,
-    hit: impl Fn(usize) -> bool,
-) -> Option<usize> {
+pub fn step(count: usize, at: usize, forward: bool, hit: impl Fn(usize) -> bool) -> Option<usize> {
     if count == 0 {
         return None;
     }
@@ -256,17 +251,17 @@ pub(super) fn step(
     seek_list(count, from, forward, hit)
 }
 
-pub(super) fn name_hit(entry: &Entry, query: &str) -> bool {
+pub fn name_hit(entry: &Entry, query: &str) -> bool {
     !diff::find::matches(&entry.name, query).is_empty()
 }
 
-pub(super) fn commit_hit(commit: &Commit, query: &str) -> bool {
+pub fn commit_hit(commit: &Commit, query: &str) -> bool {
     [&commit.sha, &commit.author, &commit.refs, &commit.subject]
         .iter()
         .any(|text| !diff::find::matches(text, query).is_empty())
 }
 
-pub(super) fn target_of(in_log: bool, in_branches: bool, pane: Pane, focus: Focus) -> Target {
+pub fn target_of(in_log: bool, in_branches: bool, pane: Pane, focus: Focus) -> Target {
     match (in_log, pane, focus) {
         _ if in_branches => Target::Branches,
         (true, Pane::Branches, _) => Target::Branches,
@@ -276,7 +271,7 @@ pub(super) fn target_of(in_log: bool, in_branches: bool, pane: Pane, focus: Focu
     }
 }
 
-pub(super) fn search_count(
+pub fn search_count(
     target: Target,
     patch: &Patch,
     collapsed: &[bool],
@@ -329,7 +324,7 @@ fn found_count(
     format!("{nth}/{total}")
 }
 
-pub(super) fn tally(count: usize, at: usize, hit: impl Fn(usize) -> bool) -> String {
+pub fn tally(count: usize, at: usize, hit: impl Fn(usize) -> bool) -> String {
     let total = (0..count).filter(|&k| hit(k)).count();
 
     if total == 0 {
@@ -341,7 +336,7 @@ pub(super) fn tally(count: usize, at: usize, hit: impl Fn(usize) -> bool) -> Str
     format!("{nth}/{total}")
 }
 
-pub(super) fn find_title(query: &str, is_typing: bool, count: &str) -> Line<'static> {
+pub fn find_title(query: &str, is_typing: bool, count: &str) -> Line<'static> {
     let text = Style::new().fg(Color::Reset);
     let caret = if is_typing { "▏" } else { "" };
 
@@ -353,7 +348,7 @@ pub(super) fn find_title(query: &str, is_typing: bool, count: &str) -> Line<'sta
     .right_aligned()
 }
 
-pub(super) fn lit(text: &str, style: Style) -> Vec<Span<'static>> {
+pub fn lit(text: &str, style: Style) -> Vec<Span<'static>> {
     let found = diff::find::ranges(text);
     let hit = Style {
         bg: Some(palette::tints().found),

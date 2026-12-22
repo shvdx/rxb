@@ -10,28 +10,28 @@ use crate::diff::gh::{self, Thread, ThreadAct};
 const THREAD_COLS_MAX: u16 = 84;
 const THREAD_MARK_COLS: usize = 2;
 
-pub(super) struct ThreadPick {
+pub struct ThreadPick {
     threads: Vec<usize>,
     at: usize,
 }
 
-pub(super) struct Acting {
-    pub(super) doing: &'static str,
-    pub(super) started: &'static str,
+pub struct Acting {
+    pub doing: &'static str,
+    pub started: &'static str,
     done: &'static str,
     failed: &'static str,
     receiver: Receiver<io::Result<Vec<Thread>>>,
 }
 
 impl ThreadPick {
-    pub(super) fn new(threads: Vec<usize>) -> ThreadPick {
+    pub fn new(threads: Vec<usize>) -> ThreadPick {
         assert!(!threads.is_empty());
 
         ThreadPick { threads, at: 0 }
     }
 }
 
-pub(super) fn acting(number: u32, thread: &Thread, act: ThreadAct) -> Acting {
+pub fn acting(number: u32, thread: &Thread, act: ThreadAct) -> Acting {
     let (doing, started, done, failed) = match act {
         ThreadAct::Reply(_) => (
             "replying",
@@ -63,10 +63,7 @@ pub(super) fn acting(number: u32, thread: &Thread, act: ThreadAct) -> Acting {
     }
 }
 
-pub(super) fn sync_acting(
-    acting: &mut Option<Acting>,
-    threads: &mut Vec<Thread>,
-) -> Option<Synced> {
+pub fn sync_acting(acting: &mut Option<Acting>, threads: &mut Vec<Thread>) -> Option<Synced> {
     let running = acting.as_ref()?;
     let acted = match running.receiver.try_recv() {
         Ok(acted) => acted,
@@ -87,7 +84,7 @@ pub(super) fn sync_acting(
     }
 }
 
-pub(super) fn threads_at_cursor(patch: &Patch, nav: Nav, threads: &[Thread]) -> Vec<usize> {
+pub fn threads_at_cursor(patch: &Patch, nav: Nav, threads: &[Thread]) -> Vec<usize> {
     let count = if nav.is_split {
         patch.rows.len()
     } else {
@@ -111,11 +108,7 @@ pub(super) fn threads_at_cursor(patch: &Patch, nav: Nav, threads: &[Thread]) -> 
         .collect()
 }
 
-pub(super) fn thread_key(
-    pick: &mut Option<ThreadPick>,
-    threads: &[Thread],
-    code: KeyCode,
-) -> PullFlow {
+pub fn thread_key(pick: &mut Option<ThreadPick>, threads: &[Thread], code: KeyCode) -> PullFlow {
     let Some(picked) = pick.as_mut() else {
         return PullFlow::Done;
     };
@@ -179,7 +172,7 @@ fn reply_template(thread: &Thread) -> String {
     )
 }
 
-pub(super) fn thread_span(thread: &Thread) -> LineSpan {
+pub fn thread_span(thread: &Thread) -> LineSpan {
     LineSpan {
         path: thread.path.clone(),
         start: thread.start,
@@ -187,12 +180,7 @@ pub(super) fn thread_span(thread: &Thread) -> LineSpan {
     }
 }
 
-pub(super) fn draw_thread_pick(
-    frame: &mut Frame,
-    area: Rect,
-    pick: &ThreadPick,
-    threads: &[Thread],
-) {
+pub fn draw_thread_pick(frame: &mut Frame, area: Rect, pick: &ThreadPick, threads: &[Thread]) {
     let width = THREAD_COLS_MAX.min(area.width.saturating_sub(4));
     let cols = (width as usize).saturating_sub(2 + THREAD_MARK_COLS);
     let (rows, ranges) = pick_rows(pick, threads, cols);

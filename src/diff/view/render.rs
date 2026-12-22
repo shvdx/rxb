@@ -4,7 +4,7 @@ const NOTE_GUTTER_COLS: usize = "1234 1234 ".len();
 const SIDE_GUTTER_COLS: usize = "1234 ".len();
 const THREAD_HINT: &str = " enter reply · resolve ";
 
-pub(super) fn draw_screen(
+pub fn draw_screen(
     frame: &mut Frame,
     area: Rect,
     state: &State,
@@ -205,7 +205,7 @@ fn draw_lines(frame: &mut Frame, area: Rect, top: u16, lines: Vec<Line>) -> u16 
     y - top
 }
 
-pub(super) fn row<'a>(
+pub fn row<'a>(
     line: &'a diff::Line,
     marks: &[Range<usize>],
     colors: &[(Range<usize>, Color)],
@@ -257,7 +257,7 @@ pub(super) fn row<'a>(
     }
 }
 
-pub(super) fn row_note_rows(notes: &[Vec<LineNote>], row: Row, cols: usize) -> Vec<Line<'static>> {
+pub fn row_note_rows(notes: &[Vec<LineNote>], row: Row, cols: usize) -> Vec<Line<'static>> {
     let (old, new) = match row {
         Row::Wide(i) => (None, Some(i)),
         Row::Pair(old, new) => (old, new),
@@ -272,7 +272,7 @@ pub(super) fn row_note_rows(notes: &[Vec<LineNote>], row: Row, cols: usize) -> V
     rows
 }
 
-pub(super) fn note_rows(notes: &[LineNote], cols: usize) -> Vec<Line<'static>> {
+pub fn note_rows(notes: &[LineNote], cols: usize) -> Vec<Line<'static>> {
     let indent = " ".repeat(NOTE_GUTTER_COLS);
     let muted = Style::new().fg(palette::tints().muted);
     let room = cols.saturating_sub(NOTE_GUTTER_COLS + 2);
@@ -373,7 +373,7 @@ fn tinted(line: Line<'_>, style: Style) -> Line<'_> {
     }
 }
 
-pub(super) fn split<'a>(
+pub fn split<'a>(
     text: &'a str,
     window: Range<usize>,
     marks: &[Range<usize>],
@@ -536,7 +536,7 @@ fn draw_pair(
     y - top
 }
 
-pub(super) fn side<'a>(
+pub fn side<'a>(
     line: &'a diff::Line,
     marks: &[Range<usize>],
     colors: &[(Range<usize>, Color)],
@@ -632,7 +632,7 @@ fn cursor_bg(line: &diff::Line) -> Color {
     }
 }
 
-pub(super) fn tint(frame: &mut Frame, area: Rect, bg: Color) {
+pub fn tint(frame: &mut Frame, area: Rect, bg: Color) {
     let found = palette::tints().found;
     let buffer = frame.buffer_mut();
     let area = area.intersection(buffer.area);
