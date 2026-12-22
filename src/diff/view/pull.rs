@@ -614,7 +614,7 @@ pub fn prepare_pull(opened: &mut Opened, width: usize, cap: usize) {
     }
 
     let mut lines = head_lines(view, tab, width);
-    let rule = Line::styled("─".repeat(width), Style::new().fg(palette::tints().rule));
+    let rule = Line::styled("─".repeat(width), palette::rule());
     let room = cap.saturating_sub(lines.len() + 2 + MESSAGE_ROWS_MIN);
     let rows = view.screens.len().min(room).min(COMMIT_ROWS_MAX);
 
@@ -657,7 +657,7 @@ fn tab_counts(detail: &PrDetail) -> [usize; 3] {
 
 fn pull_head(detail: &PrDetail, width: usize) -> Line<'static> {
     let pr = &detail.pr;
-    let muted = Style::new().fg(palette::tints().muted);
+    let muted = palette::muted();
     let (state, color) = match (pr.state, pr.is_draft) {
         (PrState::Open, true) => ("draft", palette::tints().muted),
         (PrState::Open, false) => ("open", Color::Green),
@@ -695,7 +695,7 @@ fn pull_head(detail: &PrDetail, width: usize) -> Line<'static> {
 
 fn summary_line(view: &PullView) -> Line<'static> {
     let detail = &view.detail;
-    let muted = Style::new().fg(palette::tints().muted);
+    let muted = palette::muted();
     let files = view.screens[0]
         .as_ref()
         .map_or(0, |screen| screen.patch.files.len());
@@ -748,7 +748,7 @@ fn verdict_span(verdict: Verdict) -> Span<'static> {
 }
 
 fn checks_line(checks: &[Checks]) -> Line<'static> {
-    let muted = Style::new().fg(palette::tints().muted);
+    let muted = palette::muted();
 
     if checks.is_empty() {
         return Line::from(Span::styled("no checks", muted));
@@ -783,7 +783,7 @@ fn checks_line(checks: &[Checks]) -> Line<'static> {
 
 fn tabs_line(counts: [usize; 3], active: usize) -> Line<'static> {
     let (bg, text) = palette::tints().tab_bands[PRS_BAND];
-    let muted = Style::new().fg(palette::tints().muted);
+    let muted = palette::muted();
 
     let mut spans = vec![Span::raw(" ")];
 
@@ -806,7 +806,7 @@ fn tabs_line(counts: [usize; 3], active: usize) -> Line<'static> {
 }
 
 fn commit_rows(view: &PullView, rows: usize) -> Vec<Line<'static>> {
-    let muted = Style::new().fg(palette::tints().muted);
+    let muted = palette::muted();
     let select = Style::new().bg(palette::tints().select);
 
     let commits = &view.detail.commits;
@@ -885,19 +885,19 @@ fn count_rule(pick: usize, count: usize, width: usize) -> Line<'static> {
     assert!(pick > 0);
     assert!(pick <= count);
 
-    let rule = Style::new().fg(palette::tints().rule);
+    let rule = palette::rule();
     let label = format!(" {pick}/{count} ");
     let tail = width.saturating_sub(label.width() + 2);
 
     Line::from(vec![
         Span::styled("──", rule),
-        Span::styled(label, Style::new().fg(palette::tints().muted)),
+        Span::styled(label, palette::muted()),
         Span::styled("─".repeat(tail), rule),
     ])
 }
 
 fn message_lines(commit: &PrCommit, width: usize, room: usize) -> Vec<Line<'static>> {
-    let muted = Style::new().fg(palette::tints().muted);
+    let muted = palette::muted();
     let cols = width.saturating_sub(1);
     let body: Vec<&str> = commit.body.lines().collect();
     let trailers = trailer_start(&body);
@@ -1061,7 +1061,7 @@ fn empty_page(tab: PullTab) -> &'static str {
 
 fn overview_page(view: &PullView, width: usize) -> (Vec<Line<'static>>, Vec<PageItem>) {
     let detail = &view.detail;
-    let muted = Style::new().fg(palette::tints().muted);
+    let muted = palette::muted();
 
     let mut lines = Vec::new();
 
@@ -1095,7 +1095,7 @@ fn overview_page(view: &PullView, width: usize) -> (Vec<Line<'static>>, Vec<Page
 
     if !detail.notes.is_empty() {
         let bold = Style::new().add_modifier(Modifier::BOLD);
-        let rule = Style::new().fg(palette::tints().rule);
+        let rule = palette::rule();
 
         lines.push(Line::raw(""));
         lines.push(Line::from(Span::styled(
@@ -1131,7 +1131,7 @@ fn shifted(items: Vec<PageItem>, base: usize) -> impl Iterator<Item = PageItem> 
 }
 
 fn pending_lines(view: &PullView, width: usize) -> (Vec<Line<'static>>, Vec<PageItem>) {
-    let muted = Style::new().fg(palette::tints().muted);
+    let muted = palette::muted();
     let yellow = Style::new().fg(Color::Yellow);
 
     let mut lines = Vec::new();
@@ -1181,7 +1181,7 @@ fn draft_span(draft: &Draft) -> LineSpan {
 }
 
 fn notes_lines(detail: &PrDetail, width: usize) -> (Vec<Line<'static>>, Vec<PageItem>) {
-    let muted = Style::new().fg(palette::tints().muted);
+    let muted = palette::muted();
     let indent = " ".repeat(NOTE_INDENT);
 
     let mut lines = Vec::new();
@@ -1229,7 +1229,7 @@ fn review_comment_lines(
 ) -> (Vec<Line<'static>>, Vec<PageItem>) {
     assert!(!review.is_empty());
 
-    let muted = Style::new().fg(palette::tints().muted);
+    let muted = palette::muted();
     let indent = " ".repeat(NOTE_INDENT);
     let body_indent = " ".repeat(NOTE_INDENT * 2);
 

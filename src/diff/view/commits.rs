@@ -348,10 +348,10 @@ pub fn draw_head(frame: &mut Frame, area: Rect, head: &[Line<'static>]) {
 
     let block = Block::new()
         .borders(Borders::BOTTOM)
-        .border_style(Style::new().fg(palette::tints().rule));
+        .border_style(palette::rule());
     let inner = block.inner(area);
     let picks = head_picks(head.len(), inner.height as usize);
-    let more = Line::styled(" …", Style::new().fg(palette::tints().muted));
+    let more = Line::styled(" …", palette::muted());
 
     frame.render_widget(block, area);
 
@@ -495,7 +495,7 @@ fn commit_head(commit: &Commit, detail: &Detail, files: &[FileStat]) -> Vec<Line
     let added: u32 = files.iter().map(|stat| stat.added).sum();
     let removed: u32 = files.iter().map(|stat| stat.removed).sum();
 
-    let muted = Style::new().fg(palette::tints().muted);
+    let muted = palette::muted();
     let mut out = vec![Line::styled(
         format!(" {}", commit.subject),
         Style::new().add_modifier(Modifier::BOLD),

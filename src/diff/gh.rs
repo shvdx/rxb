@@ -349,20 +349,22 @@ pub fn load(
 ) -> Receiver<io::Result<Vec<PrPage>>> {
     assert!(!wanted.is_empty());
 
-    let (sender, receiver) = mpsc::channel();
-
-    thread::spawn(move || {
-        let pages = thread::scope(|scope| {
+    background(move || {
+        thread::scope(|scope| {
             let handles: Vec<_> = wanted
                 .into_iter()
                 .map(|(state, after)| scope.spawn(move || page_of(root, state, after)))
                 .collect();
 
             handles.into_iter().map(joined).collect()
-        });
+        })
+    })
+}
 
-        _ = sender.send(pages);
-    });
+fn background<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
+    let (sender, receiver) = mpsc::channel();
+
+    thread::spawn(move || _ = sender.send(work()));
 
     receiver
 }
@@ -591,11 +593,7 @@ fn ago(count: u64, unit: &str) -> String {
 }
 
 pub fn load_pr(root: &'static Path, number: u32) -> Receiver<io::Result<(PrDetail, String)>> {
-    let (sender, receiver) = mpsc::channel();
-
-    thread::spawn(move || _ = sender.send(pr_with_diff(root, number)));
-
-    receiver
+    background(move || pr_with_diff(root, number))
 }
 
 fn pr_with_diff(root: &Path, number: u32) -> io::Result<(PrDetail, String)> {
@@ -940,29 +938,20 @@ fn thread_comment_of(comment: &Value, now: u64) -> io::Result<ThreadComment> {
 pub fn load_commit_diff(root: &'static Path, oid: String) -> Receiver<io::Result<String>> {
     assert!(!oid.is_empty());
 
-    let (sender, receiver) = mpsc::channel();
-
-    thread::spawn(move || {
+    background(move || {
         let path = format!("repos/{{owner}}/{{repo}}/commits/{oid}");
         let accept = "Accept: application/vnd.github.diff";
 
-        _ = sender.send(gh(root, &["api", "-H", accept, &path]));
-    });
-
-    receiver
+        gh(root, &["api", "-H", accept, &path])
+    })
 }
 
 pub fn load_steps(root: &'static Path, job: u64) -> Receiver<io::Result<RunSteps>> {
-    let (sender, receiver) = mpsc::channel();
-
-    thread::spawn(move || {
+    background(move || {
         let path = format!("repos/{{owner}}/{{repo}}/actions/jobs/{job}");
-        let steps = gh(root, &["api", &path]).and_then(|json| parse_steps(&json));
 
-        _ = sender.send(steps);
-    });
-
-    receiver
+        gh(root, &["api", &path]).and_then(|json| parse_steps(&json))
+    })
 }
 
 fn parse_steps(json: &str) -> io::Result<RunSteps> {
@@ -1007,16 +996,12 @@ pub fn submit_review(
 ) -> Receiver<io::Result<()>> {
     assert!(number > 0);
 
-    let (sender, receiver) = mpsc::channel();
-
-    thread::spawn(move || {
+    background(move || {
         let path = format!("repos/{{owner}}/{{repo}}/pulls/{number}/reviews");
         let args = ["api", "-X", "POST", &path, "--input", "-"];
 
-        _ = sender.send(gh_with(root, &args, Some(&payload)).map(drop));
-    });
-
-    receiver
+        gh_with(root, &args, Some(&payload)).map(drop)
+    })
 }
 
 pub fn post_comment(
@@ -1027,22 +1012,17 @@ pub fn post_comment(
     assert!(number > 0);
     assert!(!body.trim().is_empty());
 
-    let (sender, receiver) = mpsc::channel();
-
-    thread::spawn(move || {
+    background(move || {
         let number = number.to_string();
         let args = ["pr", "comment", &number, "--body-file", "-"];
-        let notes = gh_with(root, &args, Some(&body)).and_then(|_| {
+
+        gh_with(root, &args, Some(&body)).and_then(|_| {
             let json = gh(root, &["pr", "view", &number, "--json", "reviews,comments"])?;
             let item: Value = serde_json::from_str(&json).map_err(io::Error::other)?;
 
             notes_of(&item, now_seconds())
-        });
-
-        _ = sender.send(notes);
-    });
-
-    receiver
+        })
+    })
 }
 
 pub fn act_on_thread(
@@ -1054,9 +1034,7 @@ pub fn act_on_thread(
     assert!(number > 0);
     assert!(!thread.is_empty());
 
-    let (sender, receiver) = mpsc::channel();
-
-    thread::spawn(move || {
+    background(move || {
         let thread = format!("thread={thread}");
         let (mutation, body) = match &act {
             ThreadAct::Reply(body) => (REPLY_MUTATION, Some(format!("body={body}"))),
@@ -1071,20 +1049,14 @@ pub fn act_on_thread(
             args.extend(["-f", body]);
         }
 
-        let acted = gh(root, &args).and_then(|_| threads_of(root, &number.to_string()));
-
-        _ = sender.send(acted);
-    });
-
-    receiver
+        gh(root, &args).and_then(|_| threads_of(root, &number.to_string()))
+    })
 }
 
 pub fn finish_pr(root: &'static Path, number: u32, finish: Finish) -> Receiver<io::Result<()>> {
     assert!(number > 0);
 
-    let (sender, receiver) = mpsc::channel();
-
-    thread::spawn(move || {
+    background(move || {
         let number = number.to_string();
         let args: &[&str] = match finish {
             Finish::Merge => &["pr", "merge", &number, "--merge"],
@@ -1093,10 +1065,8 @@ pub fn finish_pr(root: &'static Path, number: u32, finish: Finish) -> Receiver<i
             Finish::Close => &["pr", "close", &number],
         };
 
-        _ = sender.send(gh(root, args).map(drop));
-    });
-
-    receiver
+        gh(root, args).map(drop)
+    })
 }
 
 #[cfg(test)]

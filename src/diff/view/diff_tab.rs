@@ -235,7 +235,7 @@ pub fn draw_files(
 
     let block = Block::new()
         .borders(Borders::RIGHT)
-        .border_style(Style::new().fg(palette::tints().rule));
+        .border_style(palette::rule());
     let inner = block.inner(area);
 
     let shown = visible(&patch.tree, collapsed);

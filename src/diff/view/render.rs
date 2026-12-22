@@ -116,10 +116,7 @@ fn hint_threads(frame: &mut Frame, view: Rect, patch: &Patch, nav: Nav, drawn: &
         height: 1,
     };
 
-    frame.render_widget(
-        Line::styled(THREAD_HINT, Style::new().fg(palette::tints().muted)),
-        hint,
-    );
+    frame.render_widget(Line::styled(THREAD_HINT, palette::muted()), hint);
 }
 
 fn note_spots(patch: &Patch, is_split: bool, at: usize, cols: usize) -> Vec<(usize, usize)> {
@@ -215,10 +212,7 @@ pub fn row<'a>(
         diff::Line::File(path) => vec![
             Line::styled(path.as_ref(), Style::new().fg(Color::Cyan)).add_modifier(Modifier::BOLD),
         ],
-        diff::Line::Hunk(text) => vec![Line::styled(
-            text.as_ref(),
-            Style::new().fg(palette::tints().muted),
-        )],
+        diff::Line::Hunk(text) => vec![Line::styled(text.as_ref(), palette::muted())],
         diff::Line::Same { old, new, line } => wrapped(
             gutter(Some(*old), Some(*new)),
             ' ',
@@ -248,12 +242,9 @@ pub fn row<'a>(
         ),
         diff::Line::Rename(from) => vec![Line::styled(
             format!("renamed from {from}"),
-            Style::new().fg(palette::tints().muted),
+            palette::muted(),
         )],
-        diff::Line::Note(text) => vec![Line::styled(
-            text.as_ref(),
-            Style::new().fg(palette::tints().muted),
-        )],
+        diff::Line::Note(text) => vec![Line::styled(text.as_ref(), palette::muted())],
     }
 }
 
@@ -274,7 +265,7 @@ pub fn row_note_rows(notes: &[Vec<LineNote>], row: Row, cols: usize) -> Vec<Line
 
 pub fn note_rows(notes: &[LineNote], cols: usize) -> Vec<Line<'static>> {
     let indent = " ".repeat(NOTE_GUTTER_COLS);
-    let muted = Style::new().fg(palette::tints().muted);
+    let muted = palette::muted();
     let room = cols.saturating_sub(NOTE_GUTTER_COLS + 2);
 
     let mut rows = Vec::new();
@@ -336,7 +327,7 @@ fn wrapped<'a>(
             let mark = format!("{mark} ");
 
             let mut spans = vec![
-                Span::styled(gutter, Style::new().fg(palette::tints().muted)),
+                Span::styled(gutter, palette::muted()),
                 Span::styled(mark, style),
             ];
             spans.extend(split(text, piece, marks, colors, style));
@@ -491,7 +482,7 @@ fn draw_pair(
     left: Vec<Line>,
     right: Vec<Line>,
 ) -> u16 {
-    let divider = Span::styled("│", Style::new().fg(palette::tints().rule));
+    let divider = Span::styled("│", palette::rule());
     let left_width = left_cols as u16;
     let mut left = left.into_iter();
     let mut right = right.into_iter();

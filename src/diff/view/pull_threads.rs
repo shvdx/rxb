@@ -222,10 +222,7 @@ pub fn draw_thread_pick(frame: &mut Frame, area: Rect, pick: &ThreadPick, thread
         height: 1,
     };
 
-    frame.render_widget(
-        Line::styled(hints, Style::new().fg(palette::tints().muted)),
-        footer,
-    );
+    frame.render_widget(Line::styled(hints, palette::muted()), footer);
 }
 
 fn pick_rows(
@@ -233,7 +230,7 @@ fn pick_rows(
     threads: &[Thread],
     cols: usize,
 ) -> (Vec<Line<'static>>, Vec<Range<usize>>) {
-    let muted = Style::new().fg(palette::tints().muted);
+    let muted = palette::muted();
 
     let mut rows = Vec::new();
     let mut ranges = Vec::new();

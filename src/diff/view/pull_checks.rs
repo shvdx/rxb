@@ -152,7 +152,7 @@ fn check_rows(list: &Checklist, runs: &[Run]) -> Vec<CheckRow> {
 }
 
 fn row_line(list: &Checklist, runs: &[Run], row: CheckRow, cols: (usize, usize)) -> Line<'static> {
-    let muted = Style::new().fg(palette::tints().muted);
+    let muted = palette::muted();
 
     match row {
         CheckRow::Workflow(r) => {

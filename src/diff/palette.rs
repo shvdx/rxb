@@ -3,7 +3,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use ratatui::style::Color;
+use ratatui::style::{Color, Style};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tints {
@@ -92,6 +92,14 @@ pub fn reload() -> bool {
 
 pub fn tints() -> Tints {
     *TINTS.read().expect("tints lock")
+}
+
+pub fn muted() -> Style {
+    Style::new().fg(tints().muted)
+}
+
+pub fn rule() -> Style {
+    Style::new().fg(tints().rule)
 }
 
 fn query() -> Option<Tints> {

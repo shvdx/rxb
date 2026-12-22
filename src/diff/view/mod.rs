@@ -869,7 +869,7 @@ fn frame_block(state: &State, layout: &Layout, width: u16) -> Block<'static> {
 
     let mut block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(palette::tints().rule))
+        .border_style(palette::rule())
         .title(tabs_title(state.tab, state.prs_only))
         .title_bottom(status_line);
 
@@ -1093,7 +1093,7 @@ fn hint_line(hints: &[&str], room: usize) -> Option<Line<'static>> {
         return None;
     }
 
-    let muted = Style::new().fg(palette::tints().muted);
+    let muted = palette::muted();
 
     Some(Line::from(Span::styled(text, muted)).right_aligned())
 }
@@ -1124,10 +1124,7 @@ fn draw_placeholder(frame: &mut Frame, area: Rect, tab: Tab) {
         height: 1.min(area.height),
         ..area
     };
-    let text = Line::styled(
-        format!("{name}: not built yet"),
-        Style::new().fg(palette::tints().muted),
-    );
+    let text = Line::styled(format!("{name}: not built yet"), palette::muted());
 
     frame.render_widget(text.centered(), middle);
 }

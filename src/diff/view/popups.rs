@@ -86,7 +86,7 @@ pub fn centered(area: Rect, width: u16, height: u16) -> Rect {
 pub fn draw_popup(frame: &mut Frame, popup: Rect, title: &str) -> Rect {
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(palette::tints().rule))
+        .border_style(palette::rule())
         .title(Line::styled(
             format!(" {title} "),
             Style::new().fg(Color::Reset),
@@ -170,7 +170,7 @@ pub fn draw_command(frame: &mut Frame, command: Option<&CommandLine>, commands: 
     let height = (rows as u16 + 3).min(area.height.saturating_sub(2));
 
     let text = Style::new().fg(Color::Reset);
-    let muted = Style::new().fg(palette::tints().muted);
+    let muted = palette::muted();
     let input = Line::from(vec![
         Span::styled(" :", text),
         Span::styled(command.typed.clone(), text.add_modifier(Modifier::BOLD)),

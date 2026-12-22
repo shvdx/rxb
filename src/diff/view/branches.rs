@@ -116,7 +116,7 @@ pub fn draw_branches(
 
     let block = Block::new()
         .borders(Borders::RIGHT)
-        .border_style(Style::new().fg(palette::tints().rule));
+        .border_style(palette::rule());
     let inner = block.inner(area);
     let shown = history.rows();
     let cursor = (history.focus == Pane::Branches).then_some(palette::tints().branch_select);

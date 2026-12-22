@@ -376,7 +376,7 @@ fn draw_filters(
 
     let block = Block::new()
         .borders(Borders::RIGHT)
-        .border_style(Style::new().fg(palette::tints().rule));
+        .border_style(palette::rule());
     let inner = block.inner(area);
     let statuses = Rect {
         height: (STATUSES.len() as u16).min(inner.height),
@@ -472,7 +472,7 @@ fn draw_filter_row(frame: &mut Frame, area: Rect, name: &str, count: &str, is_pi
         Span::raw(" "),
         Span::styled(clip(name, room).to_owned(), style),
     ]);
-    let count = Line::from(Span::styled(count, Style::new().fg(palette::tints().muted)));
+    let count = Line::from(Span::styled(count, palette::muted()));
 
     frame.render_widget(label, area);
     frame.render_widget(count.right_aligned(), area);
@@ -553,12 +553,12 @@ fn more_line(pulls: &Pulls) -> Line<'static> {
         format!(" ── {loaded} of {total} loaded · enter loads {PRS_PAGE} more ──")
     };
 
-    Line::styled(text, Style::new().fg(palette::tints().muted))
+    Line::styled(text, palette::muted())
 }
 
 pub fn draw_message(frame: &mut Frame, area: Rect, message: String) {
     let middle = row_rect(area, area.y + area.height / 2);
-    let text = Line::styled(message, Style::new().fg(palette::tints().muted));
+    let text = Line::styled(message, palette::muted());
 
     frame.render_widget(text.centered(), middle.intersection(area));
 }
@@ -590,7 +590,7 @@ fn pull_line(pr: &Pr, cols: PullCols, width: usize) -> (Line<'static>, Line<'sta
     let age = format!("{:<cols$}", pr.age, cols = cols.age);
     let author = clip(&pr.author, cols.author);
     let author = format!("{author}{}", " ".repeat(cols.author - author.width()));
-    let muted = Style::new().fg(palette::tints().muted);
+    let muted = palette::muted();
 
     let mut spans = vec![Span::raw(" ")];
 
