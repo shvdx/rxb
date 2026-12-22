@@ -27,10 +27,10 @@ use crate::{
 };
 
 const REFRESH: Duration = Duration::from_secs(1);
-const KEYS: &str = " j/k move · a add · b backlog · n next · s doing · d done · q quit";
+const KEYS: &str = " j/k move · a add · b backlog · n next · s doing · d done · p project · q quit";
 const CHOOSE_KEYS: &str = " j/k move · enter choose · esc cancel";
 const ADD_KEYS: &str = " enter save · esc cancel";
-const PROJECT_ROWS_MAX: usize = 8;
+const CHOICE_ROWS_MAX: usize = 8;
 const TITLE_WIDTH_MIN: usize = 24;
 
 #[derive(Default)]
@@ -38,7 +38,8 @@ enum Mode {
     #[default]
     List,
     Choose {
-        projects: Vec<Project>,
+        question: &'static str,
+        choices: Vec<Choice>,
         picked: usize,
     },
     Add {
@@ -56,11 +57,27 @@ impl Mode {
     }
 }
 
+enum Choice {
+    ShowAll,
+    Show(Project),
+    AddTo(Project),
+}
+
+impl Choice {
+    fn label(&self) -> (&str, &str) {
+        match self {
+            Choice::ShowAll => ("all", "every project"),
+            Choice::Show(project) | Choice::AddTo(project) => (&project.key, &project.name),
+        }
+    }
+}
+
 #[derive(Default)]
 struct Today {
     tasks: Vec<Task>,
     picked: usize,
     top: usize,
+    only: Option<Project>,
     mode: Mode,
     action_error: Option<String>,
     read_error: Option<String>,
@@ -126,7 +143,7 @@ impl Today {
         match self.mode {
             Mode::List => self.list_key(conn, key.code),
             Mode::Choose { .. } => {
-                self.choose_key(key.code);
+                self.choose_key(conn, key.code);
                 true
             }
             Mode::Add { .. } => {
@@ -142,6 +159,7 @@ impl Today {
             KeyCode::Char('j') | KeyCode::Down => self.pick(self.picked + 1),
             KeyCode::Char('k') | KeyCode::Up => self.pick(self.picked.saturating_sub(1)),
             KeyCode::Char('a') => self.start_add(conn),
+            KeyCode::Char('p') => self.start_show(conn),
             KeyCode::Char('b') => self.move_picked(conn, State::Backlog),
             KeyCode::Char('n') => self.move_picked(conn, State::Next),
             KeyCode::Char('s') => self.move_picked(conn, State::Doing),
@@ -168,44 +186,100 @@ impl Today {
     }
 
     fn start_add(&mut self, conn: &Connection) {
-        let mut projects = match db::projects(conn) {
-            Ok(projects) => projects,
-            Err(err) => {
-                self.action_error = Some(err.to_string());
-                return;
-            }
+        if let Some(project) = &self.only {
+            self.mode = Mode::add_to(project.clone());
+            return;
+        }
+
+        let Some(mut projects) = self.projects(conn) else {
+            return;
         };
 
-        match projects.len() {
-            0 => self.action_error = Some(NO_PROJECT.to_owned()),
-            1 => self.mode = Mode::add_to(projects.remove(0)),
-            _ => {
-                let likely = match self.tasks.get(self.picked) {
-                    Some(task) => Some(task.project.id),
-                    None => current_project(conn).ok().map(|project| project.id),
-                };
-                let picked = projects
-                    .iter()
-                    .position(|project| Some(project.id) == likely)
-                    .unwrap_or(0);
+        if projects.len() == 1 {
+            self.mode = Mode::add_to(projects.remove(0));
+            return;
+        }
 
-                self.mode = Mode::Choose { projects, picked };
+        let picked = self.likely_project(conn, &projects);
+
+        self.mode = Mode::Choose {
+            question: " new task in which project?",
+            choices: projects.into_iter().map(Choice::AddTo).collect(),
+            picked,
+        };
+    }
+
+    fn start_show(&mut self, conn: &Connection) {
+        let Some(projects) = self.projects(conn) else {
+            return;
+        };
+
+        let picked = match self.only {
+            Some(_) => 0,
+            None => self.likely_project(conn, &projects) + 1,
+        };
+
+        let mut choices = vec![Choice::ShowAll];
+        choices.extend(projects.into_iter().map(Choice::Show));
+
+        self.mode = Mode::Choose {
+            question: " show which project?",
+            choices,
+            picked,
+        };
+    }
+
+    fn projects(&mut self, conn: &Connection) -> Option<Vec<Project>> {
+        match db::projects(conn) {
+            Ok(projects) if projects.is_empty() => {
+                self.action_error = Some(NO_PROJECT.to_owned());
+                None
+            }
+            Ok(projects) => Some(projects),
+            Err(err) => {
+                self.action_error = Some(err.to_string());
+                None
             }
         }
     }
 
-    fn choose_key(&mut self, code: KeyCode) {
-        let Mode::Choose { projects, picked } = &mut self.mode else {
+    fn likely_project(&self, conn: &Connection, projects: &[Project]) -> usize {
+        let likely = match self.tasks.get(self.picked) {
+            Some(task) => Some(task.project.id),
+            None => current_project(conn).ok().map(|project| project.id),
+        };
+
+        projects
+            .iter()
+            .position(|project| Some(project.id) == likely)
+            .unwrap_or(0)
+    }
+
+    fn choose_key(&mut self, conn: &Connection, code: KeyCode) {
+        let Mode::Choose {
+            choices, picked, ..
+        } = &mut self.mode
+        else {
             return;
         };
 
         match code {
-            KeyCode::Char('j') | KeyCode::Down => *picked = (*picked + 1).min(projects.len() - 1),
+            KeyCode::Char('j') | KeyCode::Down => *picked = (*picked + 1).min(choices.len() - 1),
             KeyCode::Char('k') | KeyCode::Up => *picked = picked.saturating_sub(1),
             KeyCode::Esc => self.mode = Mode::List,
-            KeyCode::Enter => self.mode = Mode::add_to(projects.remove(*picked)),
+            KeyCode::Enter => match choices.remove(*picked) {
+                Choice::ShowAll => self.show(conn, None),
+                Choice::Show(project) => self.show(conn, Some(project)),
+                Choice::AddTo(project) => self.mode = Mode::add_to(project),
+            },
             _ => {}
         }
+    }
+
+    fn show(&mut self, conn: &Connection, only: Option<Project>) {
+        self.only = only;
+        self.mode = Mode::List;
+        self.refresh(conn);
     }
 
     fn add_key(&mut self, conn: &Connection, code: KeyCode) {
@@ -249,6 +323,11 @@ impl Today {
         let picked = self.tasks.get(self.picked).map(|task| task.id.clone());
 
         self.tasks = db::recent_tasks(conn).map_err(io::Error::other)?;
+
+        if let Some(only) = &self.only {
+            self.tasks.retain(|task| task.project.id == only.id);
+        }
+
         self.tasks
             .sort_by_key(|task| GROUPS.iter().position(|(_, state)| *state == task.state));
 
@@ -304,9 +383,13 @@ fn foot_lines(today: &Today, width: usize) -> (Vec<Line<'static>>, Option<u16>) 
 
     let keys = match &today.mode {
         Mode::List => KEYS,
-        Mode::Choose { projects, picked } => {
-            lines.push(Line::from(" new task in which project?").bold());
-            lines.extend(project_lines(projects, *picked));
+        Mode::Choose {
+            question,
+            choices,
+            picked,
+        } => {
+            lines.push(Line::from(*question).bold());
+            lines.extend(choice_lines(choices, *picked));
             CHOOSE_KEYS
         }
         Mode::Add { project, title } => {
@@ -330,15 +413,16 @@ fn foot_lines(today: &Today, width: usize) -> (Vec<Line<'static>>, Option<u16>) 
     (lines, cursor)
 }
 
-fn project_lines(projects: &[Project], picked: usize) -> Vec<Line<'static>> {
-    let key_width = projects.iter().map(|project| project.key.width()).max();
-    let top = (picked + 1).saturating_sub(PROJECT_ROWS_MAX);
-    let visible = projects.iter().enumerate().skip(top).take(PROJECT_ROWS_MAX);
+fn choice_lines(choices: &[Choice], picked: usize) -> Vec<Line<'static>> {
+    let key_width = choices.iter().map(|choice| choice.label().0.width()).max();
+    let top = (picked + 1).saturating_sub(CHOICE_ROWS_MAX);
+    let visible = choices.iter().enumerate().skip(top).take(CHOICE_ROWS_MAX);
 
     visible
-        .map(|(index, project)| {
-            let key = pad(&project.key, key_width.unwrap_or(0));
-            let text = Span::from(format!("{key}   {}", project.name));
+        .map(|(index, choice)| {
+            let (key, name) = choice.label();
+            let key = pad(key, key_width.unwrap_or(0));
+            let text = Span::from(format!("{key}   {name}"));
 
             picked_line(text, Color::Magenta, index == picked)
         })
@@ -362,11 +446,15 @@ fn tail(text: &str, width: usize) -> &str {
 fn summary(today: &Today) -> Line<'static> {
     let doing = today.count(State::Doing);
     let done = today.count(State::Done);
+    let project = match &today.only {
+        Some(project) => format!(" · {}", project.name),
+        None => String::new(),
+    };
 
     Line::from(vec![
         Span::from(" Today").bold(),
         Span::from(format!(
-            " · {doing} in progress · {done} done since yesterday"
+            "{project} · {doing} in progress · {done} done since yesterday"
         )),
     ])
 }
@@ -553,6 +641,28 @@ mod tests {
         assert_eq!(today.tasks[today.picked].id, "ARC-2");
         assert_eq!(today.tasks[today.picked].title, "quitting sd");
         assert!(matches!(today.mode, Mode::List));
+    }
+
+    #[test]
+    fn one_project_can_be_shown_and_added_to() {
+        let conn = conn_with(&["Login"]);
+        db::register(&conn, "ARC", "arc", "/arc").unwrap();
+        let mut today = Today::default();
+        today.load(&conn).unwrap();
+
+        press(&mut today, &conn, "pj");
+        today.on_key(&conn, KeyCode::Enter.into());
+        assert!(today.tasks.is_empty());
+        assert!(screen(&mut today, 60, 14)[0].starts_with(" Today · arc · 0 in progress"));
+
+        press(&mut today, &conn, "aUpload");
+        today.on_key(&conn, KeyCode::Enter.into());
+        assert_eq!(today.tasks.len(), 1);
+        assert_eq!(today.tasks[0].id, "ARC-1");
+
+        press(&mut today, &conn, "p");
+        today.on_key(&conn, KeyCode::Enter.into());
+        assert_eq!(today.tasks.len(), 2);
     }
 
     #[test]
