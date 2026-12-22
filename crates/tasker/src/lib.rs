@@ -9,6 +9,7 @@ use rusqlite::Connection;
 use unicode_width::UnicodeWidthStr;
 
 mod db;
+mod input;
 mod view;
 
 use db::{Project, State, Task};
@@ -92,15 +93,20 @@ fn folder_name(root: &str) -> String {
 }
 
 fn add_task(conn: &Connection, project: &Project, title: &str) -> io::Result<String> {
+    let title = checked_title(title)?;
+    let num = db::add(conn, project.id, title).map_err(io::Error::other)?;
+
+    Ok(format!("{}-{num}", project.key))
+}
+
+fn checked_title(title: &str) -> io::Result<&str> {
     let title = title.trim();
 
     if title.is_empty() {
         return Err(io::Error::other("the title is empty"));
     }
 
-    let num = db::add(conn, project.id, title).map_err(io::Error::other)?;
-
-    Ok(format!("{}-{num}", project.key))
+    Ok(title)
 }
 
 fn current_project(conn: &Connection) -> io::Result<Project> {
@@ -196,21 +202,33 @@ fn pad(text: &str, width: usize) -> String {
 }
 
 fn move_task(conn: &Connection, id: &str, state: State) -> io::Result<String> {
-    let (key, num) = parse_id(id).ok_or_else(|| {
-        io::Error::other(format!("{id:?} is not a task id, they look like RXB-1"))
-    })?;
+    let (key, num) = parse_id(id)?;
+    let found = db::set_state(conn, &key, num, state).map_err(io::Error::other)?;
 
-    if !db::set_state(conn, &key, num, state).map_err(io::Error::other)? {
+    found_id(found, &key, num)
+}
+
+fn rename_task(conn: &Connection, id: &str, title: &str) -> io::Result<String> {
+    let title = checked_title(title)?;
+    let (key, num) = parse_id(id)?;
+    let found = db::set_title(conn, &key, num, title).map_err(io::Error::other)?;
+
+    found_id(found, &key, num)
+}
+
+fn parse_id(id: &str) -> io::Result<(String, u32)> {
+    let parts = id.split_once('-');
+    let parsed = parts.and_then(|(key, num)| Some((key.to_ascii_uppercase(), num.parse().ok()?)));
+
+    parsed.ok_or_else(|| io::Error::other(format!("{id:?} is not a task id, they look like RXB-1")))
+}
+
+fn found_id(found: bool, key: &str, num: u32) -> io::Result<String> {
+    if !found {
         return Err(io::Error::other(format!("no task {key}-{num}")));
     }
 
     Ok(format!("{key}-{num}"))
-}
-
-fn parse_id(id: &str) -> Option<(String, u32)> {
-    let (key, num) = id.split_once('-')?;
-
-    Some((key.to_ascii_uppercase(), num.parse().ok()?))
 }
 
 fn db_path() -> io::Result<PathBuf> {

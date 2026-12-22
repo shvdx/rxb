@@ -209,6 +209,18 @@ pub fn set_state(conn: &Connection, key: &str, num: u32, state: State) -> Result
     Ok(changed == 1)
 }
 
+pub fn set_title(conn: &Connection, key: &str, num: u32, title: &str) -> Result<bool> {
+    let changed = conn.execute(
+        "UPDATE task
+         SET title = ?3,
+             updated = CASE WHEN title = ?3 THEN updated ELSE unixepoch() END
+         WHERE num = ?2 AND project = (SELECT id FROM project WHERE key = ?1)",
+        params![key, num, title],
+    )?;
+
+    Ok(changed == 1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -23,13 +23,14 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use crate::{
     Columns, GROUPS, NO_PROJECT, add_task, current_project,
     db::{self, Project, State, Task},
-    move_task, pad,
+    input::Input,
+    move_task, pad, rename_task,
 };
 
 const REFRESH: Duration = Duration::from_secs(1);
-const KEYS: &str = " j/k move · a add · b backlog · n next · s doing · d done · p project · q quit";
+const KEYS: &str = " a add · e edit · b backlog · n next · s doing · d done · p project · q quit";
 const CHOOSE_KEYS: &str = " j/k move · enter choose · esc cancel";
-const ADD_KEYS: &str = " enter save · esc cancel";
+const WRITE_KEYS: &str = " enter save · esc cancel";
 const CHOICE_ROWS_MAX: usize = 8;
 const TITLE_WIDTH_MIN: usize = 24;
 
@@ -42,17 +43,38 @@ enum Mode {
         choices: Vec<Choice>,
         picked: usize,
     },
-    Add {
-        project: Project,
-        title: String,
+    Write {
+        target: Target,
+        input: Input,
     },
 }
 
 impl Mode {
     fn add_to(project: Project) -> Mode {
-        Mode::Add {
-            project,
-            title: String::new(),
+        Mode::Write {
+            target: Target::NewIn(project),
+            input: Input::default(),
+        }
+    }
+}
+
+enum Target {
+    NewIn(Project),
+    TitleOf(String),
+}
+
+impl Target {
+    fn label(&self) -> String {
+        match self {
+            Target::NewIn(project) => format!(" new task in {}: ", project.key),
+            Target::TitleOf(id) => format!(" edit {id}: "),
+        }
+    }
+
+    fn save(&self, conn: &Connection, title: &str) -> io::Result<String> {
+        match self {
+            Target::NewIn(project) => add_task(conn, project, title),
+            Target::TitleOf(id) => rename_task(conn, id, title),
         }
     }
 }
@@ -146,8 +168,8 @@ impl Today {
                 self.choose_key(conn, key.code);
                 true
             }
-            Mode::Add { .. } => {
-                self.add_key(conn, key.code);
+            Mode::Write { .. } => {
+                self.write_key(conn, key.code);
                 true
             }
         }
@@ -159,6 +181,7 @@ impl Today {
             KeyCode::Char('j') | KeyCode::Down => self.pick(self.picked + 1),
             KeyCode::Char('k') | KeyCode::Up => self.pick(self.picked.saturating_sub(1)),
             KeyCode::Char('a') => self.start_add(conn),
+            KeyCode::Char('e') => self.start_edit(),
             KeyCode::Char('p') => self.start_show(conn),
             KeyCode::Char('b') => self.move_picked(conn, State::Backlog),
             KeyCode::Char('n') => self.move_picked(conn, State::Next),
@@ -282,18 +305,23 @@ impl Today {
         self.refresh(conn);
     }
 
-    fn add_key(&mut self, conn: &Connection, code: KeyCode) {
-        let Mode::Add { project, title } = &mut self.mode else {
+    fn start_edit(&mut self) {
+        if let Some(task) = self.tasks.get(self.picked) {
+            self.mode = Mode::Write {
+                target: Target::TitleOf(task.id.clone()),
+                input: Input::new(&task.title),
+            };
+        }
+    }
+
+    fn write_key(&mut self, conn: &Connection, code: KeyCode) {
+        let Mode::Write { target, input } = &mut self.mode else {
             return;
         };
 
         match code {
-            KeyCode::Char(letter) => title.push(letter),
-            KeyCode::Backspace => {
-                title.pop();
-            }
             KeyCode::Esc => self.mode = Mode::List,
-            KeyCode::Enter => match add_task(conn, project, title) {
+            KeyCode::Enter => match target.save(conn, input.text()) {
                 Ok(id) => {
                     self.mode = Mode::List;
                     self.refresh(conn);
@@ -301,13 +329,13 @@ impl Today {
                 }
                 Err(err) => self.action_error = Some(err.to_string()),
             },
-            _ => {}
+            _ => input.on_key(code),
         }
     }
 
     fn paste(&mut self, text: &str) {
-        if let Mode::Add { title, .. } = &mut self.mode {
-            title.push_str(&text.replace(char::is_control, " "));
+        if let Mode::Write { input, .. } = &mut self.mode {
+            input.paste(text);
         }
     }
 
@@ -392,14 +420,14 @@ fn foot_lines(today: &Today, width: usize) -> (Vec<Line<'static>>, Option<u16>) 
             lines.extend(choice_lines(choices, *picked));
             CHOOSE_KEYS
         }
-        Mode::Add { project, title } => {
-            let label = format!(" new task in {}: ", project.key);
+        Mode::Write { target, input } => {
+            let label = target.label();
             let room = width.saturating_sub(label.width() + 1);
-            let input = format!("{label}{}", tail(title, room));
+            let (text, column) = input.visible(room);
 
-            cursor = u16::try_from(input.width().min(width.saturating_sub(1))).ok();
-            lines.push(Line::from(input));
-            ADD_KEYS
+            cursor = u16::try_from((label.width() + column).min(width.saturating_sub(1))).ok();
+            lines.push(Line::from(format!("{label}{text}")));
+            WRITE_KEYS
         }
     };
 
@@ -427,20 +455,6 @@ fn choice_lines(choices: &[Choice], picked: usize) -> Vec<Line<'static>> {
             picked_line(text, Color::Magenta, index == picked)
         })
         .collect()
-}
-
-fn tail(text: &str, width: usize) -> &str {
-    let mut used = 0;
-
-    for (index, letter) in text.char_indices().rev() {
-        used += letter.width().unwrap_or(0);
-
-        if used > width {
-            return &text[index + letter.len_utf8()..];
-        }
-    }
-
-    text
 }
 
 fn summary(today: &Today) -> Line<'static> {
@@ -663,6 +677,22 @@ mod tests {
         press(&mut today, &conn, "p");
         today.on_key(&conn, KeyCode::Enter.into());
         assert_eq!(today.tasks.len(), 2);
+    }
+
+    #[test]
+    fn a_title_can_be_edited() {
+        let conn = conn_with(&["Fx login"]);
+        let mut today = Today::default();
+        today.load(&conn).unwrap();
+
+        press(&mut today, &conn, "e");
+        today.on_key(&conn, KeyCode::Home.into());
+        today.on_key(&conn, KeyCode::Right.into());
+        press(&mut today, &conn, "i");
+        assert_eq!(screen(&mut today, 60, 12)[10], " edit APP-1: Fix login");
+
+        today.on_key(&conn, KeyCode::Enter.into());
+        assert_eq!(today.tasks[0].title, "Fix login");
     }
 
     #[test]
