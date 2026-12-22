@@ -4,6 +4,13 @@ mod copy;
 mod diff_tab;
 mod keys;
 mod popups;
+mod prs;
+mod pull;
+mod pull_checks;
+mod pull_finish;
+mod pull_overview;
+mod pull_review;
+mod pull_threads;
 mod render;
 mod screen;
 mod search;
@@ -38,6 +45,9 @@ use ratatui::{
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+#[cfg(test)]
+use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
+
 use crate::diff::{self, Branch, Commit, Detail, Job, Stage, palette, tree::Entry};
 
 use branches::*;
@@ -46,6 +56,13 @@ use copy::*;
 use diff_tab::*;
 use keys::*;
 use popups::*;
+use prs::*;
+use pull::*;
+use pull_checks::*;
+use pull_finish::*;
+use pull_overview::*;
+use pull_review::*;
+use pull_threads::*;
 use render::*;
 use screen::*;
 use search::*;
@@ -139,12 +156,91 @@ const COMMIT_HINTS: &[&str] = &[
     "space switch",
     "/ find",
     "r reload",
-    "f/p/P sync",
     "\\ branches",
     "tab tabs",
-    "c commit",
     ": cmd",
     "? help",
+    "q quit",
+];
+
+const PR_HINTS: &[&str] = &[
+    "j/k",
+    "enter apply",
+    "h/l panes",
+    "/ find",
+    "r reload",
+    "tab tabs",
+    ": cmd",
+    "? help",
+    "q quit",
+];
+
+const PULL_HINTS: &[&str] = &[
+    "j/k move",
+    "enter go to line",
+    "c comment",
+    "1-3 h/l tabs",
+    "esc back",
+    "r reload",
+    "tab tabs",
+    "R review",
+    "M merge",
+    "o browser",
+    "? help",
+    "q quit",
+];
+
+const CHECK_HINTS: &[&str] = &[
+    "j/k",
+    "enter open",
+    "1-3 h/l tabs",
+    "esc back",
+    "r reload",
+    "R review",
+    "o browser",
+    "? help",
+    "q quit",
+];
+
+const CHANGES_HINTS: &[&str] = &[
+    "j/k",
+    "enter files",
+    "1-3 h/l tabs",
+    "esc back",
+    "r reload",
+    "R review",
+    "o browser",
+    "? help",
+    "q quit",
+];
+
+const PR_FILES_HINTS: &[&str] = &[
+    "j/k",
+    "enter open",
+    "/ find",
+    "\\ tree",
+    "s split",
+    "1-3 h/l tabs",
+    "esc commits",
+    "Y link",
+    "o browser",
+    "q quit",
+];
+
+const PR_DIFF_HINTS: &[&str] = &[
+    "j/k",
+    "]/[ change",
+    "/ find",
+    "V/y copy",
+    "^d/^u",
+    "gg/G",
+    "s split",
+    "1-3 h/l tabs",
+    "esc files",
+    "c comment",
+    "enter thread",
+    "Y link",
+    "o browser",
     "q quit",
 ];
 
@@ -159,12 +255,12 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         &[
             ("tab / S-tab", "switch tab"),
             ("r", "reload changes, branches, log"),
-            ("f / p / P", "fetch / pull / push"),
+            ("f / p / P", "fetch / pull / push (diff tab)"),
             ("/", "find in the focused pane"),
             ("n / N", "next / previous match"),
             ("b", "jump to the branches"),
             ("e", "edit the file in git's editor (diff tab)"),
-            ("c", "commit staged changes, or a merge"),
+            ("c", "commit staged changes, or a merge (diff tab)"),
             (":", "run a shell command"),
             ("?", "this help"),
             ("q", "quit"),
@@ -206,6 +302,62 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("space", "switch to branch (branch pane)"),
             ("\\", "hide / show branches"),
             ("esc", "close commit, clear find"),
+        ],
+    ),
+    (
+        "pull requests",
+        &[
+            ("j / k", "move"),
+            ("gg / G", "top / bottom"),
+            ("enter", "apply the status or author, go to the list"),
+            ("h / l", "filters / list"),
+            ("esc", "clear find; back to the filters"),
+            ("/", "find in the list: number, title, author, branch"),
+            ("n / N", "next / previous match"),
+            ("enter", "open the pull request (in the list)"),
+            ("1-3 / h l", "pull request tabs: jump / previous, next"),
+            ("enter", "changes: commit → its files → a file's diff"),
+            ("esc", "changes: diff → files → commits"),
+            (
+                "enter",
+                "checks: expand a job; on a step, open it in the browser",
+            ),
+            ("o", "open the pull request in the browser"),
+            ("R", "send the review: comment / approve / request changes"),
+            (
+                "Y",
+                "pull request diff: copy a link to the line, selection or file",
+            ),
+            (
+                "c",
+                "pull request diff: pending review comment on the line or selection",
+            ),
+            (
+                "enter",
+                "pull request diff: the line's threads; r reply, x resolve",
+            ),
+            (
+                "j / k",
+                "overview: move through the description and conversation",
+            ),
+            (
+                "enter",
+                "overview: go to a review comment's line in the changes",
+            ),
+            (
+                "c",
+                "overview: comment on the pull request; it posts right away",
+            ),
+            (
+                "d d",
+                "overview: delete the pending comment under the cursor",
+            ),
+            (
+                "M",
+                "merge, squash, rebase or close the pull request; asks first",
+            ),
+            ("esc", "close the pull request"),
+            ("r", "load pull requests again"),
         ],
     ),
     (
@@ -282,21 +434,29 @@ struct State {
     work: Screen,
     opened: Option<Screen>,
     tab: Tab,
+
     history: History,
     branches: Vec<Branch>,
+    pulls: Pulls,
+
     job: Option<Job>,
     notice: Option<String>,
+    output: Option<Output>,
+
     prompt: Option<Prompt>,
     command: Option<CommandLine>,
     commands: Vec<String>,
-    output: Option<Output>,
+
     drawn: Vec<(usize, Rect)>,
     spots: Vec<(Rect, Spot)>,
     drag: Drag,
+
     help: Option<usize>,
     pending_g: bool,
+
     on_branches: bool,
     reloading: bool,
+    prs_only: bool,
 }
 
 impl State {
@@ -311,21 +471,29 @@ impl State {
             work: Screen::new(patch),
             opened: None,
             tab,
+
             history: History::new(commits, &branches),
             branches,
+            pulls: Pulls::new(),
+
             job,
             notice: None,
+            output: None,
+
             prompt: None,
             command: None,
             commands: diff::load_commands(),
-            output: None,
+
             drawn: Vec::new(),
             spots: Vec::new(),
             drag: Drag::Idle,
+
             help: None,
             pending_g: false,
+
             on_branches: false,
             reloading: false,
+            prs_only: false,
         }
     }
 }
@@ -333,11 +501,17 @@ impl State {
 struct Layout {
     in_log: bool,
     in_branches: bool,
+
     head_rows: usize,
     height: usize,
     list_cols: usize,
     view_width: usize,
     range: Range<usize>,
+}
+
+pub struct Opening {
+    pub pull: Option<u32>,
+    pub prs_only: bool,
 }
 
 pub fn run(
@@ -346,13 +520,19 @@ pub fn run(
     commits: Vec<Commit>,
     branches: Vec<Branch>,
     job: Option<Job>,
+    opening: Opening,
 ) -> io::Result<()> {
+    if opening.prs_only {
+        assert_eq!(tab, Tab::Prs);
+        assert!(job.is_none());
+    }
+
     let mut terminal = ratatui::init();
 
     palette::load();
 
     let patch = Patch::work(work);
-    let result = event_loop(&mut terminal, tab, patch, commits, branches, job);
+    let result = event_loop(&mut terminal, tab, patch, commits, branches, job, opening);
     let released = mouse(false);
 
     ratatui::restore();
@@ -367,17 +547,29 @@ fn event_loop(
     commits: Vec<Commit>,
     branches: Vec<Branch>,
     job: Option<Job>,
+    opening: Opening,
 ) -> io::Result<()> {
     let mut state = State::new(tab, patch, commits, branches, job);
-    let mut stamp = diff::stamp().ok();
+    let mut stamp = None;
     let mut input_at = Instant::now();
     let mut checked_at = Instant::now();
 
-    state.history.sync = diff::ahead_behind();
+    state.prs_only = opening.prs_only;
+
+    if let Some(number) = opening.pull {
+        state.pulls.open(number);
+    }
+
+    if !state.prs_only {
+        stamp = diff::stamp().ok();
+        state.history.sync = diff::ahead_behind();
+    }
+
     mouse(true)?;
 
     loop {
         finish_job(&mut state)?;
+        land_synced(&mut state)?;
 
         let layout = layout(&mut state, terminal.size()?);
 
@@ -388,25 +580,8 @@ fn event_loop(
             continue;
         }
 
-        let tick = if state.job.is_some() {
-            Duration::from_millis(100)
-        } else {
-            Duration::from_secs(1)
-        };
-
-        if !event::poll(tick)? {
-            if state.job.is_none() {
-                palette::reload();
-            }
-
-            if is_quiet(&state)
-                && input_at.elapsed() >= IDLE_RELOAD
-                && checked_at.elapsed() >= IDLE_RELOAD
-            {
-                checked_at = Instant::now();
-                reload_if_changed(&mut state, &mut stamp);
-            }
-
+        if !event::poll(tick_of(&state))? {
+            on_idle(&mut state, &mut stamp, input_at, &mut checked_at);
             continue;
         }
 
@@ -477,6 +652,52 @@ fn finish_job(state: &mut State) -> io::Result<()> {
     Ok(())
 }
 
+fn land_synced(state: &mut State) -> io::Result<()> {
+    match sync_pulls(&mut state.pulls, state.tab) {
+        Some(Synced::Notice(note)) => state.notice = Some(note),
+        Some(Synced::Failed { title, text }) => show_failure(state, title, text)?,
+        None => {}
+    }
+
+    Ok(())
+}
+
+fn show_failure(state: &mut State, title: String, text: String) -> io::Result<()> {
+    assert!(!title.is_empty());
+    assert!(!text.is_empty());
+
+    state.notice = Some(title.clone());
+    state.output = Some(Output {
+        title,
+        text,
+        top: 0,
+        follow: false,
+        is_live: false,
+    });
+
+    mouse(false)
+}
+
+fn on_idle(
+    state: &mut State,
+    stamp: &mut Option<u64>,
+    input_at: Instant,
+    checked_at: &mut Instant,
+) {
+    if state.job.is_none() {
+        palette::reload();
+    }
+
+    if !state.prs_only
+        && is_quiet(state)
+        && input_at.elapsed() >= IDLE_RELOAD
+        && checked_at.elapsed() >= IDLE_RELOAD
+    {
+        *checked_at = Instant::now();
+        reload_if_changed(state, stamp);
+    }
+}
+
 fn drain_job(running: &mut Job, mut popup: Option<&mut Output>) -> Option<io::Result<ExitStatus>> {
     while let Ok(feed) = running.receiver.try_recv() {
         match feed {
@@ -509,28 +730,30 @@ fn exit_label(status: &io::Result<ExitStatus>) -> String {
 fn layout(state: &mut State, size: Size) -> Layout {
     let tab = state.tab;
     let in_log = tab == Tab::Commits && state.opened.is_none();
+    let inner = (size.width.saturating_sub(2), size.height.saturating_sub(2));
 
     state.history.local_only = tab == Tab::Diff;
+    state
+        .pulls
+        .prepare(inner.0 as usize, head_cap(Tab::Prs, size.height as usize));
 
     let Screen {
         patch, nav, head, ..
-    } = screen_mut(tab, &mut state.opened, &mut state.work);
+    } = screen_mut(tab, &mut state.opened, &mut state.pulls, &mut state.work);
     let Patch {
         lines,
         marks,
         colors,
         rows,
         files,
+        notes,
         ..
     } = &*patch;
 
-    let head_rows = if head.is_empty() {
-        0
-    } else {
-        head.len().min(size.height as usize / 3) + 1
-    };
+    let head_rows = head_rows_of(head.len(), tab, size.height as usize);
     let height = (size.height as usize).saturating_sub(2 + head_rows);
     let width = (size.width as usize).saturating_sub(2);
+
     let list_cols = if nav.show_tree {
         let branch_cols = (tab == Tab::Diff).then(|| branch_width_of(&state.history));
 
@@ -538,12 +761,12 @@ fn layout(state: &mut State, size: Size) -> Layout {
     } else {
         0
     };
+    let view_width = width.saturating_sub(list_cols);
     let in_branches = tab == Tab::Diff
         && nav.show_tree
         && nav.focus == Focus::List
         && !state.history.rows().is_empty()
         && (state.on_branches || files.is_empty());
-    let view_width = width.saturating_sub(list_cols);
 
     let range = file_range(lines.len(), rows, files, nav.selected, nav.is_split);
     let is_split = nav.is_split;
@@ -551,27 +774,40 @@ fn layout(state: &mut State, size: Size) -> Layout {
     settle(nav, range.clone(), height, |at| {
         if is_split {
             pair_height(lines, marks, colors, rows[at], view_width)
+                + row_note_rows(notes, rows[at], view_width).len()
         } else {
             row(&lines[at], &marks[at], &colors[at], view_width).len()
+                + note_rows(&notes[at], view_width).len()
         }
     });
 
-    let at = state.history.at;
-
-    state.history.top = state
-        .history
-        .top
-        .min(at)
-        .max((at + 1).saturating_sub(height));
+    state.history.top = kept_top(state.history.top, state.history.at, height);
 
     Layout {
         in_log,
         in_branches,
+
         head_rows,
         height,
         list_cols,
         view_width,
         range,
+    }
+}
+
+fn head_rows_of(lines: usize, tab: Tab, height: usize) -> usize {
+    if lines == 0 {
+        return 0;
+    }
+
+    lines.min(head_cap(tab, height)) + 1
+}
+
+fn head_cap(tab: Tab, height: usize) -> usize {
+    if tab == Tab::Prs {
+        height * 3 / 5
+    } else {
+        height / 3
     }
 }
 
@@ -581,7 +817,7 @@ fn draw_frame(frame: &mut Frame, state: &mut State, layout: &Layout) {
 
     frame.render_widget(block, frame.area());
     state.drawn.clear();
-    state.spots = tab_spots(frame.area());
+    state.spots = tab_spots(frame.area(), state.prs_only);
 
     if layout.in_log {
         draw_log(
@@ -591,13 +827,29 @@ fn draw_frame(frame: &mut Frame, state: &mut State, layout: &Layout) {
             &state.branches,
             &mut state.spots,
         );
-    } else if matches!(state.tab, Tab::Prs | Tab::Stash) {
+    } else if state.tab == Tab::Prs && state.pulls.screen().is_none() {
+        draw_pulls(frame, body, &mut state.pulls);
+    } else if state.tab == Tab::Stash {
         draw_placeholder(frame, body, state.tab);
     } else {
         let mut spots = Vec::new();
 
         state.drawn = draw_screen(frame, body, state, layout, &mut spots);
         state.spots.extend(spots);
+
+        if state.tab == Tab::Prs {
+            state.pulls.mark_clicks(body);
+        }
+
+        if state.tab == Tab::Prs
+            && let Some(message) = state.pulls.pick_message()
+        {
+            draw_pick_message(frame, body, layout.head_rows as u16, message);
+        }
+    }
+
+    if state.tab == Tab::Prs {
+        draw_pulls_popup(frame, body, &state.pulls);
     }
 
     draw_help(frame, state.help.as_mut());
@@ -617,8 +869,8 @@ fn frame_block(state: &State, layout: &Layout, width: u16) -> Block<'static> {
 
     let mut block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .border_style(Style::new().fg(palette::tints().rule))
-        .title(tabs_title(state.tab))
+        .border_style(palette::rule())
+        .title(tabs_title(state.tab, state.prs_only))
         .title_bottom(status_line);
 
     if let Some(hints) = hint_line(hints_of(state, layout), room) {
@@ -635,10 +887,14 @@ fn frame_block(state: &State, layout: &Layout, width: u16) -> Block<'static> {
         ),
         |prompt| prompt.target,
     );
-    let is_searchable = matches!(state.tab, Tab::Diff | Tab::Commits);
+    let is_searchable = matches!(state.tab, Tab::Diff | Tab::Commits | Tab::Prs);
 
     if is_searchable && (state.prompt.is_some() || !query.is_empty()) {
-        let count = search_count(target, patch, collapsed, *nav, &state.history, &query);
+        let count = if state.tab == Tab::Prs && state.pulls.screen().is_none() {
+            pull_count(&state.pulls, &query)
+        } else {
+            search_count(target, patch, collapsed, *nav, &state.history, &query)
+        };
 
         block = block.title(find_title(&query, state.prompt.is_some(), &count));
     }
@@ -650,11 +906,14 @@ fn status_bar(state: &State, layout: &Layout) -> Line<'static> {
     let Screen { patch, nav, .. } = current(state);
     let busy = if state.reloading {
         Some("reloading…".to_owned())
+    } else if let Some(running) = &state.job {
+        Some(format!("{}…", running.doing))
+    } else if state.tab == Tab::Prs
+        && let Some(busy) = state.pulls.busy()
+    {
+        Some(format!("{busy}…"))
     } else {
-        state
-            .job
-            .as_ref()
-            .map(|running| format!("{}…", running.doing))
+        None
     };
     let note = match (busy, &state.notice) {
         (Some(busy), Some(notice)) => Some(format!("{busy} · {notice}")),
@@ -663,6 +922,12 @@ fn status_bar(state: &State, layout: &Layout) -> Line<'static> {
 
     let mut status_line = if layout.in_log {
         log_status(&state.history, note.as_deref())
+    } else if state.tab == Tab::Prs && state.pulls.screen().is_none() {
+        pulls_status(&state.pulls, note.as_deref())
+    } else if state.tab == Tab::Prs
+        && let Some(message) = state.pulls.pick_message()
+    {
+        Line::from(format!(" {} ", note.unwrap_or(message)))
     } else {
         status(
             &patch.lines,
@@ -760,11 +1025,15 @@ fn branch_pill(name: &str) -> Span<'static> {
     Span::styled(format!(" {name} "), style)
 }
 
-fn tabs_title(active: Tab) -> Line<'static> {
+fn tabs_title(active: Tab, prs_only: bool) -> Line<'static> {
     let bands = palette::tints().tab_bands;
+    let shown = TAGS
+        .iter()
+        .zip(bands)
+        .filter(|((tab, _), _)| !prs_only || *tab == Tab::Prs);
     let mut spans = vec![Span::raw(" ")];
 
-    for (&(tab, name), (bg, text)) in TAGS.iter().zip(bands) {
+    for (&(tab, name), (bg, text)) in shown {
         let style = if tab == active {
             Style::new().fg(text).bg(bg).add_modifier(Modifier::BOLD)
         } else {
@@ -782,12 +1051,20 @@ fn hints_of(state: &State, layout: &Layout) -> &'static [&'static str] {
     let Screen { patch, nav, .. } = current(state);
     let is_conflict =
         state.tab == Tab::Diff && patch.stages.get(nav.selected) == Some(&Stage::Unmerged);
+    let in_prs = state.tab == Tab::Prs;
+    let in_pr_screen = in_prs && state.pulls.screen().is_some();
 
     match (layout.in_log, nav.focus) {
         _ if state.output.is_some() => OUTPUT_HINTS,
         _ if state.command.is_some() => COMMAND_HINTS,
         _ if state.help.is_some() => HELP_HINTS,
         _ if state.prompt.is_some() => PROMPT_HINTS,
+        _ if in_pr_screen && state.pulls.in_commits() => CHANGES_HINTS,
+        (_, Focus::List) if in_pr_screen => PR_FILES_HINTS,
+        (_, Focus::Diff) if in_pr_screen => PR_DIFF_HINTS,
+        _ if in_prs && state.pulls.on_checks() => CHECK_HINTS,
+        _ if in_prs && state.pulls.is_open() => PULL_HINTS,
+        _ if in_prs => PR_HINTS,
         (true, _) => COMMIT_HINTS,
         (false, Focus::List) if layout.in_branches => BRANCH_HINTS,
         (false, _) if is_conflict => CONFLICT_HINTS,
@@ -816,16 +1093,17 @@ fn hint_line(hints: &[&str], room: usize) -> Option<Line<'static>> {
         return None;
     }
 
-    let muted = Style::new().fg(palette::tints().muted);
+    let muted = palette::muted();
 
     Some(Line::from(Span::styled(text, muted)).right_aligned())
 }
 
-fn tab_spots(area: Rect) -> Vec<(Rect, Spot)> {
+fn tab_spots(area: Rect, prs_only: bool) -> Vec<(Rect, Spot)> {
+    let shown = TAGS.iter().filter(|(tab, _)| !prs_only || *tab == Tab::Prs);
     let mut x = area.x + 2;
     let mut spots = Vec::new();
 
-    for &(tab, name) in TAGS.iter() {
+    for &(tab, name) in shown {
         let width = name.width() as u16 + 2;
 
         spots.push((Rect::new(x, area.y, width, 1), Spot::Tab(tab)));
@@ -846,16 +1124,19 @@ fn draw_placeholder(frame: &mut Frame, area: Rect, tab: Tab) {
         height: 1.min(area.height),
         ..area
     };
-    let text = Line::styled(
-        format!("{name}: not built yet"),
-        Style::new().fg(palette::tints().muted),
-    );
+    let text = Line::styled(format!("{name}: not built yet"), palette::muted());
 
     frame.render_widget(text.centered(), middle);
 }
 
 fn reload_now(state: &mut State) {
     state.reloading = false;
+
+    if state.tab == Tab::Prs {
+        state.pulls.reload();
+        return;
+    }
+
     state.notice = Some(
         match reload_all(&mut state.work, &mut state.history, &mut state.branches) {
             Ok(()) => "reloaded".to_owned(),
@@ -924,6 +1205,14 @@ fn row_id(entry: &Entry, branches: &[Branch]) -> (usize, String, Option<String>)
     (entry.depth, entry.name.clone(), refname)
 }
 
+fn tick_of(state: &State) -> Duration {
+    if state.job.is_some() || state.pulls.is_loading() {
+        Duration::from_millis(100)
+    } else {
+        Duration::from_secs(1)
+    }
+}
+
 fn reload_if_changed(state: &mut State, stamp: &mut Option<u64>) {
     let now = diff::stamp().ok();
 
@@ -943,6 +1232,12 @@ fn is_quiet(state: &State) -> bool {
 }
 
 fn current(state: &State) -> &Screen {
+    if state.tab == Tab::Prs
+        && let Some(screen) = state.pulls.screen()
+    {
+        return screen;
+    }
+
     match (state.tab, &state.opened) {
         (Tab::Commits, Some(screen)) => screen,
         _ => &state.work,
@@ -952,8 +1247,15 @@ fn current(state: &State) -> &Screen {
 fn screen_mut<'a>(
     tab: Tab,
     opened: &'a mut Option<Screen>,
+    pulls: &'a mut Pulls,
     work: &'a mut Screen,
 ) -> &'a mut Screen {
+    if tab == Tab::Prs
+        && let Some(screen) = pulls.screen_mut()
+    {
+        return screen;
+    }
+
     match (tab, opened.as_mut()) {
         (Tab::Commits, Some(screen)) => screen,
         _ => work,
@@ -1040,21 +1342,34 @@ fn wait_key() -> io::Result<()> {
 }
 
 #[cfg(test)]
+fn rendered(width: u16, height: u16, draw: impl FnOnce(&mut Frame)) -> Buffer {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+
+    terminal.draw(draw).expect("draw");
+    terminal.backend().buffer().clone()
+}
+
+#[cfg(test)]
+fn row_text(buffer: &Buffer, y: u16) -> String {
+    (0..buffer.area.width)
+        .map(|x| buffer[(x, y)].symbol())
+        .collect()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn tab_spots_sit_on_their_titles() {
-        let backend = ratatui::backend::TestBackend::new(60, 3);
-        let mut terminal = ratatui::Terminal::new(backend).expect("test terminal");
         let title = |f: &mut Frame| {
-            f.render_widget(Block::bordered().title(tabs_title(Tab::Commits)), f.area())
+            f.render_widget(
+                Block::bordered().title(tabs_title(Tab::Commits, false)),
+                f.area(),
+            )
         };
-
-        terminal.draw(title).expect("draw");
-
-        let buffer = terminal.backend().buffer();
-        let spots = tab_spots(Rect::new(0, 0, 60, 3));
+        let buffer = rendered(60, 3, title);
+        let spots = tab_spots(Rect::new(0, 0, 60, 3), false);
 
         assert_eq!(spots.len(), TAGS.len());
 
@@ -1066,6 +1381,17 @@ mod tests {
             assert_eq!(*spot, Spot::Tab(tab));
             assert_eq!(text, format!(" {name} "));
         }
+    }
+
+    #[test]
+    fn a_prs_only_view_lists_one_tab() {
+        let spots = tab_spots(Rect::new(0, 0, 60, 3), true);
+        let title = tabs_title(Tab::Prs, true).to_string();
+
+        assert_eq!(spots.len(), 1);
+        assert_eq!(spots[0].1, Spot::Tab(Tab::Prs));
+        assert_eq!(spots[0].0.x, 2);
+        assert_eq!(title.trim(), "PRs");
     }
 
     #[test]

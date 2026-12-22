@@ -1,8 +1,9 @@
 use super::*;
 
-const AUTHOR_COLS_MAX: usize = 20;
+pub const AUTHOR_COLS_MAX: usize = 20;
 const REFS_COLS_MIN: usize = 4;
 const HEAD_TAIL: usize = 3;
+
 const LANES_MAX: usize = 12;
 const LANE_COLORS: [Color; 6] = [
     Color::Blue,
@@ -12,6 +13,7 @@ const LANE_COLORS: [Color; 6] = [
     Color::Cyan,
     Color::Red,
 ];
+
 const TRAILER_WORDS: [&str; 4] = ["Closes", "Fixes", "Refs", "Resolves"];
 
 type Cell = (&'static str, &'static str, usize);
@@ -23,23 +25,26 @@ struct LogCols {
     author: usize,
 }
 
-pub(super) struct History {
-    pub(super) commits: Vec<Commit>,
-    pub(super) at: usize,
-    pub(super) top: usize,
-    pub(super) tree: Vec<Entry>,
-    pub(super) collapsed: Vec<bool>,
-    pub(super) entry: usize,
-    pub(super) branch: Option<usize>,
-    pub(super) focus: Pane,
-    pub(super) show_branches: bool,
-    pub(super) sync: Option<(u32, u32)>,
+pub struct History {
+    pub commits: Vec<Commit>,
+    pub at: usize,
+    pub top: usize,
+
+    pub tree: Vec<Entry>,
+    pub collapsed: Vec<bool>,
+    pub entry: usize,
+
+    pub branch: Option<usize>,
+    pub focus: Pane,
+    pub show_branches: bool,
+
+    pub sync: Option<(u32, u32)>,
     is_local: Vec<bool>,
-    pub(super) local_only: bool,
+    pub local_only: bool,
 }
 
 impl History {
-    pub(super) fn new(commits: Vec<Commit>, branches: &[Branch]) -> History {
+    pub fn new(commits: Vec<Commit>, branches: &[Branch]) -> History {
         let head = branches
             .iter()
             .find(|branch| branch.is_head)
@@ -48,12 +53,15 @@ impl History {
             commits,
             at: 0,
             top: 0,
+
             tree: Vec::new(),
             collapsed: Vec::new(),
             entry: 0,
+
             branch: None,
             focus: Pane::Branches,
             show_branches: true,
+
             sync: None,
             is_local: Vec::new(),
             local_only: false,
@@ -64,7 +72,7 @@ impl History {
         history
     }
 
-    pub(super) fn rows(&self) -> Vec<usize> {
+    pub fn rows(&self) -> Vec<usize> {
         let mut rows = visible(&self.tree, &self.collapsed);
 
         if self.local_only {
@@ -74,7 +82,7 @@ impl History {
         rows
     }
 
-    pub(super) fn set_branches(&mut self, branches: &[Branch], shown: Option<&str>) {
+    pub fn set_branches(&mut self, branches: &[Branch], shown: Option<&str>) {
         self.tree = branch_entries(branches);
         self.collapsed = vec![false; self.tree.len()];
         self.is_local = (0..self.tree.len())
@@ -94,7 +102,7 @@ impl History {
     }
 }
 
-pub(super) fn draw_log(
+pub fn draw_log(
     frame: &mut Frame,
     area: Rect,
     history: &History,
@@ -183,9 +191,11 @@ fn commit_line(
     let mut spans = vec![Span::raw(" ")];
 
     spans.extend(lit(sha, Style::new().fg(Color::Yellow)));
-    spans.push(Span::raw("  "));
-    spans.push(Span::styled(age, Style::new().add_modifier(Modifier::DIM)));
-    spans.push(Span::raw("  "));
+    spans.extend([
+        Span::raw("  "),
+        Span::styled(age, Style::new().add_modifier(Modifier::DIM)),
+        Span::raw("  "),
+    ]);
     spans.extend(lit(&author, Style::new().fg(Color::Blue)));
     spans.push(Span::raw("  "));
 
@@ -317,7 +327,7 @@ fn refs_label(refs: &str, cols: usize) -> String {
     }
 }
 
-fn clip(text: &str, cols: usize) -> &str {
+pub fn clip(text: &str, cols: usize) -> &str {
     let mut used = 0;
 
     for (i, c) in text.char_indices() {
@@ -331,17 +341,17 @@ fn clip(text: &str, cols: usize) -> &str {
     text
 }
 
-pub(super) fn draw_head(frame: &mut Frame, area: Rect, head: &[Line<'static>]) {
+pub fn draw_head(frame: &mut Frame, area: Rect, head: &[Line<'static>]) {
     if area.height == 0 {
         return;
     }
 
     let block = Block::new()
         .borders(Borders::BOTTOM)
-        .border_style(Style::new().fg(palette::tints().rule));
+        .border_style(palette::rule());
     let inner = block.inner(area);
     let picks = head_picks(head.len(), inner.height as usize);
-    let more = Line::styled(" …", Style::new().fg(palette::tints().muted));
+    let more = Line::styled(" …", palette::muted());
 
     frame.render_widget(block, area);
 
@@ -367,12 +377,12 @@ fn head_picks(len: usize, room: usize) -> Vec<Option<usize>> {
     out
 }
 
-pub(super) fn log_key(state: &mut State, code: KeyCode) {
+pub fn log_key(state: &mut State, code: KeyCode) {
     if code == KeyCode::Char('/') {
         let nav = state.work.nav;
         let target = target_of(true, false, state.history.focus, nav.focus);
 
-        state.prompt = Some(Prompt::new(target, nav, &state.history));
+        state.prompt = Some(Prompt::new(target, nav, &state.history, state.pulls.at));
         return;
     }
 
@@ -395,11 +405,7 @@ pub(super) fn log_key(state: &mut State, code: KeyCode) {
     }
 }
 
-pub(super) fn history_key(
-    history: &mut History,
-    code: KeyCode,
-    branches: &[Branch],
-) -> io::Result<Act> {
+pub fn history_key(history: &mut History, code: KeyCode, branches: &[Branch]) -> io::Result<Act> {
     if code == KeyCode::Char('\\') {
         history.show_branches = !history.show_branches;
         history.focus = if history.show_branches {
@@ -452,7 +458,7 @@ fn commit_key(at: usize, code: KeyCode, count: usize) -> usize {
     }
 }
 
-pub(super) fn follow_branch(history: &mut History, branches: &[Branch]) -> io::Result<()> {
+pub fn follow_branch(history: &mut History, branches: &[Branch]) -> io::Result<()> {
     if let Some(branch) = history.tree.get(history.entry).and_then(|entry| entry.file)
         && history.branch != Some(branch)
     {
@@ -462,11 +468,7 @@ pub(super) fn follow_branch(history: &mut History, branches: &[Branch]) -> io::R
     Ok(())
 }
 
-pub(super) fn show_branch(
-    history: &mut History,
-    branches: &[Branch],
-    branch: usize,
-) -> io::Result<()> {
+pub fn show_branch(history: &mut History, branches: &[Branch], branch: usize) -> io::Result<()> {
     history.commits = diff::log(&branches[branch].refname)?;
     history.branch = Some(branch);
     history.at = 0;
@@ -492,7 +494,8 @@ fn commit_head(commit: &Commit, detail: &Detail, files: &[FileStat]) -> Vec<Line
         .map_or(String::new(), |number| format!(" · #{number}"));
     let added: u32 = files.iter().map(|stat| stat.added).sum();
     let removed: u32 = files.iter().map(|stat| stat.removed).sum();
-    let muted = Style::new().fg(palette::tints().muted);
+
+    let muted = palette::muted();
     let mut out = vec![Line::styled(
         format!(" {}", commit.subject),
         Style::new().add_modifier(Modifier::BOLD),
@@ -535,7 +538,7 @@ fn commit_head(commit: &Commit, detail: &Detail, files: &[FileStat]) -> Vec<Line
     out
 }
 
-fn trailer_start(body: &[&str]) -> usize {
+pub fn trailer_start(body: &[&str]) -> usize {
     let start = body
         .iter()
         .rposition(|line| line.trim().is_empty())
@@ -571,7 +574,7 @@ fn tags(refs: &str) -> String {
     }
 }
 
-pub(super) fn scroll_log(history: &mut History, height: usize, down: bool) {
+pub fn scroll_log(history: &mut History, height: usize, down: bool) {
     let top_max = history.commits.len().saturating_sub(height);
 
     history.top = if down {
@@ -627,6 +630,7 @@ mod tests {
         let commit = |sha: &str, parents: &[&str]| Commit {
             sha: sha.to_owned(),
             parents: parents.iter().map(|p| p.to_string()).collect(),
+
             author: String::new(),
             age: String::new(),
             refs: String::new(),

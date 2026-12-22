@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) fn on_key(
+pub fn on_key(
     terminal: &mut DefaultTerminal,
     state: &mut State,
     layout: &Layout,
@@ -10,9 +10,14 @@ pub(super) fn on_key(
 
     if state.drag == Drag::Released {
         state.drag = Drag::Idle;
-        screen_mut(state.tab, &mut state.opened, &mut state.work)
-            .nav
-            .anchor = None;
+        screen_mut(
+            state.tab,
+            &mut state.opened,
+            &mut state.pulls,
+            &mut state.work,
+        )
+        .nav
+        .anchor = None;
     }
 
     if state.prompt.is_some() {
@@ -43,6 +48,11 @@ pub(super) fn on_key(
         return Ok(Flow::Done);
     }
 
+    if state.tab == Tab::Prs && state.pulls.is_asking() {
+        prs_key(terminal, state, key.code, layout.height)?;
+        return Ok(Flow::Done);
+    }
+
     match global_key(terminal, state, layout, key)? {
         Flow::Pass => {}
         flow => return Ok(flow),
@@ -50,7 +60,7 @@ pub(super) fn on_key(
 
     if layout.in_log {
         log_key(state, key.code);
-    } else {
+    } else if state.tab != Tab::Prs || !prs_key(terminal, state, key.code, layout.height)? {
         screen_key(terminal, state, layout, key)?;
     }
 
@@ -81,14 +91,16 @@ fn global_key(
             state.history.show_branches = true;
             state.history.focus = Pane::Branches;
         }
-        KeyCode::Char('c') if !ctrl => commit_staged(terminal, state)?,
-        KeyCode::Char(c @ ('f' | 'p' | 'P')) if !ctrl => start_sync(state, c)?,
+        KeyCode::Char('c') if !ctrl && state.tab == Tab::Diff => commit_staged(terminal, state)?,
+        KeyCode::Char(c @ ('f' | 'p' | 'P')) if !ctrl && state.tab == Tab::Diff => {
+            start_sync(state, c)?
+        }
         KeyCode::Char('g') if !after_g => state.pending_g = true,
-        KeyCode::Tab => {
+        KeyCode::Tab if !state.prs_only => {
             state.tab = shift(state.tab, 1);
             mouse(true)?;
         }
-        KeyCode::BackTab => {
+        KeyCode::BackTab if !state.prs_only => {
             state.tab = shift(state.tab, TAGS.len() - 1);
             mouse(true)?;
         }
@@ -175,12 +187,12 @@ fn screen_key(
         return Ok(());
     }
 
-    if matches!(tab, Tab::Prs | Tab::Stash) {
+    if tab == Tab::Stash {
         return Ok(());
     }
 
     if code == KeyCode::Char('\\') {
-        toggle_tree(&mut screen_mut(tab, &mut state.opened, &mut state.work).nav);
+        toggle_tree(&mut screen_mut(tab, &mut state.opened, &mut state.pulls, &mut state.work).nav);
         return Ok(());
     }
 
@@ -189,7 +201,7 @@ fn screen_key(
     if code == KeyCode::Char('/') && (layout.in_branches || has_files) {
         let target = target_of(false, layout.in_branches, state.history.focus, nav.focus);
 
-        state.prompt = Some(Prompt::new(target, nav, &state.history));
+        state.prompt = Some(Prompt::new(target, nav, &state.history, state.pulls.at));
         return Ok(());
     }
 
@@ -236,7 +248,12 @@ fn toggle_tree(nav: &mut Nav) {
 }
 
 fn copy_lines(state: &mut State) -> io::Result<()> {
-    let Screen { patch, nav, .. } = screen_mut(state.tab, &mut state.opened, &mut state.work);
+    let Screen { patch, nav, .. } = screen_mut(
+        state.tab,
+        &mut state.opened,
+        &mut state.pulls,
+        &mut state.work,
+    );
     let copied = copy_picked(&patch.lines, &patch.rows, *nav)?;
 
     state.notice = copied.map(|count| format!("copied {count} lines"));
@@ -342,7 +359,7 @@ fn list_focus_key(state: &mut State, code: KeyCode) {
         nav,
         collapsed,
         ..
-    } = screen_mut(tab, &mut state.opened, &mut state.work);
+    } = screen_mut(tab, &mut state.opened, &mut state.pulls, &mut state.work);
 
     let shown = visible(&patch.tree, collapsed);
     let branch_rows = state.history.rows();
@@ -464,7 +481,12 @@ fn toggle_stage(patch: &Patch, picked: &[usize]) -> io::Result<()> {
 }
 
 fn diff_focus_key(state: &mut State, layout: &Layout, key: KeyEvent) {
-    let Screen { patch, nav, .. } = screen_mut(state.tab, &mut state.opened, &mut state.work);
+    let Screen { patch, nav, .. } = screen_mut(
+        state.tab,
+        &mut state.opened,
+        &mut state.pulls,
+        &mut state.work,
+    );
     let range = layout.range.clone();
     let picked = diff_key(nav, key, layout.height, range, &patch.lines, &patch.rows);
 
@@ -602,7 +624,7 @@ fn stage_lines(patch: &Patch, file: usize, picked: &[usize]) -> io::Result<()> {
     }
 }
 
-pub(super) fn on_mouse(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Result<()> {
+pub fn on_mouse(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Result<()> {
     if let Some(top) = state.help.as_mut() {
         *top = match event.kind {
             MouseEventKind::ScrollDown => top.saturating_add(WHEEL_ROWS),
@@ -613,6 +635,10 @@ pub(super) fn on_mouse(state: &mut State, layout: &Layout, event: MouseEvent) ->
     }
 
     if state.command.is_some() {
+        return Ok(());
+    }
+
+    if state.tab == Tab::Prs && pulls_mouse(state, layout.height, event) {
         return Ok(());
     }
 
@@ -648,7 +674,13 @@ fn wheel(state: &mut State, layout: &Layout, spot: Option<Spot>, down: bool) -> 
 
     match spot {
         Some(Spot::View) => scroll_view(
-            &mut screen_mut(state.tab, &mut state.opened, &mut state.work).nav,
+            &mut screen_mut(
+                state.tab,
+                &mut state.opened,
+                &mut state.pulls,
+                &mut state.work,
+            )
+            .nav,
             down,
         ),
         Some(Spot::Log | Spot::Commit(_)) => scroll_log(&mut state.history, layout.height, down),
@@ -658,7 +690,12 @@ fn wheel(state: &mut State, layout: &Layout, spot: Option<Spot>, down: bool) -> 
                 nav,
                 collapsed,
                 ..
-            } = screen_mut(state.tab, &mut state.opened, &mut state.work);
+            } = screen_mut(
+                state.tab,
+                &mut state.opened,
+                &mut state.pulls,
+                &mut state.work,
+            );
 
             if !visible(&patch.tree, collapsed).is_empty() {
                 state.on_branches = false;
@@ -689,7 +726,12 @@ fn click(state: &mut State, layout: &Layout, spot: Spot) -> io::Result<()> {
                 nav,
                 collapsed,
                 ..
-            } = screen_mut(state.tab, &mut state.opened, &mut state.work);
+            } = screen_mut(
+                state.tab,
+                &mut state.opened,
+                &mut state.pulls,
+                &mut state.work,
+            );
 
             if patch.tree[k].file.is_none() {
                 collapsed[k] = !collapsed[k];
@@ -732,7 +774,12 @@ fn drag(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Result<()>
         return Ok(());
     }
 
-    let Screen { patch, nav, .. } = screen_mut(state.tab, &mut state.opened, &mut state.work);
+    let Screen { patch, nav, .. } = screen_mut(
+        state.tab,
+        &mut state.opened,
+        &mut state.pulls,
+        &mut state.work,
+    );
 
     if mouse_drag(nav, &mut state.drag, event, &state.drawn) {
         let copied = copy_picked(&patch.lines, &patch.rows, *nav)?;

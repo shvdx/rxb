@@ -3,7 +3,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use ratatui::style::Color;
+use ratatui::style::{Color, Style};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tints {
@@ -11,13 +11,16 @@ pub struct Tints {
     pub del: Color,
     pub add_mark: Color,
     pub del_mark: Color,
+
     pub select: Color,
     pub conflict_select: Color,
     pub staged_select: Color,
     pub branch_select: Color,
+
     pub muted: Color,
     pub rule: Color,
     pub found: Color,
+
     pub conflict_band: (Color, Color),
     pub staged_band: (Color, Color),
     pub branch_band: (Color, Color),
@@ -39,13 +42,16 @@ const FALLBACK: Tints = Tints {
     del: Color::Rgb(0x3d, 0x1a, 0x1e),
     add_mark: Color::Rgb(0x2a, 0x5c, 0x40),
     del_mark: Color::Rgb(0x6e, 0x2c, 0x33),
+
     select: Color::Rgb(0x1e, 0x2e, 0x4a),
     conflict_select: Color::Rgb(0x4a, 0x1e, 0x22),
     staged_select: Color::Rgb(0x1c, 0x40, 0x2c),
     branch_select: Color::Rgb(0x3e, 0x22, 0x48),
+
     muted: Color::DarkGray,
     rule: Color::DarkGray,
     found: Color::Rgb(0x4a, 0x40, 0x12),
+
     conflict_band: (Color::Red, Color::Reset),
     staged_band: (Color::Green, Color::Reset),
     branch_band: (Color::Magenta, Color::Reset),
@@ -88,6 +94,14 @@ pub fn tints() -> Tints {
     *TINTS.read().expect("tints lock")
 }
 
+pub fn muted() -> Style {
+    Style::new().fg(tints().muted)
+}
+
+pub fn rule() -> Style {
+    Style::new().fg(tints().rule)
+}
+
 fn query() -> Option<Tints> {
     let reply = tty::ask(
         b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\
@@ -97,26 +111,30 @@ fn query() -> Option<Tints> {
 
     let fg = rgb(&reply, "]10;")?;
     let bg = rgb(&reply, "]11;")?;
+    let is_light = luminance(bg) > luminance(fg);
+    let pick = if is_light { 1 } else { 2 };
+
     let red = rgb(&reply, "]4;1;")?;
     let green = rgb(&reply, "]4;2;")?;
     let blue = rgb(&reply, "]4;4;")?;
     let yellow = rgb(&reply, "]4;3;")?;
     let magenta = rgb(&reply, "]4;5;").unwrap_or(blue);
-    let is_light = luminance(bg) > luminance(fg);
-    let pick = if is_light { 1 } else { 2 };
 
     Some(Tints {
         add: mix(bg, green, 1, 5),
         del: mix(bg, red, 1, 5),
         add_mark: mix(bg, green, 2, 5),
         del_mark: mix(bg, red, 2, 5),
+
         select: mix(bg, blue, pick, 5),
         conflict_select: mix(bg, red, pick, 5),
         staged_select: mix(bg, green, pick, 5),
         branch_select: mix(bg, magenta, pick, 5),
+
         muted: mix(bg, fg, 3, 5),
         rule: mix(bg, fg, 2, 5),
         found: mix(bg, yellow, 2, 5),
+
         conflict_band: solid(red, fg, bg),
         staged_band: solid(green, fg, bg),
         branch_band: solid(magenta, fg, bg),

@@ -1,0 +1,1441 @@
+use std::{
+    io::{self, ErrorKind, Write},
+    ops::Range,
+    path::Path,
+    process::{Command, Stdio},
+    sync::{
+        OnceLock,
+        mpsc::{self, Receiver},
+    },
+    thread,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use serde_json::Value;
+
+use crate::diff::review::{self, Side};
+
+static REPO: OnceLock<String> = OnceLock::new();
+
+const STAMP_LEN: usize = "2026-01-01T00:00:00Z".len();
+const SHA_COLS: usize = 7;
+const API_ERRORS_MAX: usize = 8;
+
+const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+pub const PRS_PAGE: u32 = 200;
+pub const PRS_MAX: u32 = 1000;
+const PRS_REQUEST: u32 = 100;
+const _: () = assert!(PRS_PAGE.is_multiple_of(PRS_REQUEST));
+const _: () = assert!(PRS_MAX.is_multiple_of(PRS_PAGE));
+
+const PRS_QUERY: &str = "query($owner: String!, $repo: String!, $states: [PullRequestState!],
+    $after: String) {
+  repository(owner: $owner, name: $repo) {
+    pullRequests(states: $states, first: 100, after: $after,
+        orderBy: {field: CREATED_AT, direction: DESC}) {
+      totalCount
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number title isDraft headRefName createdAt state author { login }
+        commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+      }
+    }
+  }
+}";
+
+const PR_DETAIL_FIELDS: &str = "number,title,author,state,isDraft,headRefName,updatedAt,\
+    statusCheckRollup,body,baseRefName,headRefOid,url,additions,deletions,reviewDecision,labels,\
+    commits,reviews,comments";
+
+const THREADS_QUERY: &str = "query($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100) {
+        nodes {
+          path line startLine originalLine originalStartLine diffSide startDiffSide isOutdated
+          id isResolved viewerCanReply viewerCanResolve viewerCanUnresolve
+          comments(first: 100) {
+            nodes { author { login } body createdAt diffHunk pullRequestReview { id } }
+          }
+        }
+      }
+    }
+  }
+}";
+
+const REPLY_MUTATION: &str = "mutation($thread: ID!, $body: String!) {
+  addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $thread, body: $body}) {
+    comment { id }
+  }
+}";
+const RESOLVE_MUTATION: &str = "mutation($thread: ID!) {
+  resolveReviewThread(input: {threadId: $thread}) { thread { id } }
+}";
+const UNRESOLVE_MUTATION: &str = "mutation($thread: ID!) {
+  unresolveReviewThread(input: {threadId: $thread}) { thread { id } }
+}";
+
+#[derive(Debug)]
+pub struct Pr {
+    pub number: u32,
+    pub title: String,
+    pub author: String,
+    pub branch: String,
+
+    pub state: PrState,
+    pub is_draft: bool,
+    pub checks: Checks,
+    pub age: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrState {
+    Open,
+    Merged,
+    Closed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Checks {
+    None,
+    Passed,
+    Pending,
+    Failed,
+}
+
+#[derive(Debug)]
+pub struct PrPage {
+    pub state: PrState,
+    pub prs: Vec<Pr>,
+    pub total: u32,
+    pub next: Option<String>,
+    pub is_first: bool,
+}
+
+#[derive(Debug)]
+pub struct PrDetail {
+    pub pr: Pr,
+    pub body: String,
+
+    pub base: String,
+    pub head: String,
+    pub url: String,
+
+    pub additions: u32,
+    pub deletions: u32,
+    pub review: Option<Verdict>,
+    pub labels: Vec<String>,
+
+    pub commits: Vec<PrCommit>,
+    pub notes: Vec<Note>,
+    pub threads: Vec<Thread>,
+    pub runs: Vec<Run>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Approved,
+    ChangesRequested,
+    Commented,
+    Dismissed,
+    Pending,
+    Required,
+}
+
+#[derive(Debug)]
+pub struct PrCommit {
+    pub oid: String,
+    pub sha: String,
+    pub headline: String,
+    pub body: String,
+
+    pub author: String,
+    pub date: String,
+    pub age: String,
+}
+
+#[derive(Debug)]
+pub struct Note {
+    pub author: String,
+    pub age: String,
+    pub at: u64,
+
+    pub verdict: Option<Verdict>,
+    pub body: String,
+    pub review: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct Run {
+    pub workflow: String,
+    pub name: String,
+    pub url: String,
+    pub job: Option<u64>,
+
+    pub checks: Checks,
+    pub seconds: Option<u64>,
+}
+
+#[derive(Debug)]
+pub struct RunSteps {
+    pub url: String,
+    pub steps: Vec<Step>,
+}
+
+#[derive(Debug)]
+pub struct Step {
+    pub number: u32,
+    pub name: String,
+    pub checks: Checks,
+    pub seconds: Option<u64>,
+}
+
+#[derive(Debug)]
+pub struct Thread {
+    pub id: String,
+    pub path: String,
+    pub start: (Side, u32),
+    pub end: (Side, u32),
+
+    pub is_outdated: bool,
+    pub is_resolved: bool,
+    pub can_reply: bool,
+    pub can_resolve: bool,
+    pub can_unresolve: bool,
+
+    pub hunk: String,
+    pub comments: Vec<ThreadComment>,
+}
+
+#[derive(Debug)]
+pub struct ThreadComment {
+    pub author: String,
+    pub age: String,
+    pub body: String,
+    pub review: String,
+}
+
+#[cfg(test)]
+impl Thread {
+    pub fn sample(path: &str, end: (Side, u32), body: &str) -> Thread {
+        Thread {
+            id: format!("PRRT_{path}_{}", end.1),
+            path: path.to_owned(),
+            start: end,
+            end,
+
+            is_outdated: false,
+            is_resolved: false,
+            can_reply: true,
+            can_resolve: true,
+            can_unresolve: true,
+
+            hunk: String::new(),
+            comments: vec![ThreadComment {
+                author: "al".to_owned(),
+                age: "1 hour ago".to_owned(),
+                body: body.to_owned(),
+                review: "PRR_1".to_owned(),
+            }],
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ThreadAct {
+    Reply(String),
+    Resolve,
+    Unresolve,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Finish {
+    Merge,
+    Squash,
+    Rebase,
+    Close,
+}
+
+pub fn use_repo(repo: String) {
+    assert!(!repo.is_empty());
+
+    let set = REPO.set(repo);
+
+    assert!(set.is_ok(), "the repo is set once, at start");
+}
+
+fn gh(root: &Path, args: &[&str]) -> io::Result<String> {
+    gh_with(root, args, None)
+}
+
+fn gh_with(root: &Path, args: &[&str], input: Option<&str>) -> io::Result<String> {
+    let stdin = if input.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    };
+    let mut command = Command::new("gh");
+
+    if let Some(repo) = REPO.get() {
+        command.env("GH_REPO", repo);
+    }
+
+    let mut child = command
+        .args(args)
+        .current_dir(root)
+        .env("GH_PAGER", "cat")
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .stdin(stdin)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| match err.kind() {
+            ErrorKind::NotFound => io::Error::new(ErrorKind::NotFound, "gh not found"),
+            _ => err,
+        })?;
+
+    if let Some(input) = input {
+        let mut pipe = child.stdin.take().expect("stdin is piped");
+
+        pipe.write_all(input.as_bytes())?;
+    }
+
+    let out = child.wait_with_output()?;
+
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+    }
+
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+    let mut message = if stderr.is_empty() {
+        format!("gh: {}", out.status)
+    } else {
+        stderr
+    };
+
+    for reason in api_errors(&out.stdout) {
+        message.push('\n');
+        message.push_str(&reason);
+    }
+
+    Err(io::Error::other(message))
+}
+
+fn api_errors(stdout: &[u8]) -> Vec<String> {
+    let Ok(json) = serde_json::from_slice::<Value>(stdout) else {
+        return Vec::new();
+    };
+    let Some(errors) = json["errors"].as_array() else {
+        return Vec::new();
+    };
+
+    errors
+        .iter()
+        .filter_map(|error| error.as_str().or_else(|| error["message"].as_str()))
+        .filter(|reason| !reason.is_empty())
+        .take(API_ERRORS_MAX)
+        .map(str::to_owned)
+        .collect()
+}
+
+pub fn load(
+    root: &'static Path,
+    wanted: Vec<(PrState, Option<String>)>,
+) -> Receiver<io::Result<Vec<PrPage>>> {
+    assert!(!wanted.is_empty());
+
+    background(move || {
+        thread::scope(|scope| {
+            let handles: Vec<_> = wanted
+                .into_iter()
+                .map(|(state, after)| scope.spawn(move || page_of(root, state, after)))
+                .collect();
+
+            handles.into_iter().map(joined).collect()
+        })
+    })
+}
+
+fn background<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
+    let (sender, receiver) = mpsc::channel();
+
+    thread::spawn(move || _ = sender.send(work()));
+
+    receiver
+}
+
+fn page_of(root: &Path, state: PrState, after: Option<String>) -> io::Result<PrPage> {
+    let state_arg = format!("states[]={}", state_name(state));
+    let query = format!("query={PRS_QUERY}");
+    let mut page = PrPage {
+        state,
+        prs: Vec::new(),
+        total: 0,
+        is_first: after.is_none(),
+        next: after,
+    };
+
+    for _ in 0..PRS_PAGE / PRS_REQUEST {
+        let after = page.next.as_ref().map(|cursor| format!("after={cursor}"));
+        let mut args = vec![
+            "api",
+            "graphql",
+            "-F",
+            "owner={owner}",
+            "-F",
+            "repo={repo}",
+            "-F",
+            &state_arg,
+            "-f",
+            &query,
+        ];
+
+        if let Some(after) = &after {
+            args.extend(["-f", after]);
+        }
+
+        let (prs, total, next) = parse_pr_page(&gh(root, &args)?, now_seconds())?;
+
+        page.prs
+            .extend(prs.into_iter().filter(|pr| pr.state == state));
+        page.total = total;
+        page.next = next;
+
+        if page.next.is_none() {
+            break;
+        }
+    }
+
+    Ok(page)
+}
+
+fn state_name(state: PrState) -> &'static str {
+    match state {
+        PrState::Open => "OPEN",
+        PrState::Merged => "MERGED",
+        PrState::Closed => "CLOSED",
+    }
+}
+
+fn now_seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+fn parse_pr_page(json: &str, now: u64) -> io::Result<(Vec<Pr>, u32, Option<String>)> {
+    let value: Value = serde_json::from_str(json).map_err(io::Error::other)?;
+    let page = value
+        .pointer("/data/repository/pullRequests")
+        .ok_or_else(|| missing("pullRequests"))?;
+
+    let total = page
+        .get("totalCount")
+        .and_then(Value::as_u64)
+        .and_then(|total| u32::try_from(total).ok())
+        .ok_or_else(|| missing("totalCount"))?;
+    let has_next = page.pointer("/pageInfo/hasNextPage") == Some(&Value::Bool(true));
+    let next = page
+        .pointer("/pageInfo/endCursor")
+        .and_then(Value::as_str)
+        .filter(|_| has_next)
+        .map(str::to_owned);
+
+    let prs = list(page, "nodes")
+        .iter()
+        .map(|node| parse_pr(node, now, "createdAt", rollup_checks(node)))
+        .collect::<io::Result<Vec<Pr>>>()?;
+
+    assert!(prs.len() <= PRS_REQUEST as usize);
+
+    Ok((prs, total, next))
+}
+
+fn rollup_checks(node: &Value) -> Checks {
+    let state = node
+        .pointer("/commits/nodes/0/commit/statusCheckRollup/state")
+        .and_then(Value::as_str);
+
+    match state {
+        None => Checks::None,
+        Some("SUCCESS") => Checks::Passed,
+        Some("PENDING" | "EXPECTED") => Checks::Pending,
+        Some(_) => Checks::Failed,
+    }
+}
+
+fn parse_pr(item: &Value, now: u64, stamp_key: &str, checks: Checks) -> io::Result<Pr> {
+    let number = item
+        .get("number")
+        .and_then(Value::as_u64)
+        .and_then(|number| u32::try_from(number).ok())
+        .filter(|&number| number > 0)
+        .ok_or_else(|| missing("number"))?;
+
+    let state = match text(item, "state")? {
+        "OPEN" => PrState::Open,
+        "MERGED" => PrState::Merged,
+        "CLOSED" => PrState::Closed,
+        other => return Err(io::Error::other(format!("gh: unknown state {other}"))),
+    };
+
+    let stamp = text(item, stamp_key)?;
+    let stamp = epoch_seconds(stamp).ok_or_else(|| missing(stamp_key))?;
+    let author = item.get("author").unwrap_or(&Value::Null);
+
+    Ok(Pr {
+        number,
+        title: text(item, "title")?.to_owned(),
+        author: text(author, "login").unwrap_or("ghost").to_owned(),
+        branch: text(item, "headRefName")?.to_owned(),
+
+        state,
+        is_draft: item
+            .get("isDraft")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        checks,
+        age: age_text(now.saturating_sub(stamp)),
+    })
+}
+
+fn text<'a>(item: &'a Value, key: &str) -> io::Result<&'a str> {
+    item.get(key)
+        .and_then(Value::as_str)
+        .ok_or_else(|| missing(key))
+}
+
+fn missing(key: &str) -> io::Error {
+    io::Error::other(format!("gh: missing {key}"))
+}
+
+fn list<'a>(item: &'a Value, key: &str) -> &'a [Value] {
+    item.get(key)
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice)
+}
+
+fn epoch_seconds(stamp: &str) -> Option<u64> {
+    let bytes = stamp.as_bytes();
+    if bytes.len() != STAMP_LEN || bytes[10] != b'T' || bytes[19] != b'Z' {
+        return None;
+    }
+
+    let number = |range: Range<usize>| stamp.get(range)?.parse::<u64>().ok();
+    let (year, month, day) = (number(0..4)?, number(5..7)?, number(8..10)?);
+    let (hour, minute, second) = (number(11..13)?, number(14..16)?, number(17..19)?);
+
+    if !(1970..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    if hour > 23 || minute > 59 || second > 60 {
+        return None;
+    }
+
+    let days = days_since_epoch(year, month, day);
+
+    Some(((days * 24 + hour) * 60 + minute) * 60 + second)
+}
+
+fn days_since_epoch(year: u64, month: u64, day: u64) -> u64 {
+    assert!(year >= 1970);
+    assert!((1..=12).contains(&month));
+
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year / 400;
+    let year_of_era = year - era * 400;
+
+    let month_index = (month + 9) % 12;
+    let day_of_year = (153 * month_index + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+
+    era * 146_097 + day_of_era - 719_468
+}
+
+fn age_text(seconds: u64) -> String {
+    if seconds < 90 {
+        return ago(seconds, "second");
+    }
+
+    let minutes = (seconds + 30) / 60;
+    if minutes < 90 {
+        return ago(minutes, "minute");
+    }
+
+    let hours = (minutes + 30) / 60;
+    if hours < 36 {
+        return ago(hours, "hour");
+    }
+
+    let days = (hours + 12) / 24;
+    if days < 14 {
+        return ago(days, "day");
+    }
+    if days < 70 {
+        return ago((days + 3) / 7, "week");
+    }
+    if days < 365 {
+        return ago((days + 15) / 30, "month");
+    }
+
+    ago((days + 183) / 365, "year")
+}
+
+fn ago(count: u64, unit: &str) -> String {
+    let plural = if count == 1 { "" } else { "s" };
+
+    format!("{count} {unit}{plural} ago")
+}
+
+pub fn load_pr(root: &'static Path, number: u32) -> Receiver<io::Result<(PrDetail, String)>> {
+    background(move || pr_with_diff(root, number))
+}
+
+fn pr_with_diff(root: &Path, number: u32) -> io::Result<(PrDetail, String)> {
+    let number = number.to_string();
+    let (json, diff, threads) = thread::scope(|scope| {
+        let diff = scope.spawn(|| gh(root, &["pr", "diff", &number, "--color", "never"]));
+        let threads = scope.spawn(|| threads_of(root, &number));
+        let json = gh(root, &["pr", "view", &number, "--json", PR_DETAIL_FIELDS]);
+
+        (json, joined(diff), joined(threads))
+    });
+    let mut detail = parse_pr_detail(&json?, now_seconds())?;
+
+    detail.threads = threads?;
+
+    Ok((detail, diff?))
+}
+
+fn joined<T>(handle: thread::ScopedJoinHandle<'_, io::Result<T>>) -> io::Result<T> {
+    handle
+        .join()
+        .unwrap_or_else(|_| Err(io::Error::other("a gh reader panicked")))
+}
+
+fn parse_pr_detail(json: &str, now: u64) -> io::Result<PrDetail> {
+    let item: Value = serde_json::from_str(json).map_err(io::Error::other)?;
+    let review = match text(&item, "reviewDecision").unwrap_or_default() {
+        "" => None,
+        decision => Some(verdict_of(decision)?),
+    };
+    let labels = list(&item, "labels")
+        .iter()
+        .map(|label| text(label, "name").map(str::to_owned))
+        .collect::<io::Result<Vec<String>>>()?;
+
+    Ok(PrDetail {
+        pr: parse_pr(
+            &item,
+            now,
+            "updatedAt",
+            checks_of(list(&item, "statusCheckRollup")),
+        )?,
+        body: text(&item, "body")?.trim().to_owned(),
+
+        base: text(&item, "baseRefName")?.to_owned(),
+        head: text(&item, "headRefOid")?.to_owned(),
+        url: text(&item, "url")?.to_owned(),
+
+        additions: count(&item, "additions")?,
+        deletions: count(&item, "deletions")?,
+        review,
+        labels,
+
+        commits: commits_of(list(&item, "commits"), now)?,
+        notes: notes_of(&item, now)?,
+        threads: Vec::new(),
+        runs: list(&item, "statusCheckRollup")
+            .iter()
+            .map(run_of)
+            .collect(),
+    })
+}
+
+fn count(item: &Value, key: &str) -> io::Result<u32> {
+    item.get(key)
+        .and_then(Value::as_u64)
+        .and_then(|count| u32::try_from(count).ok())
+        .ok_or_else(|| missing(key))
+}
+
+fn verdict_of(text: &str) -> io::Result<Verdict> {
+    match text {
+        "APPROVED" => Ok(Verdict::Approved),
+        "CHANGES_REQUESTED" => Ok(Verdict::ChangesRequested),
+        "COMMENTED" => Ok(Verdict::Commented),
+        "DISMISSED" => Ok(Verdict::Dismissed),
+        "PENDING" => Ok(Verdict::Pending),
+        "REVIEW_REQUIRED" => Ok(Verdict::Required),
+        other => Err(io::Error::other(format!("gh: unknown review {other}"))),
+    }
+}
+
+fn checks_of(rollup: &[Value]) -> Checks {
+    rollup.iter().map(check_of).max().unwrap_or(Checks::None)
+}
+
+fn check_of(check: &Value) -> Checks {
+    let field = |key: &str| check.get(key).and_then(Value::as_str).unwrap_or_default();
+
+    if field("__typename") == "StatusContext" {
+        return match field("state") {
+            "SUCCESS" => Checks::Passed,
+            "PENDING" | "EXPECTED" => Checks::Pending,
+            _ => Checks::Failed,
+        };
+    }
+
+    if field("status") != "COMPLETED" {
+        return Checks::Pending;
+    }
+
+    match field("conclusion") {
+        "SUCCESS" | "NEUTRAL" | "SKIPPED" => Checks::Passed,
+        _ => Checks::Failed,
+    }
+}
+
+fn run_of(check: &Value) -> Run {
+    let field = |key: &str| check.get(key).and_then(Value::as_str).unwrap_or_default();
+    let is_status = field("__typename") == "StatusContext";
+    let (name, url) = if is_status {
+        (field("context"), field("targetUrl"))
+    } else {
+        (field("name"), field("detailsUrl"))
+    };
+    let job = url
+        .rsplit_once("/job/")
+        .and_then(|(_, job)| job.parse::<u64>().ok());
+
+    let started = epoch_seconds(field("startedAt"));
+    let completed = epoch_seconds(field("completedAt"));
+
+    Run {
+        workflow: field("workflowName").to_owned(),
+        name: name.to_owned(),
+        url: url.to_owned(),
+        job,
+
+        checks: check_of(check),
+        seconds: took(started, completed),
+    }
+}
+
+fn took(started: Option<u64>, completed: Option<u64>) -> Option<u64> {
+    completed
+        .zip(started)
+        .map(|(completed, started)| completed.saturating_sub(started))
+}
+
+fn commits_of(commits: &[Value], now: u64) -> io::Result<Vec<PrCommit>> {
+    commits
+        .iter()
+        .map(|commit| {
+            let sha = text(commit, "oid")?;
+            let committed = text(commit, "committedDate")?;
+            let committed = epoch_seconds(committed).ok_or_else(|| missing("committedDate"))?;
+            let author = list(commit, "authors")
+                .first()
+                .and_then(|author| {
+                    let login = text(author, "login").unwrap_or_default();
+                    let name = text(author, "name").unwrap_or_default();
+
+                    [login, name].into_iter().find(|text| !text.is_empty())
+                })
+                .unwrap_or_default();
+
+            Ok(PrCommit {
+                oid: sha.to_owned(),
+                sha: sha.get(..SHA_COLS).unwrap_or(sha).to_owned(),
+                headline: text(commit, "messageHeadline")?.to_owned(),
+                body: text(commit, "messageBody")
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned(),
+
+                author: author.to_owned(),
+                date: date_text(committed),
+                age: age_text(now.saturating_sub(committed)),
+            })
+        })
+        .collect()
+}
+
+fn date_text(seconds: u64) -> String {
+    let days = seconds / 86_400;
+    let (year, month, day) = civil_from_days(days);
+    let (hour, minute) = (seconds / 3600 % 24, seconds / 60 % 60);
+    let weekday = WEEKDAYS[(days as usize + 4) % 7];
+    let month = MONTHS[month as usize - 1];
+
+    format!("{weekday} {day:02} {month} {year} {hour:02}:{minute:02} UTC")
+}
+
+fn civil_from_days(days: u64) -> (u64, u64, u64) {
+    let shifted = days + 719_468;
+    let era = shifted / 146_097;
+    let day_of_era = shifted - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    let year = year_of_era + era * 400 + u64::from(month <= 2);
+
+    assert!((1..=12).contains(&month));
+    assert!((1..=31).contains(&day));
+    assert_eq!(days_since_epoch(year, month, day), days);
+
+    (year, month, day)
+}
+
+fn notes_of(item: &Value, now: u64) -> io::Result<Vec<Note>> {
+    let reviews = list(item, "reviews").iter().map(|review| {
+        let verdict = verdict_of(text(review, "state")?)?;
+
+        let mut note = note_of(review, "submittedAt", Some(verdict), now)?;
+
+        note.review = Some(text(review, "id")?.to_owned());
+
+        Ok(note)
+    });
+    let comments = list(item, "comments")
+        .iter()
+        .map(|comment| note_of(comment, "createdAt", None, now));
+
+    let mut notes = reviews.chain(comments).collect::<io::Result<Vec<Note>>>()?;
+
+    notes.sort_by_key(|note| note.at);
+    assert!(notes.windows(2).all(|pair| pair[0].at <= pair[1].at));
+
+    Ok(notes)
+}
+
+fn note_of(item: &Value, stamp_key: &str, verdict: Option<Verdict>, now: u64) -> io::Result<Note> {
+    let author = item.get("author").unwrap_or(&Value::Null);
+    let at = epoch_seconds(text(item, stamp_key)?).ok_or_else(|| missing(stamp_key))?;
+
+    Ok(Note {
+        author: text(author, "login")?.to_owned(),
+        age: age_text(now.saturating_sub(at)),
+        at,
+
+        verdict,
+        body: text(item, "body")?.trim().to_owned(),
+        review: None,
+    })
+}
+
+fn threads_of(root: &Path, number: &str) -> io::Result<Vec<Thread>> {
+    let number = format!("number={number}");
+    let query = format!("query={THREADS_QUERY}");
+    let args = [
+        "api",
+        "graphql",
+        "-F",
+        "owner={owner}",
+        "-F",
+        "repo={repo}",
+        "-F",
+        &number,
+        "-f",
+        &query,
+    ];
+
+    parse_threads(&gh(root, &args)?, now_seconds())
+}
+
+fn parse_threads(json: &str, now: u64) -> io::Result<Vec<Thread>> {
+    let value: Value = serde_json::from_str(json).map_err(io::Error::other)?;
+    let threads = value
+        .pointer("/data/repository/pullRequest/reviewThreads/nodes")
+        .and_then(Value::as_array)
+        .ok_or_else(|| missing("reviewThreads"))?;
+
+    threads
+        .iter()
+        .map(|thread| thread_of(thread, now))
+        .collect()
+}
+
+fn thread_of(thread: &Value, now: u64) -> io::Result<Thread> {
+    let number = |key: &str| {
+        thread
+            .get(key)
+            .and_then(Value::as_u64)
+            .and_then(|line| u32::try_from(line).ok())
+    };
+    let flag = |key: &str| thread.get(key).and_then(Value::as_bool) == Some(true);
+
+    let side = review::side_of(text(thread, "diffSide")?)?;
+    let start_side = match text(thread, "startDiffSide") {
+        Ok(name) => review::side_of(name)?,
+        Err(_) => side,
+    };
+    let line = number("line")
+        .or_else(|| number("originalLine"))
+        .ok_or_else(|| missing("line"))?;
+    let start_line = number("startLine")
+        .or_else(|| number("originalStartLine"))
+        .unwrap_or(line);
+
+    let nodes = list(thread.get("comments").unwrap_or(&Value::Null), "nodes");
+    let hunk = nodes
+        .first()
+        .and_then(|first| text(first, "diffHunk").ok())
+        .unwrap_or_default();
+    let comments = nodes
+        .iter()
+        .map(|comment| thread_comment_of(comment, now))
+        .collect::<io::Result<Vec<ThreadComment>>>()?;
+
+    assert!(line > 0);
+    assert!(start_line > 0);
+
+    Ok(Thread {
+        id: text(thread, "id")?.to_owned(),
+        path: text(thread, "path")?.to_owned(),
+        start: (start_side, start_line),
+        end: (side, line),
+
+        is_outdated: flag("isOutdated"),
+        is_resolved: flag("isResolved"),
+        can_reply: flag("viewerCanReply"),
+        can_resolve: flag("viewerCanResolve"),
+        can_unresolve: flag("viewerCanUnresolve"),
+
+        hunk: hunk.to_owned(),
+        comments,
+    })
+}
+
+fn thread_comment_of(comment: &Value, now: u64) -> io::Result<ThreadComment> {
+    let author = comment.get("author").unwrap_or(&Value::Null);
+    let review = comment.get("pullRequestReview").unwrap_or(&Value::Null);
+    let at = text(comment, "createdAt")?;
+    let at = epoch_seconds(at).ok_or_else(|| missing("createdAt"))?;
+
+    Ok(ThreadComment {
+        author: text(author, "login").unwrap_or("ghost").to_owned(),
+        age: age_text(now.saturating_sub(at)),
+        body: text(comment, "body")?.trim().to_owned(),
+        review: text(review, "id").unwrap_or_default().to_owned(),
+    })
+}
+
+pub fn load_commit_diff(root: &'static Path, oid: String) -> Receiver<io::Result<String>> {
+    assert!(!oid.is_empty());
+
+    background(move || {
+        let path = format!("repos/{{owner}}/{{repo}}/commits/{oid}");
+        let accept = "Accept: application/vnd.github.diff";
+
+        gh(root, &["api", "-H", accept, &path])
+    })
+}
+
+pub fn load_steps(root: &'static Path, job: u64) -> Receiver<io::Result<RunSteps>> {
+    background(move || {
+        let path = format!("repos/{{owner}}/{{repo}}/actions/jobs/{job}");
+
+        gh(root, &["api", &path]).and_then(|json| parse_steps(&json))
+    })
+}
+
+fn parse_steps(json: &str) -> io::Result<RunSteps> {
+    let item: Value = serde_json::from_str(json).map_err(io::Error::other)?;
+    let steps = list(&item, "steps")
+        .iter()
+        .map(|step| {
+            let field = |key: &str| step.get(key).and_then(Value::as_str).unwrap_or_default();
+            let number = step
+                .get("number")
+                .and_then(Value::as_u64)
+                .and_then(|number| u32::try_from(number).ok())
+                .ok_or_else(|| missing("number"))?;
+            let checks = match (field("status"), field("conclusion")) {
+                ("completed", "success" | "skipped" | "neutral") => Checks::Passed,
+                ("completed", _) => Checks::Failed,
+                _ => Checks::Pending,
+            };
+
+            Ok(Step {
+                number,
+                name: text(step, "name")?.to_owned(),
+                checks,
+                seconds: took(
+                    epoch_seconds(field("started_at")),
+                    epoch_seconds(field("completed_at")),
+                ),
+            })
+        })
+        .collect::<io::Result<Vec<Step>>>()?;
+
+    Ok(RunSteps {
+        url: text(&item, "html_url")?.to_owned(),
+        steps,
+    })
+}
+
+pub fn submit_review(
+    root: &'static Path,
+    number: u32,
+    payload: String,
+) -> Receiver<io::Result<()>> {
+    assert!(number > 0);
+
+    background(move || {
+        let path = format!("repos/{{owner}}/{{repo}}/pulls/{number}/reviews");
+        let args = ["api", "-X", "POST", &path, "--input", "-"];
+
+        gh_with(root, &args, Some(&payload)).map(drop)
+    })
+}
+
+pub fn post_comment(
+    root: &'static Path,
+    number: u32,
+    body: String,
+) -> Receiver<io::Result<Vec<Note>>> {
+    assert!(number > 0);
+    assert!(!body.trim().is_empty());
+
+    background(move || {
+        let number = number.to_string();
+        let args = ["pr", "comment", &number, "--body-file", "-"];
+
+        gh_with(root, &args, Some(&body)).and_then(|_| {
+            let json = gh(root, &["pr", "view", &number, "--json", "reviews,comments"])?;
+            let item: Value = serde_json::from_str(&json).map_err(io::Error::other)?;
+
+            notes_of(&item, now_seconds())
+        })
+    })
+}
+
+pub fn act_on_thread(
+    root: &'static Path,
+    number: u32,
+    thread: String,
+    act: ThreadAct,
+) -> Receiver<io::Result<Vec<Thread>>> {
+    assert!(number > 0);
+    assert!(!thread.is_empty());
+
+    background(move || {
+        let thread = format!("thread={thread}");
+        let (mutation, body) = match &act {
+            ThreadAct::Reply(body) => (REPLY_MUTATION, Some(format!("body={body}"))),
+            ThreadAct::Resolve => (RESOLVE_MUTATION, None),
+            ThreadAct::Unresolve => (UNRESOLVE_MUTATION, None),
+        };
+        let query = format!("query={mutation}");
+
+        let mut args = vec!["api", "graphql", "-f", &query, "-f", &thread];
+
+        if let Some(body) = &body {
+            args.extend(["-f", body]);
+        }
+
+        gh(root, &args).and_then(|_| threads_of(root, &number.to_string()))
+    })
+}
+
+pub fn finish_pr(root: &'static Path, number: u32, finish: Finish) -> Receiver<io::Result<()>> {
+    assert!(number > 0);
+
+    background(move || {
+        let number = number.to_string();
+        let args: &[&str] = match finish {
+            Finish::Merge => &["pr", "merge", &number, "--merge"],
+            Finish::Squash => &["pr", "merge", &number, "--squash"],
+            Finish::Rebase => &["pr", "merge", &number, "--rebase"],
+            Finish::Close => &["pr", "close", &number],
+        };
+
+        gh(root, args).map(drop)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NOW: u64 = 1_797_787_381;
+
+    const PAGE: &str = r#"{"data": {"repository": {"pullRequests": {
+        "totalCount": 9, "pageInfo": {"hasNextPage": true, "endCursor": "Y3Vy"},
+        "nodes": [
+            {"number": 12, "title": "rxb: diff: prs", "author": {"login": "shvdx"},
+             "state": "OPEN", "isDraft": true, "headRefName": "diff/prs",
+             "createdAt": "2026-12-20T15:23:01Z",
+             "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "PENDING"}}}]}},
+            {"number": 11, "title": "rxb: diff: look", "author": {"login": "shvdx"},
+             "state": "MERGED", "isDraft": false, "headRefName": "diff/look",
+             "createdAt": "2026-12-20T17:23:01Z",
+             "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS"}}}]}},
+            {"number": 3, "title": "old", "author": null,
+             "state": "CLOSED", "isDraft": false, "headRefName": "old",
+             "createdAt": "2024-02-29T00:00:00Z",
+             "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "ERROR"}}}]}},
+            {"number": 1, "title": "bare", "author": {"login": "app/bot"},
+             "state": "OPEN", "isDraft": false, "headRefName": "bare",
+             "createdAt": "2026-12-20T17:22:00Z",
+             "commits": {"nodes": [{"commit": {"statusCheckRollup": null}}]}}
+        ]}}}}"#;
+
+    #[test]
+    fn a_pull_request_page_parses_from_graphql() {
+        let (prs, total, next) = parse_pr_page(PAGE, NOW).unwrap();
+        let numbers: Vec<u32> = prs.iter().map(|pr| pr.number).collect();
+        let checks: Vec<Checks> = prs.iter().map(|pr| pr.checks).collect();
+
+        assert_eq!(numbers, [12, 11, 3, 1]);
+        assert_eq!((total, next.as_deref()), (9, Some("Y3Vy")));
+        assert_eq!(prs[0].state, PrState::Open);
+        assert!(prs[0].is_draft);
+        assert_eq!(prs[0].branch, "diff/prs");
+        assert_eq!(prs[0].age, "2 hours ago");
+        assert_eq!(prs[1].state, PrState::Merged);
+        assert_eq!(prs[1].age, "0 seconds ago");
+        assert_eq!(prs[2].state, PrState::Closed);
+        assert_eq!(prs[2].author, "ghost");
+        assert_eq!(prs[3].author, "app/bot");
+        assert_eq!(prs[3].age, "61 seconds ago");
+        assert_eq!(
+            checks,
+            [
+                Checks::Pending,
+                Checks::Passed,
+                Checks::Failed,
+                Checks::None
+            ]
+        );
+    }
+
+    #[test]
+    fn the_last_page_has_no_cursor() {
+        let last = PAGE.replace(r#""hasNextPage": true"#, r#""hasNextPage": false"#);
+        let (_, _, next) = parse_pr_page(&last, NOW).unwrap();
+
+        assert_eq!(next, None);
+    }
+
+    #[test]
+    fn the_worst_check_wins() {
+        let rollup = |json: &str| -> Vec<Value> { serde_json::from_str(json).unwrap() };
+
+        assert_eq!(
+            checks_of(&rollup(
+                r#"[{"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SUCCESS"},
+                    {"__typename": "CheckRun", "status": "IN_PROGRESS", "conclusion": ""}]"#
+            )),
+            Checks::Pending
+        );
+        assert_eq!(
+            checks_of(&rollup(
+                r#"[{"__typename": "CheckRun", "status": "COMPLETED", "conclusion": "SKIPPED"},
+                    {"__typename": "StatusContext", "state": "SUCCESS"}]"#
+            )),
+            Checks::Passed
+        );
+        assert_eq!(
+            checks_of(&rollup(
+                r#"[{"__typename": "StatusContext", "state": "ERROR"},
+                    {"__typename": "CheckRun", "status": "QUEUED", "conclusion": ""}]"#
+            )),
+            Checks::Failed
+        );
+        assert_eq!(checks_of(&[]), Checks::None);
+    }
+
+    #[test]
+    fn broken_gh_output_is_an_error() {
+        assert!(parse_pr_page("not json", NOW).is_err());
+        assert!(parse_pr_page(r#"{"data": {}}"#, NOW).is_err());
+        assert!(parse_pr_page(&PAGE.replace("MERGED", "LOST"), NOW).is_err());
+        assert!(parse_pr_page(&PAGE.replace(r#""number": 12"#, r#""number": 0"#), NOW).is_err());
+        assert!(parse_pr_page(&PAGE.replace(r#""totalCount": 9,"#, ""), NOW).is_err());
+    }
+
+    const DETAIL: &str = r#"{
+        "number": 12, "title": "rxb: diff: PRs tab", "author": {"login": "shvdx"},
+        "state": "OPEN", "isDraft": false, "headRefName": "diff/prs", "baseRefName": "main",
+        "headRefOid": "0660061f31b59f8de39c8108f6e0fd990167f52f",
+        "updatedAt": "2026-12-20T17:23:01Z", "url": "https://github.com/o/r/pull/12",
+        "body": "  The PRs tab.\n\nMore.  ", "additions": 1102, "deletions": 21,
+        "reviewDecision": "REVIEW_REQUIRED",
+        "labels": [{"name": "ui"}, {"name": "gh"}],
+        "commits": [
+            {"oid": "45187eabffe5e45b82b6cdef52713e414ff56c1e", "messageHeadline": "drop flags",
+             "committedDate": "2026-12-20T16:23:01Z", "authors": [{"login": "shvdx"}]},
+            {"oid": "f5b8f38", "messageHeadline": "list", "committedDate": "2026-12-20T17:22:01Z",
+             "authors": [{"login": "", "name": "Someone"}]}
+        ],
+        "reviews": [
+            {"id": "PRR_1", "author": {"login": "al"}, "state": "APPROVED", "body": "ok",
+             "submittedAt": "2026-12-20T17:20:00Z"}
+        ],
+        "comments": [
+            {"author": {"login": "bo"}, "body": "first", "createdAt": "2026-12-20T17:00:00Z"}
+        ],
+        "statusCheckRollup": [
+            {"__typename": "CheckRun", "workflowName": "ci", "name": "check (ubuntu)",
+             "status": "COMPLETED", "conclusion": "SUCCESS",
+             "detailsUrl": "https://github.com/o/r/actions/runs/5/job/77",
+             "startedAt": "2026-12-20T17:00:00Z", "completedAt": "2026-12-20T17:00:33Z"},
+            {"__typename": "CheckRun", "workflowName": "ci", "name": "check (macos)",
+             "status": "IN_PROGRESS", "conclusion": "",
+             "startedAt": "2026-12-20T17:00:00Z", "completedAt": "0001-01-01T00:00:00Z"},
+            {"__typename": "StatusContext", "context": "deploy", "state": "FAILURE",
+             "targetUrl": "https://deploy.example/1"}
+        ]
+    }"#;
+
+    #[test]
+    fn a_pull_request_detail_parses_from_gh_json() {
+        let detail = parse_pr_detail(DETAIL, NOW).unwrap();
+
+        assert_eq!(detail.pr.number, 12);
+        assert_eq!(detail.pr.checks, Checks::Failed);
+        assert_eq!(detail.body, "The PRs tab.\n\nMore.");
+        assert_eq!(detail.base, "main");
+        assert_eq!(detail.head, "0660061f31b59f8de39c8108f6e0fd990167f52f");
+        assert_eq!((detail.additions, detail.deletions), (1102, 21));
+        assert_eq!(detail.review, Some(Verdict::Required));
+        assert_eq!(detail.labels, ["ui", "gh"]);
+    }
+
+    #[test]
+    fn commits_keep_a_short_sha_and_fall_back_to_the_author_name() {
+        let detail = parse_pr_detail(DETAIL, NOW).unwrap();
+        let commits = &detail.commits;
+
+        assert_eq!(commits[0].sha, "45187ea");
+        assert_eq!(commits[0].oid, "45187eabffe5e45b82b6cdef52713e414ff56c1e");
+        assert_eq!(commits[0].age, "60 minutes ago");
+        assert_eq!(commits[0].body, "");
+        assert_eq!(commits[0].date, "Sun 20 Dec 2026 16:23 UTC");
+        assert_eq!(commits[1].sha, "f5b8f38");
+        assert_eq!(commits[1].author, "Someone");
+    }
+
+    #[test]
+    fn reviews_and_comments_read_in_time_order() {
+        let detail = parse_pr_detail(DETAIL, NOW).unwrap();
+        let notes: Vec<(&str, Option<Verdict>)> = detail
+            .notes
+            .iter()
+            .map(|note| (note.author.as_str(), note.verdict))
+            .collect();
+
+        assert_eq!(notes, [("bo", None), ("al", Some(Verdict::Approved))]);
+        assert_eq!(detail.notes[0].age, "23 minutes ago");
+        assert_eq!(detail.notes[0].review, None);
+        assert_eq!(detail.notes[1].review.as_deref(), Some("PRR_1"));
+    }
+
+    #[test]
+    fn review_threads_keep_their_lines_and_reviews() {
+        let json = r#"{"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": [
+            {"path": "src/a.rs", "line": 368, "startLine": 368, "originalLine": 368,
+             "originalStartLine": null, "diffSide": "LEFT", "startDiffSide": null,
+             "isOutdated": false, "isResolved": true, "id": "PRRT_1", "viewerCanReply": true,
+             "viewerCanResolve": false, "viewerCanUnresolve": true, "comments": {"nodes": [
+                {"author": {"login": "al"}, "body": " nit \n", "createdAt": "2026-12-20T17:20:00Z",
+                 "diffHunk": "@@ -1 +1 @@\n-a",
+                 "pullRequestReview": {"id": "PRR_1"}},
+                {"author": null, "body": "ok", "createdAt": "2026-12-20T17:21:00Z",
+                 "pullRequestReview": {"id": "PRR_2"}}
+             ]}},
+            {"path": "src/b.rs", "line": null, "startLine": null, "originalLine": 14,
+             "originalStartLine": 10, "diffSide": "RIGHT", "startDiffSide": "RIGHT",
+             "isOutdated": true, "id": "PRRT_2", "comments": {"nodes": []}}
+        ]}}}}}"#;
+
+        let threads = parse_threads(json, NOW).unwrap();
+
+        assert_eq!(threads.len(), 2);
+        assert_eq!(threads[0].start, (Side::Left, 368));
+        assert_eq!(threads[0].end, (Side::Left, 368));
+        assert!(!threads[0].is_outdated);
+        assert!(threads[0].is_resolved);
+        assert_eq!(threads[0].id, "PRRT_1");
+        assert!(threads[0].can_reply);
+        assert!(!threads[0].can_resolve);
+        assert!(threads[0].can_unresolve);
+        assert!(!threads[1].can_reply);
+        assert_eq!(threads[0].hunk, "@@ -1 +1 @@\n-a");
+
+        let comments: Vec<(&str, &str, &str)> = threads[0]
+            .comments
+            .iter()
+            .map(|comment| {
+                let ThreadComment {
+                    author,
+                    body,
+                    review,
+                    ..
+                } = comment;
+
+                (author.as_str(), body.as_str(), review.as_str())
+            })
+            .collect();
+
+        assert_eq!(comments, [("al", "nit", "PRR_1"), ("ghost", "ok", "PRR_2")]);
+        assert_eq!(threads[0].comments[0].age, "3 minutes ago");
+        assert_eq!(threads[1].start, (Side::Right, 10));
+        assert_eq!(threads[1].end, (Side::Right, 14));
+        assert!(threads[1].is_outdated);
+        assert!(!threads[1].is_resolved);
+        assert_eq!(threads[1].hunk, "");
+        assert!(parse_threads(r#"{"errors": [{"message": "no"}]}"#, NOW).is_err());
+        assert!(parse_threads("not json", NOW).is_err());
+    }
+
+    #[test]
+    fn runs_carry_workflow_result_and_duration() {
+        let detail = parse_pr_detail(DETAIL, NOW).unwrap();
+        let runs = &detail.runs;
+
+        assert_eq!(
+            (runs[0].workflow.as_str(), runs[0].name.as_str()),
+            ("ci", "check (ubuntu)")
+        );
+        assert_eq!(
+            (runs[0].checks, runs[0].seconds),
+            (Checks::Passed, Some(33))
+        );
+        assert_eq!((runs[1].checks, runs[1].seconds), (Checks::Pending, None));
+        assert_eq!(runs[0].job, Some(77));
+        assert_eq!(runs[1].job, None);
+        assert_eq!(
+            (runs[2].url.as_str(), runs[2].job),
+            ("https://deploy.example/1", None)
+        );
+        assert_eq!(
+            (runs[2].name.as_str(), runs[2].checks),
+            ("deploy", Checks::Failed)
+        );
+    }
+
+    #[test]
+    fn job_steps_parse_with_result_and_time() {
+        let json = r#"{"html_url": "https://github.com/o/r/actions/runs/5/job/77", "steps": [
+            {"number": 1, "name": "Set up job", "status": "completed", "conclusion": "success",
+             "started_at": "2026-12-21T15:32:32Z", "completed_at": "2026-12-21T15:32:34Z"},
+            {"number": 2, "name": "lint", "status": "completed", "conclusion": "skipped",
+             "started_at": null, "completed_at": null},
+            {"number": 3, "name": "test", "status": "completed", "conclusion": "failure",
+             "started_at": "2026-12-21T15:32:34Z", "completed_at": "2026-12-21T15:33:00Z"},
+            {"number": 4, "name": "post", "status": "queued", "conclusion": null,
+             "started_at": null, "completed_at": null}
+        ]}"#;
+        let job = parse_steps(json).unwrap();
+        let steps: Vec<(u32, Checks, Option<u64>)> = job
+            .steps
+            .iter()
+            .map(|step| (step.number, step.checks, step.seconds))
+            .collect();
+
+        assert_eq!(job.url, "https://github.com/o/r/actions/runs/5/job/77");
+        assert_eq!(
+            steps,
+            [
+                (1, Checks::Passed, Some(2)),
+                (2, Checks::Passed, None),
+                (3, Checks::Failed, Some(26)),
+                (4, Checks::Pending, None),
+            ]
+        );
+        assert!(parse_steps(r#"{"steps": []}"#).is_err());
+    }
+
+    #[test]
+    fn a_detail_without_a_review_rule_has_no_decision() {
+        let json = DETAIL.replace("\"REVIEW_REQUIRED\"", "\"\"");
+        let detail = parse_pr_detail(&json, NOW).unwrap();
+
+        assert_eq!(detail.review, None);
+        assert!(parse_pr_detail(&DETAIL.replace("APPROVED", "MAYBE"), NOW).is_err());
+    }
+
+    #[test]
+    fn timestamps_convert_to_epoch_seconds() {
+        assert_eq!(epoch_seconds("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(epoch_seconds("2024-02-29T00:00:00Z"), Some(1_709_164_800));
+        assert_eq!(epoch_seconds("2026-12-20T17:23:01Z"), Some(NOW));
+        assert_eq!(epoch_seconds("2026-12-20 17:23:01Z"), None);
+        assert_eq!(epoch_seconds("2026-13-20T17:23:01Z"), None);
+        assert_eq!(epoch_seconds("1969-12-31T23:59:59Z"), None);
+        assert_eq!(epoch_seconds("2026-12-20T17:23:01+05:30"), None);
+    }
+
+    #[test]
+    fn dates_read_with_weekday_and_month() {
+        assert_eq!(date_text(0), "Thu 01 Jan 1970 00:00 UTC");
+        assert_eq!(date_text(1_709_164_800), "Thu 29 Feb 2024 00:00 UTC");
+        assert_eq!(date_text(NOW), "Sun 20 Dec 2026 17:23 UTC");
+    }
+
+    #[test]
+    fn ages_read_like_git_relative_dates() {
+        let minute = 60;
+        let hour = 60 * minute;
+        let day = 24 * hour;
+        let cases = [
+            (0, "0 seconds ago"),
+            (1, "1 second ago"),
+            (89, "89 seconds ago"),
+            (90, "2 minutes ago"),
+            (89 * minute, "89 minutes ago"),
+            (90 * minute, "2 hours ago"),
+            (35 * hour, "35 hours ago"),
+            (36 * hour, "2 days ago"),
+            (13 * day, "13 days ago"),
+            (14 * day, "2 weeks ago"),
+            (69 * day, "10 weeks ago"),
+            (70 * day, "2 months ago"),
+            (75 * day, "3 months ago"),
+            (364 * day, "12 months ago"),
+            (365 * day, "1 year ago"),
+            (1000 * day, "3 years ago"),
+        ];
+
+        for (seconds, text) in cases {
+            assert_eq!(age_text(seconds), text, "{seconds}s");
+        }
+    }
+
+    #[test]
+    fn api_errors_keep_the_reasons_github_gives() {
+        let body = br#"{"message": "Unprocessable Entity", "status": "422", "errors": [
+            "Can not approve your own pull request",
+            {"message": "Line could not be resolved"},
+            {"code": "invalid"},
+            ""
+        ]}"#;
+
+        assert_eq!(
+            api_errors(body),
+            [
+                "Can not approve your own pull request",
+                "Line could not be resolved"
+            ]
+        );
+        assert!(api_errors(b"not json").is_empty());
+        assert!(api_errors(br#"{"message": "Not Found"}"#).is_empty());
+    }
+}

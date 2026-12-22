@@ -1,6 +1,10 @@
 use super::*;
 
-pub(super) fn draw_screen(
+const NOTE_GUTTER_COLS: usize = "1234 1234 ".len();
+const SIDE_GUTTER_COLS: usize = "1234 ".len();
+const THREAD_HINT: &str = " enter reply · resolve ";
+
+pub fn draw_screen(
     frame: &mut Frame,
     area: Rect,
     state: &State,
@@ -44,36 +48,119 @@ pub(super) fn draw_screen(
     spots.push((view, Spot::View));
     draw_files(frame, list, patch, collapsed, nav, branch_part, spots);
 
-    let Patch {
-        lines,
-        marks,
-        colors,
-        rows,
-        ..
-    } = patch;
     let visible = nav.top..layout.range.end;
     let drawn = if nav.is_split {
-        draw_split(frame, view, lines, marks, colors, rows, visible)
+        draw_split(frame, view, patch, visible)
     } else {
-        draw(frame, view, lines, marks, colors, visible)
+        draw(frame, view, patch, visible)
     };
 
     if nav.focus == Focus::Diff {
         mark_selection(frame, nav, &drawn);
-        mark_cursor(frame, view, lines, rows, nav, &drawn);
+        mark_cursor(frame, view, &patch.lines, &patch.rows, nav, &drawn);
+        hint_threads(frame, view, patch, nav, &drawn);
     }
+
+    mark_notes(frame, view, patch, nav.is_split, &drawn);
 
     drawn
 }
 
-pub(super) fn draw(
+fn mark_notes(
     frame: &mut Frame,
-    area: Rect,
-    lines: &[diff::Line],
-    marks: &[Vec<Range<usize>>],
-    colors: &[Vec<(Range<usize>, Color)>],
-    visible: Range<usize>,
-) -> Vec<(usize, Rect)> {
+    view: Rect,
+    patch: &Patch,
+    is_split: bool,
+    drawn: &[(usize, Rect)],
+) {
+    for &(at, rect) in drawn {
+        for (line, x) in note_spots(patch, is_split, at, view.width as usize) {
+            let Some(kind) = note_mark(&patch.notes[line]) else {
+                continue;
+            };
+            let spot = (rect.x + x as u16, rect.y);
+
+            if let Some(cell) = frame.buffer_mut().cell_mut(spot) {
+                cell.set_symbol("●").set_fg(note_color(kind));
+            }
+        }
+    }
+}
+
+fn hint_threads(frame: &mut Frame, view: Rect, patch: &Patch, nav: Nav, drawn: &[(usize, Rect)]) {
+    let Some(&(_, rect)) = drawn.iter().find(|(at, _)| *at == nav.cursor) else {
+        return;
+    };
+
+    let spots = note_spots(patch, nav.is_split, nav.cursor, view.width as usize);
+    let Some(&(last, x)) = spots.last() else {
+        return;
+    };
+
+    let has_thread = spots.iter().any(|&(line, _)| {
+        patch.notes[line]
+            .iter()
+            .any(|note| note.kind != NoteKind::Pending)
+    });
+    let used = x + 2 + code(&patch.lines[last]).map_or(0, |text| text.width());
+    let hint_cols = THREAD_HINT.width();
+
+    if !has_thread || used + hint_cols + 1 > view.width as usize {
+        return;
+    }
+
+    let hint = Rect {
+        x: rect.x + view.width - hint_cols as u16,
+        y: rect.y,
+        width: hint_cols as u16,
+        height: 1,
+    };
+
+    frame.render_widget(Line::styled(THREAD_HINT, palette::muted()), hint);
+}
+
+fn note_spots(patch: &Patch, is_split: bool, at: usize, cols: usize) -> Vec<(usize, usize)> {
+    if !is_split {
+        return vec![(at, NOTE_GUTTER_COLS)];
+    }
+
+    let (left_cols, _) = split_widths(cols);
+
+    match patch.rows[at] {
+        Row::Wide(line) => vec![(line, NOTE_GUTTER_COLS)],
+        Row::Pair(old, new) => {
+            let old = old.map(|line| (line, SIDE_GUTTER_COLS));
+            let new = new.map(|line| (line, left_cols + 1 + SIDE_GUTTER_COLS));
+
+            old.into_iter().chain(new).collect()
+        }
+    }
+}
+
+fn note_mark(notes: &[LineNote]) -> Option<NoteKind> {
+    [NoteKind::Posted, NoteKind::Pending, NoteKind::Resolved]
+        .into_iter()
+        .find(|kind| notes.iter().any(|note| note.kind == *kind))
+}
+
+fn note_color(kind: NoteKind) -> Color {
+    match kind {
+        NoteKind::Posted => Color::Blue,
+        NoteKind::Pending => Color::Yellow,
+        NoteKind::Resolved => palette::tints().muted,
+    }
+}
+
+fn draw(frame: &mut Frame, area: Rect, patch: &Patch, visible: Range<usize>) -> Vec<(usize, Rect)> {
+    let Patch {
+        lines,
+        marks,
+        colors,
+        notes,
+        ..
+    } = patch;
+    let cols = area.width as usize;
+
     let mut drawn = Vec::new();
     let mut y = area.y;
 
@@ -82,7 +169,7 @@ pub(super) fn draw(
             break;
         }
 
-        let shown = row(&lines[i], &marks[i], &colors[i], area.width as usize);
+        let shown = row(&lines[i], &marks[i], &colors[i], cols);
         let used = draw_lines(frame, area, y, shown);
 
         drawn.push((
@@ -94,6 +181,7 @@ pub(super) fn draw(
             },
         ));
         y += used;
+        y += draw_lines(frame, area, y, note_rows(&notes[i], cols));
     }
 
     drawn
@@ -114,7 +202,7 @@ fn draw_lines(frame: &mut Frame, area: Rect, top: u16, lines: Vec<Line>) -> u16 
     y - top
 }
 
-pub(super) fn row<'a>(
+pub fn row<'a>(
     line: &'a diff::Line,
     marks: &[Range<usize>],
     colors: &[(Range<usize>, Color)],
@@ -124,10 +212,7 @@ pub(super) fn row<'a>(
         diff::Line::File(path) => vec![
             Line::styled(path.as_ref(), Style::new().fg(Color::Cyan)).add_modifier(Modifier::BOLD),
         ],
-        diff::Line::Hunk(text) => vec![Line::styled(
-            text.as_ref(),
-            Style::new().fg(palette::tints().muted),
-        )],
+        diff::Line::Hunk(text) => vec![Line::styled(text.as_ref(), palette::muted())],
         diff::Line::Same { old, new, line } => wrapped(
             gutter(Some(*old), Some(*new)),
             ' ',
@@ -157,13 +242,57 @@ pub(super) fn row<'a>(
         ),
         diff::Line::Rename(from) => vec![Line::styled(
             format!("renamed from {from}"),
-            Style::new().fg(palette::tints().muted),
+            palette::muted(),
         )],
-        diff::Line::Note(text) => vec![Line::styled(
-            text.as_ref(),
-            Style::new().fg(palette::tints().muted),
-        )],
+        diff::Line::Note(text) => vec![Line::styled(text.as_ref(), palette::muted())],
     }
+}
+
+pub fn row_note_rows(notes: &[Vec<LineNote>], row: Row, cols: usize) -> Vec<Line<'static>> {
+    let (old, new) = match row {
+        Row::Wide(i) => (None, Some(i)),
+        Row::Pair(old, new) => (old, new),
+    };
+    let left = old.map_or(&[][..], |i| &notes[i][..]);
+    let right = new.map_or(&[][..], |i| &notes[i][..]);
+
+    let mut rows = note_rows(left, cols);
+
+    rows.extend(note_rows(right, cols));
+
+    rows
+}
+
+pub fn note_rows(notes: &[LineNote], cols: usize) -> Vec<Line<'static>> {
+    let indent = " ".repeat(NOTE_GUTTER_COLS);
+    let muted = palette::muted();
+    let room = cols.saturating_sub(NOTE_GUTTER_COLS + 2);
+
+    let mut rows = Vec::new();
+
+    for note in notes {
+        let color = note_color(note.kind);
+        let bar = || {
+            vec![
+                Span::raw(indent.clone()),
+                Span::styled("┃ ", Style::new().fg(color)),
+            ]
+        };
+
+        let mut head = bar();
+
+        head.push(Span::styled(note.head.clone(), muted));
+        rows.push(Line::from(head));
+
+        for piece in word_wrap(&note.body, room) {
+            let mut text = bar();
+
+            text.push(Span::raw(piece));
+            rows.push(Line::from(text));
+        }
+    }
+
+    rows
 }
 
 fn gutter(old: Option<u32>, new: Option<u32>) -> String {
@@ -198,7 +327,7 @@ fn wrapped<'a>(
             let mark = format!("{mark} ");
 
             let mut spans = vec![
-                Span::styled(gutter, Style::new().fg(palette::tints().muted)),
+                Span::styled(gutter, palette::muted()),
                 Span::styled(mark, style),
             ];
             spans.extend(split(text, piece, marks, colors, style));
@@ -235,7 +364,7 @@ fn tinted(line: Line<'_>, style: Style) -> Line<'_> {
     }
 }
 
-pub(super) fn split<'a>(
+pub fn split<'a>(
     text: &'a str,
     window: Range<usize>,
     marks: &[Range<usize>],
@@ -287,12 +416,17 @@ pub(super) fn split<'a>(
 fn draw_split(
     frame: &mut Frame,
     area: Rect,
-    lines: &[diff::Line],
-    marks: &[Vec<Range<usize>>],
-    colors: &[Vec<(Range<usize>, Color)>],
-    rows: &[Row],
+    patch: &Patch,
     visible: Range<usize>,
 ) -> Vec<(usize, Rect)> {
+    let Patch {
+        lines,
+        marks,
+        colors,
+        rows,
+        notes,
+        ..
+    } = patch;
     let (left_cols, right_cols) = split_widths(area.width as usize);
     let mut drawn = Vec::new();
     let mut y = area.y;
@@ -329,6 +463,12 @@ fn draw_split(
             },
         ));
         y += used;
+        y += draw_lines(
+            frame,
+            area,
+            y,
+            row_note_rows(notes, rows[at], area.width as usize),
+        );
     }
 
     drawn
@@ -342,7 +482,7 @@ fn draw_pair(
     left: Vec<Line>,
     right: Vec<Line>,
 ) -> u16 {
-    let divider = Span::styled("│", Style::new().fg(palette::tints().rule));
+    let divider = Span::styled("│", palette::rule());
     let left_width = left_cols as u16;
     let mut left = left.into_iter();
     let mut right = right.into_iter();
@@ -387,7 +527,7 @@ fn draw_pair(
     y - top
 }
 
-pub(super) fn side<'a>(
+pub fn side<'a>(
     line: &'a diff::Line,
     marks: &[Range<usize>],
     colors: &[(Range<usize>, Color)],
@@ -483,7 +623,7 @@ fn cursor_bg(line: &diff::Line) -> Color {
     }
 }
 
-pub(super) fn tint(frame: &mut Frame, area: Rect, bg: Color) {
+pub fn tint(frame: &mut Frame, area: Rect, bg: Color) {
     let found = palette::tints().found;
     let buffer = frame.buffer_mut();
     let area = area.intersection(buffer.area);
@@ -496,5 +636,122 @@ pub(super) fn tint(frame: &mut Frame, area: Rect, bg: Color) {
                 cell.set_bg(bg);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_note_block_wraps_under_a_bar_past_the_gutter() {
+        let notes = [
+            LineNote {
+                head: "al · 1 hour ago".to_owned(),
+                body: "use a slice here".to_owned(),
+                kind: NoteKind::Posted,
+            },
+            LineNote {
+                head: "pending".to_owned(),
+                body: "why".to_owned(),
+                kind: NoteKind::Pending,
+            },
+        ];
+        let rows: Vec<String> = note_rows(&notes, 22).iter().map(Line::to_string).collect();
+
+        assert_eq!(
+            rows,
+            [
+                "          ┃ al · 1 hour ago",
+                "          ┃ use a",
+                "          ┃ slice here",
+                "          ┃ pending",
+                "          ┃ why",
+            ]
+        );
+        assert!(note_rows(&[], 22).is_empty());
+        assert_eq!(row_note_rows(&[Vec::new()], Row::Wide(0), 22).len(), 0);
+    }
+
+    fn noted_patch() -> (Patch, [usize; 3]) {
+        let patch_text = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n a\n-b\n+c\n";
+        let mut patch = Patch::new(diff::parse(patch_text));
+        let note = |kind| LineNote {
+            head: String::new(),
+            body: String::new(),
+            kind,
+        };
+        let at = |text: &str| {
+            patch
+                .lines
+                .iter()
+                .position(|line| code(line) == Some(text))
+                .expect("line")
+        };
+        let (a, b, c) = (at("a"), at("b"), at("c"));
+
+        patch.notes[a] = vec![note(NoteKind::Resolved), note(NoteKind::Posted)];
+        patch.notes[c] = vec![note(NoteKind::Pending)];
+
+        (patch, [a, b, c])
+    }
+
+    #[test]
+    fn commented_lines_get_a_mark_and_the_cursor_line_a_hint() {
+        let (patch, [a, b, c]) = noted_patch();
+        let area = Rect::new(0, 0, 40, 3);
+        let drawn = vec![
+            (
+                a,
+                Rect {
+                    y: 0,
+                    height: 1,
+                    ..area
+                },
+            ),
+            (
+                b,
+                Rect {
+                    y: 1,
+                    height: 1,
+                    ..area
+                },
+            ),
+            (
+                c,
+                Rect {
+                    y: 2,
+                    height: 1,
+                    ..area
+                },
+            ),
+        ];
+        let mut nav = Screen::new(Patch::new(Vec::new())).nav;
+
+        nav.cursor = a;
+        nav.focus = Focus::Diff;
+
+        let buffer = rendered(40, 3, |frame| {
+            mark_notes(frame, area, &patch, false, &drawn);
+            hint_threads(frame, area, &patch, nav, &drawn);
+        });
+        let row = |y: u16| row_text(&buffer, y);
+
+        assert_eq!(buffer[(10, 0)].fg, Color::Blue);
+        assert_eq!(
+            row(0).trim_end(),
+            format!("{}●{}", " ".repeat(10), " ".repeat(6)) + THREAD_HINT.trim_end()
+        );
+        assert_eq!(row(1).trim(), "");
+        assert_eq!(buffer[(10, 2)].symbol(), "●");
+        assert_eq!(buffer[(10, 2)].fg, Color::Yellow);
+        assert_eq!(note_mark(&[]), None);
+        let pair = patch
+            .rows
+            .iter()
+            .position(|row| matches!(row, Row::Pair(Some(old), _) if *old == b))
+            .expect("pair");
+
+        assert_eq!(note_spots(&patch, true, pair, 41), [(b, 5), (c, 26)]);
     }
 }

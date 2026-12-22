@@ -3,12 +3,12 @@ use super::*;
 const BASE64_DIGITS: &[u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-pub(super) fn selection(nav: Nav) -> Option<RangeInclusive<usize>> {
+pub fn selection(nav: Nav) -> Option<RangeInclusive<usize>> {
     nav.anchor
         .map(|anchor| anchor.min(nav.cursor)..=anchor.max(nav.cursor))
 }
 
-pub(super) fn mark_selection(frame: &mut Frame, nav: Nav, drawn: &[(usize, Rect)]) {
+pub fn mark_selection(frame: &mut Frame, nav: Nav, drawn: &[(usize, Rect)]) {
     let Some(picked) = selection(nav) else {
         return;
     };
@@ -20,7 +20,7 @@ pub(super) fn mark_selection(frame: &mut Frame, nav: Nav, drawn: &[(usize, Rect)
     }
 }
 
-pub(super) fn mouse_drag(
+pub fn mouse_drag(
     nav: &mut Nav,
     drag: &mut Drag,
     event: MouseEvent,
@@ -77,11 +77,7 @@ fn nearest_row(drawn: &[(usize, Rect)], y: u16) -> Option<usize> {
     )
 }
 
-pub(super) fn copy_picked(
-    lines: &[diff::Line],
-    rows: &[Row],
-    nav: Nav,
-) -> io::Result<Option<usize>> {
+pub fn copy_picked(lines: &[diff::Line], rows: &[Row], nav: Nav) -> io::Result<Option<usize>> {
     let split_rows = if nav.is_split { Some(rows) } else { None };
     let picked = selection(nav).unwrap_or(nav.cursor..=nav.cursor);
     let text = yank_text(lines, split_rows, picked);
@@ -135,7 +131,7 @@ fn yank_text(
     out
 }
 
-pub(super) fn copy(text: &str) -> io::Result<()> {
+pub fn copy(text: &str) -> io::Result<()> {
     let mut out = io::stdout();
 
     write!(out, "\x1b]52;c;{}\x07", base64(text.as_bytes()))?;

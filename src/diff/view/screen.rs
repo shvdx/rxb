@@ -1,33 +1,51 @@
 use super::*;
 
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Nav {
-    pub(super) focus: Focus,
-    pub(super) entry: usize,
-    pub(super) selected: usize,
-    pub(super) top: usize,
-    pub(super) cursor: usize,
-    pub(super) anchor: Option<usize>,
-    pub(super) is_split: bool,
-    pub(super) show_tree: bool,
+pub struct Nav {
+    pub focus: Focus,
+    pub entry: usize,
+    pub selected: usize,
+    pub top: usize,
+
+    pub cursor: usize,
+    pub anchor: Option<usize>,
+
+    pub is_split: bool,
+    pub show_tree: bool,
     center: bool,
     keep_top: bool,
 }
 
-pub(super) struct Patch {
-    pub(super) lines: Vec<diff::Line>,
-    pub(super) marks: Vec<Vec<Range<usize>>>,
-    pub(super) colors: Vec<Vec<(Range<usize>, Color)>>,
-    pub(super) rows: Vec<Row>,
-    pub(super) files: Vec<FileStat>,
-    pub(super) tree: Vec<Entry>,
-    pub(super) stages: Vec<Stage>,
-    pub(super) changes_at: usize,
-    pub(super) staged_at: usize,
+pub struct Patch {
+    pub lines: Vec<diff::Line>,
+    pub marks: Vec<Vec<Range<usize>>>,
+    pub colors: Vec<Vec<(Range<usize>, Color)>>,
+    pub rows: Vec<Row>,
+    pub notes: Vec<Vec<LineNote>>,
+
+    pub stages: Vec<Stage>,
+    pub changes_at: usize,
+    pub staged_at: usize,
+
+    pub files: Vec<FileStat>,
+    pub tree: Vec<Entry>,
+}
+
+pub struct LineNote {
+    pub head: String,
+    pub body: String,
+    pub kind: NoteKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoteKind {
+    Posted,
+    Pending,
+    Resolved,
 }
 
 impl Patch {
-    pub(super) fn work(sections: Vec<(Stage, Vec<diff::Line>)>) -> Patch {
+    pub fn work(sections: Vec<(Stage, Vec<diff::Line>)>) -> Patch {
         let mut lines = Vec::new();
         let mut stages = Vec::new();
 
@@ -55,10 +73,12 @@ impl Patch {
         patch
     }
 
-    pub(super) fn new(lines: Vec<diff::Line>) -> Patch {
+    pub fn new(lines: Vec<diff::Line>) -> Patch {
         let marks = diff::emphasis::marks(&lines);
         let rows = split_rows(&lines);
         let colors = diff::syntax::colors(&lines);
+        let notes = iter::repeat_with(Vec::new).take(lines.len()).collect();
+
         let files = file_stats(&lines);
         let tree = diff::tree::entries(files.iter().map(|&stat| file_path(&lines, stat)));
 
@@ -67,24 +87,27 @@ impl Patch {
             marks,
             colors,
             rows,
-            files,
+            notes,
+
+            stages: Vec::new(),
             changes_at: 0,
             staged_at: tree.len(),
+
+            files,
             tree,
-            stages: Vec::new(),
         }
     }
 }
 
-pub(super) struct Screen {
-    pub(super) patch: Patch,
-    pub(super) nav: Nav,
-    pub(super) collapsed: Vec<bool>,
-    pub(super) head: Vec<Line<'static>>,
+pub struct Screen {
+    pub patch: Patch,
+    pub nav: Nav,
+    pub collapsed: Vec<bool>,
+    pub head: Vec<Line<'static>>,
 }
 
 impl Screen {
-    pub(super) fn new(patch: Patch) -> Screen {
+    pub fn new(patch: Patch) -> Screen {
         let entry = patch
             .tree
             .iter()
@@ -95,8 +118,10 @@ impl Screen {
             entry,
             selected: patch.tree.get(entry).and_then(|at| at.file).unwrap_or(0),
             top: 0,
+
             cursor: 0,
             anchor: None,
+
             is_split: false,
             show_tree: true,
             center: false,
@@ -114,14 +139,14 @@ impl Screen {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(super) struct FileStat {
-    pub(super) line: usize,
-    pub(super) added: u32,
-    pub(super) removed: u32,
+pub struct FileStat {
+    pub line: usize,
+    pub added: u32,
+    pub removed: u32,
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(super) enum Row {
+pub enum Row {
     Wide(usize),
     Pair(Option<usize>, Option<usize>),
 }
@@ -134,7 +159,7 @@ impl Row {
         }
     }
 
-    pub(super) fn focus_line(self) -> usize {
+    pub fn focus_line(self) -> usize {
         match self {
             Row::Wide(i) => i,
             Row::Pair(old, new) => new.or(old).expect("pair holds a side"),
@@ -149,7 +174,7 @@ impl Row {
     }
 }
 
-pub(super) fn split_rows(lines: &[diff::Line]) -> Vec<Row> {
+pub fn split_rows(lines: &[diff::Line]) -> Vec<Row> {
     let mut out = Vec::with_capacity(lines.len());
     let mut i = 0;
 
@@ -210,7 +235,7 @@ fn file_stats(lines: &[diff::Line]) -> Vec<FileStat> {
     out
 }
 
-pub(super) fn file_path(lines: &[diff::Line], stat: FileStat) -> &str {
+pub fn file_path(lines: &[diff::Line], stat: FileStat) -> &str {
     let diff::Line::File(path) = &lines[stat.line] else {
         unreachable!("stat points at a file line");
     };
@@ -218,14 +243,14 @@ pub(super) fn file_path(lines: &[diff::Line], stat: FileStat) -> &str {
     path
 }
 
-pub(super) fn renamed_from(lines: &[diff::Line], stat: FileStat) -> Option<&str> {
+pub fn renamed_from(lines: &[diff::Line], stat: FileStat) -> Option<&str> {
     match lines.get(stat.line + 1) {
         Some(diff::Line::Rename(from)) => Some(from),
         _ => None,
     }
 }
 
-pub(super) fn code(line: &diff::Line) -> Option<&str> {
+pub fn code(line: &diff::Line) -> Option<&str> {
     match line {
         diff::Line::Same { line, .. }
         | diff::Line::Add { line, .. }
@@ -234,11 +259,11 @@ pub(super) fn code(line: &diff::Line) -> Option<&str> {
     }
 }
 
-pub(super) fn is_change(line: &diff::Line) -> bool {
+pub fn is_change(line: &diff::Line) -> bool {
     matches!(line, diff::Line::Add { .. } | diff::Line::Del { .. })
 }
 
-pub(super) fn visible(tree: &[Entry], collapsed: &[bool]) -> Vec<usize> {
+pub fn visible(tree: &[Entry], collapsed: &[bool]) -> Vec<usize> {
     let mut out = Vec::with_capacity(tree.len());
     let mut hidden_below: Option<usize> = None;
 
@@ -261,7 +286,7 @@ pub(super) fn visible(tree: &[Entry], collapsed: &[bool]) -> Vec<usize> {
     out
 }
 
-pub(super) fn pick(nav: &mut Nav, tree: &[Entry], entry: usize) {
+pub fn pick(nav: &mut Nav, tree: &[Entry], entry: usize) {
     nav.entry = entry;
 
     if let Some(file) = tree[entry].file {
@@ -269,14 +294,14 @@ pub(super) fn pick(nav: &mut Nav, tree: &[Entry], entry: usize) {
     }
 }
 
-pub(super) fn open(nav: &mut Nav, file: usize) {
+pub fn open(nav: &mut Nav, file: usize) {
     nav.selected = file;
     nav.top = 0;
     nav.cursor = 0;
     nav.anchor = None;
 }
 
-pub(super) fn jump(
+pub fn jump(
     lines: &[diff::Line],
     split_rows: Option<&[Row]>,
     at: usize,
@@ -305,7 +330,7 @@ fn is_change_row(lines: &[diff::Line], split_rows: Option<&[Row]>, at: usize) ->
     }
 }
 
-pub(super) fn land(nav: &mut Nav, at: usize) {
+pub fn land(nav: &mut Nav, at: usize) {
     if at == nav.cursor {
         return;
     }
@@ -314,7 +339,7 @@ pub(super) fn land(nav: &mut Nav, at: usize) {
     nav.center = true;
 }
 
-pub(super) fn toggle_split(nav: &mut Nav, rows: &[Row]) {
+pub fn toggle_split(nav: &mut Nav, rows: &[Row]) {
     if nav.is_split {
         nav.top = rows[nav.top].first();
         nav.cursor = rows[nav.cursor].focus_line();
@@ -333,7 +358,7 @@ pub(super) fn toggle_split(nav: &mut Nav, rows: &[Row]) {
     nav.anchor = None;
 }
 
-pub(super) fn file_range(
+pub fn file_range(
     line_count: usize,
     rows: &[Row],
     files: &[FileStat],
@@ -355,7 +380,7 @@ pub(super) fn file_range(
     }
 }
 
-pub(super) fn settle(
+pub fn settle(
     nav: &mut Nav,
     range: Range<usize>,
     height: usize,
@@ -460,7 +485,7 @@ fn last_shown(top: usize, end: usize, height: usize, row_height: impl Fn(usize) 
     last
 }
 
-pub(super) fn scroll_view(nav: &mut Nav, down: bool) {
+pub fn scroll_view(nav: &mut Nav, down: bool) {
     nav.top = if down {
         nav.top + WHEEL_ROWS
     } else {
@@ -469,13 +494,13 @@ pub(super) fn scroll_view(nav: &mut Nav, down: bool) {
     nav.keep_top = true;
 }
 
-pub(super) fn split_widths(width: usize) -> (usize, usize) {
+pub fn split_widths(width: usize) -> (usize, usize) {
     let half = width / 2;
 
     (half, width.saturating_sub(half + 1))
 }
 
-pub(super) fn pair_height(
+pub fn pair_height(
     lines: &[diff::Line],
     marks: &[Vec<Range<usize>>],
     colors: &[Vec<(Range<usize>, Color)>],

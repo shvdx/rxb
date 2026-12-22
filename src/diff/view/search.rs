@@ -1,33 +1,38 @@
 use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Target {
+pub enum Target {
     Diff,
     Files,
     Branches,
     Log,
+    Pulls,
 }
 
-pub(super) struct Prompt {
+pub struct Prompt {
     typed: String,
     before: String,
-    pub(super) target: Target,
+    pub target: Target,
+
     nav: Nav,
     entry: usize,
     at: usize,
     top: usize,
+    pull: usize,
 }
 
 impl Prompt {
-    pub(super) fn new(target: Target, nav: Nav, history: &History) -> Prompt {
+    pub fn new(target: Target, nav: Nav, history: &History, pull: usize) -> Prompt {
         Prompt {
             typed: String::new(),
             before: diff::find::query(),
             target,
+
             nav,
             entry: history.entry,
             at: history.at,
             top: history.top,
+            pull,
         }
     }
 
@@ -39,43 +44,60 @@ impl Prompt {
     }
 }
 
-pub(super) fn prompt_key(state: &mut State, layout: &Layout, code: KeyCode) -> io::Result<()> {
+pub fn prompt_key(state: &mut State, layout: &Layout, code: KeyCode) -> io::Result<()> {
     let Some(prompt) = state.prompt.as_mut() else {
         return Ok(());
     };
+
+    if code == KeyCode::Enter {
+        let target = prompt.target;
+
+        state.prompt = None;
+
+        if layout.in_log && target == Target::Branches {
+            follow_branch(&mut state.history, &state.branches)?;
+        }
+
+        return Ok(());
+    }
+
+    let Some(is_cancel) = typed(prompt, code) else {
+        return Ok(());
+    };
+
+    let query = if is_cancel {
+        &prompt.before
+    } else {
+        &prompt.typed
+    };
+
+    diff::find::set(query);
+    state.pulls.at = prompt.pull;
 
     let Screen {
         patch,
         nav,
         collapsed,
         ..
-    } = screen_mut(state.tab, &mut state.opened, &mut state.work);
+    } = screen_mut(
+        state.tab,
+        &mut state.opened,
+        &mut state.pulls,
+        &mut state.work,
+    );
 
-    match code {
-        KeyCode::Char(c) => prompt.typed.push(c),
-        KeyCode::Backspace if !prompt.typed.is_empty() => _ = prompt.typed.pop(),
-        KeyCode::Enter => {
-            let target = prompt.target;
+    prompt.restore(nav, &mut state.history);
 
-            state.prompt = None;
-
-            if layout.in_log && target == Target::Branches {
-                follow_branch(&mut state.history, &state.branches)?;
-            }
-
-            return Ok(());
-        }
-        KeyCode::Esc | KeyCode::Backspace => {
-            diff::find::set(&prompt.before);
-            prompt.restore(nav, &mut state.history);
-            state.prompt = None;
-            return Ok(());
-        }
-        _ => return Ok(()),
+    if is_cancel {
+        state.prompt = None;
+        return Ok(());
     }
 
-    diff::find::set(&prompt.typed);
-    prompt.restore(nav, &mut state.history);
+    if prompt.target == Target::Pulls {
+        seek_pull(&mut state.pulls, &prompt.typed);
+        return Ok(());
+    }
+
     prompt_seek(
         prompt.target,
         &prompt.typed,
@@ -87,6 +109,17 @@ pub(super) fn prompt_key(state: &mut State, layout: &Layout, code: KeyCode) -> i
     );
 
     Ok(())
+}
+
+fn typed(prompt: &mut Prompt, code: KeyCode) -> Option<bool> {
+    match code {
+        KeyCode::Char(c) => prompt.typed.push(c),
+        KeyCode::Backspace if !prompt.typed.is_empty() => _ = prompt.typed.pop(),
+        KeyCode::Esc | KeyCode::Backspace => return Some(true),
+        _ => return None,
+    }
+
+    Some(false)
 }
 
 fn prompt_seek(
@@ -137,10 +170,11 @@ fn prompt_seek(
                 history.at = k;
             }
         }
+        Target::Pulls => unreachable!("pulls seek in prs.rs"),
     }
 }
 
-pub(super) fn seek(
+pub fn seek(
     lines: &[diff::Line],
     split_rows: Option<&[Row]>,
     range: Range<usize>,
@@ -181,7 +215,7 @@ fn is_hit(lines: &[diff::Line], split_rows: Option<&[Row]>, at: usize, query: &s
     }
 }
 
-fn seek_list(
+pub fn seek_list(
     count: usize,
     from: usize,
     forward: bool,
@@ -203,12 +237,7 @@ fn seek_list(
     }
 }
 
-pub(super) fn step(
-    count: usize,
-    at: usize,
-    forward: bool,
-    hit: impl Fn(usize) -> bool,
-) -> Option<usize> {
+pub fn step(count: usize, at: usize, forward: bool, hit: impl Fn(usize) -> bool) -> Option<usize> {
     if count == 0 {
         return None;
     }
@@ -222,17 +251,17 @@ pub(super) fn step(
     seek_list(count, from, forward, hit)
 }
 
-pub(super) fn name_hit(entry: &Entry, query: &str) -> bool {
+pub fn name_hit(entry: &Entry, query: &str) -> bool {
     !diff::find::matches(&entry.name, query).is_empty()
 }
 
-pub(super) fn commit_hit(commit: &Commit, query: &str) -> bool {
+pub fn commit_hit(commit: &Commit, query: &str) -> bool {
     [&commit.sha, &commit.author, &commit.refs, &commit.subject]
         .iter()
         .any(|text| !diff::find::matches(text, query).is_empty())
 }
 
-pub(super) fn target_of(in_log: bool, in_branches: bool, pane: Pane, focus: Focus) -> Target {
+pub fn target_of(in_log: bool, in_branches: bool, pane: Pane, focus: Focus) -> Target {
     match (in_log, pane, focus) {
         _ if in_branches => Target::Branches,
         (true, Pane::Branches, _) => Target::Branches,
@@ -242,7 +271,7 @@ pub(super) fn target_of(in_log: bool, in_branches: bool, pane: Pane, focus: Focu
     }
 }
 
-pub(super) fn search_count(
+pub fn search_count(
     target: Target,
     patch: &Patch,
     collapsed: &[bool],
@@ -269,6 +298,7 @@ pub(super) fn search_count(
         Target::Log => tally(history.commits.len(), history.at, |k| {
             commit_hit(&history.commits[k], query)
         }),
+        Target::Pulls => unreachable!("pulls count in prs.rs"),
     }
 }
 
@@ -294,7 +324,7 @@ fn found_count(
     format!("{nth}/{total}")
 }
 
-fn tally(count: usize, at: usize, hit: impl Fn(usize) -> bool) -> String {
+pub fn tally(count: usize, at: usize, hit: impl Fn(usize) -> bool) -> String {
     let total = (0..count).filter(|&k| hit(k)).count();
 
     if total == 0 {
@@ -306,7 +336,7 @@ fn tally(count: usize, at: usize, hit: impl Fn(usize) -> bool) -> String {
     format!("{nth}/{total}")
 }
 
-pub(super) fn find_title(query: &str, is_typing: bool, count: &str) -> Line<'static> {
+pub fn find_title(query: &str, is_typing: bool, count: &str) -> Line<'static> {
     let text = Style::new().fg(Color::Reset);
     let caret = if is_typing { "▏" } else { "" };
 
@@ -318,7 +348,7 @@ pub(super) fn find_title(query: &str, is_typing: bool, count: &str) -> Line<'sta
     .right_aligned()
 }
 
-pub(super) fn lit(text: &str, style: Style) -> Vec<Span<'static>> {
+pub fn lit(text: &str, style: Style) -> Vec<Span<'static>> {
     let found = diff::find::ranges(text);
     let hit = Style {
         bg: Some(palette::tints().found),
