@@ -367,7 +367,7 @@ pub fn set_state(
     Ok(true)
 }
 
-fn state_of(conn: &Connection, key: &str, num: u32) -> Result<Option<(i64, State)>> {
+pub fn state_of(conn: &Connection, key: &str, num: u32) -> Result<Option<(i64, State)>> {
     conn.query_row(
         "SELECT id, state FROM task
          WHERE num = ?2 AND project = (SELECT id FROM project WHERE key = ?1)

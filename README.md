@@ -158,8 +158,9 @@ characters.
 A `●` marks a task that someone else added, commented on or moved since you last opened it, and the
 tabs count them. Opening the task clears it.
 
-`--by` is meant for agents. With a name that isn't yours, `mv` only takes `review`: an agent can say
-that it's finished, and you decide if the task is done.
+`--by` is meant for agents. With a name that isn't yours, `mv` only moves a task from backlog to
+`todo`, or to `review` when it's finished. You decide if it's done. In a shell that an agent runs,
+known by `$AI_AGENT` or `$CLAUDECODE`, a name other than yours is required.
 
 New tasks go to the backlog. A task that changes state goes to the bottom of its new group.
 

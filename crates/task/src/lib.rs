@@ -33,6 +33,8 @@ const NO_PROJECT: &str = "no project here, run `rxb task init <KEY>` in its top 
 
 const AUTHOR_LENGTH_MAX: usize = 32;
 
+const AGENT_MARKS: [&str; 2] = ["AI_AGENT", "CLAUDECODE"];
+
 const COMMENT_BYTES_MAX: u64 = 16 * 1024;
 
 const TITLE_WIDTH_MAX: usize = 60;
@@ -78,9 +80,9 @@ pub fn run(cmd: Option<Cmd>) -> io::Result<()> {
     match cmd {
         Cmd::Init { key, name } => init(&conn, &key, name),
         Cmd::Add { title, notes, by } => {
+            let author = checked_author(by, &login_name(), is_agent())?;
             let project = current_project(&conn)?;
             let notes = notes.unwrap_or_default();
-            let author = by.unwrap_or_else(login_name);
 
             println!("{}", add_task(&conn, &project, &title, &notes, &author)?);
             Ok(())
@@ -88,16 +90,16 @@ pub fn run(cmd: Option<Cmd>) -> io::Result<()> {
         Cmd::Ls => ls(&conn),
         Cmd::Show { id } => show(&conn, &id),
         Cmd::Comment { id, text, by } => {
+            let author = checked_author(by, &login_name(), is_agent())?;
             let text = text.map_or_else(piped_text, Ok)?;
-            let author = by.unwrap_or_else(login_name);
 
             println!("commented on {}", add_comment(&conn, &id, &author, &text)?);
             Ok(())
         }
         Cmd::Mv { id, state, by } => {
             let me = login_name();
-            let author = by.unwrap_or_else(|| me.clone());
-            check_mover(&author, &me, state)?;
+            let author = checked_author(by, &me, is_agent())?;
+            check_mover(&conn, &id, state, &author, &me)?;
 
             let id = move_task(&conn, &id, state, &author)?;
 
@@ -323,6 +325,25 @@ fn author(name: &str) -> Result<String, String> {
     Ok(name.to_owned())
 }
 
+fn is_agent() -> bool {
+    AGENT_MARKS
+        .iter()
+        .any(|name| env::var_os(name).is_some_and(|mark| !mark.is_empty()))
+}
+
+fn checked_author(by: Option<String>, me: &str, is_agent: bool) -> io::Result<String> {
+    match by {
+        None if is_agent => Err(io::Error::other(
+            "an agent has to say who it is, with --by <NAME>",
+        )),
+        Some(name) if is_agent && name == me => Err(io::Error::other(format!(
+            "{me} is the user, an agent needs its own name in --by"
+        ))),
+        Some(name) => Ok(name),
+        None => Ok(me.to_owned()),
+    }
+}
+
 fn login_name() -> String {
     let names = ["USER", "USERNAME"].into_iter();
     let found = names
@@ -419,15 +440,35 @@ fn add_comment(conn: &Connection, id: &str, author: &str, text: &str) -> io::Res
     found_id(found, &key, num)
 }
 
-fn check_mover(author: &str, me: &str, state: State) -> io::Result<()> {
-    if author == me || state == State::Review {
+fn check_mover(
+    conn: &Connection,
+    id: &str,
+    state: State,
+    author: &str,
+    me: &str,
+) -> io::Result<()> {
+    if author == me {
+        return Ok(());
+    }
+
+    let (key, num) = parse_id(id)?;
+    let current = db::state_of(conn, &key, num).map_err(io::Error::other)?;
+
+    if current.is_none_or(|(_, current)| others_may_move(current, state)) {
         return Ok(());
     }
 
     Err(io::Error::other(format!(
-        "{author} can only move a task to review, {} is up to {me}",
-        state.as_str()
+        "{author} can only move a task to review, or from backlog to todo, the rest is up to {me}"
     )))
+}
+
+fn others_may_move(current: State, target: State) -> bool {
+    match target {
+        State::Review => true,
+        State::Todo => matches!(current, State::Backlog | State::Todo),
+        _ => false,
+    }
 }
 
 fn move_task(conn: &Connection, id: &str, state: State, author: &str) -> io::Result<String> {
@@ -586,12 +627,41 @@ mod tests {
     }
 
     #[test]
-    fn others_can_only_move_a_task_to_review() {
-        for state in State::value_variants() {
-            let is_review = *state == State::Review;
+    fn agents_need_a_name_of_their_own() {
+        let author =
+            |by: Option<&str>, is_agent| checked_author(by.map(str::to_owned), "me", is_agent).ok();
 
-            assert!(check_mover("me", "me", *state).is_ok());
-            assert_eq!(check_mover("claude", "me", *state).is_ok(), is_review);
+        assert_eq!(author(None, false).as_deref(), Some("me"));
+        assert_eq!(author(Some("me"), false).as_deref(), Some("me"));
+        assert_eq!(author(Some("claude"), false).as_deref(), Some("claude"));
+
+        assert_eq!(author(None, true), None);
+        assert_eq!(author(Some("me"), true), None);
+        assert_eq!(author(Some("claude"), true).as_deref(), Some("claude"));
+    }
+
+    #[test]
+    fn others_can_only_queue_a_task_or_hand_it_over() {
+        let conn = db::open(":memory:".as_ref()).unwrap();
+        db::register(&conn, "APP", "app", "/app").unwrap();
+        let project = db::project_at(&conn, "/app").unwrap().unwrap();
+        db::add(&conn, project.id, "a", "", "me").unwrap();
+
+        for current in State::value_variants() {
+            move_task(&conn, "APP-1", *current, "me").unwrap();
+
+            for target in State::value_variants() {
+                let is_allowed =
+                    |author| check_mover(&conn, "APP-1", *target, author, "me").is_ok();
+                let expected = match target {
+                    State::Review => true,
+                    State::Todo => [State::Backlog, State::Todo].contains(current),
+                    _ => false,
+                };
+
+                assert!(is_allowed("me"));
+                assert_eq!(is_allowed("claude"), expected);
+            }
         }
     }
 
