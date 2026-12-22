@@ -17,9 +17,21 @@ use crate::diff::review::{self, Side};
 
 static REPO: OnceLock<String> = OnceLock::new();
 
+const STAMP_LEN: usize = "2026-01-01T00:00:00Z".len();
+const SHA_COLS: usize = 7;
+const API_ERRORS_MAX: usize = 8;
+
+const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
 pub(super) const PRS_PAGE: u32 = 200;
 pub(super) const PRS_MAX: u32 = 1000;
 const PRS_REQUEST: u32 = 100;
+const _: () = assert!(PRS_PAGE.is_multiple_of(PRS_REQUEST));
+const _: () = assert!(PRS_MAX.is_multiple_of(PRS_PAGE));
+
 const PRS_QUERY: &str = "query($owner: String!, $repo: String!, $states: [PullRequestState!],
     $after: String) {
   repository(owner: $owner, name: $repo) {
@@ -35,14 +47,10 @@ const PRS_QUERY: &str = "query($owner: String!, $repo: String!, $states: [PullRe
   }
 }";
 
-const _: () = assert!(PRS_PAGE.is_multiple_of(PRS_REQUEST));
-const _: () = assert!(PRS_MAX.is_multiple_of(PRS_PAGE));
 const PR_DETAIL_FIELDS: &str = "number,title,author,state,isDraft,headRefName,updatedAt,\
     statusCheckRollup,body,baseRefName,headRefOid,url,additions,deletions,reviewDecision,labels,\
     commits,reviews,comments";
-const STAMP_LEN: usize = "2026-01-01T00:00:00Z".len();
-const SHA_COLS: usize = 7;
-const API_ERRORS_MAX: usize = 8;
+
 const THREADS_QUERY: &str = "query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
@@ -58,6 +66,7 @@ const THREADS_QUERY: &str = "query($owner: String!, $repo: String!, $number: Int
     }
   }
 }";
+
 const REPLY_MUTATION: &str = "mutation($thread: ID!, $body: String!) {
   addPullRequestReviewThreadReply(input: {pullRequestReviewThreadId: $thread, body: $body}) {
     comment { id }
@@ -69,21 +78,18 @@ const RESOLVE_MUTATION: &str = "mutation($thread: ID!) {
 const UNRESOLVE_MUTATION: &str = "mutation($thread: ID!) {
   unresolveReviewThread(input: {threadId: $thread}) { thread { id } }
 }";
-const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-const MONTHS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
 
 #[derive(Debug)]
 pub(super) struct Pr {
     pub(super) number: u32,
     pub(super) title: String,
     pub(super) author: String,
+    pub(super) branch: String,
+
     pub(super) state: PrState,
     pub(super) is_draft: bool,
-    pub(super) branch: String,
-    pub(super) age: String,
     pub(super) checks: Checks,
+    pub(super) age: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,83 +108,6 @@ pub(super) enum Checks {
 }
 
 #[derive(Debug)]
-pub(super) struct PrDetail {
-    pub(super) pr: Pr,
-    pub(super) body: String,
-    pub(super) base: String,
-    pub(super) head: String,
-    pub(super) url: String,
-    pub(super) additions: u32,
-    pub(super) deletions: u32,
-    pub(super) review: Option<Verdict>,
-    pub(super) labels: Vec<String>,
-    pub(super) commits: Vec<PrCommit>,
-    pub(super) notes: Vec<Note>,
-    pub(super) threads: Vec<Thread>,
-    pub(super) runs: Vec<Run>,
-}
-
-#[derive(Debug)]
-pub(super) struct PrCommit {
-    pub(super) oid: String,
-    pub(super) sha: String,
-    pub(super) headline: String,
-    pub(super) body: String,
-    pub(super) author: String,
-    pub(super) date: String,
-    pub(super) age: String,
-}
-
-#[derive(Debug)]
-pub(super) struct Note {
-    pub(super) author: String,
-    pub(super) age: String,
-    pub(super) verdict: Option<Verdict>,
-    pub(super) body: String,
-    pub(super) review: Option<String>,
-    pub(super) at: u64,
-}
-
-#[derive(Debug)]
-pub(super) struct Thread {
-    pub(super) id: String,
-    pub(super) path: String,
-    pub(super) start: (Side, u32),
-    pub(super) end: (Side, u32),
-    pub(super) is_outdated: bool,
-    pub(super) is_resolved: bool,
-    pub(super) can_reply: bool,
-    pub(super) can_resolve: bool,
-    pub(super) can_unresolve: bool,
-    pub(super) hunk: String,
-    pub(super) comments: Vec<ThreadComment>,
-}
-
-#[cfg(test)]
-impl Thread {
-    pub(super) fn sample(path: &str, end: (Side, u32), body: &str) -> Thread {
-        Thread {
-            id: format!("PRRT_{path}_{}", end.1),
-            path: path.to_owned(),
-            start: end,
-            end,
-            is_outdated: false,
-            is_resolved: false,
-            can_reply: true,
-            can_resolve: true,
-            can_unresolve: true,
-            hunk: String::new(),
-            comments: vec![ThreadComment {
-                author: "al".to_owned(),
-                age: "1 hour ago".to_owned(),
-                body: body.to_owned(),
-                review: "PRR_1".to_owned(),
-            }],
-        }
-    }
-}
-
-#[derive(Debug)]
 pub(super) struct PrPage {
     pub(super) state: PrState,
     pub(super) prs: Vec<Pr>,
@@ -187,27 +116,24 @@ pub(super) struct PrPage {
     pub(super) is_first: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Finish {
-    Merge,
-    Squash,
-    Rebase,
-    Close,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum ThreadAct {
-    Reply(String),
-    Resolve,
-    Unresolve,
-}
-
 #[derive(Debug)]
-pub(super) struct ThreadComment {
-    pub(super) author: String,
-    pub(super) age: String,
+pub(super) struct PrDetail {
+    pub(super) pr: Pr,
     pub(super) body: String,
-    pub(super) review: String,
+
+    pub(super) base: String,
+    pub(super) head: String,
+    pub(super) url: String,
+
+    pub(super) additions: u32,
+    pub(super) deletions: u32,
+    pub(super) review: Option<Verdict>,
+    pub(super) labels: Vec<String>,
+
+    pub(super) commits: Vec<PrCommit>,
+    pub(super) notes: Vec<Note>,
+    pub(super) threads: Vec<Thread>,
+    pub(super) runs: Vec<Run>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -221,13 +147,37 @@ pub(super) enum Verdict {
 }
 
 #[derive(Debug)]
+pub(super) struct PrCommit {
+    pub(super) oid: String,
+    pub(super) sha: String,
+    pub(super) headline: String,
+    pub(super) body: String,
+
+    pub(super) author: String,
+    pub(super) date: String,
+    pub(super) age: String,
+}
+
+#[derive(Debug)]
+pub(super) struct Note {
+    pub(super) author: String,
+    pub(super) age: String,
+    pub(super) at: u64,
+
+    pub(super) verdict: Option<Verdict>,
+    pub(super) body: String,
+    pub(super) review: Option<String>,
+}
+
+#[derive(Debug)]
 pub(super) struct Run {
     pub(super) workflow: String,
     pub(super) name: String,
-    pub(super) checks: Checks,
-    pub(super) seconds: Option<u64>,
     pub(super) url: String,
     pub(super) job: Option<u64>,
+
+    pub(super) checks: Checks,
+    pub(super) seconds: Option<u64>,
 }
 
 #[derive(Debug)]
@@ -242,6 +192,155 @@ pub(super) struct Step {
     pub(super) name: String,
     pub(super) checks: Checks,
     pub(super) seconds: Option<u64>,
+}
+
+#[derive(Debug)]
+pub(super) struct Thread {
+    pub(super) id: String,
+    pub(super) path: String,
+    pub(super) start: (Side, u32),
+    pub(super) end: (Side, u32),
+
+    pub(super) is_outdated: bool,
+    pub(super) is_resolved: bool,
+    pub(super) can_reply: bool,
+    pub(super) can_resolve: bool,
+    pub(super) can_unresolve: bool,
+
+    pub(super) hunk: String,
+    pub(super) comments: Vec<ThreadComment>,
+}
+
+#[derive(Debug)]
+pub(super) struct ThreadComment {
+    pub(super) author: String,
+    pub(super) age: String,
+    pub(super) body: String,
+    pub(super) review: String,
+}
+
+#[cfg(test)]
+impl Thread {
+    pub(super) fn sample(path: &str, end: (Side, u32), body: &str) -> Thread {
+        Thread {
+            id: format!("PRRT_{path}_{}", end.1),
+            path: path.to_owned(),
+            start: end,
+            end,
+
+            is_outdated: false,
+            is_resolved: false,
+            can_reply: true,
+            can_resolve: true,
+            can_unresolve: true,
+
+            hunk: String::new(),
+            comments: vec![ThreadComment {
+                author: "al".to_owned(),
+                age: "1 hour ago".to_owned(),
+                body: body.to_owned(),
+                review: "PRR_1".to_owned(),
+            }],
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ThreadAct {
+    Reply(String),
+    Resolve,
+    Unresolve,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Finish {
+    Merge,
+    Squash,
+    Rebase,
+    Close,
+}
+
+pub(super) fn use_repo(repo: String) {
+    assert!(!repo.is_empty());
+
+    let set = REPO.set(repo);
+
+    assert!(set.is_ok(), "the repo is set once, at start");
+}
+
+fn gh(root: &Path, args: &[&str]) -> io::Result<String> {
+    gh_with(root, args, None)
+}
+
+fn gh_with(root: &Path, args: &[&str], input: Option<&str>) -> io::Result<String> {
+    let stdin = if input.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    };
+    let mut command = Command::new("gh");
+
+    if let Some(repo) = REPO.get() {
+        command.env("GH_REPO", repo);
+    }
+
+    let mut child = command
+        .args(args)
+        .current_dir(root)
+        .env("GH_PAGER", "cat")
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .stdin(stdin)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| match err.kind() {
+            ErrorKind::NotFound => io::Error::new(ErrorKind::NotFound, "gh not found"),
+            _ => err,
+        })?;
+
+    if let Some(input) = input {
+        let mut pipe = child.stdin.take().expect("stdin is piped");
+
+        pipe.write_all(input.as_bytes())?;
+    }
+
+    let out = child.wait_with_output()?;
+
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+    }
+
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+    let mut message = if stderr.is_empty() {
+        format!("gh: {}", out.status)
+    } else {
+        stderr
+    };
+
+    for reason in api_errors(&out.stdout) {
+        message.push('\n');
+        message.push_str(&reason);
+    }
+
+    Err(io::Error::other(message))
+}
+
+fn api_errors(stdout: &[u8]) -> Vec<String> {
+    let Ok(json) = serde_json::from_slice::<Value>(stdout) else {
+        return Vec::new();
+    };
+    let Some(errors) = json["errors"].as_array() else {
+        return Vec::new();
+    };
+
+    errors
+        .iter()
+        .filter_map(|error| error.as_str().or_else(|| error["message"].as_str()))
+        .filter(|reason| !reason.is_empty())
+        .take(API_ERRORS_MAX)
+        .map(str::to_owned)
+        .collect()
 }
 
 pub(super) fn load(
@@ -321,108 +420,6 @@ fn state_name(state: PrState) -> &'static str {
     }
 }
 
-fn gh(root: &Path, args: &[&str]) -> io::Result<String> {
-    gh_with(root, args, None)
-}
-
-pub(super) fn use_repo(repo: String) {
-    assert!(!repo.is_empty());
-
-    let set = REPO.set(repo);
-
-    assert!(set.is_ok(), "the repo is set once, at start");
-}
-
-fn gh_with(root: &Path, args: &[&str], input: Option<&str>) -> io::Result<String> {
-    let stdin = if input.is_some() {
-        Stdio::piped()
-    } else {
-        Stdio::null()
-    };
-    let mut command = Command::new("gh");
-
-    if let Some(repo) = REPO.get() {
-        command.env("GH_REPO", repo);
-    }
-
-    let mut child = command
-        .args(args)
-        .current_dir(root)
-        .env("GH_PAGER", "cat")
-        .env("GH_PROMPT_DISABLED", "1")
-        .env("GH_NO_UPDATE_NOTIFIER", "1")
-        .stdin(stdin)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|err| match err.kind() {
-            ErrorKind::NotFound => io::Error::new(ErrorKind::NotFound, "gh not found"),
-            _ => err,
-        })?;
-
-    if let Some(input) = input {
-        let mut pipe = child.stdin.take().expect("stdin is piped");
-
-        pipe.write_all(input.as_bytes())?;
-    }
-
-    let out = child.wait_with_output()?;
-
-    if out.status.success() {
-        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
-    }
-
-    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
-    let mut message = if stderr.is_empty() {
-        format!("gh: {}", out.status)
-    } else {
-        stderr
-    };
-
-    for reason in api_errors(&out.stdout) {
-        message.push('\n');
-        message.push_str(&reason);
-    }
-
-    Err(io::Error::other(message))
-}
-
-fn api_errors(stdout: &[u8]) -> Vec<String> {
-    let Ok(json) = serde_json::from_slice::<Value>(stdout) else {
-        return Vec::new();
-    };
-    let Some(errors) = json["errors"].as_array() else {
-        return Vec::new();
-    };
-
-    errors
-        .iter()
-        .filter_map(|error| error.as_str().or_else(|| error["message"].as_str()))
-        .filter(|reason| !reason.is_empty())
-        .take(API_ERRORS_MAX)
-        .map(str::to_owned)
-        .collect()
-}
-
-pub(super) fn submit_review(
-    root: &'static Path,
-    number: u32,
-    payload: String,
-) -> Receiver<io::Result<()>> {
-    assert!(number > 0);
-
-    let (sender, receiver) = mpsc::channel();
-
-    thread::spawn(move || {
-        let path = format!("repos/{{owner}}/{{repo}}/pulls/{number}/reviews");
-        let args = ["api", "-X", "POST", &path, "--input", "-"];
-
-        _ = sender.send(gh_with(root, &args, Some(&payload)).map(drop));
-    });
-
-    receiver
-}
-
 fn now_seconds() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -434,6 +431,7 @@ fn parse_pr_page(json: &str, now: u64) -> io::Result<(Vec<Pr>, u32, Option<Strin
     let page = value
         .pointer("/data/repository/pullRequests")
         .ok_or_else(|| missing("pullRequests"))?;
+
     let total = page
         .get("totalCount")
         .and_then(Value::as_u64)
@@ -445,6 +443,7 @@ fn parse_pr_page(json: &str, now: u64) -> io::Result<(Vec<Pr>, u32, Option<Strin
         .and_then(Value::as_str)
         .filter(|_| has_next)
         .map(str::to_owned);
+
     let prs = list(page, "nodes")
         .iter()
         .map(|node| parse_pr(node, now, "createdAt", rollup_checks(node)))
@@ -491,14 +490,15 @@ fn parse_pr(item: &Value, now: u64, stamp_key: &str, checks: Checks) -> io::Resu
         number,
         title: text(item, "title")?.to_owned(),
         author: text(author, "login").unwrap_or("ghost").to_owned(),
+        branch: text(item, "headRefName")?.to_owned(),
+
         state,
         is_draft: item
             .get("isDraft")
             .and_then(Value::as_bool)
             .unwrap_or(false),
-        branch: text(item, "headRefName")?.to_owned(),
-        age: age_text(now.saturating_sub(stamp)),
         checks,
+        age: age_text(now.saturating_sub(stamp)),
     })
 }
 
@@ -512,29 +512,10 @@ fn missing(key: &str) -> io::Error {
     io::Error::other(format!("gh: missing {key}"))
 }
 
-fn checks_of(rollup: &[Value]) -> Checks {
-    rollup.iter().map(check_of).max().unwrap_or(Checks::None)
-}
-
-fn check_of(check: &Value) -> Checks {
-    let field = |key: &str| check.get(key).and_then(Value::as_str).unwrap_or_default();
-
-    if field("__typename") == "StatusContext" {
-        return match field("state") {
-            "SUCCESS" => Checks::Passed,
-            "PENDING" | "EXPECTED" => Checks::Pending,
-            _ => Checks::Failed,
-        };
-    }
-
-    if field("status") != "COMPLETED" {
-        return Checks::Pending;
-    }
-
-    match field("conclusion") {
-        "SUCCESS" | "NEUTRAL" | "SKIPPED" => Checks::Passed,
-        _ => Checks::Failed,
-    }
+fn list<'a>(item: &'a Value, key: &str) -> &'a [Value] {
+    item.get(key)
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice)
 }
 
 fn epoch_seconds(stamp: &str) -> Option<u64> {
@@ -566,44 +547,12 @@ fn days_since_epoch(year: u64, month: u64, day: u64) -> u64 {
     let year = if month <= 2 { year - 1 } else { year };
     let era = year / 400;
     let year_of_era = year - era * 400;
+
     let month_index = (month + 9) % 12;
     let day_of_year = (153 * month_index + 2) / 5 + day - 1;
     let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
 
     era * 146_097 + day_of_era - 719_468
-}
-
-fn date_text(seconds: u64) -> String {
-    let days = seconds / 86_400;
-    let (year, month, day) = civil_from_days(days);
-    let (hour, minute) = (seconds / 3600 % 24, seconds / 60 % 60);
-    let weekday = WEEKDAYS[(days as usize + 4) % 7];
-    let month = MONTHS[month as usize - 1];
-
-    format!("{weekday} {day:02} {month} {year} {hour:02}:{minute:02} UTC")
-}
-
-fn civil_from_days(days: u64) -> (u64, u64, u64) {
-    let shifted = days + 719_468;
-    let era = shifted / 146_097;
-    let day_of_era = shifted - era * 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_index = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
-    let month = if month_index < 10 {
-        month_index + 3
-    } else {
-        month_index - 9
-    };
-    let year = year_of_era + era * 400 + u64::from(month <= 2);
-
-    assert!((1..=12).contains(&month));
-    assert!((1..=31).contains(&day));
-    assert_eq!(days_since_epoch(year, month, day), days);
-
-    (year, month, day)
 }
 
 fn age_text(seconds: u64) -> String {
@@ -652,21 +601,6 @@ pub(super) fn load_pr(
     receiver
 }
 
-pub(super) fn load_commit_diff(root: &'static Path, oid: String) -> Receiver<io::Result<String>> {
-    assert!(!oid.is_empty());
-
-    let (sender, receiver) = mpsc::channel();
-
-    thread::spawn(move || {
-        let path = format!("repos/{{owner}}/{{repo}}/commits/{oid}");
-        let accept = "Accept: application/vnd.github.diff";
-
-        _ = sender.send(gh(root, &["api", "-H", accept, &path]));
-    });
-
-    receiver
-}
-
 fn pr_with_diff(root: &Path, number: u32) -> io::Result<(PrDetail, String)> {
     let number = number.to_string();
     let (json, diff, threads) = thread::scope(|scope| {
@@ -683,34 +617,409 @@ fn pr_with_diff(root: &Path, number: u32) -> io::Result<(PrDetail, String)> {
     Ok((detail, diff?))
 }
 
-pub(super) fn finish_pr(
+fn joined<T>(handle: thread::ScopedJoinHandle<'_, io::Result<T>>) -> io::Result<T> {
+    handle
+        .join()
+        .unwrap_or_else(|_| Err(io::Error::other("a gh reader panicked")))
+}
+
+fn parse_pr_detail(json: &str, now: u64) -> io::Result<PrDetail> {
+    let item: Value = serde_json::from_str(json).map_err(io::Error::other)?;
+    let review = match text(&item, "reviewDecision").unwrap_or_default() {
+        "" => None,
+        decision => Some(verdict_of(decision)?),
+    };
+    let labels = list(&item, "labels")
+        .iter()
+        .map(|label| text(label, "name").map(str::to_owned))
+        .collect::<io::Result<Vec<String>>>()?;
+
+    Ok(PrDetail {
+        pr: parse_pr(
+            &item,
+            now,
+            "updatedAt",
+            checks_of(list(&item, "statusCheckRollup")),
+        )?,
+        body: text(&item, "body")?.trim().to_owned(),
+
+        base: text(&item, "baseRefName")?.to_owned(),
+        head: text(&item, "headRefOid")?.to_owned(),
+        url: text(&item, "url")?.to_owned(),
+
+        additions: count(&item, "additions")?,
+        deletions: count(&item, "deletions")?,
+        review,
+        labels,
+
+        commits: commits_of(list(&item, "commits"), now)?,
+        notes: notes_of(&item, now)?,
+        threads: Vec::new(),
+        runs: list(&item, "statusCheckRollup")
+            .iter()
+            .map(run_of)
+            .collect(),
+    })
+}
+
+fn count(item: &Value, key: &str) -> io::Result<u32> {
+    item.get(key)
+        .and_then(Value::as_u64)
+        .and_then(|count| u32::try_from(count).ok())
+        .ok_or_else(|| missing(key))
+}
+
+fn verdict_of(text: &str) -> io::Result<Verdict> {
+    match text {
+        "APPROVED" => Ok(Verdict::Approved),
+        "CHANGES_REQUESTED" => Ok(Verdict::ChangesRequested),
+        "COMMENTED" => Ok(Verdict::Commented),
+        "DISMISSED" => Ok(Verdict::Dismissed),
+        "PENDING" => Ok(Verdict::Pending),
+        "REVIEW_REQUIRED" => Ok(Verdict::Required),
+        other => Err(io::Error::other(format!("gh: unknown review {other}"))),
+    }
+}
+
+fn checks_of(rollup: &[Value]) -> Checks {
+    rollup.iter().map(check_of).max().unwrap_or(Checks::None)
+}
+
+fn check_of(check: &Value) -> Checks {
+    let field = |key: &str| check.get(key).and_then(Value::as_str).unwrap_or_default();
+
+    if field("__typename") == "StatusContext" {
+        return match field("state") {
+            "SUCCESS" => Checks::Passed,
+            "PENDING" | "EXPECTED" => Checks::Pending,
+            _ => Checks::Failed,
+        };
+    }
+
+    if field("status") != "COMPLETED" {
+        return Checks::Pending;
+    }
+
+    match field("conclusion") {
+        "SUCCESS" | "NEUTRAL" | "SKIPPED" => Checks::Passed,
+        _ => Checks::Failed,
+    }
+}
+
+fn run_of(check: &Value) -> Run {
+    let field = |key: &str| check.get(key).and_then(Value::as_str).unwrap_or_default();
+    let is_status = field("__typename") == "StatusContext";
+    let (name, url) = if is_status {
+        (field("context"), field("targetUrl"))
+    } else {
+        (field("name"), field("detailsUrl"))
+    };
+    let job = url
+        .rsplit_once("/job/")
+        .and_then(|(_, job)| job.parse::<u64>().ok());
+
+    let started = epoch_seconds(field("startedAt"));
+    let completed = epoch_seconds(field("completedAt"));
+
+    Run {
+        workflow: field("workflowName").to_owned(),
+        name: name.to_owned(),
+        url: url.to_owned(),
+        job,
+
+        checks: check_of(check),
+        seconds: took(started, completed),
+    }
+}
+
+fn took(started: Option<u64>, completed: Option<u64>) -> Option<u64> {
+    completed
+        .zip(started)
+        .map(|(completed, started)| completed.saturating_sub(started))
+}
+
+fn commits_of(commits: &[Value], now: u64) -> io::Result<Vec<PrCommit>> {
+    commits
+        .iter()
+        .map(|commit| {
+            let sha = text(commit, "oid")?;
+            let committed = text(commit, "committedDate")?;
+            let committed = epoch_seconds(committed).ok_or_else(|| missing("committedDate"))?;
+            let author = list(commit, "authors")
+                .first()
+                .and_then(|author| {
+                    let login = text(author, "login").unwrap_or_default();
+                    let name = text(author, "name").unwrap_or_default();
+
+                    [login, name].into_iter().find(|text| !text.is_empty())
+                })
+                .unwrap_or_default();
+
+            Ok(PrCommit {
+                oid: sha.to_owned(),
+                sha: sha.get(..SHA_COLS).unwrap_or(sha).to_owned(),
+                headline: text(commit, "messageHeadline")?.to_owned(),
+                body: text(commit, "messageBody")
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned(),
+
+                author: author.to_owned(),
+                date: date_text(committed),
+                age: age_text(now.saturating_sub(committed)),
+            })
+        })
+        .collect()
+}
+
+fn date_text(seconds: u64) -> String {
+    let days = seconds / 86_400;
+    let (year, month, day) = civil_from_days(days);
+    let (hour, minute) = (seconds / 3600 % 24, seconds / 60 % 60);
+    let weekday = WEEKDAYS[(days as usize + 4) % 7];
+    let month = MONTHS[month as usize - 1];
+
+    format!("{weekday} {day:02} {month} {year} {hour:02}:{minute:02} UTC")
+}
+
+fn civil_from_days(days: u64) -> (u64, u64, u64) {
+    let shifted = days + 719_468;
+    let era = shifted / 146_097;
+    let day_of_era = shifted - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    let year = year_of_era + era * 400 + u64::from(month <= 2);
+
+    assert!((1..=12).contains(&month));
+    assert!((1..=31).contains(&day));
+    assert_eq!(days_since_epoch(year, month, day), days);
+
+    (year, month, day)
+}
+
+fn notes_of(item: &Value, now: u64) -> io::Result<Vec<Note>> {
+    let reviews = list(item, "reviews").iter().map(|review| {
+        let verdict = verdict_of(text(review, "state")?)?;
+
+        let mut note = note_of(review, "submittedAt", Some(verdict), now)?;
+
+        note.review = Some(text(review, "id")?.to_owned());
+
+        Ok(note)
+    });
+    let comments = list(item, "comments")
+        .iter()
+        .map(|comment| note_of(comment, "createdAt", None, now));
+
+    let mut notes = reviews.chain(comments).collect::<io::Result<Vec<Note>>>()?;
+
+    notes.sort_by_key(|note| note.at);
+    assert!(notes.windows(2).all(|pair| pair[0].at <= pair[1].at));
+
+    Ok(notes)
+}
+
+fn note_of(item: &Value, stamp_key: &str, verdict: Option<Verdict>, now: u64) -> io::Result<Note> {
+    let author = item.get("author").unwrap_or(&Value::Null);
+    let at = epoch_seconds(text(item, stamp_key)?).ok_or_else(|| missing(stamp_key))?;
+
+    Ok(Note {
+        author: text(author, "login")?.to_owned(),
+        age: age_text(now.saturating_sub(at)),
+        at,
+
+        verdict,
+        body: text(item, "body")?.trim().to_owned(),
+        review: None,
+    })
+}
+
+fn threads_of(root: &Path, number: &str) -> io::Result<Vec<Thread>> {
+    let number = format!("number={number}");
+    let query = format!("query={THREADS_QUERY}");
+    let args = [
+        "api",
+        "graphql",
+        "-F",
+        "owner={owner}",
+        "-F",
+        "repo={repo}",
+        "-F",
+        &number,
+        "-f",
+        &query,
+    ];
+
+    parse_threads(&gh(root, &args)?, now_seconds())
+}
+
+fn parse_threads(json: &str, now: u64) -> io::Result<Vec<Thread>> {
+    let value: Value = serde_json::from_str(json).map_err(io::Error::other)?;
+    let threads = value
+        .pointer("/data/repository/pullRequest/reviewThreads/nodes")
+        .and_then(Value::as_array)
+        .ok_or_else(|| missing("reviewThreads"))?;
+
+    threads
+        .iter()
+        .map(|thread| thread_of(thread, now))
+        .collect()
+}
+
+fn thread_of(thread: &Value, now: u64) -> io::Result<Thread> {
+    let number = |key: &str| {
+        thread
+            .get(key)
+            .and_then(Value::as_u64)
+            .and_then(|line| u32::try_from(line).ok())
+    };
+    let flag = |key: &str| thread.get(key).and_then(Value::as_bool) == Some(true);
+
+    let side = review::side_of(text(thread, "diffSide")?)?;
+    let start_side = match text(thread, "startDiffSide") {
+        Ok(name) => review::side_of(name)?,
+        Err(_) => side,
+    };
+    let line = number("line")
+        .or_else(|| number("originalLine"))
+        .ok_or_else(|| missing("line"))?;
+    let start_line = number("startLine")
+        .or_else(|| number("originalStartLine"))
+        .unwrap_or(line);
+
+    let nodes = list(thread.get("comments").unwrap_or(&Value::Null), "nodes");
+    let hunk = nodes
+        .first()
+        .and_then(|first| text(first, "diffHunk").ok())
+        .unwrap_or_default();
+    let comments = nodes
+        .iter()
+        .map(|comment| thread_comment_of(comment, now))
+        .collect::<io::Result<Vec<ThreadComment>>>()?;
+
+    assert!(line > 0);
+    assert!(start_line > 0);
+
+    Ok(Thread {
+        id: text(thread, "id")?.to_owned(),
+        path: text(thread, "path")?.to_owned(),
+        start: (start_side, start_line),
+        end: (side, line),
+
+        is_outdated: flag("isOutdated"),
+        is_resolved: flag("isResolved"),
+        can_reply: flag("viewerCanReply"),
+        can_resolve: flag("viewerCanResolve"),
+        can_unresolve: flag("viewerCanUnresolve"),
+
+        hunk: hunk.to_owned(),
+        comments,
+    })
+}
+
+fn thread_comment_of(comment: &Value, now: u64) -> io::Result<ThreadComment> {
+    let author = comment.get("author").unwrap_or(&Value::Null);
+    let review = comment.get("pullRequestReview").unwrap_or(&Value::Null);
+    let at = text(comment, "createdAt")?;
+    let at = epoch_seconds(at).ok_or_else(|| missing("createdAt"))?;
+
+    Ok(ThreadComment {
+        author: text(author, "login").unwrap_or("ghost").to_owned(),
+        age: age_text(now.saturating_sub(at)),
+        body: text(comment, "body")?.trim().to_owned(),
+        review: text(review, "id").unwrap_or_default().to_owned(),
+    })
+}
+
+pub(super) fn load_commit_diff(root: &'static Path, oid: String) -> Receiver<io::Result<String>> {
+    assert!(!oid.is_empty());
+
+    let (sender, receiver) = mpsc::channel();
+
+    thread::spawn(move || {
+        let path = format!("repos/{{owner}}/{{repo}}/commits/{oid}");
+        let accept = "Accept: application/vnd.github.diff";
+
+        _ = sender.send(gh(root, &["api", "-H", accept, &path]));
+    });
+
+    receiver
+}
+
+pub(super) fn load_steps(root: &'static Path, job: u64) -> Receiver<io::Result<RunSteps>> {
+    let (sender, receiver) = mpsc::channel();
+
+    thread::spawn(move || {
+        let path = format!("repos/{{owner}}/{{repo}}/actions/jobs/{job}");
+        let steps = gh(root, &["api", &path]).and_then(|json| parse_steps(&json));
+
+        _ = sender.send(steps);
+    });
+
+    receiver
+}
+
+fn parse_steps(json: &str) -> io::Result<RunSteps> {
+    let item: Value = serde_json::from_str(json).map_err(io::Error::other)?;
+    let steps = list(&item, "steps")
+        .iter()
+        .map(|step| {
+            let field = |key: &str| step.get(key).and_then(Value::as_str).unwrap_or_default();
+            let number = step
+                .get("number")
+                .and_then(Value::as_u64)
+                .and_then(|number| u32::try_from(number).ok())
+                .ok_or_else(|| missing("number"))?;
+            let checks = match (field("status"), field("conclusion")) {
+                ("completed", "success" | "skipped" | "neutral") => Checks::Passed,
+                ("completed", _) => Checks::Failed,
+                _ => Checks::Pending,
+            };
+
+            Ok(Step {
+                number,
+                name: text(step, "name")?.to_owned(),
+                checks,
+                seconds: took(
+                    epoch_seconds(field("started_at")),
+                    epoch_seconds(field("completed_at")),
+                ),
+            })
+        })
+        .collect::<io::Result<Vec<Step>>>()?;
+
+    Ok(RunSteps {
+        url: text(&item, "html_url")?.to_owned(),
+        steps,
+    })
+}
+
+pub(super) fn submit_review(
     root: &'static Path,
     number: u32,
-    finish: Finish,
+    payload: String,
 ) -> Receiver<io::Result<()>> {
     assert!(number > 0);
 
     let (sender, receiver) = mpsc::channel();
 
     thread::spawn(move || {
-        let number = number.to_string();
-        let args: &[&str] = match finish {
-            Finish::Merge => &["pr", "merge", &number, "--merge"],
-            Finish::Squash => &["pr", "merge", &number, "--squash"],
-            Finish::Rebase => &["pr", "merge", &number, "--rebase"],
-            Finish::Close => &["pr", "close", &number],
-        };
+        let path = format!("repos/{{owner}}/{{repo}}/pulls/{number}/reviews");
+        let args = ["api", "-X", "POST", &path, "--input", "-"];
 
-        _ = sender.send(gh(root, args).map(drop));
+        _ = sender.send(gh_with(root, &args, Some(&payload)).map(drop));
     });
 
     receiver
-}
-
-fn joined<T>(handle: thread::ScopedJoinHandle<'_, io::Result<T>>) -> io::Result<T> {
-    handle
-        .join()
-        .unwrap_or_else(|_| Err(io::Error::other("a gh reader panicked")))
 }
 
 pub(super) fn post_comment(
@@ -773,305 +1082,28 @@ pub(super) fn act_on_thread(
     receiver
 }
 
-fn threads_of(root: &Path, number: &str) -> io::Result<Vec<Thread>> {
-    let number = format!("number={number}");
-    let query = format!("query={THREADS_QUERY}");
-    let args = [
-        "api",
-        "graphql",
-        "-F",
-        "owner={owner}",
-        "-F",
-        "repo={repo}",
-        "-F",
-        &number,
-        "-f",
-        &query,
-    ];
+pub(super) fn finish_pr(
+    root: &'static Path,
+    number: u32,
+    finish: Finish,
+) -> Receiver<io::Result<()>> {
+    assert!(number > 0);
 
-    parse_threads(&gh(root, &args)?, now_seconds())
-}
-
-fn parse_pr_detail(json: &str, now: u64) -> io::Result<PrDetail> {
-    let item: Value = serde_json::from_str(json).map_err(io::Error::other)?;
-    let review = match text(&item, "reviewDecision").unwrap_or_default() {
-        "" => None,
-        decision => Some(verdict_of(decision)?),
-    };
-    let labels = list(&item, "labels")
-        .iter()
-        .map(|label| text(label, "name").map(str::to_owned))
-        .collect::<io::Result<Vec<String>>>()?;
-
-    Ok(PrDetail {
-        pr: parse_pr(
-            &item,
-            now,
-            "updatedAt",
-            checks_of(list(&item, "statusCheckRollup")),
-        )?,
-        body: text(&item, "body")?.trim().to_owned(),
-        base: text(&item, "baseRefName")?.to_owned(),
-        head: text(&item, "headRefOid")?.to_owned(),
-        url: text(&item, "url")?.to_owned(),
-        additions: count(&item, "additions")?,
-        deletions: count(&item, "deletions")?,
-        review,
-        labels,
-        commits: commits_of(list(&item, "commits"), now)?,
-        notes: notes_of(&item, now)?,
-        threads: Vec::new(),
-        runs: list(&item, "statusCheckRollup")
-            .iter()
-            .map(run_of)
-            .collect(),
-    })
-}
-
-fn list<'a>(item: &'a Value, key: &str) -> &'a [Value] {
-    item.get(key)
-        .and_then(Value::as_array)
-        .map_or(&[], Vec::as_slice)
-}
-
-fn count(item: &Value, key: &str) -> io::Result<u32> {
-    item.get(key)
-        .and_then(Value::as_u64)
-        .and_then(|count| u32::try_from(count).ok())
-        .ok_or_else(|| missing(key))
-}
-
-fn verdict_of(text: &str) -> io::Result<Verdict> {
-    match text {
-        "APPROVED" => Ok(Verdict::Approved),
-        "CHANGES_REQUESTED" => Ok(Verdict::ChangesRequested),
-        "COMMENTED" => Ok(Verdict::Commented),
-        "DISMISSED" => Ok(Verdict::Dismissed),
-        "PENDING" => Ok(Verdict::Pending),
-        "REVIEW_REQUIRED" => Ok(Verdict::Required),
-        other => Err(io::Error::other(format!("gh: unknown review {other}"))),
-    }
-}
-
-fn commits_of(commits: &[Value], now: u64) -> io::Result<Vec<PrCommit>> {
-    commits
-        .iter()
-        .map(|commit| {
-            let sha = text(commit, "oid")?;
-            let committed = text(commit, "committedDate")?;
-            let committed = epoch_seconds(committed).ok_or_else(|| missing("committedDate"))?;
-            let author = list(commit, "authors")
-                .first()
-                .and_then(|author| {
-                    let login = text(author, "login").unwrap_or_default();
-                    let name = text(author, "name").unwrap_or_default();
-
-                    [login, name].into_iter().find(|text| !text.is_empty())
-                })
-                .unwrap_or_default();
-
-            Ok(PrCommit {
-                oid: sha.to_owned(),
-                sha: sha.get(..SHA_COLS).unwrap_or(sha).to_owned(),
-                headline: text(commit, "messageHeadline")?.to_owned(),
-                body: text(commit, "messageBody")
-                    .unwrap_or_default()
-                    .trim()
-                    .to_owned(),
-                author: author.to_owned(),
-                date: date_text(committed),
-                age: age_text(now.saturating_sub(committed)),
-            })
-        })
-        .collect()
-}
-
-fn notes_of(item: &Value, now: u64) -> io::Result<Vec<Note>> {
-    let reviews = list(item, "reviews").iter().map(|review| {
-        let verdict = verdict_of(text(review, "state")?)?;
-
-        let mut note = note_of(review, "submittedAt", Some(verdict), now)?;
-
-        note.review = Some(text(review, "id")?.to_owned());
-
-        Ok(note)
-    });
-    let comments = list(item, "comments")
-        .iter()
-        .map(|comment| note_of(comment, "createdAt", None, now));
-
-    let mut notes = reviews.chain(comments).collect::<io::Result<Vec<Note>>>()?;
-
-    notes.sort_by_key(|note| note.at);
-    assert!(notes.windows(2).all(|pair| pair[0].at <= pair[1].at));
-
-    Ok(notes)
-}
-
-fn note_of(item: &Value, stamp_key: &str, verdict: Option<Verdict>, now: u64) -> io::Result<Note> {
-    let author = item.get("author").unwrap_or(&Value::Null);
-    let at = epoch_seconds(text(item, stamp_key)?).ok_or_else(|| missing(stamp_key))?;
-
-    Ok(Note {
-        author: text(author, "login")?.to_owned(),
-        age: age_text(now.saturating_sub(at)),
-        verdict,
-        body: text(item, "body")?.trim().to_owned(),
-        review: None,
-        at,
-    })
-}
-
-fn parse_threads(json: &str, now: u64) -> io::Result<Vec<Thread>> {
-    let value: Value = serde_json::from_str(json).map_err(io::Error::other)?;
-    let threads = value
-        .pointer("/data/repository/pullRequest/reviewThreads/nodes")
-        .and_then(Value::as_array)
-        .ok_or_else(|| missing("reviewThreads"))?;
-
-    threads
-        .iter()
-        .map(|thread| thread_of(thread, now))
-        .collect()
-}
-
-fn thread_of(thread: &Value, now: u64) -> io::Result<Thread> {
-    let number = |key: &str| {
-        thread
-            .get(key)
-            .and_then(Value::as_u64)
-            .and_then(|line| u32::try_from(line).ok())
-    };
-    let side = review::side_of(text(thread, "diffSide")?)?;
-    let start_side = match text(thread, "startDiffSide") {
-        Ok(name) => review::side_of(name)?,
-        Err(_) => side,
-    };
-    let flag = |key: &str| thread.get(key).and_then(Value::as_bool) == Some(true);
-    let line = number("line")
-        .or_else(|| number("originalLine"))
-        .ok_or_else(|| missing("line"))?;
-    let start_line = number("startLine")
-        .or_else(|| number("originalStartLine"))
-        .unwrap_or(line);
-    let nodes = list(thread.get("comments").unwrap_or(&Value::Null), "nodes");
-    let hunk = nodes
-        .first()
-        .and_then(|first| text(first, "diffHunk").ok())
-        .unwrap_or_default();
-    let comments = nodes
-        .iter()
-        .map(|comment| thread_comment_of(comment, now))
-        .collect::<io::Result<Vec<ThreadComment>>>()?;
-
-    assert!(line > 0);
-    assert!(start_line > 0);
-
-    Ok(Thread {
-        id: text(thread, "id")?.to_owned(),
-        path: text(thread, "path")?.to_owned(),
-        start: (start_side, start_line),
-        end: (side, line),
-        is_outdated: flag("isOutdated"),
-        is_resolved: flag("isResolved"),
-        can_reply: flag("viewerCanReply"),
-        can_resolve: flag("viewerCanResolve"),
-        can_unresolve: flag("viewerCanUnresolve"),
-        hunk: hunk.to_owned(),
-        comments,
-    })
-}
-
-fn thread_comment_of(comment: &Value, now: u64) -> io::Result<ThreadComment> {
-    let author = comment.get("author").unwrap_or(&Value::Null);
-    let review = comment.get("pullRequestReview").unwrap_or(&Value::Null);
-    let at = text(comment, "createdAt")?;
-    let at = epoch_seconds(at).ok_or_else(|| missing("createdAt"))?;
-
-    Ok(ThreadComment {
-        author: text(author, "login").unwrap_or("ghost").to_owned(),
-        age: age_text(now.saturating_sub(at)),
-        body: text(comment, "body")?.trim().to_owned(),
-        review: text(review, "id").unwrap_or_default().to_owned(),
-    })
-}
-
-fn run_of(check: &Value) -> Run {
-    let field = |key: &str| check.get(key).and_then(Value::as_str).unwrap_or_default();
-    let started = epoch_seconds(field("startedAt"));
-    let completed = epoch_seconds(field("completedAt"));
-    let is_status = field("__typename") == "StatusContext";
-    let (name, url) = if is_status {
-        (field("context"), field("targetUrl"))
-    } else {
-        (field("name"), field("detailsUrl"))
-    };
-    let job = url
-        .rsplit_once("/job/")
-        .and_then(|(_, job)| job.parse::<u64>().ok());
-
-    Run {
-        workflow: field("workflowName").to_owned(),
-        name: name.to_owned(),
-        checks: check_of(check),
-        seconds: took(started, completed),
-        url: url.to_owned(),
-        job,
-    }
-}
-
-fn took(started: Option<u64>, completed: Option<u64>) -> Option<u64> {
-    completed
-        .zip(started)
-        .map(|(completed, started)| completed.saturating_sub(started))
-}
-
-pub(super) fn load_steps(root: &'static Path, job: u64) -> Receiver<io::Result<RunSteps>> {
     let (sender, receiver) = mpsc::channel();
 
     thread::spawn(move || {
-        let path = format!("repos/{{owner}}/{{repo}}/actions/jobs/{job}");
-        let steps = gh(root, &["api", &path]).and_then(|json| parse_steps(&json));
+        let number = number.to_string();
+        let args: &[&str] = match finish {
+            Finish::Merge => &["pr", "merge", &number, "--merge"],
+            Finish::Squash => &["pr", "merge", &number, "--squash"],
+            Finish::Rebase => &["pr", "merge", &number, "--rebase"],
+            Finish::Close => &["pr", "close", &number],
+        };
 
-        _ = sender.send(steps);
+        _ = sender.send(gh(root, args).map(drop));
     });
 
     receiver
-}
-
-fn parse_steps(json: &str) -> io::Result<RunSteps> {
-    let item: Value = serde_json::from_str(json).map_err(io::Error::other)?;
-    let steps = list(&item, "steps")
-        .iter()
-        .map(|step| {
-            let field = |key: &str| step.get(key).and_then(Value::as_str).unwrap_or_default();
-            let number = step
-                .get("number")
-                .and_then(Value::as_u64)
-                .and_then(|number| u32::try_from(number).ok())
-                .ok_or_else(|| missing("number"))?;
-            let checks = match (field("status"), field("conclusion")) {
-                ("completed", "success" | "skipped" | "neutral") => Checks::Passed,
-                ("completed", _) => Checks::Failed,
-                _ => Checks::Pending,
-            };
-
-            Ok(Step {
-                number,
-                name: text(step, "name")?.to_owned(),
-                checks,
-                seconds: took(
-                    epoch_seconds(field("started_at")),
-                    epoch_seconds(field("completed_at")),
-                ),
-            })
-        })
-        .collect::<io::Result<Vec<Step>>>()?;
-
-    Ok(RunSteps {
-        url: text(&item, "html_url")?.to_owned(),
-        steps,
-    })
 }
 
 #[cfg(test)]
