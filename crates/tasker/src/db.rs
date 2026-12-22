@@ -1,6 +1,9 @@
 use std::path::Path;
 
-use rusqlite::{Connection, OptionalExtension, Result, params};
+use rusqlite::{
+    Connection, OptionalExtension, Result, params,
+    types::{FromSql, FromSqlError, FromSqlResult, ValueRef},
+};
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS project (
@@ -25,6 +28,35 @@ CREATE TABLE IF NOT EXISTS task (
 pub struct Project {
     pub id: i64,
     pub key: String,
+}
+
+pub struct Task {
+    pub id: String,
+    pub title: String,
+    pub project: String,
+    pub state: State,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    Backlog,
+    Next,
+    Doing,
+    Done,
+}
+
+impl FromSql for State {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        match value.as_str()? {
+            "backlog" => Ok(State::Backlog),
+            "next" => Ok(State::Next),
+            "doing" => Ok(State::Doing),
+            "done" => Ok(State::Done),
+            other => Err(FromSqlError::Other(
+                format!("unknown task state {other:?}").into(),
+            )),
+        }
+    }
 }
 
 pub fn open(path: &Path) -> Result<Connection> {
@@ -78,6 +110,31 @@ pub fn add(conn: &Connection, project: i64, title: &str) -> Result<i64> {
         params![project, title],
         |row| row.get(0),
     )
+}
+
+pub fn recent_tasks(conn: &Connection) -> Result<Vec<Task>> {
+    let mut query = conn.prepare(
+        "SELECT p.key || '-' || t.num, t.title, p.name, t.state
+         FROM task t JOIN project p ON p.id = t.project
+         WHERE t.state <> 'done'
+            OR t.done_at >= unixepoch('now', 'localtime', 'start of day', '-1 day', 'utc')
+         ORDER BY t.done_at DESC, t.id",
+    )?;
+
+    let tasks = query.query_map([], |row| {
+        Ok(Task {
+            id: row.get(0)?,
+            title: one_line(row.get(1)?),
+            project: one_line(row.get(2)?),
+            state: row.get(3)?,
+        })
+    })?;
+
+    tasks.collect()
+}
+
+fn one_line(text: String) -> String {
+    text.replace(char::is_control, " ")
 }
 
 #[cfg(test)]

@@ -1,19 +1,31 @@
 use std::{
-    env, fs, io,
+    env, fs,
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
 use clap::Subcommand;
 use rusqlite::Connection;
+use unicode_width::UnicodeWidthStr;
 
 mod db;
 
-use db::Project;
+use db::{Project, State, Task};
+
+const GROUPS: [(&str, State); 4] = [
+    ("In progress", State::Doing),
+    ("Up next", State::Next),
+    ("Backlog", State::Backlog),
+    ("Done since yesterday", State::Done),
+];
+
+const TITLE_WIDTH_MAX: usize = 60;
 
 #[derive(Debug, Subcommand)]
 pub enum Cmd {
     Init { key: String, name: Option<String> },
     Add { title: String },
+    Ls,
 }
 
 pub fn run(cmd: Cmd) -> io::Result<()> {
@@ -22,6 +34,7 @@ pub fn run(cmd: Cmd) -> io::Result<()> {
     match cmd {
         Cmd::Init { key, name } => init(&conn, &key, name),
         Cmd::Add { title } => add(&conn, &title),
+        Cmd::Ls => ls(&conn),
     }
 }
 
@@ -91,6 +104,54 @@ fn current_project(conn: &Connection) -> io::Result<Project> {
     ))
 }
 
+fn ls(conn: &Connection) -> io::Result<()> {
+    let tasks = db::recent_tasks(conn).map_err(io::Error::other)?;
+
+    let text = if tasks.is_empty() {
+        "no open or recent tasks, add one with `rxb task add <TITLE>`\n".to_owned()
+    } else {
+        task_list(&tasks)
+    };
+
+    io::stdout().write_all(text.as_bytes())
+}
+
+fn task_list(tasks: &[Task]) -> String {
+    let id_width = tasks.iter().map(|task| task.id.width()).max().unwrap_or(0);
+    let title_width = tasks
+        .iter()
+        .map(|task| task.title.width())
+        .max()
+        .unwrap_or(0);
+    let title_width = title_width.min(TITLE_WIDTH_MAX);
+
+    let mut groups = Vec::new();
+
+    for (heading, state) in GROUPS {
+        let rows: Vec<String> = tasks
+            .iter()
+            .filter(|task| task.state == state)
+            .map(|task| {
+                let id = pad(&task.id, id_width);
+                let title = pad(&task.title, title_width);
+                format!("  {id}   {title}   {}\n", task.project)
+            })
+            .collect();
+
+        if !rows.is_empty() {
+            groups.push(format!("{heading} {}\n{}", rows.len(), rows.concat()));
+        }
+    }
+
+    groups.join("\n")
+}
+
+fn pad(text: &str, width: usize) -> String {
+    let gap = width.saturating_sub(text.width());
+
+    format!("{text}{}", " ".repeat(gap))
+}
+
 fn db_path() -> io::Result<PathBuf> {
     let data = data_dir().ok_or_else(|| io::Error::other("no data directory for tasks.db"))?;
 
@@ -117,4 +178,31 @@ fn env_dir(name: &str) -> Option<PathBuf> {
     env::var_os(name)
         .map(PathBuf::from)
         .filter(|path| path.is_absolute())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn task(id: &str, title: &str, state: State) -> Task {
+        Task {
+            id: id.to_owned(),
+            title: title.to_owned(),
+            project: "app".to_owned(),
+            state,
+        }
+    }
+
+    #[test]
+    fn groups_come_in_order_and_empty_ones_are_left_out() {
+        let tasks = [
+            task("APP-1", "日本", State::Backlog),
+            task("APP-10", "Login", State::Doing),
+        ];
+
+        let expected = "In progress 1\n  APP-10   Login   app\n\n\
+                        Backlog 1\n  APP-1    日本    app\n";
+
+        assert_eq!(task_list(&tasks), expected);
+    }
 }
