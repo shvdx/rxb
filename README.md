@@ -139,9 +139,9 @@ rxb task ls                      # prints open tasks, and those done since yeste
 rxb task mv APP-1 doing          # states: backlog, next, doing, done
 ```
 
-**Today** shows the open tasks of every project and what was done since yesterday. **All** adds
-everything finished before that. In a tall enough window, a pane under the list shows the picked
-task with the start of its notes.
+**Open** shows the open tasks of every project, and **Done** the finished ones, newest first. `/`
+filters both. In a tall enough window, a pane under the list shows the picked task with the start of
+its notes.
 
 New tasks go to the backlog. A task that changes state goes to the bottom of its new group. Ids of
 deleted tasks are never used again.
@@ -150,7 +150,7 @@ deleted tasks are never used again.
 
 | Key                   | Does                                       |
 | --------------------- | ------------------------------------------ |
-| `tab` / `S-tab`       | switch between Today and All               |
+| `tab` / `S-tab`       | switch between Open and Done               |
 | `j` / `k`, `gg` / `G` | move, top, bottom                          |
 | `J` / `K`             | move the task down or up in its group      |
 | `^d` / `^u`           | half a page down or up                     |

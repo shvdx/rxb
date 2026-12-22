@@ -48,6 +48,17 @@ const LIST_HINTS: &[&str] = &[
     "? help",
     "q quit",
 ];
+const DONE_HINTS: &[&str] = &[
+    "j/k",
+    "space reopen",
+    "o notes",
+    "d d delete",
+    "/ find",
+    "p project",
+    "tab tabs",
+    "? help",
+    "q quit",
+];
 const CHOOSE_HINTS: &[&str] = &["j/k", "enter choose", "esc cancel"];
 const WRITE_HINTS: &[&str] = &["enter save", "esc cancel"];
 const SEARCH_HINTS: &[&str] = &["enter keep", "esc clear"];
@@ -61,11 +72,20 @@ const TITLE_WIDTH_MIN: usize = 24;
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum Tab {
     #[default]
-    Today,
-    All,
+    Open,
+    Done,
 }
 
-const TABS: [(Tab, &str); 2] = [(Tab::Today, " Today "), (Tab::All, " All ")];
+const TABS: [(Tab, &str); 2] = [(Tab::Open, " Open "), (Tab::Done, " Done ")];
+
+impl Tab {
+    fn of(state: State) -> Tab {
+        match state {
+            State::Done => Tab::Done,
+            State::Backlog | State::Next | State::Doing => Tab::Open,
+        }
+    }
+}
 
 #[derive(Default)]
 enum Mode {
@@ -145,6 +165,9 @@ struct Today {
     find: String,
     pending_g: bool,
     list_rows: usize,
+    open_count: usize,
+    done_count: usize,
+    notice: Option<String>,
     mode: Mode,
     action_error: Option<String>,
     read_error: Option<String>,
@@ -251,6 +274,7 @@ impl Today {
         }
 
         self.action_error = None;
+        self.notice = None;
 
         match self.mode {
             Mode::List => return self.list_key(conn, key.code),
@@ -284,13 +308,13 @@ impl Today {
             KeyCode::Char('q') => return After::Quit,
             KeyCode::Char('o') => return After::EditNotes,
             KeyCode::Tab | KeyCode::BackTab => match self.tab {
-                Tab::Today => self.open_tab(conn, Tab::All),
-                Tab::All => self.open_tab(conn, Tab::Today),
+                Tab::Open => self.open_tab(conn, Tab::Done),
+                Tab::Done => self.open_tab(conn, Tab::Open),
             },
             KeyCode::Char('g') if !after_g => self.pending_g = true,
             KeyCode::Char('g') | KeyCode::Home => self.pick(0),
             KeyCode::Char('G') | KeyCode::End => self.pick(usize::MAX),
-            KeyCode::Char('/') => self.start_search(conn),
+            KeyCode::Char('/') => self.mode = Mode::Search(Input::new(&self.find)),
             KeyCode::Esc => self.search(conn, String::new()),
             KeyCode::Char('j') | KeyCode::Down => self.pick(self.picked + 1),
             KeyCode::Char('k') | KeyCode::Up => self.pick(self.picked.saturating_sub(1)),
@@ -351,8 +375,13 @@ impl Today {
             return;
         };
 
+        let is_leaving = Tab::of(state) != self.tab;
+
         match move_task(conn, &task.id, state) {
-            Ok(_) => self.refresh(conn),
+            Ok(id) => {
+                self.notice = is_leaving.then(|| format!("{id} is {}", detail::state_name(state)));
+                self.refresh(conn);
+            }
             Err(err) => self.action_error = Some(err.to_string()),
         }
     }
@@ -477,6 +506,10 @@ impl Today {
 
                     if !self.pick_id(&id) {
                         self.search(conn, String::new());
+                    }
+
+                    if !self.pick_id(&id) {
+                        self.open_tab(conn, Tab::Open);
                         self.pick_id(&id);
                     }
                 }
@@ -515,17 +548,7 @@ impl Today {
 
     fn open_tab(&mut self, conn: &Connection, tab: Tab) {
         self.tab = tab;
-
-        if tab == Tab::Today {
-            self.find.clear();
-        }
-
         self.refresh(conn);
-    }
-
-    fn start_search(&mut self, conn: &Connection) {
-        self.mode = Mode::Search(Input::new(&self.find));
-        self.open_tab(conn, Tab::All);
     }
 
     fn search_key(&mut self, conn: &Connection, code: KeyCode) {
@@ -592,18 +615,17 @@ impl Today {
     fn load(&mut self, conn: &Connection) -> io::Result<()> {
         let picked = self.tasks.get(self.picked).map(|task| task.id.clone());
 
-        let tasks = match self.tab {
-            Tab::Today => db::recent_tasks(conn),
-            Tab::All => db::all_tasks(conn),
-        };
-
-        self.tasks = tasks.map_err(io::Error::other)?;
+        self.tasks = db::all_tasks(conn).map_err(io::Error::other)?;
         self.tasks.retain(|task| is_match(task, &self.find));
 
         if let Some(only) = &self.only {
             self.tasks.retain(|task| task.project.id == only.id);
         }
 
+        self.done_count = self.count(State::Done);
+        self.open_count = self.tasks.len() - self.done_count;
+
+        self.tasks.retain(|task| Tab::of(task.state) == self.tab);
         self.tasks
             .sort_by_key(|task| GROUPS.iter().position(|(_, state)| *state == task.state));
 
@@ -659,6 +681,7 @@ fn draw(frame: &mut Frame, today: &mut Today) {
 
 fn hints(today: &Today) -> &'static [&'static str] {
     match today.mode {
+        Mode::List if today.tab == Tab::Done => DONE_HINTS,
         Mode::List => LIST_HINTS,
         Mode::Choose { .. } => CHOOSE_HINTS,
         Mode::Write { .. } => WRITE_HINTS,
@@ -780,10 +803,10 @@ fn choice_lines(choices: &[Choice], picked: usize) -> Vec<Line<'static>> {
 }
 
 fn tab_line(active: Tab) -> Line<'static> {
-    let bands = theme::tints().tab_bands;
+    let [green, yellow, ..] = theme::tints().tab_bands;
     let mut spans = vec![Span::raw(" ")];
 
-    for ((tab, name), (bg, text)) in TABS.into_iter().zip(bands) {
+    for ((tab, name), (bg, text)) in TABS.into_iter().zip([yellow, green]) {
         let style = if tab == active {
             Style::new().fg(text).bg(bg).bold()
         } else {
@@ -798,24 +821,20 @@ fn tab_line(active: Tab) -> Line<'static> {
 }
 
 fn summary(today: &Today) -> String {
-    let done = today.count(State::Done);
     let mut parts = Vec::new();
 
     if let Some(project) = &today.only {
         parts.push(project.name.clone());
     }
 
-    match today.tab {
-        Tab::Today => parts.push(format!("{} in progress", today.count(State::Doing))),
-        Tab::All => parts.push(format!("{} open", today.tasks.len() - done)),
-    }
-
-    parts.push(format!("{done} done"));
+    parts.push(format!("{} open", today.open_count));
+    parts.push(format!("{} done", today.done_count));
 
     if !today.find.is_empty() && matches!(today.mode, Mode::List) {
         parts.push(format!("/{} · esc clears", today.find));
     }
 
+    parts.extend(today.notice.clone());
     parts.join(" · ")
 }
 
@@ -851,8 +870,8 @@ fn body_lines(today: &Today, columns: &Columns) -> (Vec<Line<'static>>, usize) {
     if today.tasks.is_empty() {
         let hint = match (today.find.is_empty(), today.tab) {
             (false, _) => " nothing matches",
-            (true, Tab::Today) => " no open or recent tasks, press a to add one",
-            (true, Tab::All) => " no tasks yet, press a to add one",
+            (true, Tab::Open) => " no open tasks, press a to add one",
+            (true, Tab::Done) => " nothing done yet",
         };
         return (vec![Line::from(hint)], 0);
     }
@@ -892,8 +911,8 @@ fn body_lines(today: &Today, columns: &Columns) -> (Vec<Line<'static>>, usize) {
 fn heading_line(state: State, today: &Today) -> Line<'static> {
     let group = GROUPS.iter().find(|(_, group)| *group == state);
 
-    let name = match (today.tab, state) {
-        (Tab::All, State::Done) => "Done",
+    let name = match state {
+        State::Done => "Done",
         _ => group.map_or("", |(name, _)| name),
     };
 
@@ -1044,7 +1063,7 @@ mod tests {
         press(&mut today, &conn, "pj");
         today.on_key(&conn, KeyCode::Enter.into());
         assert!(today.tasks.is_empty());
-        assert_eq!(summary(&today), "arc · 0 in progress · 0 done");
+        assert_eq!(summary(&today), "arc · 0 open · 0 done");
 
         press(&mut today, &conn, "aUpload");
         today.on_key(&conn, KeyCode::Enter.into());
@@ -1095,10 +1114,17 @@ mod tests {
         today.load(&conn).unwrap();
 
         press(&mut today, &conn, " ");
-        assert!(today.tasks[0].state == State::Done);
+        assert!(today.tasks.is_empty());
+        assert_eq!(summary(&today), "0 open · 1 done · APP-1 is done");
 
+        today.on_key(&conn, KeyCode::Tab.into());
         press(&mut today, &conn, " ");
-        assert!(today.tasks[0].state == State::Doing);
+        assert_eq!(summary(&today), "1 open · 0 done · APP-1 is in progress");
+
+        press(&mut today, &conn, "aNew");
+        today.on_key(&conn, KeyCode::Enter.into());
+        assert_eq!(titles(&today), ["Login", "New"]);
+        assert_eq!(today.picked, 1);
     }
 
     #[test]
@@ -1161,35 +1187,34 @@ mod tests {
     }
 
     #[test]
-    fn all_shows_old_tasks_and_search_looks_there() {
-        let conn = conn_with(&["Login page", "Upload", "Old login"]);
+    fn search_filters_both_tabs() {
+        let conn = conn_with(&["Login page", "Upload", "Old login", "Docs"]);
         move_task(&conn, "APP-3", State::Done).unwrap();
         save_notes(&conn, "APP-2", "same page as the login").unwrap();
         conn.execute_batch("UPDATE task SET done_at = 1 WHERE num = 3;")
             .unwrap();
         let mut today = Today::default();
         today.load(&conn).unwrap();
-        assert_eq!(today.tasks.len(), 2);
 
         press(&mut today, &conn, "/LOGIN page");
         assert_eq!(titles(&today), ["Login page", "Upload"]);
 
         today.on_key(&conn, KeyCode::Esc.into());
-        assert_eq!(titles(&today), ["Login page", "Upload", "Old login"]);
-
-        press(&mut today, &conn, "/old");
+        press(&mut today, &conn, "/login");
         today.on_key(&conn, KeyCode::Enter.into());
+        today.on_key(&conn, KeyCode::Tab.into());
+        assert_eq!(titles(&today), ["Old login"]);
+        assert_eq!(summary(&today), "2 open · 1 done · /login · esc clears");
+
         press(&mut today, &conn, "aNew one");
         today.on_key(&conn, KeyCode::Enter.into());
         assert_eq!(today.tasks[today.picked].title, "New one");
+        assert_eq!(titles(&today), ["Login page", "Upload", "Docs", "New one"]);
 
         press(&mut today, &conn, "ggj");
         assert_eq!(today.picked, 1);
         press(&mut today, &conn, "Gg");
         assert_eq!(today.picked, 3);
-
-        today.on_key(&conn, KeyCode::BackTab.into());
-        assert_eq!(today.tasks.len(), 3);
     }
 
     #[test]

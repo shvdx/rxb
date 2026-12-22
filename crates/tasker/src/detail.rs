@@ -47,7 +47,7 @@ pub fn lines(task: &Task, width: usize) -> Vec<Line<'static>> {
     lines
 }
 
-fn state_name(state: State) -> &'static str {
+pub fn state_name(state: State) -> &'static str {
     match state {
         State::Backlog => "backlog",
         State::Next => "up next",
