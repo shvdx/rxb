@@ -40,6 +40,9 @@ impl Page {
     }
 
     pub fn set_activity(&mut self, activity: Vec<Activity>) {
+        self.fresh
+            .retain(|id| activity.iter().any(|entry| entry.id == *id));
+
         let unread = activity.iter().filter(|entry| entry.is_unread);
         let fresh = unread
             .map(|entry| entry.id)
@@ -68,7 +71,7 @@ impl Page {
     }
 
     pub fn down(&mut self) {
-        let bottom = self.top + self.height;
+        let bottom = self.top.saturating_add(self.height);
         let has_more = self
             .items
             .get(self.picked)
@@ -97,7 +100,7 @@ impl Page {
     }
 
     pub fn half_down(&mut self) {
-        let target = self.top + (self.height / 2).max(1);
+        let target = self.top.saturating_add((self.height / 2).max(1));
 
         for _ in 0..self.height {
             if self.top >= target {
@@ -125,7 +128,7 @@ impl Page {
             return;
         };
 
-        if item.end > self.top + self.height {
+        if item.end > self.top.saturating_add(self.height) {
             self.top = item.end - self.height;
         }
 
@@ -153,7 +156,6 @@ impl Page {
         for (index, activity) in self.activity.iter().enumerate() {
             let start = lines.len();
             let mark = if self.picked == index + 1 { "▌" } else { " " };
-
             let is_new = self.fresh.contains(&activity.id);
 
             lines.extend(activity_lines(activity, mark, is_new, room));
@@ -229,6 +231,8 @@ fn activity_lines(
 
 #[cfg(test)]
 mod tests {
+    use std::mem;
+
     use super::*;
     use crate::db::{Project, State};
 
@@ -260,6 +264,18 @@ mod tests {
     }
 
     #[test]
+    fn a_reused_id_is_not_new() {
+        let mut page = page(&["theirs"]);
+        page.activity[0].is_unread = true;
+        let activity = mem::take(&mut page.activity);
+        page.set_activity(activity);
+        assert_eq!(page.fresh, [1]);
+
+        page.set_activity(Vec::new());
+        assert!(page.fresh.is_empty());
+    }
+
+    #[test]
     fn moving_scrolls_through_long_items_first() {
         let mut page = page(&["a\nb\nc\nd\ne\nf", "g"]);
         page.visible_lines(40, 4);
@@ -278,6 +294,12 @@ mod tests {
         assert_eq!((page.picked, page.top), (1, 12));
 
         page.down();
+        assert_eq!((page.picked, page.top), (2, 14));
+
+        page.go_bottom();
+        page.down();
+        page.half_down();
+        page.visible_lines(40, 4);
         assert_eq!((page.picked, page.top), (2, 14));
 
         for _ in 0..20 {

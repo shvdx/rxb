@@ -72,6 +72,16 @@ const PAGE_HINTS: &[&str] = &[
     "? help",
     "q quit",
 ];
+const DONE_PAGE_HINTS: &[&str] = &[
+    "esc back",
+    "e edit",
+    "c comment",
+    "space reopen",
+    "d d delete",
+    "j/k",
+    "? help",
+    "q quit",
+];
 const CHOOSE_HINTS: &[&str] = &["j/k", "enter choose", "esc cancel"];
 const WRITE_HINTS: &[&str] = &["enter save", "esc cancel"];
 const SEARCH_HINTS: &[&str] = &["enter keep", "esc clear"];
@@ -873,8 +883,11 @@ fn draw(frame: &mut Frame, view: &mut View) {
 }
 
 fn hints(view: &View) -> &'static [&'static str] {
+    let page_state = view.page.as_ref().map(|page| page.task.state);
+
     match view.mode {
-        Mode::List if view.page.is_some() => PAGE_HINTS,
+        Mode::List if page_state == Some(State::Done) => DONE_PAGE_HINTS,
+        Mode::List if page_state.is_some() => PAGE_HINTS,
         Mode::List if view.tab == Tab::Done => DONE_HINTS,
         Mode::List => LIST_HINTS,
         Mode::Choose { .. } => CHOOSE_HINTS,
