@@ -14,12 +14,14 @@ const PULL_TABS: [(PullTab, &str); 3] = [
     (PullTab::Checks, "Checks"),
     (PullTab::Changes, "Changes"),
 ];
-const NOTE_INDENT: usize = 2;
-const COMMIT_ROWS_MAX: usize = 7;
-const MESSAGE_ROWS_MIN: usize = 3;
-const HUNK_LINES_MAX: usize = 4;
 const HEAD_ROWS: u16 = 6;
 const TAB_ROW: u16 = 4;
+
+const NOTE_INDENT: usize = 2;
+const HUNK_LINES_MAX: usize = 4;
+const COMMIT_ROWS_MAX: usize = 7;
+const MESSAGE_ROWS_MIN: usize = 3;
+
 const ASK_TEXT: &str = " c comment · a approve · r request changes · esc cancel ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,13 +36,16 @@ pub(super) struct Opened {
     load: Option<Receiver<io::Result<(PrDetail, String)>>>,
     view: Option<PullView>,
     error: Option<String>,
+
     tab: usize,
     scroll: usize,
+    overview: OverviewNav,
+
     asking: bool,
     submitting: Option<Receiver<io::Result<()>>>,
     commenting: Option<Receiver<io::Result<Vec<gh::Note>>>>,
-    overview: OverviewNav,
     deleting: Option<usize>,
+
     finish: Option<FinishAsk>,
     finishing: Option<Finishing>,
     finished: bool,
@@ -50,15 +55,19 @@ struct PullView {
     detail: PrDetail,
     screens: Vec<Option<Screen>>,
     blank: Screen,
+
     pick: usize,
     pick_top: usize,
     pick_rows: usize,
     in_commits: bool,
+
     commit_load: Option<(usize, Receiver<io::Result<String>>)>,
     commit_error: Option<String>,
     checks: Checklist,
+
     drafts: Vec<Draft>,
     drafts_error: Option<String>,
+
     thread_pick: Option<ThreadPick>,
     acting: Option<Acting>,
 }
@@ -307,13 +316,16 @@ pub(super) fn open_pull(number: u32) -> Opened {
         load: Some(gh::load_pr(diff::root(), number)),
         view: None,
         error: None,
+
         tab: 0,
         scroll: 0,
+        overview: OverviewNav::default(),
+
         asking: false,
         submitting: None,
         commenting: None,
-        overview: OverviewNav::default(),
         deleting: None,
+
         finish: None,
         finishing: None,
         finished: false,
@@ -396,6 +408,12 @@ fn sync_submit(opened: &mut Opened) -> Option<Synced> {
     }))
 }
 
+fn plural(count: usize, noun: &str) -> String {
+    let suffix = if count == 1 { "" } else { "s" };
+
+    format!("{count} {noun}{suffix}")
+}
+
 fn sync_finish(opened: &mut Opened) -> Option<Synced> {
     match sync_finishing(&mut opened.finishing)? {
         Ok(done) => {
@@ -432,14 +450,6 @@ fn sync_comment(opened: &mut Opened) -> Option<Synced> {
     }
 }
 
-fn draft_span(draft: &Draft) -> LineSpan {
-    LineSpan {
-        path: draft.path.clone(),
-        start: draft.start,
-        end: draft.end,
-    }
-}
-
 fn land_pull(opened: &mut Opened, loaded: io::Result<(PrDetail, String)>) {
     opened.load = None;
 
@@ -459,15 +469,19 @@ fn land_pull(opened: &mut Opened, loaded: io::Result<(PrDetail, String)>) {
                 detail,
                 screens,
                 blank: patch_screen(""),
+
                 pick: 0,
                 pick_top: 0,
                 pick_rows: 0,
                 in_commits: true,
+
                 commit_load: None,
                 commit_error: None,
                 checks,
+
                 drafts_error: drafts.as_ref().err().map(ToString::to_string),
                 drafts: drafts.unwrap_or_default(),
+
                 thread_pick: None,
                 acting: None,
             };
@@ -480,10 +494,15 @@ fn land_pull(opened: &mut Opened, loaded: io::Result<(PrDetail, String)>) {
     }
 }
 
+fn patch_screen(patch: &str) -> Screen {
+    Screen::new(Patch::new(diff::parse(patch)))
+}
+
 fn place_notes(view: &mut PullView) {
     let Some(screen) = view.screens[0].as_mut() else {
         return;
     };
+
     let patch = &mut screen.patch;
 
     patch.notes.iter_mut().for_each(Vec::clear);
@@ -564,10 +583,6 @@ pub(super) fn line_at(patch: &Patch, path: &str, (side, number): (Side, u32)) ->
         })
 }
 
-fn patch_screen(patch: &str) -> Screen {
-    Screen::new(Patch::new(diff::parse(patch)))
-}
-
 fn sync_commit(view: &mut PullView) {
     let Some((pick, receiver)) = &view.commit_load else {
         return;
@@ -624,158 +639,6 @@ pub(super) fn prepare_pull(opened: &mut Opened, width: usize, cap: usize) {
     screen.head = lines;
 }
 
-pub(super) fn pull_clicks(opened: &Opened, area: Rect) -> Vec<(Rect, PullSpot)> {
-    let Some(view) = &opened.view else {
-        return Vec::new();
-    };
-
-    let row = |y: u16| row_rect(area, area.y + y).intersection(area);
-    let mut clicks = Vec::new();
-    let mut x = area.x + 1;
-
-    for (k, (&(_, name), count)) in PULL_TABS.iter().zip(tab_counts(&view.detail)).enumerate() {
-        let width = (name.width() + count.to_string().len() + 3) as u16;
-
-        clicks.push((
-            Rect {
-                x,
-                width,
-                ..row(TAB_ROW)
-            },
-            PullSpot::Tab(k),
-        ));
-        x += width + 1;
-    }
-
-    let top = match PULL_TABS[opened.tab].0 {
-        PullTab::Changes => {
-            let rows = (0..view.pick_rows as u16).map(|r| {
-                (
-                    row(HEAD_ROWS + r),
-                    PullSpot::Commit(view.pick_top + r as usize),
-                )
-            });
-
-            clicks.extend(rows);
-            return clicks;
-        }
-        PullTab::Overview => opened.overview.top(),
-        PullTab::Checks => opened.scroll,
-    };
-    let page = HEAD_ROWS..area.height;
-
-    clicks.extend(page.map(|y| (row(y), PullSpot::Line(top + (y - HEAD_ROWS) as usize))));
-
-    clicks
-}
-
-pub(super) fn pull_mouse(opened: &mut Opened, spot: PullSpot, wheel: Option<bool>) -> PullFlow {
-    let enter = |opened: &mut Opened| pull_key(opened, KeyCode::Enter);
-    let Some(view) = opened.view.as_mut() else {
-        return PullFlow::Done;
-    };
-
-    if let Some(down) = wheel {
-        let step = if down {
-            KeyCode::Char('j')
-        } else {
-            KeyCode::Char('k')
-        };
-
-        if matches!(spot, PullSpot::Commit(_)) {
-            view.in_commits = true;
-        }
-
-        return pull_key(opened, step);
-    }
-
-    match spot {
-        PullSpot::Tab(tab) => {
-            opened.tab = tab;
-            opened.scroll = 0;
-            PullFlow::Done
-        }
-        PullSpot::Commit(pick) if view.in_commits && view.pick == pick => enter(opened),
-        PullSpot::Commit(pick) => {
-            pick_commit(view, pick);
-            view.in_commits = true;
-            PullFlow::Done
-        }
-        PullSpot::Line(line) => {
-            let picked = match PULL_TABS[opened.tab].0 {
-                PullTab::Overview => {
-                    let (_, items) = overview_page(view, opened.overview.cols);
-
-                    opened.overview.pick_line(&items, line)
-                }
-                PullTab::Checks => view.checks.pick_line(&view.detail.runs, line),
-                PullTab::Changes => None,
-            };
-
-            if picked == Some(true) {
-                enter(opened)
-            } else {
-                PullFlow::Done
-            }
-        }
-        PullSpot::Filter(_) | PullSpot::Pull(_) => PullFlow::Done,
-    }
-}
-
-pub(super) fn draw_pick_message(frame: &mut Frame, area: Rect, head_rows: u16, message: String) {
-    let below = Rect {
-        y: area.y + head_rows,
-        height: area.height.saturating_sub(head_rows),
-        ..area
-    };
-
-    frame.render_widget(Clear, below);
-    draw_message(frame, below, message);
-}
-
-pub(super) fn draw_pull(frame: &mut Frame, area: Rect, opened: &mut Opened) {
-    let Some(view) = &opened.view else {
-        let message = opened
-            .error
-            .clone()
-            .unwrap_or_else(|| format!("loading #{}…", opened.number));
-
-        draw_message(frame, area, message);
-        return;
-    };
-
-    let lines = head_lines(view, opened.tab, area.width as usize);
-    let head = Rect {
-        height: (lines.len() as u16 + 1).min(area.height),
-        ..area
-    };
-
-    assert_eq!(lines.len() as u16 + 1, HEAD_ROWS);
-    assert_eq!(lines.len() as u16 - 1, TAB_ROW);
-    let page = Rect {
-        y: head.bottom(),
-        height: area.height - head.height,
-        ..area
-    };
-    let tab = PULL_TABS[opened.tab].0;
-
-    draw_head(frame, head, &lines);
-
-    if tab == PullTab::Overview {
-        let width = (page.width as usize).saturating_sub(1);
-
-        draw_overview(
-            frame,
-            page,
-            overview_page(view, width),
-            &mut opened.overview,
-        );
-        return;
-    }
-
-    opened.scroll = draw_page(frame, page, view, tab, opened.scroll);
-}
-
 fn head_lines(view: &PullView, tab: usize, width: usize) -> Vec<Line<'static>> {
     assert!(tab < PULL_TABS.len());
 
@@ -813,6 +676,7 @@ fn pull_head(detail: &PrDetail, width: usize) -> Line<'static> {
         Span::styled(format!(" · {} ", pr.age), muted),
     ];
     let meta_cols: usize = meta.iter().map(Span::width).sum();
+
     let number = format!(" #{}  ", pr.number);
     let room = width.saturating_sub(number.width() + meta_cols + 1);
     let title = clip(&pr.title, room);
@@ -870,6 +734,53 @@ fn summary_line(view: &PullView) -> Line<'static> {
     Line::from(spans)
 }
 
+fn verdict_span(verdict: Verdict) -> Span<'static> {
+    let (text, color) = match verdict {
+        Verdict::Approved => ("approved", Color::Green),
+        Verdict::ChangesRequested => ("changes requested", Color::Red),
+        Verdict::Commented => ("commented", Color::Reset),
+        Verdict::Dismissed => ("dismissed", palette::tints().muted),
+        Verdict::Pending => ("pending review", Color::Yellow),
+        Verdict::Required => ("review required", Color::Yellow),
+    };
+
+    Span::styled(text, Style::new().fg(color))
+}
+
+fn checks_line(checks: &[Checks]) -> Line<'static> {
+    let muted = Style::new().fg(palette::tints().muted);
+
+    if checks.is_empty() {
+        return Line::from(Span::styled("no checks", muted));
+    }
+
+    let tally = |wanted: Checks| checks.iter().filter(|&&checks| checks == wanted).count();
+    let parts = [
+        (Checks::Passed, "passed"),
+        (Checks::Pending, "running"),
+        (Checks::Failed, "failed"),
+    ];
+
+    let mut spans = Vec::new();
+
+    for (wanted, word) in parts {
+        let count = tally(wanted);
+
+        if count == 0 {
+            continue;
+        }
+
+        if !spans.is_empty() {
+            spans.push(Span::styled(" · ", muted));
+        }
+
+        spans.push(check_span(wanted));
+        spans.push(Span::raw(format!(" {count} {word}")));
+    }
+
+    Line::from(spans)
+}
+
 fn tabs_line(counts: [usize; 3], active: usize) -> Line<'static> {
     let (bg, text) = palette::tints().tab_bands[PRS_BAND];
     let muted = Style::new().fg(palette::tints().muted);
@@ -892,6 +803,225 @@ fn tabs_line(counts: [usize; 3], active: usize) -> Line<'static> {
     }
 
     Line::from(spans)
+}
+
+fn commit_rows(view: &PullView, rows: usize) -> Vec<Line<'static>> {
+    let muted = Style::new().fg(palette::tints().muted);
+    let select = Style::new().bg(palette::tints().select);
+
+    let commits = &view.detail.commits;
+    let age_cols = commits
+        .iter()
+        .map(|commit| commit.age.width())
+        .max()
+        .unwrap_or(0);
+    let author_cols = commits
+        .iter()
+        .map(|commit| commit.author.width())
+        .max()
+        .unwrap_or(0)
+        .min(AUTHOR_COLS_MAX);
+
+    let files = view.screens[0]
+        .as_ref()
+        .map_or(0, |screen| screen.patch.files.len());
+    let shown = (0..view.screens.len()).skip(view.pick_top).take(rows);
+    let mut lines = Vec::new();
+
+    for k in shown {
+        let marker = if k == view.pick { "▌" } else { " " };
+        let mut spans = vec![
+            Span::styled(marker, Style::new().fg(Color::Blue)),
+            Span::raw(" "),
+        ];
+
+        if k == 0 {
+            spans.push(Span::raw("all changes"));
+            spans.push(Span::styled(format!("  {files} files"), muted));
+        } else {
+            let commit = &commits[k - 1];
+            let age = format!("{:<cols$}", commit.age, cols = age_cols);
+            let author = clip(&commit.author, author_cols);
+            let author = format!("{author}{}", " ".repeat(author_cols - author.width()));
+
+            spans.extend([
+                Span::styled(commit.sha.clone(), Style::new().fg(Color::Yellow)),
+                Span::raw("  "),
+                Span::styled(age, muted),
+                Span::raw("  "),
+                Span::styled(author, Style::new().fg(Color::Blue)),
+                Span::raw("  "),
+                Span::raw(commit.headline.clone()),
+            ]);
+        }
+
+        if k == view.pick {
+            spans.extend(pick_note(view).map(|note| Span::styled(note, muted)));
+        }
+
+        let line = Line::from(spans);
+        let is_cursor = view.in_commits && k == view.pick;
+
+        lines.push(if is_cursor { line.style(select) } else { line });
+    }
+
+    lines
+}
+
+fn pick_note(view: &PullView) -> Option<String> {
+    if let Some(error) = &view.commit_error {
+        return Some(format!("  · {error}"));
+    }
+
+    let is_loading = view
+        .commit_load
+        .as_ref()
+        .is_some_and(|(pick, _)| *pick == view.pick);
+
+    is_loading.then(|| "  · loading…".to_owned())
+}
+
+fn count_rule(pick: usize, count: usize, width: usize) -> Line<'static> {
+    assert!(pick > 0);
+    assert!(pick <= count);
+
+    let rule = Style::new().fg(palette::tints().rule);
+    let label = format!(" {pick}/{count} ");
+    let tail = width.saturating_sub(label.width() + 2);
+
+    Line::from(vec![
+        Span::styled("──", rule),
+        Span::styled(label, Style::new().fg(palette::tints().muted)),
+        Span::styled("─".repeat(tail), rule),
+    ])
+}
+
+fn message_lines(commit: &PrCommit, width: usize, room: usize) -> Vec<Line<'static>> {
+    let muted = Style::new().fg(palette::tints().muted);
+    let cols = width.saturating_sub(1);
+    let body: Vec<&str> = commit.body.lines().collect();
+    let trailers = trailer_start(&body);
+    let headline = clip(&commit.headline, cols).to_owned();
+
+    let mut lines = vec![Line::styled(
+        format!(" {headline}"),
+        Style::new().add_modifier(Modifier::BOLD),
+    )];
+
+    if !body.is_empty() {
+        lines.push(Line::raw(""));
+    }
+
+    for (k, line) in body.iter().enumerate() {
+        let style = if k >= trailers { muted } else { Style::new() };
+
+        if line.trim().is_empty() {
+            lines.push(Line::raw(""));
+        }
+
+        for row in word_wrap(line, cols) {
+            lines.push(Line::styled(format!(" {row}"), style));
+        }
+    }
+
+    if lines.len() + 1 > room {
+        lines.truncate(room.saturating_sub(2));
+        lines.push(Line::styled(" …", muted));
+    }
+
+    lines.push(Line::from(vec![
+        Span::raw(" "),
+        Span::styled(commit.sha.clone(), Style::new().fg(Color::Yellow)),
+        Span::styled(" · ", muted),
+        Span::styled(commit.author.clone(), Style::new().fg(Color::Blue)),
+        Span::styled(format!(" · {} · {}", commit.date, commit.age), muted),
+    ]));
+    lines.truncate(room);
+
+    lines
+}
+
+pub(super) fn word_wrap(text: &str, cols: usize) -> Vec<String> {
+    let cols = cols.max(1);
+
+    let mut rows = Vec::new();
+
+    for line in text.lines() {
+        let line = line.trim_end_matches('\r').replace('\t', "    ");
+        let words = line.trim_start();
+        let indent = &line[..line.len() - words.len()];
+
+        let mut row = indent.to_owned();
+
+        for word in words.split(' ') {
+            let has_text = row.len() > indent.len();
+            let gap = usize::from(has_text);
+
+            if has_text && row.width() + gap + word.width() > cols {
+                rows.push(mem::replace(&mut row, indent.to_owned()));
+            } else if has_text {
+                row.push(' ');
+            }
+
+            row.push_str(word);
+
+            while row.width() > cols {
+                let head = clip(&row, cols).to_owned();
+
+                row = row[head.len()..].to_owned();
+                rows.push(head);
+            }
+        }
+
+        rows.push(row);
+    }
+
+    assert!(rows.iter().all(|row| row.width() <= cols));
+
+    rows
+}
+
+pub(super) fn draw_pull(frame: &mut Frame, area: Rect, opened: &mut Opened) {
+    let Some(view) = &opened.view else {
+        let message = opened
+            .error
+            .clone()
+            .unwrap_or_else(|| format!("loading #{}…", opened.number));
+
+        draw_message(frame, area, message);
+        return;
+    };
+
+    let lines = head_lines(view, opened.tab, area.width as usize);
+    let head = Rect {
+        height: (lines.len() as u16 + 1).min(area.height),
+        ..area
+    };
+
+    assert_eq!(lines.len() as u16 + 1, HEAD_ROWS);
+    assert_eq!(lines.len() as u16 - 1, TAB_ROW);
+    let page = Rect {
+        y: head.bottom(),
+        height: area.height - head.height,
+        ..area
+    };
+    let tab = PULL_TABS[opened.tab].0;
+
+    draw_head(frame, head, &lines);
+
+    if tab == PullTab::Overview {
+        let width = (page.width as usize).saturating_sub(1);
+
+        draw_overview(
+            frame,
+            page,
+            overview_page(view, width),
+            &mut opened.overview,
+        );
+        return;
+    }
+
+    opened.scroll = draw_page(frame, page, view, tab, opened.scroll);
 }
 
 fn draw_page(frame: &mut Frame, area: Rect, view: &PullView, tab: PullTab, top: usize) -> usize {
@@ -1042,57 +1172,12 @@ fn pending_lines(view: &PullView, width: usize) -> (Vec<Line<'static>>, Vec<Page
     (lines, items)
 }
 
-fn plural(count: usize, noun: &str) -> String {
-    let suffix = if count == 1 { "" } else { "s" };
-
-    format!("{count} {noun}{suffix}")
-}
-
-fn verdict_span(verdict: Verdict) -> Span<'static> {
-    let (text, color) = match verdict {
-        Verdict::Approved => ("approved", Color::Green),
-        Verdict::ChangesRequested => ("changes requested", Color::Red),
-        Verdict::Commented => ("commented", Color::Reset),
-        Verdict::Dismissed => ("dismissed", palette::tints().muted),
-        Verdict::Pending => ("pending review", Color::Yellow),
-        Verdict::Required => ("review required", Color::Yellow),
-    };
-
-    Span::styled(text, Style::new().fg(color))
-}
-
-fn checks_line(checks: &[Checks]) -> Line<'static> {
-    let muted = Style::new().fg(palette::tints().muted);
-
-    if checks.is_empty() {
-        return Line::from(Span::styled("no checks", muted));
+fn draft_span(draft: &Draft) -> LineSpan {
+    LineSpan {
+        path: draft.path.clone(),
+        start: draft.start,
+        end: draft.end,
     }
-
-    let tally = |wanted: Checks| checks.iter().filter(|&&checks| checks == wanted).count();
-    let parts = [
-        (Checks::Passed, "passed"),
-        (Checks::Pending, "running"),
-        (Checks::Failed, "failed"),
-    ];
-
-    let mut spans = Vec::new();
-
-    for (wanted, word) in parts {
-        let count = tally(wanted);
-
-        if count == 0 {
-            continue;
-        }
-
-        if !spans.is_empty() {
-            spans.push(Span::styled(" · ", muted));
-        }
-
-        spans.push(check_span(wanted));
-        spans.push(Span::raw(format!(" {count} {word}")));
-    }
-
-    Line::from(spans)
 }
 
 fn notes_lines(detail: &PrDetail, width: usize) -> (Vec<Line<'static>>, Vec<PageItem>) {
@@ -1234,179 +1319,15 @@ fn owned_row(shown: Line<'_>, indent: &str, cols: usize) -> Line<'static> {
     Line::from(spans)
 }
 
-fn commit_rows(view: &PullView, rows: usize) -> Vec<Line<'static>> {
-    let commits = &view.detail.commits;
-    let muted = Style::new().fg(palette::tints().muted);
-    let select = Style::new().bg(palette::tints().select);
-    let age_cols = commits
-        .iter()
-        .map(|commit| commit.age.width())
-        .max()
-        .unwrap_or(0);
-    let author_cols = commits
-        .iter()
-        .map(|commit| commit.author.width())
-        .max()
-        .unwrap_or(0)
-        .min(AUTHOR_COLS_MAX);
-    let files = view.screens[0]
-        .as_ref()
-        .map_or(0, |screen| screen.patch.files.len());
+pub(super) fn draw_pick_message(frame: &mut Frame, area: Rect, head_rows: u16, message: String) {
+    let below = Rect {
+        y: area.y + head_rows,
+        height: area.height.saturating_sub(head_rows),
+        ..area
+    };
 
-    let shown = (0..view.screens.len()).skip(view.pick_top).take(rows);
-    let mut lines = Vec::new();
-
-    for k in shown {
-        let marker = if k == view.pick { "▌" } else { " " };
-        let mut spans = vec![
-            Span::styled(marker, Style::new().fg(Color::Blue)),
-            Span::raw(" "),
-        ];
-
-        if k == 0 {
-            spans.push(Span::raw("all changes"));
-            spans.push(Span::styled(format!("  {files} files"), muted));
-        } else {
-            let commit = &commits[k - 1];
-            let age = format!("{:<cols$}", commit.age, cols = age_cols);
-            let author = clip(&commit.author, author_cols);
-            let author = format!("{author}{}", " ".repeat(author_cols - author.width()));
-
-            spans.extend([
-                Span::styled(commit.sha.clone(), Style::new().fg(Color::Yellow)),
-                Span::raw("  "),
-                Span::styled(age, muted),
-                Span::raw("  "),
-                Span::styled(author, Style::new().fg(Color::Blue)),
-                Span::raw("  "),
-                Span::raw(commit.headline.clone()),
-            ]);
-        }
-
-        if k == view.pick {
-            spans.extend(pick_note(view).map(|note| Span::styled(note, muted)));
-        }
-
-        let line = Line::from(spans);
-        let is_cursor = view.in_commits && k == view.pick;
-
-        lines.push(if is_cursor { line.style(select) } else { line });
-    }
-
-    lines
-}
-
-fn count_rule(pick: usize, count: usize, width: usize) -> Line<'static> {
-    assert!(pick > 0);
-    assert!(pick <= count);
-
-    let rule = Style::new().fg(palette::tints().rule);
-    let label = format!(" {pick}/{count} ");
-    let tail = width.saturating_sub(label.width() + 2);
-
-    Line::from(vec![
-        Span::styled("──", rule),
-        Span::styled(label, Style::new().fg(palette::tints().muted)),
-        Span::styled("─".repeat(tail), rule),
-    ])
-}
-
-fn message_lines(commit: &PrCommit, width: usize, room: usize) -> Vec<Line<'static>> {
-    let muted = Style::new().fg(palette::tints().muted);
-    let cols = width.saturating_sub(1);
-    let body: Vec<&str> = commit.body.lines().collect();
-    let trailers = trailer_start(&body);
-    let headline = clip(&commit.headline, cols).to_owned();
-
-    let mut lines = vec![Line::styled(
-        format!(" {headline}"),
-        Style::new().add_modifier(Modifier::BOLD),
-    )];
-
-    if !body.is_empty() {
-        lines.push(Line::raw(""));
-    }
-
-    for (k, line) in body.iter().enumerate() {
-        let style = if k >= trailers { muted } else { Style::new() };
-
-        if line.trim().is_empty() {
-            lines.push(Line::raw(""));
-        }
-
-        for row in word_wrap(line, cols) {
-            lines.push(Line::styled(format!(" {row}"), style));
-        }
-    }
-
-    if lines.len() + 1 > room {
-        lines.truncate(room.saturating_sub(2));
-        lines.push(Line::styled(" …", muted));
-    }
-
-    lines.push(Line::from(vec![
-        Span::raw(" "),
-        Span::styled(commit.sha.clone(), Style::new().fg(Color::Yellow)),
-        Span::styled(" · ", muted),
-        Span::styled(commit.author.clone(), Style::new().fg(Color::Blue)),
-        Span::styled(format!(" · {} · {}", commit.date, commit.age), muted),
-    ]));
-    lines.truncate(room);
-
-    lines
-}
-
-fn pick_note(view: &PullView) -> Option<String> {
-    if let Some(error) = &view.commit_error {
-        return Some(format!("  · {error}"));
-    }
-
-    let is_loading = view
-        .commit_load
-        .as_ref()
-        .is_some_and(|(pick, _)| *pick == view.pick);
-
-    is_loading.then(|| "  · loading…".to_owned())
-}
-
-pub(super) fn word_wrap(text: &str, cols: usize) -> Vec<String> {
-    let cols = cols.max(1);
-
-    let mut rows = Vec::new();
-
-    for line in text.lines() {
-        let line = line.trim_end_matches('\r').replace('\t', "    ");
-        let words = line.trim_start();
-        let indent = &line[..line.len() - words.len()];
-
-        let mut row = indent.to_owned();
-
-        for word in words.split(' ') {
-            let has_text = row.len() > indent.len();
-            let gap = usize::from(has_text);
-
-            if has_text && row.width() + gap + word.width() > cols {
-                rows.push(mem::replace(&mut row, indent.to_owned()));
-            } else if has_text {
-                row.push(' ');
-            }
-
-            row.push_str(word);
-
-            while row.width() > cols {
-                let head = clip(&row, cols).to_owned();
-
-                row = row[head.len()..].to_owned();
-                rows.push(head);
-            }
-        }
-
-        rows.push(row);
-    }
-
-    assert!(rows.iter().all(|row| row.width() <= cols));
-
-    rows
+    frame.render_widget(Clear, below);
+    draw_message(frame, below, message);
 }
 
 pub(super) fn draw_pull_popup(frame: &mut Frame, area: Rect, opened: &Opened) {
@@ -1442,30 +1363,11 @@ fn draw_review_ask(frame: &mut Frame, area: Rect) {
 pub(super) fn pull_key(opened: &mut Opened, code: KeyCode) -> PullFlow {
     if opened.asking {
         opened.asking = false;
-
-        return match code {
-            KeyCode::Char('c') => PullFlow::Review(ReviewEvent::Comment),
-            KeyCode::Char('a') => PullFlow::Review(ReviewEvent::Approve),
-            KeyCode::Char('r') => PullFlow::Review(ReviewEvent::RequestChanges),
-            _ => PullFlow::Done,
-        };
+        return review_ask_key(code);
     }
 
     if let Some(ask) = opened.finish.take() {
-        return match finish_key(ask, code) {
-            FinishStep::Ask(next) => {
-                opened.finish = Some(next);
-                PullFlow::Done
-            }
-            FinishStep::Go(finish) => {
-                let running = finishing(opened.number, finish);
-                let notice = format!("{}…", running.doing);
-
-                opened.finishing = Some(running);
-                PullFlow::Notice(notice)
-            }
-            FinishStep::Cancel => PullFlow::Done,
-        };
+        return finish_ask_key(opened, ask, code);
     }
 
     let picked = opened
@@ -1519,111 +1421,34 @@ pub(super) fn pull_key(opened: &mut Opened, code: KeyCode) -> PullFlow {
     match PULL_TABS[opened.tab].0 {
         PullTab::Changes => changes_key(view, code),
         PullTab::Checks => checklist_key(&mut view.checks, &view.detail.runs, code),
-        PullTab::Overview if code == KeyCode::Char('c') => {
-            PullFlow::Converse(converse_template(opened.number))
-        }
-        PullTab::Overview => {
-            let (_, items) = overview_page(view, opened.overview.cols);
-            let armed = opened.deleting.take();
-
-            match overview_key(&mut opened.overview, &items, code) {
-                PullFlow::Jump(item) => jump_to_item(view, &mut opened.tab, item),
-                PullFlow::Delete(draft) if armed == Some(draft) => delete_draft(view, draft),
-                PullFlow::Delete(draft) => {
-                    opened.deleting = Some(draft);
-                    PullFlow::Notice("d again deletes this pending comment".to_owned())
-                }
-                flow => flow,
-            }
-        }
+        PullTab::Overview => overview_tab_key(opened, code),
     }
 }
 
-fn ask_finish(is_running: bool, view: &PullView, finish: &mut Option<FinishAsk>) -> PullFlow {
-    if is_running {
-        return PullFlow::Notice("a merge or close is already on its way".to_owned());
+fn review_ask_key(code: KeyCode) -> PullFlow {
+    match code {
+        KeyCode::Char('c') => PullFlow::Review(ReviewEvent::Comment),
+        KeyCode::Char('a') => PullFlow::Review(ReviewEvent::Approve),
+        KeyCode::Char('r') => PullFlow::Review(ReviewEvent::RequestChanges),
+        _ => PullFlow::Done,
     }
-
-    if view.detail.pr.state != PrState::Open {
-        return PullFlow::Notice("only an open pull request merges or closes".to_owned());
-    }
-
-    *finish = Some(FinishAsk::Pick);
-
-    PullFlow::Done
 }
 
-fn delete_draft(view: &mut PullView, index: usize) -> PullFlow {
-    assert!(index < view.drafts.len());
-
-    view.drafts.remove(index);
-    place_notes(view);
-
-    let saved = review::review_key(&view.detail.url)
-        .map_or(Ok(()), |key| review::save_drafts(&key, &view.drafts));
-
-    PullFlow::Notice(match saved {
-        Ok(()) => format!("pending comment deleted · {} pending", view.drafts.len()),
-        Err(err) => format!("pending comment deleted here, not on disk: {err}"),
-    })
-}
-
-fn jump_to_item(view: &mut PullView, tab: &mut usize, item: OverviewItem) -> PullFlow {
-    let notice = |text: &str| PullFlow::Notice(text.to_owned());
-    let (path, end) = match item {
-        OverviewItem::Comment(index) => {
-            let thread = &view.detail.threads[index];
-
-            if thread.is_outdated {
-                return notice("the comment's lines are outdated; it shows only here");
-            }
-
-            (thread.path.clone(), thread.end)
+fn finish_ask_key(opened: &mut Opened, ask: FinishAsk, code: KeyCode) -> PullFlow {
+    match finish_key(ask, code) {
+        FinishStep::Ask(next) => {
+            opened.finish = Some(next);
+            PullFlow::Done
         }
-        OverviewItem::Draft(index) => {
-            let draft = &view.drafts[index];
+        FinishStep::Go(finish) => {
+            let running = finishing(opened.number, finish);
+            let notice = format!("{}…", running.doing);
 
-            (draft.path.clone(), draft.end)
+            opened.finishing = Some(running);
+            PullFlow::Notice(notice)
         }
-        OverviewItem::Top | OverviewItem::Note => unreachable!("only comments jump"),
-    };
-
-    let Some(screen) = view.screens[0].as_mut() else {
-        return notice("the changes are not loaded");
-    };
-    let patch = &screen.patch;
-    let Some(at) = line_at(patch, &path, end) else {
-        return notice("the comment's line is not in the diff");
-    };
-    let file = patch
-        .files
-        .iter()
-        .rposition(|stat| stat.line <= at)
-        .expect("a diff line sits in a file");
-    let entry = patch.tree.iter().position(|entry| entry.file == Some(file));
-    let nav = &mut screen.nav;
-    let cursor = if nav.is_split {
-        patch.rows.iter().position(|row| match *row {
-            Row::Wide(line) => line == at,
-            Row::Pair(old, new) => old == Some(at) || new == Some(at),
-        })
-    } else {
-        Some(at)
-    };
-
-    nav.entry = entry.unwrap_or(nav.entry);
-    open(nav, file);
-    nav.focus = Focus::Diff;
-    land(nav, cursor.unwrap_or(0));
-
-    pick_commit(view, 0);
-    view.in_commits = false;
-    *tab = PULL_TABS
-        .iter()
-        .position(|(tab, _)| *tab == PullTab::Changes)
-        .expect("a changes tab");
-
-    PullFlow::Done
+        FinishStep::Cancel => PullFlow::Done,
+    }
 }
 
 fn tab_for(tab: usize, code: KeyCode) -> Option<usize> {
@@ -1638,6 +1463,20 @@ fn tab_for(tab: usize, code: KeyCode) -> Option<usize> {
     assert!(next < count);
 
     Some(next)
+}
+
+fn ask_finish(is_running: bool, view: &PullView, finish: &mut Option<FinishAsk>) -> PullFlow {
+    if is_running {
+        return PullFlow::Notice("a merge or close is already on its way".to_owned());
+    }
+
+    if view.detail.pr.state != PrState::Open {
+        return PullFlow::Notice("only an open pull request merges or closes".to_owned());
+    }
+
+    *finish = Some(FinishAsk::Pick);
+
+    PullFlow::Done
 }
 
 fn changes_key(view: &mut PullView, code: KeyCode) -> PullFlow {
@@ -1717,6 +1556,7 @@ fn comment_flow(pick: usize, screen: &Screen) -> PullFlow {
     let Some(span) = picked_span(&screen.patch, screen.nav) else {
         return notice("pick a code line to comment on");
     };
+
     let template = comment_template(&span, &screen.patch, screen.nav);
 
     PullFlow::Comment(span, template)
@@ -1739,6 +1579,202 @@ fn pick_commit(view: &mut PullView, pick: usize) {
     view.commit_load = Some((pick, gh::load_commit_diff(diff::root(), oid)));
 }
 
+fn overview_tab_key(opened: &mut Opened, code: KeyCode) -> PullFlow {
+    if code == KeyCode::Char('c') {
+        return PullFlow::Converse(converse_template(opened.number));
+    }
+
+    let view = opened
+        .view
+        .as_mut()
+        .expect("the overview has a loaded pull request");
+    let (_, items) = overview_page(view, opened.overview.cols);
+    let armed = opened.deleting.take();
+
+    match overview_key(&mut opened.overview, &items, code) {
+        PullFlow::Jump(item) => jump_to_item(view, &mut opened.tab, item),
+        PullFlow::Delete(draft) if armed == Some(draft) => delete_draft(view, draft),
+        PullFlow::Delete(draft) => {
+            opened.deleting = Some(draft);
+            PullFlow::Notice("d again deletes this pending comment".to_owned())
+        }
+        flow => flow,
+    }
+}
+
+fn delete_draft(view: &mut PullView, index: usize) -> PullFlow {
+    assert!(index < view.drafts.len());
+
+    view.drafts.remove(index);
+    place_notes(view);
+
+    let saved = review::review_key(&view.detail.url)
+        .map_or(Ok(()), |key| review::save_drafts(&key, &view.drafts));
+
+    PullFlow::Notice(match saved {
+        Ok(()) => format!("pending comment deleted · {} pending", view.drafts.len()),
+        Err(err) => format!("pending comment deleted here, not on disk: {err}"),
+    })
+}
+
+fn jump_to_item(view: &mut PullView, tab: &mut usize, item: OverviewItem) -> PullFlow {
+    let notice = |text: &str| PullFlow::Notice(text.to_owned());
+    let (path, end) = match item {
+        OverviewItem::Comment(index) => {
+            let thread = &view.detail.threads[index];
+
+            if thread.is_outdated {
+                return notice("the comment's lines are outdated; it shows only here");
+            }
+
+            (thread.path.clone(), thread.end)
+        }
+        OverviewItem::Draft(index) => {
+            let draft = &view.drafts[index];
+
+            (draft.path.clone(), draft.end)
+        }
+        OverviewItem::Top | OverviewItem::Note => unreachable!("only comments jump"),
+    };
+
+    let Some(screen) = view.screens[0].as_mut() else {
+        return notice("the changes are not loaded");
+    };
+
+    let patch = &screen.patch;
+    let Some(at) = line_at(patch, &path, end) else {
+        return notice("the comment's line is not in the diff");
+    };
+
+    let file = patch
+        .files
+        .iter()
+        .rposition(|stat| stat.line <= at)
+        .expect("a diff line sits in a file");
+    let entry = patch.tree.iter().position(|entry| entry.file == Some(file));
+    let cursor = if screen.nav.is_split {
+        patch.rows.iter().position(|row| match *row {
+            Row::Wide(line) => line == at,
+            Row::Pair(old, new) => old == Some(at) || new == Some(at),
+        })
+    } else {
+        Some(at)
+    };
+
+    let nav = &mut screen.nav;
+    nav.entry = entry.unwrap_or(nav.entry);
+    open(nav, file);
+    nav.focus = Focus::Diff;
+    land(nav, cursor.unwrap_or(0));
+
+    pick_commit(view, 0);
+    view.in_commits = false;
+    *tab = PULL_TABS
+        .iter()
+        .position(|(tab, _)| *tab == PullTab::Changes)
+        .expect("a changes tab");
+
+    PullFlow::Done
+}
+
+pub(super) fn pull_clicks(opened: &Opened, area: Rect) -> Vec<(Rect, PullSpot)> {
+    let Some(view) = &opened.view else {
+        return Vec::new();
+    };
+
+    let row = |y: u16| row_rect(area, area.y + y).intersection(area);
+    let mut clicks = Vec::new();
+    let mut x = area.x + 1;
+
+    for (k, (&(_, name), count)) in PULL_TABS.iter().zip(tab_counts(&view.detail)).enumerate() {
+        let width = (name.width() + count.to_string().len() + 3) as u16;
+
+        clicks.push((
+            Rect {
+                x,
+                width,
+                ..row(TAB_ROW)
+            },
+            PullSpot::Tab(k),
+        ));
+        x += width + 1;
+    }
+
+    let top = match PULL_TABS[opened.tab].0 {
+        PullTab::Changes => {
+            let rows = (0..view.pick_rows as u16).map(|r| {
+                (
+                    row(HEAD_ROWS + r),
+                    PullSpot::Commit(view.pick_top + r as usize),
+                )
+            });
+
+            clicks.extend(rows);
+            return clicks;
+        }
+        PullTab::Overview => opened.overview.top(),
+        PullTab::Checks => opened.scroll,
+    };
+    let page = HEAD_ROWS..area.height;
+
+    clicks.extend(page.map(|y| (row(y), PullSpot::Line(top + (y - HEAD_ROWS) as usize))));
+
+    clicks
+}
+
+pub(super) fn pull_mouse(opened: &mut Opened, spot: PullSpot, wheel: Option<bool>) -> PullFlow {
+    let enter = |opened: &mut Opened| pull_key(opened, KeyCode::Enter);
+    let Some(view) = opened.view.as_mut() else {
+        return PullFlow::Done;
+    };
+
+    if let Some(down) = wheel {
+        let step = if down {
+            KeyCode::Char('j')
+        } else {
+            KeyCode::Char('k')
+        };
+
+        if matches!(spot, PullSpot::Commit(_)) {
+            view.in_commits = true;
+        }
+
+        return pull_key(opened, step);
+    }
+
+    match spot {
+        PullSpot::Tab(tab) => {
+            opened.tab = tab;
+            opened.scroll = 0;
+            PullFlow::Done
+        }
+        PullSpot::Commit(pick) if view.in_commits && view.pick == pick => enter(opened),
+        PullSpot::Commit(pick) => {
+            pick_commit(view, pick);
+            view.in_commits = true;
+            PullFlow::Done
+        }
+        PullSpot::Line(line) => {
+            let picked = match PULL_TABS[opened.tab].0 {
+                PullTab::Overview => {
+                    let (_, items) = overview_page(view, opened.overview.cols);
+
+                    opened.overview.pick_line(&items, line)
+                }
+                PullTab::Checks => view.checks.pick_line(&view.detail.runs, line),
+                PullTab::Changes => None,
+            };
+
+            if picked == Some(true) {
+                enter(opened)
+            } else {
+                PullFlow::Done
+            }
+        }
+        PullSpot::Filter(_) | PullSpot::Pull(_) => PullFlow::Done,
+    }
+}
+
 pub(super) fn pull_status(opened: &Opened, notice: Option<&str>) -> Line<'static> {
     let note = notice.map_or(String::new(), |notice| format!(" · {notice}"));
     let tab = PULL_TABS[opened.tab].1.to_lowercase();
@@ -1750,26 +1786,51 @@ pub(super) fn pull_status(opened: &Opened, notice: Option<&str>) -> Line<'static
 mod tests {
     use super::*;
 
+    const PATCH_A_B: &str = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-a\n+b\n";
+    const PATCH_B_C: &str =
+        "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n a\n-b\n+c\n d\n";
+
+    fn landed(detail: PrDetail, patch: &str) -> Opened {
+        let mut opened = opened();
+
+        land_pull(&mut opened, Ok((detail, patch.to_owned())));
+
+        opened
+    }
+
+    fn draft(path: &str, lines: RangeInclusive<u32>, body: &str) -> Draft {
+        Draft {
+            path: path.to_owned(),
+            start: (Side::Right, *lines.start()),
+            end: (Side::Right, *lines.end()),
+            body: body.to_owned(),
+        }
+    }
+
     fn detail(number: u32) -> PrDetail {
         PrDetail {
             pr: gh::Pr {
                 number,
                 title: "rxb: diff: PRs tab".to_owned(),
                 author: "shvdx".to_owned(),
+                branch: "diff/prs".to_owned(),
+
                 state: PrState::Open,
                 is_draft: false,
-                branch: "diff/prs".to_owned(),
-                age: "4 minutes ago".to_owned(),
                 checks: Checks::Passed,
+                age: "4 minutes ago".to_owned(),
             },
             body: "The PRs tab.".to_owned(),
+
             base: "main".to_owned(),
             head: "0660061f31b59f8de39c8108f6e0fd990167f52f".to_owned(),
             url: "https://github.com/o/r/pull/12".to_owned(),
+
             additions: 10,
             deletions: 2,
             review: Some(Verdict::Required),
             labels: Vec::new(),
+
             commits: Vec::new(),
             notes: Vec::new(),
             threads: Vec::new(),
@@ -1783,13 +1844,16 @@ mod tests {
             load: None,
             view: None,
             error: None,
+
             tab: 0,
             scroll: 0,
+            overview: OverviewNav::default(),
+
             asking: false,
             submitting: None,
             commenting: None,
-            overview: OverviewNav::default(),
             deleting: None,
+
             finish: None,
             finishing: None,
             finished: false,
@@ -1799,14 +1863,13 @@ mod tests {
     #[test]
     fn a_load_lands_into_the_view_or_an_error() {
         let mut opened = opened();
-        let patch = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-a\n+b\n";
 
         land_pull(&mut opened, Err(io::Error::other("no pull request\nmore")));
 
         assert_eq!(opened.error.as_deref(), Some("no pull request"));
         assert!(opened.view.is_none());
 
-        land_pull(&mut opened, Ok((detail(12), patch.to_owned())));
+        land_pull(&mut opened, Ok((detail(12), PATCH_A_B.to_owned())));
 
         assert_eq!(opened.error, None);
         assert_eq!(
@@ -1848,8 +1911,6 @@ mod tests {
 
     #[test]
     fn changes_walk_commits_files_and_back() {
-        let mut opened = opened();
-        let patch = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-a\n+b\n";
         let mut detail = detail(12);
 
         detail.commits = vec![gh::PrCommit {
@@ -1857,11 +1918,14 @@ mod tests {
             sha: "45187ea".to_owned(),
             headline: "drop flags".to_owned(),
             body: String::new(),
+
             author: "shvdx".to_owned(),
             date: "Sun 20 Dec 2026 16:23 UTC".to_owned(),
             age: "1 hour ago".to_owned(),
         }];
-        land_pull(&mut opened, Ok((detail, patch.to_owned())));
+
+        let mut opened = landed(detail, PATCH_A_B);
+
         opened.tab = 2;
 
         let view = opened.view.as_mut().expect("view");
@@ -1913,6 +1977,7 @@ mod tests {
             sha: "45187ea".to_owned(),
             headline: "drop flags".to_owned(),
             body: "one\ntwo\nthree\n\nSigned-off-by: a <a@b>".to_owned(),
+
             author: "shvdx".to_owned(),
             date: "Sun 20 Dec 2026 16:23 UTC".to_owned(),
             age: "1 hour ago".to_owned(),
@@ -1942,9 +2007,7 @@ mod tests {
 
     #[test]
     fn shift_r_asks_for_a_verdict_and_any_other_key_cancels() {
-        let mut opened = opened();
-
-        land_pull(&mut opened, Ok((detail(12), String::new())));
+        let mut opened = landed(detail(12), "");
 
         assert_eq!(pull_key(&mut opened, KeyCode::Char('R')), PullFlow::Done);
         assert!(opened.is_asking());
@@ -1966,9 +2029,7 @@ mod tests {
 
     #[test]
     fn a_review_without_words_or_comments_is_refused_before_sending() {
-        let mut opened = opened();
-
-        land_pull(&mut opened, Ok((detail(12), String::new())));
+        let mut opened = landed(detail(12), "");
 
         let refused =
             |opened: &mut Opened, event| opened.submit(event, "").unwrap_err().to_string();
@@ -1984,9 +2045,7 @@ mod tests {
 
     #[test]
     fn pending_comments_send_without_a_summary_except_an_approval() {
-        let mut opened = opened();
-
-        land_pull(&mut opened, Ok((detail(12), String::new())));
+        let mut opened = landed(detail(12), "");
 
         for event in [
             ReviewEvent::Comment,
@@ -1998,12 +2057,7 @@ mod tests {
 
         let view = opened.view.as_mut().expect("view");
 
-        view.drafts = vec![Draft {
-            path: "src/x.rs".to_owned(),
-            start: (review::Side::Right, 1),
-            end: (review::Side::Right, 1),
-            body: "nit".to_owned(),
-        }];
+        view.drafts = vec![draft("src/x.rs", 1..=1, "nit")];
 
         assert!(!opened.asks_summary(ReviewEvent::Comment));
         assert!(!opened.asks_summary(ReviewEvent::RequestChanges));
@@ -2012,20 +2066,13 @@ mod tests {
 
     #[test]
     fn a_failed_review_keeps_the_drafts() {
-        let mut opened = opened();
+        let mut opened = landed(detail(12), "");
         let (sender, receiver) = std::sync::mpsc::channel();
-
-        land_pull(&mut opened, Ok((detail(12), String::new())));
 
         let view = opened.view.as_mut().expect("view");
 
         view.detail.url = String::new();
-        view.drafts = vec![Draft {
-            path: "src/x.rs".to_owned(),
-            start: (review::Side::Right, 1),
-            end: (review::Side::Right, 1),
-            body: "nit".to_owned(),
-        }];
+        view.drafts = vec![draft("src/x.rs", 1..=1, "nit")];
         opened.submitting = Some(receiver);
 
         assert_eq!(opened.busy(), Some("submitting the review"));
@@ -2046,7 +2093,6 @@ mod tests {
 
     #[test]
     fn comments_sit_under_the_lines_they_end_on() {
-        let patch = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n a\n-b\n+c\n d\n";
         let thread = gh::Thread::sample;
         let mut noted = detail(12);
 
@@ -2060,18 +2106,11 @@ mod tests {
         noted.threads[2].is_outdated = true;
         noted.threads[4].is_resolved = true;
 
-        let mut opened = opened();
-
-        land_pull(&mut opened, Ok((noted, patch.to_owned())));
+        let mut opened = landed(noted, PATCH_B_C);
 
         let view = opened.view.as_mut().expect("view");
 
-        view.drafts = vec![Draft {
-            path: "f".to_owned(),
-            start: (Side::Right, 2),
-            end: (Side::Right, 2),
-            body: "why c".to_owned(),
-        }];
+        view.drafts = vec![draft("f", 2..=2, "why c")];
         place_notes(view);
 
         assert_eq!(
@@ -2092,7 +2131,6 @@ mod tests {
 
     #[test]
     fn enter_on_a_review_comment_goes_to_its_line() {
-        let patch = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n a\n-b\n+c\n d\n";
         let mut noted = detail(12);
         let mut gone = gh::Thread::sample("f", (Side::Right, 3), "gone");
 
@@ -2100,16 +2138,16 @@ mod tests {
         noted.notes = vec![gh::Note {
             author: "al".to_owned(),
             age: "1 hour ago".to_owned(),
+            at: 0,
+
             verdict: Some(Verdict::Commented),
             body: String::new(),
             review: Some("PRR_1".to_owned()),
-            at: 0,
         }];
         noted.threads = vec![gh::Thread::sample("f", (Side::Left, 2), "old b"), gone];
 
-        let mut opened = opened();
+        let mut opened = landed(noted, PATCH_B_C);
 
-        land_pull(&mut opened, Ok((noted, patch.to_owned())));
         opened.overview.cols = 60;
         opened.overview.rows = 40;
 
@@ -2148,23 +2186,15 @@ mod tests {
 
     #[test]
     fn d_twice_deletes_a_pending_comment_and_enter_goes_to_it() {
-        let patch = "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,3 +1,3 @@\n a\n-b\n+c\n d\n";
-        let draft = |line: u32, body: &str| Draft {
-            path: "f".to_owned(),
-            start: (Side::Right, line),
-            end: (Side::Right, line),
-            body: body.to_owned(),
-        };
-        let mut opened = opened();
+        let mut opened = landed(detail(12), PATCH_B_C);
 
-        land_pull(&mut opened, Ok((detail(12), patch.to_owned())));
         opened.overview.cols = 60;
         opened.overview.rows = 40;
 
         let view = opened.view.as_mut().expect("view");
 
         view.detail.url = String::new();
-        view.drafts = vec![draft(2, "why c"), draft(3, "and d")];
+        view.drafts = vec![draft("f", 2..=2, "why c"), draft("f", 3..=3, "and d")];
 
         let armed = PullFlow::Notice("d again deletes this pending comment".to_owned());
 
@@ -2186,9 +2216,7 @@ mod tests {
 
     #[test]
     fn m_asks_which_finish_only_on_an_open_pull_request() {
-        let mut opened = opened();
-
-        land_pull(&mut opened, Ok((detail(12), String::new())));
+        let mut opened = landed(detail(12), "");
 
         assert_eq!(pull_key(&mut opened, KeyCode::Char('M')), PullFlow::Done);
         assert!(opened.is_asking());
@@ -2212,10 +2240,8 @@ mod tests {
 
     #[test]
     fn clicks_land_on_tabs_lines_and_commits() {
-        let mut opened = opened();
+        let mut opened = landed(reviewed(), "");
         let area = Rect::new(0, 0, 80, 20);
-
-        land_pull(&mut opened, Ok((reviewed(), String::new())));
 
         let clicks = pull_clicks(&opened, area);
         let tabs = tabs_line(tab_counts(&opened.view.as_ref().expect("view").detail), 0);
@@ -2284,10 +2310,7 @@ mod tests {
     #[test]
     fn the_conversation_follows_the_body_in_the_overview() {
         let text = |detail: PrDetail| -> Vec<String> {
-            let mut opened = opened();
-
-            land_pull(&mut opened, Ok((detail, String::new())));
-
+            let opened = landed(detail, "");
             let view = opened.view.as_ref().expect("view");
 
             overview_page(view, 40)
@@ -2346,10 +2369,11 @@ mod tests {
         noted.notes = vec![gh::Note {
             author: "al".to_owned(),
             age: "1 hour ago".to_owned(),
+            at: 0,
+
             verdict: Some(Verdict::Approved),
             body: "ok".to_owned(),
             review: Some("PRR_1".to_owned()),
-            at: 0,
         }];
 
         let comment = |review: &str, body: &str| gh::ThreadComment {
@@ -2372,18 +2396,11 @@ mod tests {
 
     #[test]
     fn pending_comments_list_in_the_overview_and_count_in_the_summary() {
-        let mut opened = opened();
-
-        land_pull(&mut opened, Ok((detail(12), String::new())));
+        let mut opened = landed(detail(12), "");
 
         let view = opened.view.as_mut().expect("view");
 
-        view.drafts = vec![Draft {
-            path: "src/x.rs".to_owned(),
-            start: (review::Side::Right, 10),
-            end: (review::Side::Right, 14),
-            body: "Use a slice.\nThen sort.".to_owned(),
-        }];
+        view.drafts = vec![draft("src/x.rs", 10..=14, "Use a slice.\nThen sort.")];
 
         let lines: Vec<String> = overview_page(view, 60)
             .0

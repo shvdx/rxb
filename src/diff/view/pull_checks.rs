@@ -293,10 +293,11 @@ mod tests {
         Run {
             workflow: workflow.to_owned(),
             name: name.to_owned(),
-            checks,
-            seconds: job.map(|_| 33),
             url: format!("https://ci.example/{name}"),
             job,
+
+            checks,
+            seconds: job.map(|_| 33),
         }
     }
 

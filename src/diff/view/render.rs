@@ -91,15 +91,17 @@ fn hint_threads(frame: &mut Frame, view: Rect, patch: &Patch, nav: Nav, drawn: &
     let Some(&(_, rect)) = drawn.iter().find(|(at, _)| *at == nav.cursor) else {
         return;
     };
+
     let spots = note_spots(patch, nav.is_split, nav.cursor, view.width as usize);
+    let Some(&(last, x)) = spots.last() else {
+        return;
+    };
+
     let has_thread = spots.iter().any(|&(line, _)| {
         patch.notes[line]
             .iter()
             .any(|note| note.kind != NoteKind::Pending)
     });
-    let Some(&(last, x)) = spots.last() else {
-        return;
-    };
     let used = x + 2 + code(&patch.lines[last]).map_or(0, |text| text.width());
     let hint_cols = THREAD_HINT.width();
 
@@ -650,8 +652,6 @@ pub(super) fn tint(frame: &mut Frame, area: Rect, bg: Color) {
 mod tests {
     use super::*;
 
-    use ratatui::{Terminal, backend::TestBackend};
-
     #[test]
     fn a_note_block_wraps_under_a_bar_past_the_gutter() {
         let notes = [
@@ -736,19 +736,15 @@ mod tests {
             ),
         ];
         let mut nav = Screen::new(Patch::new(Vec::new())).nav;
-        let mut terminal = Terminal::new(TestBackend::new(40, 3)).expect("terminal");
 
         nav.cursor = a;
         nav.focus = Focus::Diff;
-        terminal
-            .draw(|frame| {
-                mark_notes(frame, area, &patch, false, &drawn);
-                hint_threads(frame, area, &patch, nav, &drawn);
-            })
-            .expect("draw");
 
-        let buffer = terminal.backend().buffer();
-        let row = |y: u16| -> String { (0..40).map(|x| buffer[(x, y)].symbol()).collect() };
+        let buffer = rendered(40, 3, |frame| {
+            mark_notes(frame, area, &patch, false, &drawn);
+            hint_threads(frame, area, &patch, nav, &drawn);
+        });
+        let row = |y: u16| row_text(&buffer, y);
 
         assert_eq!(buffer[(10, 0)].fg, Color::Blue);
         assert_eq!(

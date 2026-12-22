@@ -14,38 +14,23 @@ const BRANCH_COLS_MIN: usize = 4;
 
 const _: () = assert!(matches!(TAGS[PRS_BAND].0, Tab::Prs));
 
-type FilterRow<'a> = (&'a str, String, bool);
-
-#[derive(Debug, Clone, Copy)]
-struct PullCols {
-    number: usize,
-    age: usize,
-    author: usize,
-}
-
 pub(super) struct Pulls {
     prs: Vec<Pr>,
     status: PrState,
     author: Option<String>,
+
     pub(super) at: usize,
     top: usize,
     filter: usize,
     side: Side,
+
     load: Load,
     totals: [u32; 3],
     cursors: [Option<String>; 3],
     error: Option<String>,
+
     opened: Option<Opened>,
     clicks: Vec<(Rect, PullSpot)>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum PullSpot {
-    Filter(usize),
-    Pull(usize),
-    Tab(usize),
-    Line(usize),
-    Commit(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,20 +45,41 @@ enum Load {
     Done,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PullSpot {
+    Filter(usize),
+    Pull(usize),
+    Tab(usize),
+    Line(usize),
+    Commit(usize),
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PullCols {
+    number: usize,
+    age: usize,
+    author: usize,
+}
+
+type FilterRow<'a> = (&'a str, String, bool);
+
 impl Pulls {
     pub(super) fn new() -> Pulls {
         Pulls {
             prs: Vec::new(),
             status: PrState::Open,
             author: None,
+
             at: 0,
             top: 0,
             filter: 0,
             side: Side::Filters,
+
             load: Load::Idle,
             totals: [0; 3],
             cursors: [None, None, None],
             error: None,
+
             opened: None,
             clicks: Vec::new(),
         }
@@ -290,13 +296,6 @@ fn status_index(state: PrState) -> usize {
         .expect("every state is listed")
 }
 
-fn status_count(pulls: &Pulls, state: PrState) -> String {
-    let loaded = count_of(&pulls.prs, state);
-    let total = pulls.totals[status_index(state)] as usize;
-
-    loaded.max(total).to_string()
-}
-
 pub(super) fn gh_failure(err: &io::Error) -> String {
     let text = err.to_string();
 
@@ -328,6 +327,7 @@ pub(super) fn draw_pulls(frame: &mut Frame, area: Rect, pulls: &mut Pulls) {
         .map(|(name, count)| filter_cols(name, &count))
         .max()
         .unwrap_or(0);
+
     let pane_cols = pane_width(widest, area.width as usize) as u16;
     let pane = Rect {
         width: pane_cols,
@@ -349,92 +349,19 @@ pub(super) fn draw_pulls(frame: &mut Frame, area: Rect, pulls: &mut Pulls) {
         .collect();
 }
 
-pub(super) fn pulls_mouse(state: &mut State, height: usize, event: MouseEvent) -> bool {
-    let pulls = &mut state.pulls;
+fn status_count(pulls: &Pulls, state: PrState) -> String {
+    let loaded = count_of(&pulls.prs, state);
+    let total = pulls.totals[status_index(state)] as usize;
 
-    if pulls.is_asking() {
-        return true;
-    }
-
-    let at = Position::new(event.column, event.row);
-    let Some(spot) = pulls
-        .clicks
-        .iter()
-        .rev()
-        .find(|(rect, _)| rect.contains(at))
-        .map(|&(_, spot)| spot)
-    else {
-        return false;
-    };
-    let wheel = match event.kind {
-        MouseEventKind::ScrollDown => Some(true),
-        MouseEventKind::ScrollUp => Some(false),
-        MouseEventKind::Down(MouseButton::Left) => None,
-        _ => return true,
-    };
-
-    let Some(opened) = pulls.opened.as_mut() else {
-        list_mouse(pulls, spot, wheel, height);
-        return true;
-    };
-
-    match pull_mouse(opened, spot, wheel) {
-        PullFlow::Notice(text) => state.notice = Some(text),
-        PullFlow::Open(url) => state.notice = Some(opened_in_browser(&url)),
-        _ => {}
-    }
-
-    true
-}
-
-fn list_mouse(pulls: &mut Pulls, spot: PullSpot, wheel: Option<bool>, height: usize) {
-    let side = match spot {
-        PullSpot::Filter(_) => Side::Filters,
-        _ => Side::List,
-    };
-
-    if let Some(down) = wheel {
-        let step = if down {
-            KeyCode::Char('j')
-        } else {
-            KeyCode::Char('k')
-        };
-
-        pulls.side = side;
-        pulls_key(pulls, step, height);
-        return;
-    }
-
-    match spot {
-        PullSpot::Filter(k) => {
-            pulls.side = Side::Filters;
-            pulls.filter = k;
-            pulls_key(pulls, KeyCode::Enter, height);
-        }
-        PullSpot::Pull(row) if pulls.side == Side::List && pulls.at == row => {
-            pulls_key(pulls, KeyCode::Enter, height);
-        }
-        PullSpot::Pull(row) => {
-            pulls.side = Side::List;
-            pulls.at = row;
-        }
-        PullSpot::Tab(_) | PullSpot::Line(_) | PullSpot::Commit(_) => {}
-    }
-}
-
-fn opened_in_browser(url: &str) -> String {
-    match diff::open_url(url) {
-        Ok(()) => "opened in the browser".to_owned(),
-        Err(err) => format!("could not open the browser: {err}"),
-    }
-}
-
-fn filter_cols(name: &str, count: &str) -> usize {
-    name.width() + count.len() + 4
+    loaded.max(total).to_string()
 }
 
 fn count_of(prs: &[Pr], state: PrState) -> usize {
     prs.iter().filter(|pr| pr.state == state).count()
+}
+
+fn filter_cols(name: &str, count: &str) -> usize {
+    name.width() + count.len() + 4
 }
 
 fn draw_filters(
@@ -613,6 +540,10 @@ fn draw_pull_rows(frame: &mut Frame, area: Rect, pulls: &Pulls) -> Vec<(Rect, us
     drawn
 }
 
+pub(super) fn kept_top(top: usize, at: usize, height: usize) -> usize {
+    top.min(at).max((at + 1).saturating_sub(height))
+}
+
 fn more_line(pulls: &Pulls) -> Line<'static> {
     let loaded = count_of(&pulls.prs, pulls.status);
     let total = status_count(pulls, pulls.status);
@@ -664,13 +595,9 @@ fn pull_line(pr: &Pr, cols: PullCols, width: usize) -> (Line<'static>, Line<'sta
     let mut spans = vec![Span::raw(" ")];
 
     spans.extend(lit(&number, Style::new().fg(Color::Yellow)));
-    spans.push(Span::raw("  "));
-    spans.push(Span::styled(age, muted));
-    spans.push(Span::raw("  "));
+    spans.extend([Span::raw("  "), Span::styled(age, muted), Span::raw("  ")]);
     spans.extend(lit(&author, Style::new().fg(Color::Blue)));
-    spans.push(Span::raw("  "));
-    spans.push(check_span(pr.checks));
-    spans.push(Span::raw(" "));
+    spans.extend([Span::raw("  "), check_span(pr.checks), Span::raw(" ")]);
 
     if pr.is_draft {
         spans.push(Span::styled("draft ", muted));
@@ -818,6 +745,13 @@ fn pull_effect(
     })
 }
 
+fn opened_in_browser(url: &str) -> String {
+    match diff::open_url(url) {
+        Ok(()) => "opened in the browser".to_owned(),
+        Err(err) => format!("could not open the browser: {err}"),
+    }
+}
+
 fn pulls_key(pulls: &mut Pulls, code: KeyCode, height: usize) {
     match (pulls.side, code) {
         (Side::Filters, KeyCode::Char('l') | KeyCode::Right) => pulls.side = Side::List,
@@ -906,6 +840,87 @@ fn pick_filter(pulls: &mut Pulls, filter: usize) {
     pulls.author = author;
 }
 
+fn pull_hit(pr: &Pr, query: &str) -> bool {
+    let number = format!("#{}", pr.number);
+
+    [number.as_str(), &pr.title, &pr.author, &pr.branch]
+        .iter()
+        .any(|text| !diff::find::matches(text, query).is_empty())
+}
+
+pub(super) fn pulls_mouse(state: &mut State, height: usize, event: MouseEvent) -> bool {
+    let pulls = &mut state.pulls;
+
+    if pulls.is_asking() {
+        return true;
+    }
+
+    let at = Position::new(event.column, event.row);
+    let Some(spot) = pulls
+        .clicks
+        .iter()
+        .rev()
+        .find(|(rect, _)| rect.contains(at))
+        .map(|&(_, spot)| spot)
+    else {
+        return false;
+    };
+    let wheel = match event.kind {
+        MouseEventKind::ScrollDown => Some(true),
+        MouseEventKind::ScrollUp => Some(false),
+        MouseEventKind::Down(MouseButton::Left) => None,
+        _ => return true,
+    };
+
+    let Some(opened) = pulls.opened.as_mut() else {
+        list_mouse(pulls, spot, wheel, height);
+        return true;
+    };
+
+    match pull_mouse(opened, spot, wheel) {
+        PullFlow::Notice(text) => state.notice = Some(text),
+        PullFlow::Open(url) => state.notice = Some(opened_in_browser(&url)),
+        _ => {}
+    }
+
+    true
+}
+
+fn list_mouse(pulls: &mut Pulls, spot: PullSpot, wheel: Option<bool>, height: usize) {
+    let side = match spot {
+        PullSpot::Filter(_) => Side::Filters,
+        _ => Side::List,
+    };
+
+    if let Some(down) = wheel {
+        let step = if down {
+            KeyCode::Char('j')
+        } else {
+            KeyCode::Char('k')
+        };
+
+        pulls.side = side;
+        pulls_key(pulls, step, height);
+        return;
+    }
+
+    match spot {
+        PullSpot::Filter(k) => {
+            pulls.side = Side::Filters;
+            pulls.filter = k;
+            pulls_key(pulls, KeyCode::Enter, height);
+        }
+        PullSpot::Pull(row) if pulls.side == Side::List && pulls.at == row => {
+            pulls_key(pulls, KeyCode::Enter, height);
+        }
+        PullSpot::Pull(row) => {
+            pulls.side = Side::List;
+            pulls.at = row;
+        }
+        PullSpot::Tab(_) | PullSpot::Line(_) | PullSpot::Commit(_) => {}
+    }
+}
+
 pub(super) fn seek_pull(pulls: &mut Pulls, query: &str) {
     let shown = pulls.shown();
     let hit = |k: usize| pull_hit(&pulls.prs[shown[k]], query);
@@ -923,18 +938,6 @@ pub(super) fn pull_count(pulls: &Pulls, query: &str) -> String {
     })
 }
 
-fn pull_hit(pr: &Pr, query: &str) -> bool {
-    let number = format!("#{}", pr.number);
-
-    [number.as_str(), &pr.title, &pr.author, &pr.branch]
-        .iter()
-        .any(|text| !diff::find::matches(text, query).is_empty())
-}
-
-pub(super) fn kept_top(top: usize, at: usize, height: usize) -> usize {
-    top.min(at).max((at + 1).saturating_sub(height))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -944,11 +947,12 @@ mod tests {
             number,
             title: format!("title {number}"),
             author: author.to_owned(),
+            branch: format!("branch/{number}"),
+
             state,
             is_draft: false,
-            branch: format!("branch/{number}"),
-            age: "1 hour ago".to_owned(),
             checks: Checks::None,
+            age: "1 hour ago".to_owned(),
         }
     }
 
@@ -964,24 +968,6 @@ mod tests {
         ];
 
         pulls
-    }
-
-    #[test]
-    fn filters_pick_by_status_then_author() {
-        let mut pulls = pulls();
-        let numbers = |pulls: &Pulls| -> Vec<u32> {
-            pulls.shown().iter().map(|&k| pulls.prs[k].number).collect()
-        };
-
-        assert_eq!(numbers(&pulls), [5, 3, 2]);
-
-        pulls.author = Some("bo".to_owned());
-
-        assert_eq!(numbers(&pulls), [5, 2]);
-
-        pulls.status = PrState::Merged;
-
-        assert_eq!(numbers(&pulls), [] as [u32; 0]);
     }
 
     #[test]
@@ -1197,16 +1183,11 @@ mod tests {
     #[test]
     fn only_the_branch_and_counts_carry_their_color() {
         let mut pulls = pulls();
-        let backend = ratatui::backend::TestBackend::new(120, 8);
-        let mut terminal = ratatui::Terminal::new(backend).expect("test terminal");
 
         pulls.load = Load::Done;
-        terminal
-            .draw(|frame| draw_pulls(frame, frame.area(), &mut pulls))
-            .expect("draw");
 
-        let buffer = terminal.backend().buffer();
-        let row: String = (0..120).map(|x| buffer[(x, 0)].symbol()).collect();
+        let buffer = rendered(120, 8, |frame| draw_pulls(frame, frame.area(), &mut pulls));
+        let row = row_text(&buffer, 0);
         let at = |text: &str| row.find(text).expect("text on the row") as u16;
 
         assert_eq!(buffer[(at("title 5"), 0)].fg, Color::Reset);

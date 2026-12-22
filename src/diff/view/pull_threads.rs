@@ -119,6 +119,7 @@ pub(super) fn thread_key(
     let Some(picked) = pick.as_mut() else {
         return PullFlow::Done;
     };
+
     let index = picked.threads[picked.at];
     let thread = &threads[index];
 
@@ -159,14 +160,6 @@ pub(super) fn thread_key(
     }
 }
 
-pub(super) fn thread_span(thread: &Thread) -> LineSpan {
-    LineSpan {
-        path: thread.path.clone(),
-        start: thread.start,
-        end: thread.end,
-    }
-}
-
 fn reply_template(thread: &Thread) -> String {
     let quoted: Vec<String> = thread
         .comments
@@ -186,6 +179,14 @@ fn reply_template(thread: &Thread) -> String {
     )
 }
 
+pub(super) fn thread_span(thread: &Thread) -> LineSpan {
+    LineSpan {
+        path: thread.path.clone(),
+        start: thread.start,
+        end: thread.end,
+    }
+}
+
 pub(super) fn draw_thread_pick(
     frame: &mut Frame,
     area: Rect,
@@ -195,6 +196,7 @@ pub(super) fn draw_thread_pick(
     let width = THREAD_COLS_MAX.min(area.width.saturating_sub(4));
     let cols = (width as usize).saturating_sub(2 + THREAD_MARK_COLS);
     let (rows, ranges) = pick_rows(pick, threads, cols);
+
     let height = (rows.len() as u16 + 2).min(area.height.saturating_sub(4));
     let shown = height.saturating_sub(2) as usize;
     let picked = ranges[pick.at].clone();

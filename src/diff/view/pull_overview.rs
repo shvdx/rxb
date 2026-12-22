@@ -73,6 +73,48 @@ pub(super) fn overview_key(nav: &mut OverviewNav, items: &[PageItem], code: KeyC
     PullFlow::Done
 }
 
+fn page_step(
+    ranges: &[Range<usize>],
+    at: usize,
+    top: usize,
+    height: usize,
+    down: bool,
+) -> (usize, usize) {
+    assert!(at < ranges.len());
+
+    let item = &ranges[at];
+
+    if down {
+        if item.end > top + height {
+            return (at, top + 1);
+        }
+
+        if at + 1 == ranges.len() {
+            return (at, top);
+        }
+
+        return (at + 1, shown_top(&ranges[at + 1], top, height));
+    }
+
+    if item.start < top {
+        return (at, top - 1);
+    }
+
+    if at == 0 {
+        return (at, top);
+    }
+
+    (at - 1, shown_top(&ranges[at - 1], top, height))
+}
+
+fn shown_top(range: &Range<usize>, top: usize, height: usize) -> usize {
+    if range.len() <= height {
+        return top.min(range.start).max(range.end.saturating_sub(height));
+    }
+
+    top.clamp(range.start, range.end - height)
+}
+
 pub(super) fn converse_template(number: u32) -> String {
     assert!(number > 0);
 
@@ -118,48 +160,6 @@ pub(super) fn draw_overview(
             );
         }
     }
-}
-
-fn page_step(
-    ranges: &[Range<usize>],
-    at: usize,
-    top: usize,
-    height: usize,
-    down: bool,
-) -> (usize, usize) {
-    assert!(at < ranges.len());
-
-    let item = &ranges[at];
-
-    if down {
-        if item.end > top + height {
-            return (at, top + 1);
-        }
-
-        if at + 1 == ranges.len() {
-            return (at, top);
-        }
-
-        return (at + 1, shown_top(&ranges[at + 1], top, height));
-    }
-
-    if item.start < top {
-        return (at, top - 1);
-    }
-
-    if at == 0 {
-        return (at, top);
-    }
-
-    (at - 1, shown_top(&ranges[at - 1], top, height))
-}
-
-fn shown_top(range: &Range<usize>, top: usize, height: usize) -> usize {
-    if range.len() <= height {
-        return top.min(range.start).max(range.end.saturating_sub(height));
-    }
-
-    top.clamp(range.start, range.end - height)
 }
 
 #[cfg(test)]

@@ -58,71 +58,6 @@ pub(super) fn picked_span(patch: &Patch, nav: Nav) -> Option<LineSpan> {
     })
 }
 
-pub(super) fn span_label(span: &LineSpan) -> String {
-    let (start, end) = (side_line(span.start), side_line(span.end));
-
-    if span.start == span.end {
-        format!("{} {start}", span.path)
-    } else {
-        format!("{} {start}-{end}", span.path)
-    }
-}
-
-pub(super) fn comment_template(span: &LineSpan, patch: &Patch, nav: Nav) -> String {
-    let picked = selection(nav).unwrap_or(nav.cursor..=nav.cursor);
-    let code: Vec<String> = picked
-        .flat_map(|at| shown_lines(patch, nav, at))
-        .filter_map(|at| match &patch.lines[at] {
-            diff::Line::Same { line, .. } => Some(format!("#  {line}")),
-            diff::Line::Add { line, .. } => Some(format!("# +{line}")),
-            diff::Line::Del { line, .. } => Some(format!("# -{line}")),
-            _ => None,
-        })
-        .collect();
-
-    format!(
-        "\n# Comment on {}\n{COMMENT_HEAD}\n#\n{}\n",
-        span_label(span),
-        code.join("\n")
-    )
-}
-
-pub(super) fn comment_body(text: &str) -> String {
-    let kept: Vec<&str> = text.lines().filter(|line| !line.starts_with('#')).collect();
-
-    kept.join("\n").trim().to_owned()
-}
-
-pub(super) fn write_comment(
-    terminal: &mut DefaultTerminal,
-    template: &str,
-) -> io::Result<Option<String>> {
-    let body = edit_text(terminal, template)?;
-
-    Ok((!body.is_empty()).then_some(body))
-}
-
-pub(super) fn edit_text(terminal: &mut DefaultTerminal, template: &str) -> io::Result<String> {
-    let mut file = tempfile::Builder::new()
-        .prefix("rxb-comment-")
-        .suffix(".md")
-        .tempfile()?;
-
-    file.write_all(template.as_bytes())?;
-    file.flush()?;
-
-    let path = file
-        .path()
-        .to_str()
-        .ok_or_else(|| io::Error::other("temp file path is not UTF-8"))?
-        .to_owned();
-
-    suspend(terminal, None, || diff::edit(&path, Some(1)))?;
-    mouse(true)?;
-
-    Ok(comment_body(&fs::read_to_string(&path)?))
-}
-
 pub(super) fn shown_lines(patch: &Patch, nav: Nav, at: usize) -> Vec<usize> {
     if !nav.is_split {
         return vec![at];
@@ -160,6 +95,71 @@ fn path_hash(path: &str) -> String {
     hex
 }
 
+pub(super) fn comment_template(span: &LineSpan, patch: &Patch, nav: Nav) -> String {
+    let picked = selection(nav).unwrap_or(nav.cursor..=nav.cursor);
+    let code: Vec<String> = picked
+        .flat_map(|at| shown_lines(patch, nav, at))
+        .filter_map(|at| match &patch.lines[at] {
+            diff::Line::Same { line, .. } => Some(format!("#  {line}")),
+            diff::Line::Add { line, .. } => Some(format!("# +{line}")),
+            diff::Line::Del { line, .. } => Some(format!("# -{line}")),
+            _ => None,
+        })
+        .collect();
+
+    format!(
+        "\n# Comment on {}\n{COMMENT_HEAD}\n#\n{}\n",
+        span_label(span),
+        code.join("\n")
+    )
+}
+
+pub(super) fn span_label(span: &LineSpan) -> String {
+    let (start, end) = (side_line(span.start), side_line(span.end));
+
+    if span.start == span.end {
+        format!("{} {start}", span.path)
+    } else {
+        format!("{} {start}-{end}", span.path)
+    }
+}
+
+pub(super) fn write_comment(
+    terminal: &mut DefaultTerminal,
+    template: &str,
+) -> io::Result<Option<String>> {
+    let body = edit_text(terminal, template)?;
+
+    Ok((!body.is_empty()).then_some(body))
+}
+
+pub(super) fn edit_text(terminal: &mut DefaultTerminal, template: &str) -> io::Result<String> {
+    let mut file = tempfile::Builder::new()
+        .prefix("rxb-comment-")
+        .suffix(".md")
+        .tempfile()?;
+
+    file.write_all(template.as_bytes())?;
+    file.flush()?;
+
+    let path = file
+        .path()
+        .to_str()
+        .ok_or_else(|| io::Error::other("temp file path is not UTF-8"))?
+        .to_owned();
+
+    suspend(terminal, None, || diff::edit(&path, Some(1)))?;
+    mouse(true)?;
+
+    Ok(comment_body(&fs::read_to_string(&path)?))
+}
+
+pub(super) fn comment_body(text: &str) -> String {
+    let kept: Vec<&str> = text.lines().filter(|line| !line.starts_with('#')).collect();
+
+    kept.join("\n").trim().to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,6 +183,7 @@ mod tests {
     fn lines_selections_and_files_link_to_their_anchors() {
         let base = "https://github.com/o/r/pull/12/files";
         let hash = "0139bf704cdc55460a0c48da4582d91db987f818bdad8463c52d6c0ca787c869";
+
         let mut screen = screen();
         let lines: Vec<String> = screen
             .patch
