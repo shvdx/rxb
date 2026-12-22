@@ -140,6 +140,7 @@ rxb task ls                      # prints the open tasks
 rxb task mv APP-1 progress       # moves it to another state
 rxb task show APP-1              # prints one task with its notes and activity
 rxb task comment APP-1 "text"    # adds a comment; without text it reads what you pipe in
+rxb task replies --by "claude"   # what others wrote or moved since claude's last entry
 ```
 
 The states are the ones Linear uses: `backlog`, `todo`, `progress` and `review`, then `done`,
@@ -161,6 +162,10 @@ tabs count them. Opening the task clears it.
 `--by` is meant for agents. With a name that isn't yours, `mv` only moves a task from backlog to
 `todo`, or to `review` when it's finished. You decide if it's done. In a shell that an agent runs,
 known by `$AI_AGENT` or `$CLAUDECODE`, a name other than yours is required.
+
+`replies` is how an agent finds your answers, on every task it added, moved or commented on. An
+answer stays in the list until the agent writes on that task again. Moves on closed tasks are left
+out, they need no answer.
 
 New tasks go to the backlog. A task that changes state goes to the bottom of its new group.
 

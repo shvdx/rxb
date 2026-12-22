@@ -1,4 +1,5 @@
 use std::{
+    cmp::Reverse,
     env, fs,
     io::{self, IsTerminal, Read, Write},
     path::{Path, PathBuf},
@@ -62,6 +63,10 @@ pub enum Cmd {
         #[arg(long, value_parser = author)]
         by: Option<String>,
     },
+    Replies {
+        #[arg(long, value_parser = author)]
+        by: Option<String>,
+    },
     Mv {
         id: String,
         state: State,
@@ -95,6 +100,11 @@ pub fn run(cmd: Option<Cmd>) -> io::Result<()> {
 
             println!("commented on {}", add_comment(&conn, &id, &author, &text)?);
             Ok(())
+        }
+        Cmd::Replies { by } => {
+            let author = checked_author(by, &login_name(), is_agent())?;
+
+            io::stdout().write_all(replies(&conn, &author)?.as_bytes())
         }
         Cmd::Mv { id, state, by } => {
             let me = login_name();
@@ -376,26 +386,70 @@ fn task_text(task: &Task, activity: &[Activity]) -> String {
         text.push_str(&format!("\n{}\n", printable(&task.notes)));
     }
 
-    for Activity {
-        author, at, entry, ..
-    } in activity
-    {
-        let age = ago(*at);
-
-        text.push_str(&match entry {
-            Entry::Added => format!("\n{author} added it · {age}\n"),
-            Entry::State(state) => {
-                let state = detail::state_name(*state);
-                format!("\n{author} moved it to {state} · {age}\n")
-            }
-            Entry::Comment(comment) => {
-                let comment = printable(comment).replace('\n', "\n  ");
-                format!("\n{author} · {age}\n  {comment}\n")
-            }
-        });
+    for entry in activity {
+        text.push('\n');
+        text.push_str(&activity_text(entry));
     }
 
     text
+}
+
+fn activity_text(activity: &Activity) -> String {
+    let author = &activity.author;
+    let age = ago(activity.at);
+
+    match &activity.entry {
+        Entry::Added => format!("{author} added it · {age}\n"),
+        Entry::State(state) => {
+            let state = detail::state_name(*state);
+            format!("{author} moved it to {state} · {age}\n")
+        }
+        Entry::Comment(comment) => {
+            let comment = printable(comment).replace('\n', "\n  ");
+            format!("{author} · {age}\n  {comment}\n")
+        }
+    }
+}
+
+fn replies(conn: &Connection, me: &str) -> io::Result<String> {
+    let mut has_written = false;
+    let mut found = Vec::new();
+
+    for task in db::all_tasks(conn, me).map_err(io::Error::other)? {
+        let activity = db::activity(conn, task.row_id, me).map_err(io::Error::other)?;
+
+        let Some(last) = activity.iter().rposition(|entry| entry.author == me) else {
+            continue;
+        };
+        has_written = true;
+
+        let is_open = !task.state.is_closed();
+        let new = activity[last + 1..].iter();
+        let new: Vec<&Activity> = new.filter(|entry| is_open || entry.is_comment()).collect();
+
+        if let Some(newest) = new.last() {
+            let state = detail::state_name(task.state);
+            let entries: String = new.iter().map(|entry| activity_text(entry)).collect();
+
+            found.push((
+                newest.id,
+                format!("{} · {state} · {}\n\n{entries}", task.id, task.title),
+            ));
+        }
+    }
+
+    if !has_written {
+        return Ok(format!("{me} has not written on any task yet\n"));
+    }
+
+    if found.is_empty() {
+        return Ok(format!("no replies to {me}\n"));
+    }
+
+    found.sort_by_key(|(newest, _)| Reverse(*newest));
+    let texts: Vec<String> = found.into_iter().map(|(_, text)| text).collect();
+
+    Ok(texts.join("\n"))
 }
 
 fn printable(text: &str) -> String {
@@ -624,6 +678,40 @@ mod tests {
                         \nme moved it to in progress · just now\n\
                         \nme · just now\n  a\n  b\n";
         assert_eq!(task_text(&task, &activity), expected);
+    }
+
+    #[test]
+    fn replies_are_what_others_did_after_your_last_entry() {
+        let conn = db::open(":memory:".as_ref()).unwrap();
+        db::register(&conn, "APP", "app", "/app").unwrap();
+        let project = db::project_at(&conn, "/app").unwrap().unwrap();
+        for title in ["Login", "Upload", "Search"] {
+            db::add(&conn, project.id, title, "", "me").unwrap();
+        }
+        assert_eq!(
+            replies(&conn, "claude").unwrap(),
+            "claude has not written on any task yet\n"
+        );
+
+        add_comment(&conn, "APP-1", "me", "before").unwrap();
+        for id in ["APP-1", "APP-2"] {
+            add_comment(&conn, id, "claude", "finished").unwrap();
+        }
+        assert_eq!(replies(&conn, "claude").unwrap(), "no replies to claude\n");
+
+        add_comment(&conn, "APP-3", "me", "not for claude").unwrap();
+        move_task(&conn, "APP-1", State::Done, "me").unwrap();
+        assert_eq!(replies(&conn, "claude").unwrap(), "no replies to claude\n");
+
+        add_comment(&conn, "APP-1", "me", "one\ntwo").unwrap();
+        move_task(&conn, "APP-2", State::Todo, "me").unwrap();
+        let expected = "APP-2 · todo · Upload\n\nme moved it to todo · just now\n\
+                        \nAPP-1 · done · Login\n\nme · just now\n  one\n  two\n";
+        assert_eq!(replies(&conn, "claude").unwrap(), expected);
+
+        add_comment(&conn, "APP-2", "claude", "on it").unwrap();
+        let expected = "APP-1 · done · Login\n\nme · just now\n  one\n  two\n";
+        assert_eq!(replies(&conn, "claude").unwrap(), expected);
     }
 
     #[test]
