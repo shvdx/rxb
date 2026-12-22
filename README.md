@@ -135,6 +135,7 @@ A project can be any folder, it doesn't have to be a git repository. Then:
 ```sh
 rxb task                         # opens the task list
 rxb task add "Fix the login"     # adds to the project you're in, from any folder below it
+rxb task add "Fix the login" --notes "Fails after a restart"
 rxb task ls                      # prints the open tasks
 rxb task mv APP-1 doing          # states: backlog, next, doing, done
 rxb task show APP-1              # prints one task with its notes and activity
@@ -147,11 +148,12 @@ its notes.
 
 `enter` opens a task on its own page. `e` there opens it in `$VISUAL` or `$EDITOR`: the first line
 is the title, everything after it the notes. `c` adds a comment the same way. Below the notes, the
-page lists comments and every change of state, with who did it and when. That name is your login, or
-whatever `--by "someone"` says on `mv` and `comment`, up to 32 characters.
+page lists who added the task, comments and every change of state, with who did it and when. That
+name is your login, or whatever `--by "someone"` says on `add`, `mv` and `comment`, up to 32
+characters.
 
-A `●` marks a task that someone else commented on or moved since you last opened it, and the tabs
-count them. Opening the task clears it.
+A `●` marks a task that someone else added, commented on or moved since you last opened it, and the
+tabs count them. Opening the task clears it.
 
 New tasks go to the backlog. A task that changes state goes to the bottom of its new group. Ids of
 deleted tasks are never used again.

@@ -42,6 +42,10 @@ pub enum Cmd {
     },
     Add {
         title: String,
+        #[arg(long, allow_hyphen_values = true)]
+        notes: Option<String>,
+        #[arg(long, value_parser = author)]
+        by: Option<String>,
     },
     Ls,
     Show {
@@ -70,8 +74,12 @@ pub fn run(cmd: Option<Cmd>) -> io::Result<()> {
 
     match cmd {
         Cmd::Init { key, name } => init(&conn, &key, name),
-        Cmd::Add { title } => {
-            println!("{}", add_task(&conn, &current_project(&conn)?, &title)?);
+        Cmd::Add { title, notes, by } => {
+            let project = current_project(&conn)?;
+            let notes = notes.unwrap_or_default();
+            let author = by.unwrap_or_else(login_name);
+
+            println!("{}", add_task(&conn, &project, &title, &notes, &author)?);
             Ok(())
         }
         Cmd::Ls => ls(&conn),
@@ -131,9 +139,16 @@ fn folder_name(root: &str) -> String {
         .map_or_else(|| root.to_owned(), |name| name.to_string_lossy().into())
 }
 
-fn add_task(conn: &Connection, project: &Project, title: &str) -> io::Result<String> {
+fn add_task(
+    conn: &Connection,
+    project: &Project,
+    title: &str,
+    notes: &str,
+    author: &str,
+) -> io::Result<String> {
     let title = checked_title(title)?;
-    let num = db::add(conn, project.id, title).map_err(io::Error::other)?;
+    let notes = trimmed_notes(notes);
+    let num = db::add(conn, project.id, title, notes, author).map_err(io::Error::other)?;
 
     Ok(format!("{}-{num}", project.key))
 }
@@ -341,6 +356,7 @@ fn task_text(task: &Task, activity: &[Activity]) -> String {
         let age = ago(*at);
 
         text.push_str(&match entry {
+            Entry::Added => format!("\n{author} added it · {age}\n"),
             Entry::State(state) => {
                 let state = detail::state_name(*state);
                 format!("\n{author} moved it to {state} · {age}\n")
@@ -423,15 +439,19 @@ fn save_text(conn: &Connection, id: &str, text: &str) -> io::Result<()> {
 }
 
 fn split_text(text: &str) -> (&str, &str) {
-    let (title, mut notes) = text.split_once('\n').unwrap_or((text, ""));
+    let (title, notes) = text.split_once('\n').unwrap_or((text, ""));
 
+    (title, trimmed_notes(notes))
+}
+
+fn trimmed_notes(mut notes: &str) -> &str {
     while let Some((line, rest)) = notes.split_once('\n')
         && line.trim().is_empty()
     {
         notes = rest;
     }
 
-    (title, notes.trim_end())
+    notes.trim_end()
 }
 
 fn delete_task(conn: &Connection, id: &str) -> io::Result<String> {
@@ -532,6 +552,7 @@ mod tests {
         let mut task = task("APP-1", "Login", State::Doing);
         task.notes = "one\n\ntwo\u{1b}[31m".to_owned();
         let activity = [
+            Entry::Added,
             Entry::State(State::Doing),
             Entry::Comment("a\nb".to_owned()),
         ]
@@ -546,6 +567,7 @@ mod tests {
         let expected = "Login\n\
                         APP-1 · in progress · app · created 2026-12-20 · updated just now\n\
                         \none\n\ntwo [31m\n\
+                        \nme added it · just now\n\
                         \nme moved it to in progress · just now\n\
                         \nme · just now\n  a\n  b\n";
         assert_eq!(task_text(&task, &activity), expected);

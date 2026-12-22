@@ -211,6 +211,11 @@ fn activity_lines(
     let new = Span::from(if is_new { " · new" } else { "" }).fg(UNREAD_COLOR);
 
     match &activity.entry {
+        Entry::Added => {
+            let added = Span::styled(" added it", theme::muted());
+
+            vec![Line::from(vec![mark, author, added, age, new])]
+        }
         Entry::State(state) => {
             let moved = Span::styled(" moved it to ", theme::muted());
             let state = Span::styled(state_name(*state), Style::new().fg(color_of(*state)));

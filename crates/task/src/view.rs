@@ -156,9 +156,9 @@ impl Target {
         }
     }
 
-    fn save(&self, conn: &Connection, title: &str) -> io::Result<String> {
+    fn save(&self, conn: &Connection, title: &str, author: &str) -> io::Result<String> {
         match self {
-            Target::NewIn(project) => add_task(conn, project, title),
+            Target::NewIn(project) => add_task(conn, project, title, "", author),
             Target::TitleOf(id) => rename_task(conn, id, title),
         }
     }
@@ -653,7 +653,7 @@ impl View {
 
         match code {
             KeyCode::Esc => self.mode = Mode::List,
-            KeyCode::Enter => match target.save(conn, input.text()) {
+            KeyCode::Enter => match target.save(conn, input.text(), &self.author) {
                 Ok(id) => {
                     self.mode = Mode::List;
                     self.refresh(conn);
@@ -686,7 +686,7 @@ impl View {
                         name: format!("comment \"{first}\""),
                     };
                 }
-                Entry::State(_) => {
+                Entry::Added | Entry::State(_) => {
                     self.action_error = Some("only comments can be deleted here".to_owned());
                 }
             }
@@ -1215,7 +1215,7 @@ mod tests {
         let project = db::project_at(&conn, "/app").unwrap().unwrap();
 
         for title in titles {
-            db::add(&conn, project.id, title).unwrap();
+            db::add(&conn, project.id, title, "", "me").unwrap();
         }
 
         conn
@@ -1265,7 +1265,7 @@ mod tests {
         let conn = conn_with(&["Login"]);
         db::register(&conn, "ARC", "arc", "/arc").unwrap();
         let arc = db::project_at(&conn, "/arc").unwrap().unwrap();
-        db::add(&conn, arc.id, "Upload").unwrap();
+        db::add(&conn, arc.id, "Upload", "", "me").unwrap();
         let mut view = View::new("me".to_owned());
         view.load(&conn).unwrap();
 
@@ -1388,17 +1388,18 @@ mod tests {
         add_comment(&conn, "APP-2", "claude (rxb-tm)", "see #16").unwrap();
         view.on_key(&conn, KeyCode::Enter.into());
         let rows = screen(&mut view, 80, 14);
-        assert!(rows[6].starts_with(" Activity 3 ──"));
-        assert_eq!(rows[7], " me moved it to done · just now");
+        assert!(rows[6].starts_with(" Activity 4 ──"));
+        assert_eq!(rows[7], " me added it · just now");
+        assert_eq!(rows[8], " me moved it to done · just now");
         assert_eq!(
-            rows[9..11],
+            rows[10..12],
             [" claude (rxb-tm) · just now · new", "   see #16"]
         );
 
         press(&mut view, &conn, "jd");
         assert!(matches!(view.mode, Mode::List));
         press(&mut view, &conn, "Gdd");
-        assert_eq!(view.page.as_ref().unwrap().activity.len(), 2);
+        assert_eq!(view.page.as_ref().unwrap().activity.len(), 3);
 
         press(&mut view, &conn, "ggdd");
         assert!(view.page.is_none());

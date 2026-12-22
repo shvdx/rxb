@@ -39,6 +39,7 @@ pub struct Activity {
 }
 
 pub enum Entry {
+    Added,
     Comment(String),
     State(State),
 }
@@ -97,13 +98,14 @@ fn init(conn: &Connection) -> Result<()> {
 mod migrations {
     use rusqlite::{Connection, Result, Transaction, TransactionBehavior};
 
-    const MIGRATIONS: [&str; 6] = [
+    const MIGRATIONS: [&str; 7] = [
         include_str!("../migrations/1_tables.sql"),
         include_str!("../migrations/2_deleted.sql"),
         include_str!("../migrations/3_position.sql"),
         include_str!("../migrations/4_notes.sql"),
         include_str!("../migrations/5_activity.sql"),
         include_str!("../migrations/6_seen.sql"),
+        include_str!("../migrations/7_added.sql"),
     ];
 
     pub fn run(conn: &Connection) -> Result<()> {
@@ -196,15 +198,24 @@ fn project_from(row: &Row<'_>, first: usize) -> Result<Project> {
     })
 }
 
-pub fn add(conn: &Connection, project: i64, title: &str) -> Result<i64> {
-    conn.query_row(
-        "INSERT INTO task (project, num, title, updated, position)
-         VALUES (?1, (SELECT COALESCE(MAX(num), 0) + 1 FROM task WHERE project = ?1), ?2,
+pub fn add(conn: &Connection, project: i64, title: &str, notes: &str, author: &str) -> Result<i64> {
+    let change = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+
+    let (row_id, num): (i64, i64) = change.query_row(
+        "INSERT INTO task (project, num, title, notes, updated, position)
+         VALUES (?1, (SELECT COALESCE(MAX(num), 0) + 1 FROM task WHERE project = ?1), ?2, ?3,
                  unixepoch(), (SELECT COALESCE(MAX(position), 0) + 1 FROM task))
-         RETURNING num",
-        params![project, title],
-        |row| row.get(0),
-    )
+         RETURNING id, num",
+        params![project, title, notes],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    change.execute(
+        "INSERT INTO activity (task, author, state, added) VALUES (?1, ?2, ?3, 1)",
+        params![row_id, author, State::Backlog],
+    )?;
+
+    change.commit()?;
+    Ok(num)
 }
 
 pub fn open_tasks(conn: &Connection, me: &str) -> Result<Vec<Task>> {
@@ -316,12 +327,13 @@ fn state_of(conn: &Connection, key: &str, num: u32) -> Result<Option<(i64, State
 
 pub fn activity(conn: &Connection, row_id: i64, me: &str) -> Result<Vec<Activity>> {
     let mut query = conn.prepare(
-        "SELECT id, author, at, comment, state, seen = 0 AND author <> ?2
+        "SELECT id, author, at, comment, state, seen = 0 AND author <> ?2, added
          FROM activity WHERE task = ?1 ORDER BY id",
     )?;
 
     let activity = query.query_map(params![row_id, me], |row| {
         let comment: Option<String> = row.get(3)?;
+        let is_added: bool = row.get(6)?;
 
         Ok(Activity {
             id: row.get(0)?,
@@ -330,6 +342,7 @@ pub fn activity(conn: &Connection, row_id: i64, me: &str) -> Result<Vec<Activity
             is_unread: row.get(5)?,
             entry: match comment {
                 Some(text) => Entry::Comment(text),
+                None if is_added => Entry::Added,
                 None => Entry::State(row.get(4)?),
             },
         })
@@ -453,7 +466,7 @@ mod tests {
 
         register(&conn, "ONE", "one", "/one").unwrap();
         let project = project_at(&conn, "/one").unwrap().unwrap();
-        add(&conn, project.id, "a").unwrap();
+        add(&conn, project.id, "a", "", "me").unwrap();
 
         for state in [State::Doing, State::Done, State::Next] {
             assert!(set_state(&conn, "ONE", 1, state, "me").unwrap());
@@ -476,7 +489,7 @@ mod tests {
 
         register(&conn, "ONE", "one", "/one").unwrap();
         let project = project_at(&conn, "/one").unwrap().unwrap();
-        add(&conn, project.id, "a").unwrap();
+        add(&conn, project.id, "a", "", "me").unwrap();
         conn.execute_batch("UPDATE task SET updated = 100;")
             .unwrap();
 
@@ -502,8 +515,8 @@ mod tests {
 
         register(&conn, "ONE", "one", "/one").unwrap();
         let project = project_at(&conn, "/one").unwrap().unwrap();
-        add(&conn, project.id, "a").unwrap();
-        add(&conn, project.id, "b").unwrap();
+        add(&conn, project.id, "a", "", "me").unwrap();
+        add(&conn, project.id, "b", "", "me").unwrap();
 
         assert!(delete(&conn, "ONE", 2).unwrap());
 
@@ -511,7 +524,7 @@ mod tests {
         assert!(!set_state(&conn, "ONE", 2, State::Done, "me").unwrap());
         assert!(!set_title(&conn, "ONE", 2, "c").unwrap());
         assert_eq!(open_tasks(&conn, "me").unwrap().len(), 1);
-        assert_eq!(add(&conn, project.id, "d").unwrap(), 3);
+        assert_eq!(add(&conn, project.id, "d", "", "me").unwrap(), 3);
     }
 
     #[test]
@@ -545,7 +558,7 @@ mod tests {
         init(&conn).unwrap();
         register(&conn, "ONE", "one", "/one").unwrap();
         let project = project_at(&conn, "/one").unwrap().unwrap();
-        add(&conn, project.id, "a").unwrap();
+        add(&conn, project.id, "a", "", "me").unwrap();
 
         set_state(&conn, "ONE", 1, State::Doing, "me").unwrap();
         set_state(&conn, "ONE", 1, State::Doing, "me").unwrap();
@@ -554,12 +567,14 @@ mod tests {
         assert!(add_comment(&conn, "ONE", 1, &"x".repeat(33), "too long").is_err());
 
         let seen = activity(&conn, 1, "me").unwrap();
-        assert_eq!(seen.len(), 2);
-        assert!(matches!(seen[0].entry, Entry::State(State::Doing)));
-        assert_eq!(seen[1].author, "claude (rxb-tm)");
+        assert_eq!(seen.len(), 3);
+        assert!(matches!(seen[0].entry, Entry::Added));
+        assert!(matches!(seen[1].entry, Entry::State(State::Doing)));
+        assert_eq!(seen[2].author, "claude (rxb-tm)");
 
         assert_eq!(delete_comment(&conn, seen[0].id).unwrap(), 0);
-        assert_eq!(delete_comment(&conn, seen[1].id).unwrap(), 1);
+        assert_eq!(delete_comment(&conn, seen[1].id).unwrap(), 0);
+        assert_eq!(delete_comment(&conn, seen[2].id).unwrap(), 1);
     }
 
     #[test]
@@ -568,7 +583,7 @@ mod tests {
         init(&conn).unwrap();
         register(&conn, "ONE", "one", "/one").unwrap();
         let project = project_at(&conn, "/one").unwrap().unwrap();
-        add(&conn, project.id, "a").unwrap();
+        add(&conn, project.id, "a", "", "me").unwrap();
         let is_unread = || all_tasks(&conn, "me").unwrap()[0].is_unread;
 
         add_comment(&conn, "ONE", 1, "me", "mine").unwrap();
@@ -577,7 +592,7 @@ mod tests {
         add_comment(&conn, "ONE", 1, "claude", "theirs").unwrap();
         assert!(is_unread());
 
-        let newest = activity(&conn, 1, "me").unwrap()[1].id;
+        let newest = activity(&conn, 1, "me").unwrap()[2].id;
         set_state(&conn, "ONE", 1, State::Done, "claude").unwrap();
         mark_read(&conn, 1, newest).unwrap();
         assert!(is_unread());
@@ -591,6 +606,25 @@ mod tests {
     }
 
     #[test]
+    fn a_task_added_by_someone_else_is_unread() {
+        let conn = Connection::open_in_memory().unwrap();
+        init(&conn).unwrap();
+        register(&conn, "ONE", "one", "/one").unwrap();
+        let project = project_at(&conn, "/one").unwrap().unwrap();
+
+        add(&conn, project.id, "a", "", "me").unwrap();
+        add(&conn, project.id, "b", "why", "claude").unwrap();
+        assert!(add(&conn, project.id, "c", "", &"x".repeat(33)).is_err());
+
+        let tasks = open_tasks(&conn, "me").unwrap();
+        let seen: Vec<_> = tasks
+            .iter()
+            .map(|task| (task.title.as_str(), task.notes.as_str(), task.is_unread))
+            .collect();
+        assert_eq!(seen, [("a", "", false), ("b", "why", true)]);
+    }
+
+    #[test]
     fn numbers_count_per_project() {
         let conn = Connection::open_in_memory().unwrap();
         init(&conn).unwrap();
@@ -600,9 +634,9 @@ mod tests {
         let one = project_at(&conn, "/one").unwrap().unwrap();
         let two = project_at(&conn, "/two").unwrap().unwrap();
 
-        assert_eq!(add(&conn, one.id, "a").unwrap(), 1);
-        assert_eq!(add(&conn, one.id, "b").unwrap(), 2);
-        assert_eq!(add(&conn, two.id, "c").unwrap(), 1);
+        assert_eq!(add(&conn, one.id, "a", "", "me").unwrap(), 1);
+        assert_eq!(add(&conn, one.id, "b", "", "me").unwrap(), 2);
+        assert_eq!(add(&conn, two.id, "c", "", "me").unwrap(), 1);
     }
 
     #[test]
