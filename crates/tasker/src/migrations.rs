@@ -1,8 +1,9 @@
 use rusqlite::{Connection, Result, Transaction, TransactionBehavior};
 
-const MIGRATIONS: [&str; 2] = [
+const MIGRATIONS: [&str; 3] = [
     include_str!("../migrations/1_tables.sql"),
     include_str!("../migrations/2_deleted.sql"),
+    include_str!("../migrations/3_position.sql"),
 ];
 
 pub fn run(conn: &Connection) -> Result<()> {

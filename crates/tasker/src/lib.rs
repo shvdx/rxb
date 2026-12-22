@@ -273,6 +273,7 @@ mod tests {
 
     fn task(id: &str, title: &str, state: State) -> Task {
         Task {
+            row_id: 0,
             id: id.to_owned(),
             title: title.to_owned(),
             project: Project {

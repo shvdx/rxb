@@ -30,7 +30,7 @@ use crate::{
 
 const REFRESH: Duration = Duration::from_secs(1);
 const KEYS: [&str; 2] = [
-    " j/k move · a add · e edit · x delete · p project · q quit",
+    " j/k move · J/K reorder · a add · e edit · x delete · p project · q quit",
     " b backlog · n next · s doing · d done",
 ];
 const CHOOSE_KEYS: &str = " j/k move · enter choose · esc cancel";
@@ -193,6 +193,8 @@ impl Today {
             KeyCode::Char('q') => return false,
             KeyCode::Char('j') | KeyCode::Down => self.pick(self.picked + 1),
             KeyCode::Char('k') | KeyCode::Up => self.pick(self.picked.saturating_sub(1)),
+            KeyCode::Char('J') => self.reorder(conn, self.picked.checked_add(1)),
+            KeyCode::Char('K') => self.reorder(conn, self.picked.checked_sub(1)),
             KeyCode::Char('a') => self.start_add(conn),
             KeyCode::Char('e') => self.start_edit(),
             KeyCode::Char('x') => self.start_delete(),
@@ -209,6 +211,27 @@ impl Today {
 
     fn pick(&mut self, index: usize) {
         self.picked = index.min(self.tasks.len().saturating_sub(1));
+    }
+
+    fn reorder(&mut self, conn: &Connection, neighbour: Option<usize>) {
+        let Some(task) = self.tasks.get(self.picked) else {
+            return;
+        };
+
+        if task.state == State::Done {
+            self.action_error = Some("done tasks stay sorted by finish time".to_owned());
+            return;
+        }
+
+        let other = neighbour.and_then(|index| self.tasks.get(index));
+        let Some(other) = other.filter(|other| other.state == task.state) else {
+            return;
+        };
+
+        match db::swap(conn, task.row_id, other.row_id) {
+            Ok(()) => self.refresh(conn),
+            Err(err) => self.action_error = Some(err.to_string()),
+        }
     }
 
     fn move_picked(&mut self, conn: &Connection, state: State) {
@@ -760,6 +783,33 @@ mod tests {
         assert_eq!(today.tasks.len(), 1);
         assert_eq!(today.tasks[today.picked].id, "APP-2");
         assert!(today.tasks[0].state == State::Backlog);
+    }
+
+    #[test]
+    fn tasks_can_be_reordered_within_their_group() {
+        let conn = conn_with(&["a", "b", "c"]);
+        let mut today = Today::default();
+        today.load(&conn).unwrap();
+
+        press(&mut today, &conn, "KJ");
+        assert_eq!(titles(&today), ["b", "a", "c"]);
+        assert_eq!(today.picked, 1);
+
+        press(&mut today, &conn, "JJ");
+        assert_eq!(titles(&today), ["b", "c", "a"]);
+
+        press(&mut today, &conn, "kknjjn");
+        assert_eq!(titles(&today), ["b", "a", "c"]);
+        assert_eq!(today.count(State::Next), 2);
+
+        press(&mut today, &conn, "J");
+        assert_eq!(titles(&today), ["b", "a", "c"]);
+    }
+
+    fn titles(today: &Today) -> Vec<&str> {
+        let titles = today.tasks.iter().map(|task| task.title.as_str());
+
+        titles.collect()
     }
 
     #[test]

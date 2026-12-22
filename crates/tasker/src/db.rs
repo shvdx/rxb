@@ -2,7 +2,7 @@ use std::path::Path;
 
 use clap::ValueEnum;
 use rusqlite::{
-    Connection, OptionalExtension, Result, Row, params,
+    Connection, OptionalExtension, Result, Row, Transaction, TransactionBehavior, params,
     types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, ValueRef},
 };
 
@@ -16,6 +16,7 @@ pub struct Project {
 }
 
 pub struct Task {
+    pub row_id: i64,
     pub id: String,
     pub title: String,
     pub project: Project,
@@ -117,9 +118,9 @@ fn project_from(row: &Row<'_>, first: usize) -> Result<Project> {
 
 pub fn add(conn: &Connection, project: i64, title: &str) -> Result<i64> {
     conn.query_row(
-        "INSERT INTO task (project, num, title, updated)
+        "INSERT INTO task (project, num, title, updated, position)
          VALUES (?1, (SELECT COALESCE(MAX(num), 0) + 1 FROM task WHERE project = ?1), ?2,
-                 unixepoch())
+                 unixepoch(), (SELECT COALESCE(MAX(position), 0) + 1 FROM task))
          RETURNING num",
         params![project, title],
         |row| row.get(0),
@@ -130,12 +131,12 @@ pub fn recent_tasks(conn: &Connection) -> Result<Vec<Task>> {
     let mut query = conn.prepare(
         "SELECT p.key || '-' || t.num, t.title, t.state,
                 strftime('%Y-%m-%d %H:%M', t.updated, 'unixepoch', 'localtime'),
-                p.id, p.key, p.name
+                p.id, p.key, p.name, t.id
          FROM task t JOIN project p ON p.id = t.project
          WHERE t.deleted_at IS NULL
            AND (t.state <> 'done'
                 OR t.done_at >= unixepoch('now', 'localtime', 'start of day', '-1 day', 'utc'))
-         ORDER BY t.done_at DESC, t.id",
+         ORDER BY t.done_at DESC, t.position",
     )?;
 
     let tasks = query.query_map([], |row| {
@@ -145,6 +146,7 @@ pub fn recent_tasks(conn: &Connection) -> Result<Vec<Task>> {
             state: row.get(2)?,
             updated: row.get(3)?,
             project: project_from(row, 4)?,
+            row_id: row.get(7)?,
         })
     })?;
 
@@ -160,6 +162,8 @@ pub fn set_state(conn: &Connection, key: &str, num: u32, state: State) -> Result
         "UPDATE task
          SET state = ?3,
              updated = CASE WHEN state = ?3 THEN updated ELSE unixepoch() END,
+             position = CASE WHEN state = ?3 THEN position
+                             ELSE (SELECT MAX(position) + 1 FROM task) END,
              done_at = CASE WHEN ?3 = 'done' THEN COALESCE(done_at, unixepoch()) END
          WHERE num = ?2 AND project = (SELECT id FROM project WHERE key = ?1)
            AND deleted_at IS NULL",
@@ -167,6 +171,31 @@ pub fn set_state(conn: &Connection, key: &str, num: u32, state: State) -> Result
     )?;
 
     Ok(changed == 1)
+}
+
+pub fn swap(conn: &Connection, first: i64, second: i64) -> Result<()> {
+    let change = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+
+    let first_position = position_of(&change, first)?;
+    let second_position = position_of(&change, second)?;
+
+    set_position(&change, first, second_position)?;
+    set_position(&change, second, first_position)?;
+
+    change.commit()
+}
+
+fn position_of(conn: &Connection, row_id: i64) -> Result<i64> {
+    conn.query_row("SELECT position FROM task WHERE id = ?1", [row_id], |row| {
+        row.get(0)
+    })
+}
+
+fn set_position(conn: &Connection, row_id: i64, position: i64) -> Result<usize> {
+    conn.execute(
+        "UPDATE task SET position = ?2 WHERE id = ?1",
+        [row_id, position],
+    )
 }
 
 pub fn set_title(conn: &Connection, key: &str, num: u32, title: &str) -> Result<bool> {
