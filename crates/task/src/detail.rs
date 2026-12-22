@@ -56,9 +56,12 @@ pub fn about(task: &Task) -> String {
 pub fn state_name(state: State) -> &'static str {
     match state {
         State::Backlog => "backlog",
-        State::Next => "up next",
-        State::Doing => "in progress",
+        State::Todo => "todo",
+        State::Progress => "in progress",
+        State::Review => "in review",
         State::Done => "done",
+        State::Canceled => "canceled",
+        State::Duplicate => "duplicate",
     }
 }
 
@@ -87,6 +90,39 @@ fn note_rows(notes: &str, width: usize) -> Vec<String> {
 
 pub fn wrap(line: &str, width: usize) -> Vec<String> {
     let line = line.replace('\t', "    ").replace(char::is_control, " ");
+    let indent = indent_of(&line);
+
+    if indent == 0 || indent * 2 > width {
+        return wrap_words(&line, width);
+    }
+
+    let (start, text) = line.split_at(indent);
+    let rows = wrap_words(text, width - indent).into_iter().enumerate();
+
+    rows.map(|(index, row)| match index {
+        0 => format!("{start}{row}"),
+        _ => format!("{}{row}", " ".repeat(indent)),
+    })
+    .collect()
+}
+
+fn indent_of(line: &str) -> usize {
+    let text = line.trim_start_matches(' ');
+    let number = text.trim_start_matches(|letter: char| letter.is_ascii_digit());
+    let digits = text.len() - number.len();
+
+    let marker = if text.starts_with("- ") || text.starts_with("* ") {
+        2
+    } else if digits > 0 && number.starts_with(". ") {
+        digits + 2
+    } else {
+        0
+    };
+
+    line.len() - text.len() + marker
+}
+
+fn wrap_words(line: &str, width: usize) -> Vec<String> {
     let mut rows = Vec::new();
     let mut row = String::new();
 
@@ -120,6 +156,18 @@ mod tests {
         assert_eq!(wrap("a verylongword", 6), ["a ", "verylo", "ngword"]);
         assert_eq!(wrap("日本語", 4), ["日本", "語"]);
         assert_eq!(wrap("", 4), [""]);
+    }
+
+    #[test]
+    fn list_items_wrap_under_their_text() {
+        assert_eq!(wrap("- fix the crash", 10), ["- fix the ", "  crash"]);
+        assert_eq!(
+            wrap("  12. fix the crash", 15),
+            ["  12. fix the ", "      crash"]
+        );
+        assert_eq!(wrap("- fix", 3), ["- ", "fix"]);
+        assert_eq!(wrap("-fix the crash", 9), ["-fix the ", "crash"]);
+        assert_eq!(wrap("   ", 9), ["   "]);
     }
 
     #[test]

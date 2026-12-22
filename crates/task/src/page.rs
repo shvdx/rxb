@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use ratatui::{
-    style::{Style, Stylize},
+    style::{Color, Style, Stylize},
     text::{Line, Span},
 };
 use unicode_width::UnicodeWidthStr;
@@ -13,23 +13,29 @@ use crate::{
     view::{UNREAD_COLOR, color_of},
 };
 
+const TEXT_WIDTH_MAX: usize = 100;
+
+const AUTHOR_COLORS: [Color; 4] = [Color::Magenta, Color::Blue, Color::Green, Color::Yellow];
+
 pub struct Page {
     pub task: Task,
     pub activity: Vec<Activity>,
     pub picked: usize,
     pub top: usize,
+    me: String,
     fresh: Vec<i64>,
     items: Vec<Range<usize>>,
     height: usize,
 }
 
 impl Page {
-    pub fn new(task: Task, activity: Vec<Activity>) -> Page {
+    pub fn new(task: Task, activity: Vec<Activity>, me: &str) -> Page {
         let mut page = Page {
             task,
             activity: Vec::new(),
             picked: 0,
             top: 0,
+            me: me.to_owned(),
             fresh: Vec::new(),
             items: Vec::new(),
             height: 0,
@@ -147,23 +153,52 @@ impl Page {
 
     fn lines(&mut self, width: usize) -> Vec<Line<'static>> {
         let room = width.saturating_sub(2);
-        let mut lines = task_lines(&self.task, room);
+        let text_room = room.min(TEXT_WIDTH_MAX);
+        let mut lines = task_lines(&self.task, text_room);
 
         lines.extend([Line::default(), activity_heading(self.activity.len(), room)]);
         self.items.clear();
         self.items.push(0..lines.len());
+        let others = self.others();
 
         for (index, activity) in self.activity.iter().enumerate() {
+            let before = index.checked_sub(1).map(|index| &self.activity[index]);
+
+            if before.is_some_and(|before| before.is_comment() || activity.is_comment()) {
+                lines.push(Line::default());
+            }
+
             let start = lines.len();
             let mark = if self.picked == index + 1 { "▌" } else { " " };
             let is_new = self.fresh.contains(&activity.id);
 
-            lines.extend(activity_lines(activity, mark, is_new, room));
+            let color = author_color(&others, &activity.author);
+            lines.extend(activity_lines(activity, color, mark, is_new, text_room));
             self.items.push(start..lines.len());
         }
 
         lines
     }
+
+    fn others(&self) -> Vec<String> {
+        let mut others: Vec<String> = Vec::new();
+
+        for Activity { author, .. } in &self.activity {
+            if *author != self.me && !others.contains(author) {
+                others.push(author.clone());
+            }
+        }
+
+        others
+    }
+}
+
+fn author_color(others: &[String], author: &str) -> Color {
+    let index = others.iter().position(|name| name == author);
+
+    index.map_or(Color::Reset, |index| {
+        AUTHOR_COLORS[index % AUTHOR_COLORS.len()]
+    })
 }
 
 fn task_lines(task: &Task, room: usize) -> Vec<Line<'static>> {
@@ -187,7 +222,7 @@ fn task_lines(task: &Task, room: usize) -> Vec<Line<'static>> {
 
 fn activity_heading(count: usize, room: usize) -> Line<'static> {
     if count == 0 {
-        return Line::styled(" no activity yet, press c to comment", theme::muted());
+        return Line::styled(" no activity yet, press m to comment", theme::muted());
     }
 
     let name = format!(" Activity {count} ");
@@ -201,16 +236,22 @@ fn activity_heading(count: usize, room: usize) -> Line<'static> {
 
 fn activity_lines(
     activity: &Activity,
+    color: Color,
     mark: &str,
     is_new: bool,
     room: usize,
 ) -> Vec<Line<'static>> {
-    let author = Span::from(activity.author.clone()).bold();
+    let author = Span::from(activity.author.clone()).fg(color);
     let age = Span::styled(format!(" · {}", ago(activity.at)), theme::muted());
     let mark = Span::from(mark.to_owned());
     let new = Span::from(if is_new { " · new" } else { "" }).fg(UNREAD_COLOR);
 
     match &activity.entry {
+        Entry::Added => {
+            let added = Span::styled(" added it", theme::muted());
+
+            vec![Line::from(vec![mark, author, added, age, new])]
+        }
         Entry::State(state) => {
             let moved = Span::styled(" moved it to ", theme::muted());
             let state = Span::styled(state_name(*state), Style::new().fg(color_of(*state)));
@@ -221,9 +262,12 @@ fn activity_lines(
             let rows = text
                 .lines()
                 .flat_map(|line| wrap(line, room.saturating_sub(2)));
-            let mut lines = vec![Line::from(vec![mark.clone(), author, age, new])];
+            let mut lines = vec![Line::from(vec![mark.clone(), author.bold(), age, new])];
 
-            lines.extend(rows.map(|row| Line::from(vec![mark.clone(), format!("  {row}").into()])));
+            lines.extend(rows.map(|row| {
+                let bar = Span::from("│ ").fg(color);
+                Line::from(vec![mark.clone(), bar, row.into()])
+            }));
             lines
         }
     }
@@ -246,7 +290,7 @@ mod tests {
                 key: "APP".to_owned(),
                 name: "app".to_owned(),
             },
-            state: State::Doing,
+            state: State::Progress,
             created: String::new(),
             updated: 0,
             notes: "1\n2\n3\n4".to_owned(),
@@ -260,7 +304,40 @@ mod tests {
             entry: Entry::Comment((*text).to_owned()),
         });
 
-        Page::new(task, comments.collect())
+        Page::new(task, comments.collect(), "me")
+    }
+
+    #[test]
+    fn comments_stand_apart_and_others_have_colors() {
+        let mut page = page(&["look", "done"]);
+        page.activity[1].author = "claude".to_owned();
+        let moves = [State::Progress, State::Done].map(|state| Activity {
+            id: 1,
+            author: "codex".to_owned(),
+            at: 0,
+            is_unread: false,
+            entry: Entry::State(state),
+        });
+        page.activity.extend(moves);
+
+        let lines = page.lines(40);
+        let rows: Vec<String> = lines[9..].iter().map(Line::to_string).collect();
+        let starts = rows.iter().map(|row| row.split(" · ").next().unwrap());
+        let expected = [
+            " me",
+            " │ look",
+            "",
+            " claude",
+            " │ done",
+            "",
+            " codex moved it to in progress",
+            " codex moved it to done",
+        ];
+        assert_eq!(starts.collect::<Vec<_>>(), expected);
+
+        let colors = [9, 12, 15].map(|row: usize| lines[row].spans[1].style.fg);
+        let expected = [Color::Reset, Color::Magenta, Color::Blue].map(Some);
+        assert_eq!(colors, expected);
     }
 
     #[test]
@@ -294,13 +371,13 @@ mod tests {
         assert_eq!((page.picked, page.top), (1, 12));
 
         page.down();
-        assert_eq!((page.picked, page.top), (2, 14));
+        assert_eq!((page.picked, page.top), (2, 15));
 
         page.go_bottom();
         page.down();
         page.half_down();
         page.visible_lines(40, 4);
-        assert_eq!((page.picked, page.top), (2, 14));
+        assert_eq!((page.picked, page.top), (2, 15));
 
         for _ in 0..20 {
             page.up();

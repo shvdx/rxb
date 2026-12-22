@@ -19,16 +19,21 @@ mod view;
 
 use db::{Activity, Entry, Project, State, Task};
 
-const GROUPS: [(&str, State); 4] = [
-    ("In progress", State::Doing),
-    ("Up next", State::Next),
+const GROUPS: [(&str, State); 7] = [
+    ("In review", State::Review),
+    ("In progress", State::Progress),
+    ("Todo", State::Todo),
     ("Backlog", State::Backlog),
     ("Done", State::Done),
+    ("Canceled", State::Canceled),
+    ("Duplicate", State::Duplicate),
 ];
 
 const NO_PROJECT: &str = "no project here, run `rxb task init <KEY>` in its top folder";
 
 const AUTHOR_LENGTH_MAX: usize = 32;
+
+const AGENT_MARKS: [&str; 2] = ["AI_AGENT", "CLAUDECODE"];
 
 const COMMENT_BYTES_MAX: u64 = 16 * 1024;
 
@@ -42,6 +47,10 @@ pub enum Cmd {
     },
     Add {
         title: String,
+        #[arg(long, allow_hyphen_values = true)]
+        notes: Option<String>,
+        #[arg(long, value_parser = author)]
+        by: Option<String>,
     },
     Ls,
     Show {
@@ -70,21 +79,28 @@ pub fn run(cmd: Option<Cmd>) -> io::Result<()> {
 
     match cmd {
         Cmd::Init { key, name } => init(&conn, &key, name),
-        Cmd::Add { title } => {
-            println!("{}", add_task(&conn, &current_project(&conn)?, &title)?);
+        Cmd::Add { title, notes, by } => {
+            let author = checked_author(by, &login_name(), is_agent())?;
+            let project = current_project(&conn)?;
+            let notes = notes.unwrap_or_default();
+
+            println!("{}", add_task(&conn, &project, &title, &notes, &author)?);
             Ok(())
         }
         Cmd::Ls => ls(&conn),
         Cmd::Show { id } => show(&conn, &id),
         Cmd::Comment { id, text, by } => {
+            let author = checked_author(by, &login_name(), is_agent())?;
             let text = text.map_or_else(piped_text, Ok)?;
-            let author = by.unwrap_or_else(login_name);
 
             println!("commented on {}", add_comment(&conn, &id, &author, &text)?);
             Ok(())
         }
         Cmd::Mv { id, state, by } => {
-            let author = by.unwrap_or_else(login_name);
+            let me = login_name();
+            let author = checked_author(by, &me, is_agent())?;
+            check_mover(&conn, &id, state, &author, &me)?;
+
             let id = move_task(&conn, &id, state, &author)?;
 
             println!("{id} => {}", state.as_str());
@@ -131,9 +147,16 @@ fn folder_name(root: &str) -> String {
         .map_or_else(|| root.to_owned(), |name| name.to_string_lossy().into())
 }
 
-fn add_task(conn: &Connection, project: &Project, title: &str) -> io::Result<String> {
+fn add_task(
+    conn: &Connection,
+    project: &Project,
+    title: &str,
+    notes: &str,
+    author: &str,
+) -> io::Result<String> {
     let title = checked_title(title)?;
-    let num = db::add(conn, project.id, title).map_err(io::Error::other)?;
+    let notes = trimmed_notes(notes);
+    let num = db::add(conn, project.id, title, notes, author).map_err(io::Error::other)?;
 
     Ok(format!("{}-{num}", project.key))
 }
@@ -302,6 +325,25 @@ fn author(name: &str) -> Result<String, String> {
     Ok(name.to_owned())
 }
 
+fn is_agent() -> bool {
+    AGENT_MARKS
+        .iter()
+        .any(|name| env::var_os(name).is_some_and(|mark| !mark.is_empty()))
+}
+
+fn checked_author(by: Option<String>, me: &str, is_agent: bool) -> io::Result<String> {
+    match by {
+        None if is_agent => Err(io::Error::other(
+            "an agent has to say who it is, with --by <NAME>",
+        )),
+        Some(name) if is_agent && name == me => Err(io::Error::other(format!(
+            "{me} is the user, an agent needs its own name in --by"
+        ))),
+        Some(name) => Ok(name),
+        None => Ok(me.to_owned()),
+    }
+}
+
 fn login_name() -> String {
     let names = ["USER", "USERNAME"].into_iter();
     let found = names
@@ -341,6 +383,7 @@ fn task_text(task: &Task, activity: &[Activity]) -> String {
         let age = ago(*at);
 
         text.push_str(&match entry {
+            Entry::Added => format!("\n{author} added it · {age}\n"),
             Entry::State(state) => {
                 let state = detail::state_name(*state);
                 format!("\n{author} moved it to {state} · {age}\n")
@@ -397,6 +440,37 @@ fn add_comment(conn: &Connection, id: &str, author: &str, text: &str) -> io::Res
     found_id(found, &key, num)
 }
 
+fn check_mover(
+    conn: &Connection,
+    id: &str,
+    state: State,
+    author: &str,
+    me: &str,
+) -> io::Result<()> {
+    if author == me {
+        return Ok(());
+    }
+
+    let (key, num) = parse_id(id)?;
+    let current = db::state_of(conn, &key, num).map_err(io::Error::other)?;
+
+    if current.is_none_or(|(_, current)| others_may_move(current, state)) {
+        return Ok(());
+    }
+
+    Err(io::Error::other(format!(
+        "{author} can only move a task to review, or from backlog to todo, the rest is up to {me}"
+    )))
+}
+
+fn others_may_move(current: State, target: State) -> bool {
+    match target {
+        State::Review => true,
+        State::Todo => matches!(current, State::Backlog | State::Todo),
+        _ => false,
+    }
+}
+
 fn move_task(conn: &Connection, id: &str, state: State, author: &str) -> io::Result<String> {
     let (key, num) = parse_id(id)?;
     let found = db::set_state(conn, &key, num, state, author).map_err(io::Error::other)?;
@@ -423,22 +497,19 @@ fn save_text(conn: &Connection, id: &str, text: &str) -> io::Result<()> {
 }
 
 fn split_text(text: &str) -> (&str, &str) {
-    let (title, mut notes) = text.split_once('\n').unwrap_or((text, ""));
+    let (title, notes) = text.split_once('\n').unwrap_or((text, ""));
 
+    (title, trimmed_notes(notes))
+}
+
+fn trimmed_notes(mut notes: &str) -> &str {
     while let Some((line, rest)) = notes.split_once('\n')
         && line.trim().is_empty()
     {
         notes = rest;
     }
 
-    (title, notes.trim_end())
-}
-
-fn delete_task(conn: &Connection, id: &str) -> io::Result<String> {
-    let (key, num) = parse_id(id)?;
-    let found = db::delete(conn, &key, num).map_err(io::Error::other)?;
-
-    found_id(found, &key, num)
+    notes.trim_end()
 }
 
 fn parse_id(id: &str) -> io::Result<(String, u32)> {
@@ -486,6 +557,8 @@ fn env_dir(name: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    use clap::ValueEnum;
+
     use super::*;
 
     fn task(id: &str, title: &str, state: State) -> Task {
@@ -510,7 +583,7 @@ mod tests {
     fn groups_come_in_order_and_empty_ones_are_left_out() {
         let tasks = [
             task("APP-1", "日本", State::Backlog),
-            task("APP-10", "Login", State::Doing),
+            task("APP-10", "Login", State::Progress),
         ];
 
         let expected = "In progress 1\n  APP-10   Login   app   2026-12-20   just now\n\n\
@@ -529,10 +602,11 @@ mod tests {
 
     #[test]
     fn show_prints_notes_and_activity() {
-        let mut task = task("APP-1", "Login", State::Doing);
+        let mut task = task("APP-1", "Login", State::Progress);
         task.notes = "one\n\ntwo\u{1b}[31m".to_owned();
         let activity = [
-            Entry::State(State::Doing),
+            Entry::Added,
+            Entry::State(State::Progress),
             Entry::Comment("a\nb".to_owned()),
         ]
         .map(|entry| Activity {
@@ -546,9 +620,49 @@ mod tests {
         let expected = "Login\n\
                         APP-1 · in progress · app · created 2026-12-20 · updated just now\n\
                         \none\n\ntwo [31m\n\
+                        \nme added it · just now\n\
                         \nme moved it to in progress · just now\n\
                         \nme · just now\n  a\n  b\n";
         assert_eq!(task_text(&task, &activity), expected);
+    }
+
+    #[test]
+    fn agents_need_a_name_of_their_own() {
+        let author =
+            |by: Option<&str>, is_agent| checked_author(by.map(str::to_owned), "me", is_agent).ok();
+
+        assert_eq!(author(None, false).as_deref(), Some("me"));
+        assert_eq!(author(Some("me"), false).as_deref(), Some("me"));
+        assert_eq!(author(Some("claude"), false).as_deref(), Some("claude"));
+
+        assert_eq!(author(None, true), None);
+        assert_eq!(author(Some("me"), true), None);
+        assert_eq!(author(Some("claude"), true).as_deref(), Some("claude"));
+    }
+
+    #[test]
+    fn others_can_only_queue_a_task_or_hand_it_over() {
+        let conn = db::open(":memory:".as_ref()).unwrap();
+        db::register(&conn, "APP", "app", "/app").unwrap();
+        let project = db::project_at(&conn, "/app").unwrap().unwrap();
+        db::add(&conn, project.id, "a", "", "me").unwrap();
+
+        for current in State::value_variants() {
+            move_task(&conn, "APP-1", *current, "me").unwrap();
+
+            for target in State::value_variants() {
+                let is_allowed =
+                    |author| check_mover(&conn, "APP-1", *target, author, "me").is_ok();
+                let expected = match target {
+                    State::Review => true,
+                    State::Todo => [State::Backlog, State::Todo].contains(current),
+                    _ => false,
+                };
+
+                assert!(is_allowed("me"));
+                assert_eq!(is_allowed("claude"), expected);
+            }
+        }
     }
 
     #[test]

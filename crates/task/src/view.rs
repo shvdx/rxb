@@ -27,7 +27,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use crate::{
     Columns, GROUPS, NO_PROJECT, add_comment, add_task, ago, current_project,
     db::{self, Entry, Project, State, Task},
-    delete_task, detail, editor, frame,
+    detail, editor, frame,
     input::Input,
     login_name, move_task, pad,
     page::Page,
@@ -39,10 +39,10 @@ const LIST_HINTS: &[&str] = &[
     "j/k",
     "enter open",
     "space done",
-    "b/n/s move",
+    "c close",
+    "b/t/s/r move",
     "a add",
     "e edit",
-    "d d delete",
     "/ find",
     "p project",
     "J/K reorder",
@@ -50,11 +50,11 @@ const LIST_HINTS: &[&str] = &[
     "? help",
     "q quit",
 ];
-const DONE_HINTS: &[&str] = &[
+const CLOSED_HINTS: &[&str] = &[
     "j/k",
     "enter open",
     "space reopen",
-    "d d delete",
+    "c close as",
     "/ find",
     "p project",
     "tab tabs",
@@ -64,21 +64,23 @@ const DONE_HINTS: &[&str] = &[
 const PAGE_HINTS: &[&str] = &[
     "esc back",
     "e edit",
-    "c comment",
+    "m comment",
     "space done",
-    "b/n/s move",
-    "d d delete",
+    "c close",
+    "b/t/s/r move",
     "j/k",
+    "d d delete comment",
     "? help",
     "q quit",
 ];
-const DONE_PAGE_HINTS: &[&str] = &[
+const CLOSED_PAGE_HINTS: &[&str] = &[
     "esc back",
     "e edit",
-    "c comment",
+    "m comment",
     "space reopen",
-    "d d delete",
+    "c close as",
     "j/k",
+    "d d delete comment",
     "? help",
     "q quit",
 ];
@@ -97,16 +99,17 @@ const TITLE_WIDTH_MIN: usize = 24;
 enum Tab {
     #[default]
     Open,
-    Done,
+    Closed,
 }
 
-const TABS: [(Tab, &str); 2] = [(Tab::Open, "Open"), (Tab::Done, "Done")];
+const TABS: [(Tab, &str); 2] = [(Tab::Open, "Open"), (Tab::Closed, "Closed")];
 
 impl Tab {
     fn of(state: State) -> Tab {
-        match state {
-            State::Done => Tab::Done,
-            State::Backlog | State::Next | State::Doing => Tab::Open,
+        if state.is_closed() {
+            Tab::Closed
+        } else {
+            Tab::Open
         }
     }
 }
@@ -125,7 +128,7 @@ enum Mode {
         input: Input,
     },
     Delete {
-        doomed: Doomed,
+        comment: i64,
         name: String,
     },
     Search(Input),
@@ -156,9 +159,9 @@ impl Target {
         }
     }
 
-    fn save(&self, conn: &Connection, title: &str) -> io::Result<String> {
+    fn save(&self, conn: &Connection, title: &str, author: &str) -> io::Result<String> {
         match self {
-            Target::NewIn(project) => add_task(conn, project, title),
+            Target::NewIn(project) => add_task(conn, project, title, "", author),
             Target::TitleOf(id) => rename_task(conn, id, title),
         }
     }
@@ -168,6 +171,7 @@ enum Choice {
     ShowAll,
     Show(Project),
     AddTo(Project),
+    CloseAs(State),
 }
 
 impl Choice {
@@ -175,13 +179,9 @@ impl Choice {
         match self {
             Choice::ShowAll => ("all", "every project"),
             Choice::Show(project) | Choice::AddTo(project) => (&project.key, &project.name),
+            Choice::CloseAs(state) => (detail::state_name(*state), ""),
         }
     }
-}
-
-enum Doomed {
-    Task(String),
-    Comment(i64),
 }
 
 #[derive(Default)]
@@ -197,9 +197,9 @@ struct View {
     pending_g: bool,
     list_rows: usize,
     open_count: usize,
-    done_count: usize,
+    closed_count: usize,
     unread_open: usize,
-    unread_done: usize,
+    unread_closed: usize,
     notice: Option<String>,
     mode: Mode,
     action_error: Option<String>,
@@ -401,7 +401,8 @@ impl View {
             KeyCode::Char('G') | KeyCode::End => page.go_bottom(),
             KeyCode::Char('j') | KeyCode::Down => page.down(),
             KeyCode::Char('k') | KeyCode::Up => page.up(),
-            KeyCode::Char('c') => return After::Comment,
+            KeyCode::Char('m') => return After::Comment,
+            KeyCode::Char('d') => self.start_delete(),
             KeyCode::Char('e') => return After::EditPage,
             KeyCode::Esc => self.close_page(),
             KeyCode::Char('/' | 'a' | 'p' | 'J' | 'K') | KeyCode::Enter => {}
@@ -421,7 +422,7 @@ impl View {
         };
 
         match db::activity(conn, task.row_id, &self.author) {
-            Ok(activity) => self.page = Some(Page::new(task.clone(), activity)),
+            Ok(activity) => self.page = Some(Page::new(task.clone(), activity, &self.author)),
             Err(err) => self.action_error = Some(err.to_string()),
         }
 
@@ -462,8 +463,8 @@ impl View {
             KeyCode::Char('q') => return After::Quit,
             KeyCode::Enter => self.open_page(conn),
             KeyCode::Tab | KeyCode::BackTab => match self.tab {
-                Tab::Open => self.open_tab(conn, Tab::Done),
-                Tab::Done => self.open_tab(conn, Tab::Open),
+                Tab::Open => self.open_tab(conn, Tab::Closed),
+                Tab::Closed => self.open_tab(conn, Tab::Open),
             },
             KeyCode::Char('g') if !after_g => self.pending_g = true,
             KeyCode::Char('g') | KeyCode::Home => self.pick(0),
@@ -478,10 +479,11 @@ impl View {
             KeyCode::Char('e') => self.start_edit(),
             KeyCode::Char('p') => self.start_show(conn),
             KeyCode::Char('b') => self.move_picked(conn, State::Backlog),
-            KeyCode::Char('n') => self.move_picked(conn, State::Next),
-            KeyCode::Char('s') => self.move_picked(conn, State::Doing),
+            KeyCode::Char('t' | 'n') => self.move_picked(conn, State::Todo),
+            KeyCode::Char('s') => self.move_picked(conn, State::Progress),
+            KeyCode::Char('r') => self.move_picked(conn, State::Review),
             KeyCode::Char(' ') => self.toggle_done(conn),
-            KeyCode::Char('d') => self.start_delete(),
+            KeyCode::Char('c') => self.start_close(),
             KeyCode::Char('?') => self.mode = Mode::Help { top: 0 },
             _ => {}
         }
@@ -498,8 +500,8 @@ impl View {
             return;
         };
 
-        if task.state == State::Done {
-            self.action_error = Some("done tasks stay sorted by finish time".to_owned());
+        if task.state.is_closed() {
+            self.action_error = Some("closed tasks stay sorted by finish time".to_owned());
             return;
         }
 
@@ -518,7 +520,7 @@ impl View {
         let state = self.current().map(|task| task.state);
 
         match state {
-            Some(State::Done) => self.move_picked(conn, State::Doing),
+            Some(state) if state.is_closed() => self.move_picked(conn, State::Progress),
             Some(_) => self.move_picked(conn, State::Done),
             None => {}
         }
@@ -538,6 +540,21 @@ impl View {
             }
             Err(err) => self.action_error = Some(err.to_string()),
         }
+    }
+
+    fn start_close(&mut self) {
+        let Some(task) = self.current() else {
+            return;
+        };
+
+        let states = [State::Done, State::Canceled, State::Duplicate];
+        let picked = states.iter().position(|state| *state == task.state);
+
+        self.mode = Mode::Choose {
+            question: " close it as?",
+            choices: states.map(Choice::CloseAs).into(),
+            picked: picked.unwrap_or(0),
+        };
     }
 
     fn start_add(&mut self, conn: &Connection) {
@@ -626,6 +643,10 @@ impl View {
                 Choice::ShowAll => self.show(conn, None),
                 Choice::Show(project) => self.show(conn, Some(project)),
                 Choice::AddTo(project) => self.mode = Mode::add_to(project),
+                Choice::CloseAs(state) => {
+                    self.mode = Mode::List;
+                    self.move_picked(conn, state);
+                }
             },
             _ => {}
         }
@@ -653,7 +674,7 @@ impl View {
 
         match code {
             KeyCode::Esc => self.mode = Mode::List,
-            KeyCode::Enter => match target.save(conn, input.text()) {
+            KeyCode::Enter => match target.save(conn, input.text(), &self.author) {
                 Ok(id) => {
                     self.mode = Mode::List;
                     self.refresh(conn);
@@ -676,45 +697,34 @@ impl View {
     fn start_delete(&mut self) {
         let picked = self.page.as_ref().and_then(Page::picked_activity);
 
-        if let Some(activity) = picked {
-            match &activity.entry {
-                Entry::Comment(text) => {
-                    let first = text.lines().next().unwrap_or_default();
-
-                    self.mode = Mode::Delete {
-                        doomed: Doomed::Comment(activity.id),
-                        name: format!("comment \"{first}\""),
-                    };
-                }
-                Entry::State(_) => {
-                    self.action_error = Some("only comments can be deleted here".to_owned());
-                }
-            }
-
+        let Some(activity) = picked else {
+            self.action_error = Some("tasks can't be deleted, press c to close it".to_owned());
             return;
-        }
+        };
 
-        if let Some(task) = self.current() {
-            self.mode = Mode::Delete {
-                doomed: Doomed::Task(task.id.clone()),
-                name: format!("{} \"{}\"", task.id, task.title),
-            };
+        match &activity.entry {
+            Entry::Comment(text) => {
+                let first = text.lines().next().unwrap_or_default();
+
+                self.mode = Mode::Delete {
+                    comment: activity.id,
+                    name: format!("comment \"{first}\""),
+                };
+            }
+            Entry::Added | Entry::State(_) => {
+                self.action_error = Some("only comments can be deleted here".to_owned());
+            }
         }
     }
 
     fn delete_key(&mut self, conn: &Connection, code: KeyCode) {
-        let Mode::Delete { doomed, .. } = &self.mode else {
+        let Mode::Delete { comment, .. } = &self.mode else {
             return;
         };
 
         match code {
             KeyCode::Char('d') => {
-                let result = match doomed {
-                    Doomed::Task(id) => delete_task(conn, id).map(|_| ()),
-                    Doomed::Comment(id) => db::delete_comment(conn, *id)
-                        .map(|_| ())
-                        .map_err(io::Error::other),
-                };
+                let result = db::delete_comment(conn, *comment);
 
                 self.mode = Mode::List;
                 self.refresh(conn);
@@ -802,10 +812,11 @@ impl View {
             self.tasks.retain(|task| task.project.id == only.id);
         }
 
-        self.done_count = self.count(State::Done);
-        self.open_count = self.tasks.len() - self.done_count;
+        let closed = self.tasks.iter().filter(|task| task.state.is_closed());
+        self.closed_count = closed.count();
+        self.open_count = self.tasks.len() - self.closed_count;
         self.unread_open = self.unread_count(Tab::Open);
-        self.unread_done = self.unread_count(Tab::Done);
+        self.unread_closed = self.unread_count(Tab::Closed);
 
         self.tasks.retain(|task| Tab::of(task.state) == self.tab);
         self.tasks
@@ -886,9 +897,9 @@ fn hints(view: &View) -> &'static [&'static str] {
     let page_state = view.page.as_ref().map(|page| page.task.state);
 
     match view.mode {
-        Mode::List if page_state == Some(State::Done) => DONE_PAGE_HINTS,
+        Mode::List if page_state.is_some_and(State::is_closed) => CLOSED_PAGE_HINTS,
         Mode::List if page_state.is_some() => PAGE_HINTS,
-        Mode::List if view.tab == Tab::Done => DONE_HINTS,
+        Mode::List if view.tab == Tab::Closed => CLOSED_HINTS,
         Mode::List => LIST_HINTS,
         Mode::Choose { .. } => CHOOSE_HINTS,
         Mode::Write { .. } => WRITE_HINTS,
@@ -1031,7 +1042,7 @@ fn tab_line(view: &View) -> Line<'static> {
         };
         let unread = match tab {
             Tab::Open => view.unread_open,
-            Tab::Done => view.unread_done,
+            Tab::Closed => view.unread_closed,
         };
 
         spans.push(Span::styled(format!(" {name} "), style));
@@ -1059,7 +1070,7 @@ fn summary(view: &View) -> String {
     }
 
     parts.push(format!("{} open", view.open_count));
-    parts.push(format!("{} done", view.done_count));
+    parts.push(format!("{} closed", view.closed_count));
 
     if !view.find.is_empty() && matches!(view.mode, Mode::List) {
         parts.push(format!("/{} · esc clears", view.find));
@@ -1102,7 +1113,7 @@ fn body_lines(view: &View, columns: &Columns) -> (Vec<Line<'static>>, usize) {
         let hint = match (view.find.is_empty(), view.tab) {
             (false, _) => " nothing matches",
             (true, Tab::Open) => " no open tasks, press a to add one",
-            (true, Tab::Done) => " nothing done yet",
+            (true, Tab::Closed) => " nothing closed yet",
         };
         return (vec![Line::from(hint)], 0);
     }
@@ -1168,10 +1179,11 @@ fn picked_line(text: Span<'static>, color: Color, is_picked: bool) -> Line<'stat
 
 pub fn color_of(state: State) -> Color {
     match state {
-        State::Doing => Color::Yellow,
-        State::Next => Color::Blue,
+        State::Progress => Color::Yellow,
+        State::Todo => Color::Blue,
         State::Backlog => Color::Magenta,
-        State::Done => Color::Green,
+        State::Review | State::Done => Color::Green,
+        State::Canceled | State::Duplicate => theme::tints().muted,
     }
 }
 
@@ -1215,7 +1227,7 @@ mod tests {
         let project = db::project_at(&conn, "/app").unwrap().unwrap();
 
         for title in titles {
-            db::add(&conn, project.id, title).unwrap();
+            db::add(&conn, project.id, title, "", "me").unwrap();
         }
 
         conn
@@ -1265,7 +1277,7 @@ mod tests {
         let conn = conn_with(&["Login"]);
         db::register(&conn, "ARC", "arc", "/arc").unwrap();
         let arc = db::project_at(&conn, "/arc").unwrap().unwrap();
-        db::add(&conn, arc.id, "Upload").unwrap();
+        db::add(&conn, arc.id, "Upload", "", "me").unwrap();
         let mut view = View::new("me".to_owned());
         view.load(&conn).unwrap();
 
@@ -1299,7 +1311,7 @@ mod tests {
         press(&mut view, &conn, "pj");
         view.on_key(&conn, KeyCode::Enter.into());
         assert!(view.tasks.is_empty());
-        assert_eq!(summary(&view), "arc · 0 open · 0 done");
+        assert_eq!(summary(&view), "arc · 0 open · 0 closed");
 
         press(&mut view, &conn, "aUpload");
         view.on_key(&conn, KeyCode::Enter.into());
@@ -1328,19 +1340,32 @@ mod tests {
     }
 
     #[test]
-    fn deleting_takes_two_presses() {
+    fn closing_asks_how() {
         let conn = conn_with(&["Login", "Upload"]);
         let mut view = View::new("me".to_owned());
         view.load(&conn).unwrap();
 
-        press(&mut view, &conn, "dx ");
-        assert_eq!(screen(&mut view, 60, 12)[11], " delete APP-1 \"Login\"?");
+        press(&mut view, &conn, "dd");
+        assert!(matches!(view.mode, Mode::List));
         assert_eq!(view.tasks.len(), 2);
 
-        press(&mut view, &conn, "d");
-        assert_eq!(view.tasks.len(), 1);
-        assert_eq!(view.tasks[view.picked].id, "APP-2");
-        assert!(view.tasks[0].state == State::Backlog);
+        press(&mut view, &conn, "cj");
+        let rows = screen(&mut view, 60, 12);
+        let expected = [" close it as?", "   done", " ▌ canceled", "   duplicate"];
+        assert_eq!(rows[8..], expected);
+
+        view.on_key(&conn, KeyCode::Enter.into());
+        assert_eq!(titles(&view), ["Upload"]);
+        assert_eq!(summary(&view), "1 open · 1 closed · APP-1 is canceled");
+
+        view.on_key(&conn, KeyCode::Enter.into());
+        press(&mut view, &conn, "c");
+        view.on_key(&conn, KeyCode::Esc.into());
+        assert_eq!(summary(&view), "APP-2 · backlog");
+
+        press(&mut view, &conn, "cG");
+        view.on_key(&conn, KeyCode::Enter.into());
+        assert_eq!(summary(&view), "APP-2 · done");
     }
 
     #[test]
@@ -1351,11 +1376,11 @@ mod tests {
 
         press(&mut view, &conn, " ");
         assert!(view.tasks.is_empty());
-        assert_eq!(summary(&view), "0 open · 1 done · APP-1 is done");
+        assert_eq!(summary(&view), "0 open · 1 closed · APP-1 is done");
 
         view.on_key(&conn, KeyCode::Tab.into());
         press(&mut view, &conn, " ");
-        assert_eq!(summary(&view), "1 open · 0 done · APP-1 is in progress");
+        assert_eq!(summary(&view), "1 open · 0 closed · APP-1 is in progress");
 
         press(&mut view, &conn, "aNew");
         view.on_key(&conn, KeyCode::Enter.into());
@@ -1388,21 +1413,22 @@ mod tests {
         add_comment(&conn, "APP-2", "claude (rxb-tm)", "see #16").unwrap();
         view.on_key(&conn, KeyCode::Enter.into());
         let rows = screen(&mut view, 80, 14);
-        assert!(rows[6].starts_with(" Activity 3 ──"));
-        assert_eq!(rows[7], " me moved it to done · just now");
+        assert!(rows[6].starts_with(" Activity 4 ──"));
+        assert_eq!(rows[7], " me added it · just now");
+        assert_eq!(rows[8], " me moved it to done · just now");
         assert_eq!(
-            rows[9..11],
-            [" claude (rxb-tm) · just now · new", "   see #16"]
+            rows[11..13],
+            [" claude (rxb-tm) · just now · new", " │ see #16"]
         );
 
         press(&mut view, &conn, "jd");
         assert!(matches!(view.mode, Mode::List));
         press(&mut view, &conn, "Gdd");
-        assert_eq!(view.page.as_ref().unwrap().activity.len(), 2);
+        assert_eq!(view.page.as_ref().unwrap().activity.len(), 3);
 
         press(&mut view, &conn, "ggdd");
-        assert!(view.page.is_none());
-        assert_eq!(titles(&view), ["Login"]);
+        assert!(view.page.is_some());
+        assert_eq!(view.tasks.len(), 2);
     }
 
     #[test]
@@ -1413,20 +1439,41 @@ mod tests {
         let mut view = View::new("me".to_owned());
         view.load(&conn).unwrap();
 
-        assert_eq!(tab_line(&view).to_string(), "  Open ●1   Done ●1  ");
+        assert_eq!(tab_line(&view).to_string(), "  Open ●1   Closed ●1  ");
         assert!(screen(&mut view, 60, 14)[2].starts_with(" ▌●APP-1"));
 
         view.on_key(&conn, KeyCode::Enter.into());
-        assert_eq!(tab_line(&view).to_string(), "  Open   Done ●1  ");
+        assert_eq!(tab_line(&view).to_string(), "  Open   Closed ●1  ");
 
         add_comment(&conn, "APP-1", "claude", "while it is open").unwrap();
         view.refresh(&conn);
-        assert_eq!(tab_line(&view).to_string(), "  Open ●1   Done ●1  ");
+        assert_eq!(tab_line(&view).to_string(), "  Open ●1   Closed ●1  ");
         let rows = screen(&mut view, 60, 14);
         assert_eq!(rows.iter().filter(|row| row.ends_with("· new")).count(), 2);
 
         press(&mut view, &conn, "j");
-        assert_eq!(tab_line(&view).to_string(), "  Open   Done ●1  ");
+        assert_eq!(tab_line(&view).to_string(), "  Open   Closed ●1  ");
+    }
+
+    #[test]
+    fn closed_tasks_share_a_tab() {
+        let conn = conn_with(&["a", "b", "c", "d"]);
+        move_task(&conn, "APP-1", State::Duplicate, "me").unwrap();
+        move_task(&conn, "APP-2", State::Canceled, "me").unwrap();
+        move_task(&conn, "APP-3", State::Done, "me").unwrap();
+        let mut view = View::new("me".to_owned());
+        view.load(&conn).unwrap();
+
+        press(&mut view, &conn, "r");
+        assert_eq!(view.tasks[0].state, State::Review);
+        assert_eq!(summary(&view), "1 open · 3 closed");
+
+        view.on_key(&conn, KeyCode::Tab.into());
+        assert_eq!(titles(&view), ["c", "b", "a"]);
+
+        press(&mut view, &conn, "j ");
+        assert_eq!(titles(&view), ["c", "a"]);
+        assert_eq!(summary(&view), "2 open · 2 closed · APP-2 is in progress");
     }
 
     #[test]
@@ -1460,7 +1507,7 @@ mod tests {
 
         press(&mut view, &conn, "kknjjn");
         assert_eq!(titles(&view), ["b", "a", "c"]);
-        assert_eq!(view.count(State::Next), 2);
+        assert_eq!(view.count(State::Todo), 2);
 
         press(&mut view, &conn, "J");
         assert_eq!(titles(&view), ["b", "a", "c"]);
@@ -1506,7 +1553,7 @@ mod tests {
         view.on_key(&conn, KeyCode::Enter.into());
         view.on_key(&conn, KeyCode::Tab.into());
         assert_eq!(titles(&view), ["Old login"]);
-        assert_eq!(summary(&view), "2 open · 1 done · /login · esc clears");
+        assert_eq!(summary(&view), "2 open · 1 closed · /login · esc clears");
 
         press(&mut view, &conn, "aNew one");
         view.on_key(&conn, KeyCode::Enter.into());

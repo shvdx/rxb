@@ -135,42 +135,51 @@ A project can be any folder, it doesn't have to be a git repository. Then:
 ```sh
 rxb task                         # opens the task list
 rxb task add "Fix the login"     # adds to the project you're in, from any folder below it
+rxb task add "Fix the login" --notes "Fails after a restart"
 rxb task ls                      # prints the open tasks
-rxb task mv APP-1 doing          # states: backlog, next, doing, done
+rxb task mv APP-1 progress       # moves it to another state
 rxb task show APP-1              # prints one task with its notes and activity
 rxb task comment APP-1 "text"    # adds a comment; without text it reads what you pipe in
 ```
 
-**Open** shows the open tasks of every project, and **Done** the finished ones, newest first. `/`
+The states are the ones Linear uses: `backlog`, `todo`, `progress` and `review`, then `done`,
+`canceled` and `duplicate`, which close a task. Tasks can't be deleted, only closed.
+
+**Open** shows the open tasks of every project, and **Closed** the rest, newest first. `/`
 filters both. In a tall enough window, a pane under the list shows the picked task with the start of
 its notes.
 
 `enter` opens a task on its own page. `e` there opens it in `$VISUAL` or `$EDITOR`: the first line
-is the title, everything after it the notes. `c` adds a comment the same way. Below the notes, the
-page lists comments and every change of state, with who did it and when. That name is your login, or
-whatever `--by "someone"` says on `mv` and `comment`, up to 32 characters.
+is the title, everything after it the notes. `m` adds a comment the same way. Below the notes, the
+page lists who added the task, comments and every change of state, with who did it and when. That
+name is your login, or whatever `--by "someone"` says on `add`, `mv` and `comment`, up to 32
+characters.
 
-A `●` marks a task that someone else commented on or moved since you last opened it, and the tabs
-count them. Opening the task clears it.
+A `●` marks a task that someone else added, commented on or moved since you last opened it, and the
+tabs count them. Opening the task clears it.
 
-New tasks go to the backlog. A task that changes state goes to the bottom of its new group. Ids of
-deleted tasks are never used again.
+`--by` is meant for agents. With a name that isn't yours, `mv` only moves a task from backlog to
+`todo`, or to `review` when it's finished. You decide if it's done. In a shell that an agent runs,
+known by `$AI_AGENT` or `$CLAUDECODE`, a name other than yours is required.
+
+New tasks go to the backlog. A task that changes state goes to the bottom of its new group.
 
 ### Keys
 
 | Key                   | Does                                       |
 | --------------------- | ------------------------------------------ |
-| `tab` / `S-tab`       | switch between Open and Done               |
+| `tab` / `S-tab`       | switch between Open and Closed             |
 | `j` / `k`, `gg` / `G` | move, top, bottom                          |
 | `J` / `K`             | move the task down or up in its group      |
 | `^d` / `^u`           | half a page down or up                     |
 | `space`               | done; again to reopen                      |
-| `b` / `n` / `s`       | to backlog, up next, in progress           |
+| `c`                   | close as done, canceled or duplicate       |
+| `b` / `t` / `s` / `r` | to backlog, todo, in progress, in review   |
 | `a`                   | add a task                                 |
 | `enter` / `esc`       | open the task, go back                     |
 | `e`                   | edit the title; on a page, the whole task  |
-| `c`                   | on a page: comment                         |
-| `d` `d`               | delete                                     |
+| `m`                   | on a page: comment                         |
+| `d` `d`               | on a page: delete the comment              |
 | `/`                   | search ids, titles and notes; `esc` clears |
 | `p`                   | show one project, or all                   |
 | `?`                   | every key                                  |
