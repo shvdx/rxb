@@ -1,0 +1,396 @@
+use std::path::Path;
+
+use clap::ValueEnum;
+use rusqlite::{
+    Connection, OptionalExtension, Result, Row, Transaction, TransactionBehavior, params,
+    types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, ValueRef},
+};
+
+use crate::migrations;
+
+const MONTHS: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+#[derive(Clone)]
+pub struct Project {
+    pub id: i64,
+    pub key: String,
+    pub name: String,
+}
+
+pub struct Task {
+    pub row_id: i64,
+    pub id: String,
+    pub title: String,
+    pub project: Project,
+    pub state: State,
+    pub created: String,
+    pub updated: i64,
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum State {
+    Backlog,
+    Next,
+    Doing,
+    Done,
+}
+
+impl State {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            State::Backlog => "backlog",
+            State::Next => "next",
+            State::Doing => "doing",
+            State::Done => "done",
+        }
+    }
+}
+
+impl ToSql for State {
+    fn to_sql(&self, target: Assign<'_>) -> Result<()> {
+        self.as_str().to_sql(target)
+    }
+}
+
+impl FromSql for State {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        match value.as_str()? {
+            "backlog" => Ok(State::Backlog),
+            "next" => Ok(State::Next),
+            "doing" => Ok(State::Doing),
+            "done" => Ok(State::Done),
+            other => Err(FromSqlError::Other(
+                format!("unknown task state {other:?}").into(),
+            )),
+        }
+    }
+}
+
+pub fn open(path: &Path) -> Result<Connection> {
+    let conn = Connection::open(path)?;
+    init(&conn)?;
+
+    Ok(conn)
+}
+
+fn init(conn: &Connection) -> Result<()> {
+    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+    migrations::run(conn)
+}
+
+pub fn key_owner(conn: &Connection, key: &str) -> Result<Option<String>> {
+    conn.query_row("SELECT root FROM project WHERE key = ?1", [key], |row| {
+        row.get(0)
+    })
+    .optional()
+}
+
+pub fn register(conn: &Connection, key: &str, name: &str, root: &str) -> Result<()> {
+    conn.execute(
+        "INSERT INTO project (key, name, root) VALUES (?1, ?2, ?3)
+         ON CONFLICT (root) DO UPDATE SET key = ?1, name = ?2",
+        params![key, name, root],
+    )?;
+
+    Ok(())
+}
+
+pub fn project_at(conn: &Connection, root: &str) -> Result<Option<Project>> {
+    conn.query_row(
+        "SELECT id, key, name FROM project WHERE root = ?1",
+        [root],
+        |row| project_from(row, 0),
+    )
+    .optional()
+}
+
+pub fn projects(conn: &Connection) -> Result<Vec<Project>> {
+    let mut query = conn.prepare("SELECT id, key, name FROM project ORDER BY key")?;
+    let projects = query.query_map([], |row| project_from(row, 0))?;
+
+    projects.collect()
+}
+
+fn project_from(row: &Row<'_>, first: usize) -> Result<Project> {
+    Ok(Project {
+        id: row.get(first)?,
+        key: row.get(first + 1)?,
+        name: one_line(row.get(first + 2)?),
+    })
+}
+
+pub fn add(conn: &Connection, project: i64, title: &str) -> Result<i64> {
+    conn.query_row(
+        "INSERT INTO task (project, num, title, updated, position)
+         VALUES (?1, (SELECT COALESCE(MAX(num), 0) + 1 FROM task WHERE project = ?1), ?2,
+                 unixepoch(), (SELECT COALESCE(MAX(position), 0) + 1 FROM task))
+         RETURNING num",
+        params![project, title],
+        |row| row.get(0),
+    )
+}
+
+pub fn open_tasks(conn: &Connection) -> Result<Vec<Task>> {
+    tasks(conn, false)
+}
+
+pub fn all_tasks(conn: &Connection) -> Result<Vec<Task>> {
+    tasks(conn, true)
+}
+
+fn tasks(conn: &Connection, with_done: bool) -> Result<Vec<Task>> {
+    let mut query = conn.prepare(
+        "SELECT p.key || '-' || t.num, t.title, t.state,
+                t.updated,
+                p.id, p.key, p.name, t.id,
+                strftime('%d %m %Y %I:%M %p', t.created, 'unixepoch', 'localtime'), t.notes
+         FROM task t JOIN project p ON p.id = t.project
+         WHERE t.deleted_at IS NULL
+           AND (?1 OR t.state <> 'done')
+         ORDER BY t.done_at DESC, t.position",
+    )?;
+
+    let tasks = query.query_map([with_done], |row| {
+        Ok(Task {
+            id: row.get(0)?,
+            title: one_line(row.get(1)?),
+            state: row.get(2)?,
+            updated: row.get(3)?,
+            project: project_from(row, 4)?,
+            row_id: row.get(7)?,
+            created: short_date(row.get(8)?),
+            notes: row.get(9)?,
+        })
+    })?;
+
+    tasks.collect()
+}
+
+fn short_date(date: String) -> String {
+    let parts: Vec<&str> = date.split(' ').collect();
+
+    let [day, month, year, clock, half] = parts[..] else {
+        return date;
+    };
+    let month = month
+        .parse()
+        .ok()
+        .and_then(|month: usize| month.checked_sub(1));
+    let Some(month) = month.and_then(|index| MONTHS.get(index)) else {
+        return date;
+    };
+    let year = year.get(2..).unwrap_or(year);
+
+    format!("{day} {month}'{year} {clock} {half}")
+}
+
+fn one_line(text: String) -> String {
+    text.replace(char::is_control, " ")
+}
+
+pub fn set_state(conn: &Connection, key: &str, num: u32, state: State) -> Result<bool> {
+    let changed = conn.execute(
+        "UPDATE task
+         SET state = ?3,
+             updated = CASE WHEN state = ?3 THEN updated ELSE unixepoch() END,
+             position = CASE WHEN state = ?3 THEN position
+                             ELSE (SELECT MAX(position) + 1 FROM task) END,
+             done_at = CASE WHEN ?3 = 'done' THEN COALESCE(done_at, unixepoch()) END
+         WHERE num = ?2 AND project = (SELECT id FROM project WHERE key = ?1)
+           AND deleted_at IS NULL",
+        params![key, num, state],
+    )?;
+
+    Ok(changed == 1)
+}
+
+pub fn swap(conn: &Connection, first: i64, second: i64) -> Result<()> {
+    let change = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+
+    let first_position = position_of(&change, first)?;
+    let second_position = position_of(&change, second)?;
+
+    set_position(&change, first, second_position)?;
+    set_position(&change, second, first_position)?;
+
+    change.commit()
+}
+
+fn position_of(conn: &Connection, row_id: i64) -> Result<i64> {
+    conn.query_row("SELECT position FROM task WHERE id = ?1", [row_id], |row| {
+        row.get(0)
+    })
+}
+
+fn set_position(conn: &Connection, row_id: i64, position: i64) -> Result<usize> {
+    conn.execute(
+        "UPDATE task SET position = ?2 WHERE id = ?1",
+        [row_id, position],
+    )
+}
+
+pub fn set_title(conn: &Connection, key: &str, num: u32, title: &str) -> Result<bool> {
+    let changed = conn.execute(
+        "UPDATE task
+         SET title = ?3,
+             updated = CASE WHEN title = ?3 THEN updated ELSE unixepoch() END
+         WHERE num = ?2 AND project = (SELECT id FROM project WHERE key = ?1)
+           AND deleted_at IS NULL",
+        params![key, num, title],
+    )?;
+
+    Ok(changed == 1)
+}
+
+pub fn set_notes(conn: &Connection, key: &str, num: u32, notes: &str) -> Result<bool> {
+    let changed = conn.execute(
+        "UPDATE task
+         SET notes = ?3,
+             updated = CASE WHEN notes = ?3 THEN updated ELSE unixepoch() END
+         WHERE num = ?2 AND project = (SELECT id FROM project WHERE key = ?1)
+           AND deleted_at IS NULL",
+        params![key, num, notes],
+    )?;
+
+    Ok(changed == 1)
+}
+
+pub fn delete(conn: &Connection, key: &str, num: u32) -> Result<bool> {
+    let changed = conn.execute(
+        "UPDATE task
+         SET deleted_at = unixepoch()
+         WHERE num = ?2 AND project = (SELECT id FROM project WHERE key = ?1)
+           AND deleted_at IS NULL",
+        params![key, num],
+    )?;
+
+    Ok(changed == 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_done_tasks_keep_a_finish_time() {
+        let conn = Connection::open_in_memory().unwrap();
+        init(&conn).unwrap();
+
+        register(&conn, "ONE", "one", "/one").unwrap();
+        let project = project_at(&conn, "/one").unwrap().unwrap();
+        add(&conn, project.id, "a").unwrap();
+
+        for state in [State::Doing, State::Done, State::Next] {
+            assert!(set_state(&conn, "ONE", 1, state).unwrap());
+
+            let (saved, finished): (State, bool) = conn
+                .query_row("SELECT state, done_at IS NOT NULL FROM task", [], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })
+                .unwrap();
+
+            assert_eq!(saved, state);
+            assert_eq!(finished, state == State::Done);
+        }
+    }
+
+    #[test]
+    fn only_a_real_change_updates_the_time() {
+        let conn = Connection::open_in_memory().unwrap();
+        init(&conn).unwrap();
+
+        register(&conn, "ONE", "one", "/one").unwrap();
+        let project = project_at(&conn, "/one").unwrap().unwrap();
+        add(&conn, project.id, "a").unwrap();
+        conn.execute_batch("UPDATE task SET updated = 100;")
+            .unwrap();
+
+        set_state(&conn, "ONE", 1, State::Backlog).unwrap();
+        set_title(&conn, "ONE", 1, "a").unwrap();
+        assert_eq!(updated_of(&conn, 1), 100);
+
+        set_title(&conn, "ONE", 1, "b").unwrap();
+        assert!(updated_of(&conn, 1) > 100);
+    }
+
+    fn updated_of(conn: &Connection, num: i64) -> i64 {
+        conn.query_row("SELECT updated FROM task WHERE num = ?1", [num], |row| {
+            row.get(0)
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn a_deleted_task_is_hidden_and_its_number_stays_taken() {
+        let conn = Connection::open_in_memory().unwrap();
+        init(&conn).unwrap();
+
+        register(&conn, "ONE", "one", "/one").unwrap();
+        let project = project_at(&conn, "/one").unwrap().unwrap();
+        add(&conn, project.id, "a").unwrap();
+        add(&conn, project.id, "b").unwrap();
+
+        assert!(delete(&conn, "ONE", 2).unwrap());
+
+        assert!(!delete(&conn, "ONE", 2).unwrap());
+        assert!(!set_state(&conn, "ONE", 2, State::Done).unwrap());
+        assert!(!set_title(&conn, "ONE", 2, "c").unwrap());
+        assert_eq!(open_tasks(&conn).unwrap().len(), 1);
+        assert_eq!(add(&conn, project.id, "d").unwrap(), 3);
+    }
+
+    #[test]
+    fn created_reads_as_a_short_date() {
+        let conn = Connection::open_in_memory().unwrap();
+        init(&conn).unwrap();
+        register(&conn, "ONE", "one", "/one").unwrap();
+
+        for time in ["2026-08-26 15:45", "2026-01-06 00:05", "2026-12-31 12:00"] {
+            conn.execute(
+                "INSERT INTO task (project, num, title, created, position)
+                 SELECT 1, COUNT(*) + 1, 'a', unixepoch(?1, 'utc'), COUNT(*) FROM task",
+                [time],
+            )
+            .unwrap();
+        }
+
+        let tasks = open_tasks(&conn).unwrap();
+        let created: Vec<&str> = tasks.iter().map(|task| task.created.as_str()).collect();
+        let expected = [
+            "26 Aug'26 03:45 PM",
+            "06 Jan'26 12:05 AM",
+            "31 Dec'26 12:00 PM",
+        ];
+        assert_eq!(created, expected);
+    }
+
+    #[test]
+    fn numbers_count_per_project() {
+        let conn = Connection::open_in_memory().unwrap();
+        init(&conn).unwrap();
+
+        register(&conn, "ONE", "one", "/one").unwrap();
+        register(&conn, "TWO", "two", "/two").unwrap();
+        let one = project_at(&conn, "/one").unwrap().unwrap();
+        let two = project_at(&conn, "/two").unwrap().unwrap();
+
+        assert_eq!(add(&conn, one.id, "a").unwrap(), 1);
+        assert_eq!(add(&conn, one.id, "b").unwrap(), 2);
+        assert_eq!(add(&conn, two.id, "c").unwrap(), 1);
+    }
+
+    #[test]
+    fn registering_a_folder_again_renames_it() {
+        let conn = Connection::open_in_memory().unwrap();
+        init(&conn).unwrap();
+
+        register(&conn, "OLD", "old", "/folder").unwrap();
+        register(&conn, "NEW", "new", "/folder").unwrap();
+
+        assert_eq!(key_owner(&conn, "OLD").unwrap(), None);
+        assert_eq!(key_owner(&conn, "NEW").unwrap().as_deref(), Some("/folder"));
+    }
+}

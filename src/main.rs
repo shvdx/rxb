@@ -19,6 +19,10 @@ enum Commands {
         #[command(subcommand)]
         open: Option<DiffOpen>,
     },
+    Task {
+        #[command(subcommand)]
+        cmd: Option<tasker::Cmd>,
+    },
     Upgrade,
 }
 
@@ -37,6 +41,12 @@ fn main() {
             let pr = open.map(|DiffOpen::Pr { number, repo }| diff::PrTarget { number, repo });
 
             if let Err(err) = diff::diff(tab, pr) {
+                eprintln!("rxb: {err}");
+                std::process::exit(1);
+            }
+        }
+        Commands::Task { cmd } => {
+            if let Err(err) = tasker::run(cmd) {
                 eprintln!("rxb: {err}");
                 std::process::exit(1);
             }

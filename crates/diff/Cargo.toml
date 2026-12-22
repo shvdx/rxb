@@ -6,7 +6,8 @@ publish = false
 
 [dependencies]
 clap.workspace = true
-ratatui = "0.30.2"
+ratatui.workspace = true
+theme = { path = "../theme" }
 
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 
@@ -19,4 +20,4 @@ tempfile = "3.27.0"
 unicode-width = "0.2.3"
 
 [target."cfg(unix)".dependencies]
-libc = "0.2.191"
+libc.workspace = true

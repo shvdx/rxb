@@ -27,7 +27,7 @@ On Windows, download `rxb-x86_64-pc-windows-msvc.zip` from the
 To update, run `rxb upgrade`. It checks the latest release and reinstalls over the current binary
 when a newer one exists.
 
-To build from source you need Rust 1.88 or newer:
+To build from source you need Rust 1.89 or newer and a C compiler (for the bundled SQLite):
 
 ```sh
 cargo install --git https://github.com/shvdx/rxb
@@ -118,6 +118,57 @@ Hold `shift` (or `option` in some terminals) to use the terminal's own text sele
 
 rxb asks the terminal for its colors and builds its tints from them, so it follows light and dark
 themes. Copying uses OSC 52, so the terminal has to allow clipboard writes.
+
+## task
+
+A task list for all your projects, kept in one SQLite database on your machine. Register each
+project once, in its top folder:
+
+```sh
+cd ~/code/app
+rxb task init APP                # tasks here get ids like APP-1
+rxb task init APP "My app"       # or give it a name; without one it's the folder's name
+```
+
+A project can be any folder, it doesn't have to be a git repository. Then:
+
+```sh
+rxb task                         # opens the task list
+rxb task add "Fix the login"     # adds to the project you're in, from any folder below it
+rxb task ls                      # prints the open tasks
+rxb task mv APP-1 doing          # states: backlog, next, doing, done
+```
+
+**Open** shows the open tasks of every project, and **Done** the finished ones, newest first. `/`
+filters both. In a tall enough window, a pane under the list shows the picked task with the start of
+its notes.
+
+New tasks go to the backlog. A task that changes state goes to the bottom of its new group. Ids of
+deleted tasks are never used again.
+
+### Keys
+
+| Key                   | Does                                       |
+| --------------------- | ------------------------------------------ |
+| `tab` / `S-tab`       | switch between Open and Done               |
+| `j` / `k`, `gg` / `G` | move, top, bottom                          |
+| `J` / `K`             | move the task down or up in its group      |
+| `^d` / `^u`           | half a page down or up                     |
+| `space`               | done; again to reopen                      |
+| `b` / `n` / `s`       | to backlog, up next, in progress           |
+| `a`                   | add a task                                 |
+| `e`                   | edit the title                             |
+| `o`                   | edit the notes in `$VISUAL` or `$EDITOR`   |
+| `d` `d`               | delete                                     |
+| `/`                   | search ids, titles and notes; `esc` clears |
+| `p`                   | show one project, or all                   |
+| `?`                   | every key                                  |
+| `q`                   | quit                                       |
+
+### Where it's stored
+
+`~/.local/share/rxb/tasks.db`, or `$XDG_DATA_HOME/rxb/tasks.db` when that is set. On Windows it's
+`%LOCALAPPDATA%\rxb\tasks.db`.
 
 ## License
 
