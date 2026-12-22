@@ -10,7 +10,8 @@ use crate::{
     ago,
     db::{Activity, Entry, Task},
     detail::{about_line, state_name, wrap},
-    view::{UNREAD_COLOR, color_of},
+    sub_cells, subs_heading,
+    view::{UNREAD_COLOR, color_of, shorten},
 };
 
 const TEXT_WIDTH_MAX: usize = 100;
@@ -19,6 +20,7 @@ const AUTHOR_COLORS: [Color; 4] = [Color::Magenta, Color::Blue, Color::Green, Co
 
 pub struct Page {
     pub task: Task,
+    pub subs: Vec<Task>,
     pub activity: Vec<Activity>,
     pub picked: usize,
     pub top: usize,
@@ -32,6 +34,7 @@ impl Page {
     pub fn new(task: Task, activity: Vec<Activity>, me: &str) -> Page {
         let mut page = Page {
             task,
+            subs: Vec::new(),
             activity: Vec::new(),
             picked: 0,
             top: 0,
@@ -155,6 +158,7 @@ impl Page {
         let room = width.saturating_sub(2);
         let text_room = room.min(TEXT_WIDTH_MAX);
         let mut lines = task_lines(&self.task, text_room);
+        lines.extend(sub_lines(&self.task, &self.subs, room));
 
         lines.extend([Line::default(), activity_heading(self.activity.len(), room)]);
         self.items.clear();
@@ -225,7 +229,33 @@ fn activity_heading(count: usize, room: usize) -> Line<'static> {
         return Line::styled(" no activity yet, press m to comment", theme::muted());
     }
 
-    let name = format!(" Activity {count} ");
+    heading(&format!("Activity {count}"), room)
+}
+
+fn sub_lines(task: &Task, subs: &[Task], room: usize) -> Vec<Line<'static>> {
+    if subs.is_empty() {
+        return Vec::new();
+    }
+
+    let mut lines = vec![Line::default(), heading(&subs_heading(task), room)];
+
+    for (sub, [id, state]) in subs.iter().zip(sub_cells(subs)) {
+        let start = format!(" {id}   ");
+        let title_room = room.saturating_sub(start.width() + state.width() + 2);
+        let title = shorten(&sub.title, title_room);
+
+        lines.push(Line::from(vec![
+            Span::from(start),
+            Span::from(state).fg(color_of(sub.state)),
+            Span::from(format!("   {title}")),
+        ]));
+    }
+
+    lines
+}
+
+fn heading(name: &str, room: usize) -> Line<'static> {
+    let name = format!(" {name} ");
     let rule = "─".repeat((room + 1).saturating_sub(name.width()));
 
     Line::from(vec![
@@ -295,6 +325,9 @@ mod tests {
             updated: 0,
             notes: "1\n2\n3\n4".to_owned(),
             is_unread: false,
+            parent: None,
+            subs_closed: 0,
+            subs_total: 0,
         };
         let comments = comments.iter().map(|text| Activity {
             id: 1,

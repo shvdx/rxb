@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{collections::HashMap, path::Path};
 
 use clap::ValueEnum;
 use rusqlite::{
@@ -28,6 +28,15 @@ pub struct Task {
     pub updated: i64,
     pub notes: String,
     pub is_unread: bool,
+    pub parent: Option<String>,
+    pub subs_closed: usize,
+    pub subs_total: usize,
+}
+
+impl Task {
+    pub fn subs_open(&self) -> usize {
+        self.subs_total - self.subs_closed
+    }
 }
 
 pub struct Activity {
@@ -123,7 +132,7 @@ fn init(conn: &Connection) -> Result<()> {
 mod migrations {
     use rusqlite::{Connection, Result, Transaction, TransactionBehavior};
 
-    const MIGRATIONS: [&str; 8] = [
+    const MIGRATIONS: [&str; 9] = [
         include_str!("../migrations/1_tables.sql"),
         include_str!("../migrations/2_deleted.sql"),
         include_str!("../migrations/3_position.sql"),
@@ -132,6 +141,7 @@ mod migrations {
         include_str!("../migrations/6_seen.sql"),
         include_str!("../migrations/7_added.sql"),
         include_str!("../migrations/8_states.sql"),
+        include_str!("../migrations/9_parent.sql"),
     ];
 
     pub fn run(conn: &Connection) -> Result<()> {
@@ -253,15 +263,22 @@ fn project_from(row: &Row<'_>, first: usize) -> Result<Project> {
     })
 }
 
-pub fn add(conn: &Connection, project: i64, title: &str, notes: &str, author: &str) -> Result<i64> {
+pub fn add(
+    conn: &Connection,
+    project: i64,
+    parent: Option<i64>,
+    title: &str,
+    notes: &str,
+    author: &str,
+) -> Result<i64> {
     let change = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
 
     let (row_id, num): (i64, i64) = change.query_row(
-        "INSERT INTO task (project, num, title, notes, updated, position)
-         VALUES (?1, (SELECT COALESCE(MAX(num), 0) + 1 FROM task WHERE project = ?1), ?2, ?3,
+        "INSERT INTO task (project, num, title, notes, parent, updated, position)
+         VALUES (?1, (SELECT COALESCE(MAX(num), 0) + 1 FROM task WHERE project = ?1), ?2, ?3, ?4,
                  unixepoch(), (SELECT COALESCE(MAX(position), 0) + 1 FROM task))
          RETURNING id, num",
-        params![project, title, notes],
+        params![project, title, notes, parent],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     change.execute(
@@ -287,7 +304,8 @@ pub fn all_tasks(conn: &Connection, me: &str) -> Result<Vec<Task>> {
                 p.id, p.key, p.name, t.id,
                 strftime('%d %m %Y %I:%M %p', t.created, 'unixepoch', 'localtime'), t.notes,
                 EXISTS (SELECT 1 FROM activity a
-                        WHERE a.task = t.id AND a.seen = 0 AND a.author <> ?1)
+                        WHERE a.task = t.id AND a.seen = 0 AND a.author <> ?1),
+                (SELECT p.key || '-' || num FROM task WHERE id = t.parent)
          FROM task t JOIN project p ON p.id = t.project
          WHERE t.deleted_at IS NULL
          ORDER BY t.done_at DESC, t.position",
@@ -304,10 +322,34 @@ pub fn all_tasks(conn: &Connection, me: &str) -> Result<Vec<Task>> {
             created: short_date(row.get(8)?),
             notes: row.get(9)?,
             is_unread: row.get(10)?,
+            parent: row.get(11)?,
+            subs_closed: 0,
+            subs_total: 0,
         })
     })?;
 
-    tasks.collect()
+    Ok(with_sub_counts(tasks.collect::<Result<_>>()?))
+}
+
+fn with_sub_counts(mut tasks: Vec<Task>) -> Vec<Task> {
+    let mut counts: HashMap<String, (usize, usize)> = HashMap::new();
+
+    for task in &tasks {
+        if let Some(parent) = &task.parent {
+            let (closed, total) = counts.entry(parent.clone()).or_default();
+
+            *closed += usize::from(task.state.is_closed());
+            *total += 1;
+        }
+    }
+
+    for task in &mut tasks {
+        if let Some(counts) = counts.get(&task.id) {
+            (task.subs_closed, task.subs_total) = *counts;
+        }
+    }
+
+    tasks
 }
 
 fn short_date(date: String) -> String {
@@ -507,7 +549,7 @@ mod tests {
 
         register(&conn, "ONE", "one", "/one").unwrap();
         let project = project_at(&conn, "/one").unwrap().unwrap();
-        add(&conn, project.id, "a", "", "me").unwrap();
+        add(&conn, project.id, None, "a", "", "me").unwrap();
 
         for state in [State::Progress, State::Done, State::Todo] {
             assert!(set_state(&conn, "ONE", 1, state, "me").unwrap());
@@ -530,7 +572,7 @@ mod tests {
 
         register(&conn, "ONE", "one", "/one").unwrap();
         let project = project_at(&conn, "/one").unwrap().unwrap();
-        add(&conn, project.id, "a", "", "me").unwrap();
+        add(&conn, project.id, None, "a", "", "me").unwrap();
         conn.execute_batch("UPDATE task SET updated = 100;")
             .unwrap();
 
@@ -556,8 +598,8 @@ mod tests {
 
         register(&conn, "ONE", "one", "/one").unwrap();
         let project = project_at(&conn, "/one").unwrap().unwrap();
-        add(&conn, project.id, "a", "", "me").unwrap();
-        add(&conn, project.id, "b", "", "me").unwrap();
+        add(&conn, project.id, None, "a", "", "me").unwrap();
+        add(&conn, project.id, None, "b", "", "me").unwrap();
 
         conn.execute("UPDATE task SET deleted_at = 1 WHERE num = 2", [])
             .unwrap();
@@ -565,7 +607,7 @@ mod tests {
         assert!(!set_state(&conn, "ONE", 2, State::Done, "me").unwrap());
         assert!(!set_title(&conn, "ONE", 2, "c").unwrap());
         assert_eq!(open_tasks(&conn, "me").unwrap().len(), 1);
-        assert_eq!(add(&conn, project.id, "d", "", "me").unwrap(), 3);
+        assert_eq!(add(&conn, project.id, None, "d", "", "me").unwrap(), 3);
     }
 
     #[test]
@@ -599,7 +641,7 @@ mod tests {
         init(&conn).unwrap();
         register(&conn, "ONE", "one", "/one").unwrap();
         let project = project_at(&conn, "/one").unwrap().unwrap();
-        add(&conn, project.id, "a", "", "me").unwrap();
+        add(&conn, project.id, None, "a", "", "me").unwrap();
 
         set_state(&conn, "ONE", 1, State::Progress, "me").unwrap();
         set_state(&conn, "ONE", 1, State::Progress, "me").unwrap();
@@ -624,7 +666,7 @@ mod tests {
         init(&conn).unwrap();
         register(&conn, "ONE", "one", "/one").unwrap();
         let project = project_at(&conn, "/one").unwrap().unwrap();
-        add(&conn, project.id, "a", "", "me").unwrap();
+        add(&conn, project.id, None, "a", "", "me").unwrap();
         let is_unread = || all_tasks(&conn, "me").unwrap()[0].is_unread;
 
         add_comment(&conn, "ONE", 1, "me", "mine").unwrap();
@@ -653,9 +695,9 @@ mod tests {
         register(&conn, "ONE", "one", "/one").unwrap();
         let project = project_at(&conn, "/one").unwrap().unwrap();
 
-        add(&conn, project.id, "a", "", "me").unwrap();
-        add(&conn, project.id, "b", "why", "claude").unwrap();
-        assert!(add(&conn, project.id, "c", "", &"x".repeat(33)).is_err());
+        add(&conn, project.id, None, "a", "", "me").unwrap();
+        add(&conn, project.id, None, "b", "why", "claude").unwrap();
+        assert!(add(&conn, project.id, None, "c", "", &"x".repeat(33)).is_err());
 
         let tasks = open_tasks(&conn, "me").unwrap();
         let seen: Vec<_> = tasks
@@ -675,9 +717,9 @@ mod tests {
         let one = project_at(&conn, "/one").unwrap().unwrap();
         let two = project_at(&conn, "/two").unwrap().unwrap();
 
-        assert_eq!(add(&conn, one.id, "a", "", "me").unwrap(), 1);
-        assert_eq!(add(&conn, one.id, "b", "", "me").unwrap(), 2);
-        assert_eq!(add(&conn, two.id, "c", "", "me").unwrap(), 1);
+        assert_eq!(add(&conn, one.id, None, "a", "", "me").unwrap(), 1);
+        assert_eq!(add(&conn, one.id, None, "b", "", "me").unwrap(), 2);
+        assert_eq!(add(&conn, two.id, None, "c", "", "me").unwrap(), 1);
     }
 
     #[test]

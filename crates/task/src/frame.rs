@@ -40,6 +40,7 @@ const HELP: [(&str, &[(&str, &str)]); 3] = [
         "write",
         &[
             ("a", "add a task"),
+            ("A", "add a sub-issue"),
             ("e", "edit the title"),
             ("e", "in an open task: title and notes, in your editor"),
             ("m", "in an open task: comment, in your editor"),

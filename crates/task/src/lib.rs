@@ -1,5 +1,6 @@
 use std::{
     cmp::Reverse,
+    collections::{HashMap, HashSet},
     env, fs,
     io::{self, IsTerminal, Read, Write},
     path::{Path, PathBuf},
@@ -50,6 +51,8 @@ pub enum Cmd {
         title: String,
         #[arg(long, allow_hyphen_values = true)]
         notes: Option<String>,
+        #[arg(long)]
+        under: Option<String>,
         #[arg(long, value_parser = author)]
         by: Option<String>,
     },
@@ -84,12 +87,21 @@ pub fn run(cmd: Option<Cmd>) -> io::Result<()> {
 
     match cmd {
         Cmd::Init { key, name } => init(&conn, &key, name),
-        Cmd::Add { title, notes, by } => {
+        Cmd::Add {
+            title,
+            notes,
+            under,
+            by,
+        } => {
             let author = checked_author(by, &login_name(), is_agent())?;
-            let project = current_project(&conn)?;
             let notes = notes.unwrap_or_default();
 
-            println!("{}", add_task(&conn, &project, &title, &notes, &author)?);
+            let id = match under {
+                Some(parent) => add_sub(&conn, &parent, &title, &notes, &author)?,
+                None => add_task(&conn, &current_project(&conn)?, &title, &notes, &author)?,
+            };
+
+            println!("{id}");
             Ok(())
         }
         Cmd::Ls => ls(&conn),
@@ -114,6 +126,10 @@ pub fn run(cmd: Option<Cmd>) -> io::Result<()> {
             let id = move_task(&conn, &id, state, &author)?;
 
             println!("{id} => {}", state.as_str());
+
+            if let Some(note) = subs_note(&conn, &id)? {
+                println!("{note}");
+            }
             Ok(())
         }
     }
@@ -166,9 +182,59 @@ fn add_task(
 ) -> io::Result<String> {
     let title = checked_title(title)?;
     let notes = trimmed_notes(notes);
-    let num = db::add(conn, project.id, title, notes, author).map_err(io::Error::other)?;
+    let num = db::add(conn, project.id, None, title, notes, author).map_err(io::Error::other)?;
 
     Ok(format!("{}-{num}", project.key))
+}
+
+fn add_sub(
+    conn: &Connection,
+    parent: &str,
+    title: &str,
+    notes: &str,
+    author: &str,
+) -> io::Result<String> {
+    let title = checked_title(title)?;
+    let notes = trimmed_notes(notes);
+    let parent = find_task(conn, parent)?;
+
+    if let Some(top) = &parent.parent {
+        return Err(io::Error::other(format!(
+            "{} is a sub-issue of {top} and can't have its own",
+            parent.id
+        )));
+    }
+
+    let project = &parent.project;
+    let num = db::add(conn, project.id, Some(parent.row_id), title, notes, author)
+        .map_err(io::Error::other)?;
+
+    Ok(format!("{}-{num}", project.key))
+}
+
+fn find_task(conn: &Connection, id: &str) -> io::Result<Task> {
+    let (key, num) = parse_id(id)?;
+    let id = format!("{key}-{num}");
+    let tasks = db::all_tasks(conn, &login_name()).map_err(io::Error::other)?;
+
+    tasks
+        .into_iter()
+        .find(|task| task.id == id)
+        .ok_or_else(|| io::Error::other(format!("no task {id}")))
+}
+
+fn subs_note(conn: &Connection, id: &str) -> io::Result<Option<String>> {
+    let task = find_task(conn, id)?;
+
+    Ok(open_subs_text(&task).filter(|_| task.state.is_closed()))
+}
+
+fn open_subs_text(task: &Task) -> Option<String> {
+    match task.subs_open() {
+        0 => None,
+        1 => Some("1 sub-issue still open".to_owned()),
+        count => Some(format!("{count} sub-issues still open")),
+    }
 }
 
 fn checked_title(title: &str) -> io::Result<&str> {
@@ -199,35 +265,137 @@ fn ls(conn: &Connection) -> io::Result<()> {
     let text = if tasks.is_empty() {
         "no open tasks, add one with `rxb task add <TITLE>`\n".to_owned()
     } else {
-        task_list(&tasks)
+        task_list(tasks)
     };
 
     io::stdout().write_all(text.as_bytes())
 }
 
-fn task_list(tasks: &[Task]) -> String {
-    let mut columns = Columns::of(tasks);
+fn task_list(tasks: Vec<Task>) -> String {
+    let tasks = tree_order(tasks);
+    let branches = branches(&tasks);
+    let mut columns = Columns::of(&tasks);
     columns.title = columns.title.min(TITLE_WIDTH_MAX);
 
-    let mut groups = Vec::new();
+    let mut text = String::new();
+    let mut heading = None;
 
-    for (heading, state) in GROUPS {
-        let rows: Vec<String> = tasks
-            .iter()
-            .filter(|task| task.state == state)
-            .map(|task| {
-                let row = columns.row(task, &task.title);
-                let dates = columns.dates(&task.created, &ago(task.updated));
-                format!("  {row}{dates}\n")
-            })
-            .collect();
+    for (task, branch) in tasks.iter().zip(&branches) {
+        if *branch == Branch::Root && heading != Some(task.state) {
+            let gap = if heading.is_some() { "\n" } else { "" };
+            let count = root_count(&tasks, &branches, task.state);
 
-        if !rows.is_empty() {
-            groups.push(format!("{heading} {}\n{}", rows.len(), rows.concat()));
+            text.push_str(&format!("{gap}{} {count}\n", group_name(task.state)));
+            heading = Some(task.state);
         }
+
+        let row = columns.cells(task, *branch, &task.title).concat();
+        let dates = columns.dates(&task.created, &ago(task.updated));
+        text.push_str(&format!("  {row}{dates}\n"));
     }
 
-    groups.join("\n")
+    text
+}
+
+fn group_of(state: State) -> usize {
+    let index = GROUPS.iter().position(|(_, group)| *group == state);
+
+    index.expect("every state has a group")
+}
+
+fn group_name(state: State) -> &'static str {
+    GROUPS[group_of(state)].0
+}
+
+fn root_count(tasks: &[Task], branches: &[Branch], state: State) -> usize {
+    let rows = tasks.iter().zip(branches);
+
+    rows.filter(|(task, branch)| **branch == Branch::Root && task.state == state)
+        .count()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Branch {
+    Root,
+    Middle,
+    Last,
+}
+
+impl Branch {
+    fn mark(self) -> &'static str {
+        match self {
+            Branch::Root => "",
+            Branch::Middle => "├ ",
+            Branch::Last => "└ ",
+        }
+    }
+}
+
+fn tree_order(mut tasks: Vec<Task>) -> Vec<Task> {
+    tasks.sort_by_key(|task| group_of(task.state));
+
+    let ids: HashSet<String> = tasks.iter().map(|task| task.id.clone()).collect();
+    let is_in = |ids: &HashSet<String>, task: &Task| {
+        let parent = task.parent.as_ref();
+        parent.is_some_and(|parent| ids.contains(parent))
+    };
+    let tops = tasks.iter().filter(|task| !is_in(&ids, task));
+    let tops: HashSet<String> = tops.map(|task| task.id.clone()).collect();
+
+    let (subs, roots): (Vec<Task>, Vec<Task>) =
+        tasks.into_iter().partition(|task| is_in(&tops, task));
+    let mut subs_of: HashMap<String, Vec<Task>> = HashMap::new();
+
+    for sub in subs {
+        let parent = sub.parent.clone().unwrap_or_default();
+        subs_of.entry(parent).or_default().push(sub);
+    }
+
+    let mut ordered = Vec::new();
+
+    for root in roots {
+        let subs = subs_of.remove(&root.id).unwrap_or_default();
+
+        ordered.push(root);
+        ordered.extend(subs);
+    }
+
+    ordered
+}
+
+fn branches(tasks: &[Task]) -> Vec<Branch> {
+    let mut branches = Vec::new();
+    let mut root = None;
+
+    for (index, task) in tasks.iter().enumerate() {
+        let is_under = |task: &Task| root.is_some() && task.parent.as_deref() == root;
+
+        branches.push(if !is_under(task) {
+            root = Some(task.id.as_str());
+            Branch::Root
+        } else if tasks.get(index + 1).is_some_and(is_under) {
+            Branch::Middle
+        } else {
+            Branch::Last
+        });
+    }
+
+    branches
+}
+
+fn title_note(task: &Task, branch: Branch) -> String {
+    match &task.parent {
+        _ if task.subs_total > 0 => format!("  {}/{}", task.subs_closed, task.subs_total),
+        Some(parent) if branch == Branch::Root => format!("  ‹ {parent}"),
+        _ => String::new(),
+    }
+}
+
+fn last_cell(task: &Task, branch: Branch) -> &str {
+    match branch {
+        Branch::Root => &task.project.name,
+        Branch::Middle | Branch::Last => detail::state_name(task.state),
+    }
 }
 
 struct Columns {
@@ -240,26 +408,31 @@ struct Columns {
 
 impl Columns {
     fn of(tasks: &[Task]) -> Columns {
-        let widest = |text: fn(&Task) -> String| {
-            let widths = tasks.iter().map(|task| text(task).width());
+        let branches = branches(tasks);
+        let widest = |text: fn(&Task, Branch) -> String| {
+            let rows = tasks.iter().zip(&branches);
+            let widths = rows.map(|(task, branch)| text(task, *branch).width());
             widths.max().unwrap_or(0)
         };
 
         Columns {
-            id: widest(|task| task.id.clone()),
-            title: widest(|task| task.title.clone()),
-            project: widest(|task| task.project.name.clone()),
-            created: widest(|task| task.created.clone()),
-            updated: widest(|task| ago(task.updated)),
+            id: widest(|task, branch| format!("{}{}", branch.mark(), task.id)),
+            title: widest(|task, branch| format!("{}{}", task.title, title_note(task, branch))),
+            project: widest(|task, branch| last_cell(task, branch).to_owned()),
+            created: widest(|task, _| task.created.clone()),
+            updated: widest(|task, _| ago(task.updated)),
         }
     }
 
-    fn row(&self, task: &Task, title: &str) -> String {
-        let id = pad(&task.id, self.id);
-        let title = pad(title, self.title);
-        let project = pad(&task.project.name, self.project);
+    fn cells(&self, task: &Task, branch: Branch, title: &str) -> [String; 3] {
+        let id = pad(&format!("{}{}", branch.mark(), task.id), self.id);
+        let note = pad(
+            &title_note(task, branch),
+            self.title.saturating_sub(title.width()),
+        );
+        let last = pad(last_cell(task, branch), self.project);
 
-        format!("{id}   {title}   {project}")
+        [format!("{id}   {title}"), note, format!("   {last}")]
     }
 
     fn dates(&self, created: &str, updated: &str) -> String {
@@ -367,23 +540,54 @@ fn login_name() -> String {
 }
 
 fn show(conn: &Connection, id: &str) -> io::Result<()> {
-    let (key, num) = parse_id(id)?;
-    let id = format!("{key}-{num}");
+    let task = find_task(conn, id)?;
     let tasks = db::all_tasks(conn, &login_name()).map_err(io::Error::other)?;
-
-    let Some(task) = tasks.iter().find(|task| task.id == id) else {
-        return Err(io::Error::other(format!("no task {id}")));
-    };
     let activity = db::activity(conn, task.row_id, &login_name()).map_err(io::Error::other)?;
 
-    io::stdout().write_all(task_text(task, &activity).as_bytes())
+    let text = task_text(&task, &subs_of(&tasks, &task.id), &activity);
+    io::stdout().write_all(text.as_bytes())
 }
 
-fn task_text(task: &Task, activity: &[Activity]) -> String {
+fn subs_of(tasks: &[Task], id: &str) -> Vec<Task> {
+    let subs = tasks
+        .iter()
+        .filter(|task| task.parent.as_deref() == Some(id));
+    let mut subs: Vec<Task> = subs.cloned().collect();
+
+    subs.sort_by_key(|task| group_of(task.state));
+    subs
+}
+
+fn subs_heading(task: &Task) -> String {
+    format!("Sub-issues {}/{}", task.subs_closed, task.subs_total)
+}
+
+fn sub_cells(subs: &[Task]) -> Vec<[String; 2]> {
+    let states = subs.iter().map(|sub| detail::state_name(sub.state));
+    let state_width = states.map(UnicodeWidthStr::width).max().unwrap_or(0);
+    let id_width = subs.iter().map(|sub| sub.id.width()).max().unwrap_or(0);
+
+    let cells = subs.iter().map(|sub| {
+        let state = detail::state_name(sub.state);
+        [pad(&sub.id, id_width), pad(state, state_width)]
+    });
+
+    cells.collect()
+}
+
+fn task_text(task: &Task, subs: &[Task], activity: &[Activity]) -> String {
     let mut text = format!("{}\n{}\n", task.title, detail::about(task));
 
     if !task.notes.is_empty() {
         text.push_str(&format!("\n{}\n", printable(&task.notes)));
+    }
+
+    if !subs.is_empty() {
+        text.push_str(&format!("\n{}\n", subs_heading(task)));
+    }
+
+    for (sub, [id, state]) in subs.iter().zip(sub_cells(subs)) {
+        text.push_str(&format!("  {id}   {state}   {}\n", sub.title));
     }
 
     for entry in activity {
@@ -630,6 +834,9 @@ mod tests {
             updated: i64::MAX,
             notes: String::new(),
             is_unread: false,
+            parent: None,
+            subs_closed: 0,
+            subs_total: 0,
         }
     }
 
@@ -643,7 +850,60 @@ mod tests {
         let expected = "In progress 1\n  APP-10   Login   app   2026-12-20   just now\n\n\
                         Backlog 1\n  APP-1    日本    app   2026-12-20   just now\n";
 
-        assert_eq!(task_list(&tasks), expected);
+        assert_eq!(task_list(tasks.into()), expected);
+    }
+
+    #[test]
+    fn sub_issues_follow_their_task() {
+        let conn = db::open(":memory:".as_ref()).unwrap();
+        db::register(&conn, "APP", "app", "/app").unwrap();
+        let project = db::project_at(&conn, "/app").unwrap().unwrap();
+        for title in ["Login", "Upload"] {
+            add_task(&conn, &project, title, "", "me").unwrap();
+        }
+        for title in ["Form", "Token", "Logout"] {
+            add_sub(&conn, "app-1", title, "", "me").unwrap();
+        }
+        move_task(&conn, "APP-4", State::Progress, "me").unwrap();
+        move_task(&conn, "APP-5", State::Done, "me").unwrap();
+
+        let tasks = tree_order(db::open_tasks(&conn, "me").unwrap());
+        let rows = tasks.iter().zip(branches(&tasks)).map(|(task, branch)| {
+            let note = title_note(task, branch);
+            format!("{}{}{note}", branch.mark(), task.id)
+        });
+        let expected = ["APP-1  1/3", "├ APP-4", "└ APP-3", "APP-2"];
+        assert_eq!(rows.collect::<Vec<_>>(), expected);
+
+        let err = add_sub(&conn, "APP-3", "deeper", "", "me").unwrap_err();
+        assert!(err.to_string().contains("sub-issue of APP-1"));
+        assert!(add_sub(&conn, "APP-9", "no parent", "", "me").is_err());
+
+        assert_eq!(subs_note(&conn, "APP-1").unwrap(), None);
+        move_task(&conn, "APP-1", State::Done, "me").unwrap();
+        let note = subs_note(&conn, "APP-1").unwrap();
+        assert_eq!(note.as_deref(), Some("2 sub-issues still open"));
+
+        let text = task_list(db::open_tasks(&conn, "me").unwrap());
+        assert!(text.contains("APP-4   Token  ‹ APP-1"));
+    }
+
+    #[test]
+    fn a_task_two_levels_down_is_still_shown() {
+        let below = |id: &str, parent: &str| Task {
+            parent: Some(parent.to_owned()),
+            ..task(id, id, State::Todo)
+        };
+        let tasks = vec![
+            below("APP-3", "APP-2"),
+            below("APP-2", "APP-1"),
+            task("APP-1", "Top", State::Todo),
+        ];
+
+        let tasks = tree_order(tasks);
+        let ids: Vec<&str> = tasks.iter().map(|task| task.id.as_str()).collect();
+        assert_eq!(ids, ["APP-3", "APP-1", "APP-2"]);
+        assert!(branches(&tasks) == [Branch::Root, Branch::Root, Branch::Last]);
     }
 
     #[test]
@@ -677,7 +937,7 @@ mod tests {
                         \nme added it · just now\n\
                         \nme moved it to in progress · just now\n\
                         \nme · just now\n  a\n  b\n";
-        assert_eq!(task_text(&task, &activity), expected);
+        assert_eq!(task_text(&task, &[], &activity), expected);
     }
 
     #[test]
@@ -686,7 +946,7 @@ mod tests {
         db::register(&conn, "APP", "app", "/app").unwrap();
         let project = db::project_at(&conn, "/app").unwrap().unwrap();
         for title in ["Login", "Upload", "Search"] {
-            db::add(&conn, project.id, title, "", "me").unwrap();
+            db::add(&conn, project.id, None, title, "", "me").unwrap();
         }
         assert_eq!(
             replies(&conn, "claude").unwrap(),
@@ -733,7 +993,7 @@ mod tests {
         let conn = db::open(":memory:".as_ref()).unwrap();
         db::register(&conn, "APP", "app", "/app").unwrap();
         let project = db::project_at(&conn, "/app").unwrap().unwrap();
-        db::add(&conn, project.id, "a", "", "me").unwrap();
+        db::add(&conn, project.id, None, "a", "", "me").unwrap();
 
         for current in State::value_variants() {
             move_task(&conn, "APP-1", *current, "me").unwrap();
