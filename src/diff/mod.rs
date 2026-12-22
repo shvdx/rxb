@@ -50,6 +50,7 @@ pub enum Stage {
 pub struct Commit {
     sha: String,
     parents: Vec<String>,
+
     author: String,
     age: String,
     refs: String,
@@ -84,6 +85,7 @@ pub struct Job {
     pub doing: &'static str,
     pub done: &'static str,
     pub title: Option<String>,
+
     pub is_live: bool,
     pub text: String,
     pub receiver: mpsc::Receiver<Feed>,
@@ -219,6 +221,7 @@ fn parse_log(log: &str) -> Vec<Commit> {
                     .filter(|parent| !parent.is_empty())
                     .map(Into::into)
                     .collect(),
+
                 author: fields.next()?.to_owned(),
                 age: fields.next()?.to_owned(),
                 refs: fields.next()?.to_owned(),
@@ -415,6 +418,7 @@ fn job(doing: &'static str, done: &'static str, args: Vec<String>, is_live: bool
         doing,
         done,
         title,
+
         is_live,
         text: String::new(),
         receiver,

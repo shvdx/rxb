@@ -3,6 +3,7 @@ use super::*;
 pub(super) const AUTHOR_COLS_MAX: usize = 20;
 const REFS_COLS_MIN: usize = 4;
 const HEAD_TAIL: usize = 3;
+
 const LANES_MAX: usize = 12;
 const LANE_COLORS: [Color; 6] = [
     Color::Blue,
@@ -12,6 +13,7 @@ const LANE_COLORS: [Color; 6] = [
     Color::Cyan,
     Color::Red,
 ];
+
 const TRAILER_WORDS: [&str; 4] = ["Closes", "Fixes", "Refs", "Resolves"];
 
 type Cell = (&'static str, &'static str, usize);
@@ -27,12 +29,15 @@ pub(super) struct History {
     pub(super) commits: Vec<Commit>,
     pub(super) at: usize,
     pub(super) top: usize,
+
     pub(super) tree: Vec<Entry>,
     pub(super) collapsed: Vec<bool>,
     pub(super) entry: usize,
+
     pub(super) branch: Option<usize>,
     pub(super) focus: Pane,
     pub(super) show_branches: bool,
+
     pub(super) sync: Option<(u32, u32)>,
     is_local: Vec<bool>,
     pub(super) local_only: bool,
@@ -48,12 +53,15 @@ impl History {
             commits,
             at: 0,
             top: 0,
+
             tree: Vec::new(),
             collapsed: Vec::new(),
             entry: 0,
+
             branch: None,
             focus: Pane::Branches,
             show_branches: true,
+
             sync: None,
             is_local: Vec::new(),
             local_only: false,
@@ -183,9 +191,11 @@ fn commit_line(
     let mut spans = vec![Span::raw(" ")];
 
     spans.extend(lit(sha, Style::new().fg(Color::Yellow)));
-    spans.push(Span::raw("  "));
-    spans.push(Span::styled(age, Style::new().add_modifier(Modifier::DIM)));
-    spans.push(Span::raw("  "));
+    spans.extend([
+        Span::raw("  "),
+        Span::styled(age, Style::new().add_modifier(Modifier::DIM)),
+        Span::raw("  "),
+    ]);
     spans.extend(lit(&author, Style::new().fg(Color::Blue)));
     spans.push(Span::raw("  "));
 
@@ -492,6 +502,7 @@ fn commit_head(commit: &Commit, detail: &Detail, files: &[FileStat]) -> Vec<Line
         .map_or(String::new(), |number| format!(" · #{number}"));
     let added: u32 = files.iter().map(|stat| stat.added).sum();
     let removed: u32 = files.iter().map(|stat| stat.removed).sum();
+
     let muted = Style::new().fg(palette::tints().muted);
     let mut out = vec![Line::styled(
         format!(" {}", commit.subject),
@@ -627,6 +638,7 @@ mod tests {
         let commit = |sha: &str, parents: &[&str]| Commit {
             sha: sha.to_owned(),
             parents: parents.iter().map(|p| p.to_string()).collect(),
+
             author: String::new(),
             age: String::new(),
             refs: String::new(),

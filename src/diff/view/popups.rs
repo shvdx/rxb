@@ -26,8 +26,9 @@ pub(super) fn draw_help(frame: &mut Frame, top: Option<&mut usize>) {
     };
 
     let lines = help_lines();
-    let area = frame.area();
     let widest = lines.iter().map(Line::width).max().unwrap_or(0) as u16;
+
+    let area = frame.area();
     let width = (widest + 3).min(area.width.saturating_sub(4));
     let height = (lines.len() as u16 + 2).min(area.height.saturating_sub(2));
     let shown = height.saturating_sub(2) as usize;
@@ -94,6 +95,7 @@ pub(super) fn draw_popup(frame: &mut Frame, popup: Rect, title: &str) -> Rect {
 
     frame.render_widget(Clear, popup);
     frame.render_widget(block, popup);
+
     inner
 }
 
@@ -234,6 +236,7 @@ pub(super) fn draw_output(frame: &mut Frame, output: Option<&mut Output>) {
         widest(output) as u16 + 4
     };
     let width = cols.min(area.width.saturating_sub(4));
+
     let rows = wrap_text(&output.text, width.saturating_sub(4) as usize);
     let rows_max = if output.is_live {
         OUTPUT_LIVE_ROWS
@@ -241,6 +244,7 @@ pub(super) fn draw_output(frame: &mut Frame, output: Option<&mut Output>) {
         rows.len() as u16
     };
     let height = (rows_max + 2).min(area.height.saturating_sub(4));
+
     let shown = height.saturating_sub(2) as usize;
     let last = rows.len().saturating_sub(shown);
 

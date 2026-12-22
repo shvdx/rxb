@@ -13,6 +13,7 @@ pub(super) struct Prompt {
     typed: String,
     before: String,
     pub(super) target: Target,
+
     nav: Nav,
     entry: usize,
     at: usize,
@@ -26,6 +27,7 @@ impl Prompt {
             typed: String::new(),
             before: diff::find::query(),
             target,
+
             nav,
             entry: history.entry,
             at: history.at,

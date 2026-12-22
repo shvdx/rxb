@@ -241,9 +241,11 @@ pub(super) fn draw_files(
     let shown = visible(&patch.tree, collapsed);
     let changes_at = shown.partition_point(|&k| k < patch.changes_at);
     let staged_at = shown.partition_point(|&k| k < patch.staged_at);
+
     let conflicts = &shown[..changes_at];
     let changes = &shown[changes_at..staged_at];
     let staged = &shown[staged_at..];
+
     let branch_rows = branch_part.map_or(Vec::new(), |(history, ..)| history.rows());
     let counts = [
         conflicts.len(),
@@ -433,14 +435,19 @@ fn draw_entries(
 mod tests {
     use super::*;
 
-    #[test]
-    fn changes_on_top_staged_below_untracked_marked() {
-        let file = |p: &str| diff::Line::File(p.into());
-        let add = || diff::Line::Add {
+    fn file(path: &str) -> diff::Line {
+        diff::Line::File(path.into())
+    }
+
+    fn add() -> diff::Line {
+        diff::Line::Add {
             new: 1,
             line: "x".into(),
-        };
+        }
+    }
 
+    #[test]
+    fn changes_on_top_staged_below_untracked_marked() {
         let patch = Patch::work(vec![
             (Stage::Staged, vec![file("src/a.rs"), add()]),
             (
@@ -488,12 +495,6 @@ mod tests {
 
     #[test]
     fn staged_rule_sits_right_below_the_changes() {
-        let file = |p: &str| diff::Line::File(p.into());
-        let add = || diff::Line::Add {
-            new: 1,
-            line: "x".into(),
-        };
-
         let patch = Patch::work(vec![
             (Stage::Staged, vec![file("src/a.rs"), add()]),
             (Stage::Unstaged, vec![file("src/b.rs"), add()]),
@@ -501,25 +502,18 @@ mod tests {
         ]);
         let screen = Screen::new(patch);
 
-        let backend = ratatui::backend::TestBackend::new(30, 12);
-        let mut terminal = ratatui::Terminal::new(backend).expect("test terminal");
-
-        terminal
-            .draw(|f| {
-                draw_files(
-                    f,
-                    f.area(),
-                    &screen.patch,
-                    &screen.collapsed,
-                    screen.nav,
-                    None,
-                    &mut Vec::new(),
-                )
-            })
-            .expect("draw");
-
-        let buffer = terminal.backend().buffer();
-        let row = |y: u16| -> String { (0..30).map(|x| buffer[(x, y)].symbol()).collect() };
+        let buffer = rendered(30, 12, |f| {
+            draw_files(
+                f,
+                f.area(),
+                &screen.patch,
+                &screen.collapsed,
+                screen.nav,
+                None,
+                &mut Vec::new(),
+            )
+        });
+        let row = |y: u16| row_text(&buffer, y);
 
         assert!(row(0).contains("notes.md"));
         assert!(row(2).contains("b.rs"));
@@ -538,13 +532,7 @@ mod tests {
 
     #[test]
     fn conflicts_come_first_with_a_red_mark() {
-        let file = |p: &str| diff::Line::File(p.into());
-        let add = || diff::Line::Add {
-            new: 1,
-            line: "x".into(),
-        };
         let conflict = diff::conflict_lines("z.txt", "<<<<<<< a\no\n=======\nt\n>>>>>>> b");
-
         let patch = Patch::work(vec![
             (Stage::Unmerged, conflict),
             (Stage::Staged, vec![file("s.rs"), add()]),
@@ -561,41 +549,29 @@ mod tests {
 
     #[test]
     fn branches_band_sits_below_staged() {
-        let file = |p: &str| diff::Line::File(p.into());
-        let add = || diff::Line::Add {
-            new: 1,
-            line: "x".into(),
-        };
-
         let patch = Patch::work(vec![
             (Stage::Staged, vec![file("a.rs"), add()]),
             (Stage::Unstaged, vec![file("b.rs"), add()]),
             (Stage::Untracked, Vec::new()),
         ]);
         let screen = Screen::new(patch);
+
         let branches = diff::parse_branches("*\0refs/heads/main\n \0refs/heads/feat");
         let history = History::new(Vec::new(), &branches);
         let part = Some((&history, &branches[..], false));
 
-        let backend = ratatui::backend::TestBackend::new(30, 12);
-        let mut terminal = ratatui::Terminal::new(backend).expect("test terminal");
-
-        terminal
-            .draw(|f| {
-                draw_files(
-                    f,
-                    f.area(),
-                    &screen.patch,
-                    &screen.collapsed,
-                    screen.nav,
-                    part,
-                    &mut Vec::new(),
-                )
-            })
-            .expect("draw");
-
-        let buffer = terminal.backend().buffer();
-        let row = |y: u16| -> String { (0..30).map(|x| buffer[(x, y)].symbol()).collect() };
+        let buffer = rendered(30, 12, |f| {
+            draw_files(
+                f,
+                f.area(),
+                &screen.patch,
+                &screen.collapsed,
+                screen.nav,
+                part,
+                &mut Vec::new(),
+            )
+        });
+        let row = |y: u16| row_text(&buffer, y);
 
         assert!(row(0).contains("b.rs"));
         assert!(row(2).starts_with(" Staged "));

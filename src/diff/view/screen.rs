@@ -6,8 +6,10 @@ pub(super) struct Nav {
     pub(super) entry: usize,
     pub(super) selected: usize,
     pub(super) top: usize,
+
     pub(super) cursor: usize,
     pub(super) anchor: Option<usize>,
+
     pub(super) is_split: bool,
     pub(super) show_tree: bool,
     center: bool,
@@ -19,12 +21,14 @@ pub(super) struct Patch {
     pub(super) marks: Vec<Vec<Range<usize>>>,
     pub(super) colors: Vec<Vec<(Range<usize>, Color)>>,
     pub(super) rows: Vec<Row>,
-    pub(super) files: Vec<FileStat>,
-    pub(super) tree: Vec<Entry>,
+    pub(super) notes: Vec<Vec<LineNote>>,
+
     pub(super) stages: Vec<Stage>,
     pub(super) changes_at: usize,
     pub(super) staged_at: usize,
-    pub(super) notes: Vec<Vec<LineNote>>,
+
+    pub(super) files: Vec<FileStat>,
+    pub(super) tree: Vec<Entry>,
 }
 
 pub(super) struct LineNote {
@@ -73,21 +77,24 @@ impl Patch {
         let marks = diff::emphasis::marks(&lines);
         let rows = split_rows(&lines);
         let colors = diff::syntax::colors(&lines);
+        let notes = iter::repeat_with(Vec::new).take(lines.len()).collect();
+
         let files = file_stats(&lines);
         let tree = diff::tree::entries(files.iter().map(|&stat| file_path(&lines, stat)));
-        let notes = iter::repeat_with(Vec::new).take(lines.len()).collect();
 
         Patch {
             lines,
             marks,
             colors,
             rows,
-            files,
+            notes,
+
+            stages: Vec::new(),
             changes_at: 0,
             staged_at: tree.len(),
+
+            files,
             tree,
-            stages: Vec::new(),
-            notes,
         }
     }
 }
@@ -111,8 +118,10 @@ impl Screen {
             entry,
             selected: patch.tree.get(entry).and_then(|at| at.file).unwrap_or(0),
             top: 0,
+
             cursor: 0,
             anchor: None,
+
             is_split: false,
             show_tree: true,
             center: false,

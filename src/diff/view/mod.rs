@@ -45,6 +45,9 @@ use ratatui::{
 };
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+#[cfg(test)]
+use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
+
 use crate::diff::{self, Branch, Commit, Detail, Job, Stage, palette, tree::Entry};
 
 use branches::*;
@@ -171,6 +174,7 @@ const PR_HINTS: &[&str] = &[
     "? help",
     "q quit",
 ];
+
 const PULL_HINTS: &[&str] = &[
     "j/k move",
     "enter go to line",
@@ -185,17 +189,7 @@ const PULL_HINTS: &[&str] = &[
     "? help",
     "q quit",
 ];
-const CHANGES_HINTS: &[&str] = &[
-    "j/k",
-    "enter files",
-    "1-3 h/l tabs",
-    "esc back",
-    "r reload",
-    "R review",
-    "o browser",
-    "? help",
-    "q quit",
-];
+
 const CHECK_HINTS: &[&str] = &[
     "j/k",
     "enter open",
@@ -207,6 +201,19 @@ const CHECK_HINTS: &[&str] = &[
     "? help",
     "q quit",
 ];
+
+const CHANGES_HINTS: &[&str] = &[
+    "j/k",
+    "enter files",
+    "1-3 h/l tabs",
+    "esc back",
+    "r reload",
+    "R review",
+    "o browser",
+    "? help",
+    "q quit",
+];
+
 const PR_FILES_HINTS: &[&str] = &[
     "j/k",
     "enter open",
@@ -219,6 +226,7 @@ const PR_FILES_HINTS: &[&str] = &[
     "o browser",
     "q quit",
 ];
+
 const PR_DIFF_HINTS: &[&str] = &[
     "j/k",
     "]/[ change",
@@ -235,6 +243,7 @@ const PR_DIFF_HINTS: &[&str] = &[
     "o browser",
     "q quit",
 ];
+
 const PROMPT_HINTS: &[&str] = &["enter keep", "esc cancel"];
 const COMMAND_HINTS: &[&str] = &["tab/↑ older", "↓ newer", "enter run", "esc cancel"];
 const HELP_HINTS: &[&str] = &["j/k scroll", "g/G top/bottom", "esc close"];
@@ -425,20 +434,26 @@ struct State {
     work: Screen,
     opened: Option<Screen>,
     tab: Tab,
+
     history: History,
     branches: Vec<Branch>,
     pulls: Pulls,
+
     job: Option<Job>,
     notice: Option<String>,
+    output: Option<Output>,
+
     prompt: Option<Prompt>,
     command: Option<CommandLine>,
     commands: Vec<String>,
-    output: Option<Output>,
+
     drawn: Vec<(usize, Rect)>,
     spots: Vec<(Rect, Spot)>,
     drag: Drag,
+
     help: Option<usize>,
     pending_g: bool,
+
     on_branches: bool,
     reloading: bool,
     prs_only: bool,
@@ -456,20 +471,26 @@ impl State {
             work: Screen::new(patch),
             opened: None,
             tab,
+
             history: History::new(commits, &branches),
             branches,
             pulls: Pulls::new(),
+
             job,
             notice: None,
+            output: None,
+
             prompt: None,
             command: None,
             commands: diff::load_commands(),
-            output: None,
+
             drawn: Vec::new(),
             spots: Vec::new(),
             drag: Drag::Idle,
+
             help: None,
             pending_g: false,
+
             on_branches: false,
             reloading: false,
             prs_only: false,
@@ -480,6 +501,7 @@ impl State {
 struct Layout {
     in_log: bool,
     in_branches: bool,
+
     head_rows: usize,
     height: usize,
     list_cols: usize,
@@ -547,11 +569,7 @@ fn event_loop(
 
     loop {
         finish_job(&mut state)?;
-        match sync_pulls(&mut state.pulls, state.tab) {
-            Some(Synced::Notice(note)) => state.notice = Some(note),
-            Some(Synced::Failed { title, text }) => show_failure(&mut state, title, text)?,
-            None => {}
-        }
+        land_synced(&mut state)?;
 
         let layout = layout(&mut state, terminal.size()?);
 
@@ -563,19 +581,7 @@ fn event_loop(
         }
 
         if !event::poll(tick_of(&state))? {
-            if state.job.is_none() {
-                palette::reload();
-            }
-
-            if !state.prs_only
-                && is_quiet(&state)
-                && input_at.elapsed() >= IDLE_RELOAD
-                && checked_at.elapsed() >= IDLE_RELOAD
-            {
-                checked_at = Instant::now();
-                reload_if_changed(&mut state, &mut stamp);
-            }
-
+            on_idle(&mut state, &mut stamp, input_at, &mut checked_at);
             continue;
         }
 
@@ -646,6 +652,16 @@ fn finish_job(state: &mut State) -> io::Result<()> {
     Ok(())
 }
 
+fn land_synced(state: &mut State) -> io::Result<()> {
+    match sync_pulls(&mut state.pulls, state.tab) {
+        Some(Synced::Notice(note)) => state.notice = Some(note),
+        Some(Synced::Failed { title, text }) => show_failure(state, title, text)?,
+        None => {}
+    }
+
+    Ok(())
+}
+
 fn show_failure(state: &mut State, title: String, text: String) -> io::Result<()> {
     assert!(!title.is_empty());
     assert!(!text.is_empty());
@@ -660,6 +676,26 @@ fn show_failure(state: &mut State, title: String, text: String) -> io::Result<()
     });
 
     mouse(false)
+}
+
+fn on_idle(
+    state: &mut State,
+    stamp: &mut Option<u64>,
+    input_at: Instant,
+    checked_at: &mut Instant,
+) {
+    if state.job.is_none() {
+        palette::reload();
+    }
+
+    if !state.prs_only
+        && is_quiet(state)
+        && input_at.elapsed() >= IDLE_RELOAD
+        && checked_at.elapsed() >= IDLE_RELOAD
+    {
+        *checked_at = Instant::now();
+        reload_if_changed(state, stamp);
+    }
 }
 
 fn drain_job(running: &mut Job, mut popup: Option<&mut Output>) -> Option<io::Result<ExitStatus>> {
@@ -717,6 +753,7 @@ fn layout(state: &mut State, size: Size) -> Layout {
     let head_rows = head_rows_of(head.len(), tab, size.height as usize);
     let height = (size.height as usize).saturating_sub(2 + head_rows);
     let width = (size.width as usize).saturating_sub(2);
+
     let list_cols = if nav.show_tree {
         let branch_cols = (tab == Tab::Diff).then(|| branch_width_of(&state.history));
 
@@ -724,12 +761,12 @@ fn layout(state: &mut State, size: Size) -> Layout {
     } else {
         0
     };
+    let view_width = width.saturating_sub(list_cols);
     let in_branches = tab == Tab::Diff
         && nav.show_tree
         && nav.focus == Focus::List
         && !state.history.rows().is_empty()
         && (state.on_branches || files.is_empty());
-    let view_width = width.saturating_sub(list_cols);
 
     let range = file_range(lines.len(), rows, files, nav.selected, nav.is_split);
     let is_split = nav.is_split;
@@ -744,17 +781,12 @@ fn layout(state: &mut State, size: Size) -> Layout {
         }
     });
 
-    let at = state.history.at;
-
-    state.history.top = state
-        .history
-        .top
-        .min(at)
-        .max((at + 1).saturating_sub(height));
+    state.history.top = kept_top(state.history.top, state.history.at, height);
 
     Layout {
         in_log,
         in_branches,
+
         head_rows,
         height,
         list_cols,
@@ -1313,23 +1345,33 @@ fn wait_key() -> io::Result<()> {
 }
 
 #[cfg(test)]
+fn rendered(width: u16, height: u16, draw: impl FnOnce(&mut Frame)) -> Buffer {
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test terminal");
+
+    terminal.draw(draw).expect("draw");
+    terminal.backend().buffer().clone()
+}
+
+#[cfg(test)]
+fn row_text(buffer: &Buffer, y: u16) -> String {
+    (0..buffer.area.width)
+        .map(|x| buffer[(x, y)].symbol())
+        .collect()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn tab_spots_sit_on_their_titles() {
-        let backend = ratatui::backend::TestBackend::new(60, 3);
-        let mut terminal = ratatui::Terminal::new(backend).expect("test terminal");
         let title = |f: &mut Frame| {
             f.render_widget(
                 Block::bordered().title(tabs_title(Tab::Commits, false)),
                 f.area(),
             )
         };
-
-        terminal.draw(title).expect("draw");
-
-        let buffer = terminal.backend().buffer();
+        let buffer = rendered(60, 3, title);
         let spots = tab_spots(Rect::new(0, 0, 60, 3), false);
 
         assert_eq!(spots.len(), TAGS.len());
