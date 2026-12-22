@@ -156,7 +156,7 @@ impl Choice {
 }
 
 #[derive(Default)]
-struct Today {
+struct View {
     tab: Tab,
     tasks: Vec<Task>,
     picked: usize,
@@ -186,14 +186,14 @@ pub fn run(conn: &Connection) -> io::Result<()> {
         ));
     }
 
-    let mut today = Today::default();
-    today.load(conn)?;
+    let mut view = View::default();
+    view.load(conn)?;
 
     let mut terminal = ratatui::try_init()?;
     theme::load();
 
     let result = execute!(io::stdout(), EnableBracketedPaste)
-        .and_then(|()| event_loop(&mut terminal, conn, &mut today));
+        .and_then(|()| event_loop(&mut terminal, conn, &mut view));
 
     let pasting = execute!(io::stdout(), DisableBracketedPaste);
     let restored = ratatui::try_restore();
@@ -204,21 +204,21 @@ pub fn run(conn: &Connection) -> io::Result<()> {
 fn event_loop(
     terminal: &mut DefaultTerminal,
     conn: &Connection,
-    today: &mut Today,
+    view: &mut View,
 ) -> io::Result<()> {
     loop {
-        terminal.draw(|frame| draw(frame, today))?;
+        terminal.draw(|frame| draw(frame, view))?;
 
         if !event::poll(REFRESH)? {
             theme::reload();
-            today.refresh(conn);
+            view.refresh(conn);
             continue;
         }
 
         let event = event::read()?;
 
         if let Event::Paste(text) = &event {
-            today.paste(conn, text);
+            view.paste(conn, text);
         }
 
         let Event::Key(key) = event else {
@@ -229,9 +229,9 @@ fn event_loop(
             continue;
         }
 
-        match today.on_key(conn, key) {
+        match view.on_key(conn, key) {
             After::Nothing => {}
-            After::EditNotes => edit_notes(terminal, conn, today)?,
+            After::EditNotes => edit_notes(terminal, conn, view)?,
             After::Quit => return Ok(()),
         }
     }
@@ -240,9 +240,9 @@ fn event_loop(
 fn edit_notes(
     terminal: &mut DefaultTerminal,
     conn: &Connection,
-    today: &mut Today,
+    view: &mut View,
 ) -> io::Result<()> {
-    let Some(task) = today.tasks.get(today.picked) else {
+    let Some(task) = view.tasks.get(view.picked) else {
         return Ok(());
     };
 
@@ -262,12 +262,12 @@ fn edit_notes(
     execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste)?;
     *terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
 
-    today.refresh(conn);
-    today.action_error = result.err().map(|err| err.to_string());
+    view.refresh(conn);
+    view.action_error = result.err().map(|err| err.to_string());
     Ok(())
 }
 
-impl Today {
+impl View {
     fn on_key(&mut self, conn: &Connection, key: KeyEvent) -> After {
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             return self.ctrl_key(key.code);
@@ -661,27 +661,22 @@ fn is_match(task: &Task, find: &str) -> bool {
         .all(|word| text.contains(word))
 }
 
-fn draw(frame: &mut Frame, today: &mut Today) {
+fn draw(frame: &mut Frame, view: &mut View) {
     let area = frame.area();
-    let block = frame::outer(
-        tab_line(today.tab),
-        &summary(today),
-        hints(today),
-        area.width,
-    );
+    let block = frame::outer(tab_line(view.tab), &summary(view), hints(view), area.width);
     let inside = block.inner(area);
 
     frame.render_widget(block, area);
-    draw_inside(frame, today, inside);
+    draw_inside(frame, view, inside);
 
-    if let Mode::Help { top } = &mut today.mode {
+    if let Mode::Help { top } = &mut view.mode {
         frame::draw_help(frame, top);
     }
 }
 
-fn hints(today: &Today) -> &'static [&'static str] {
-    match today.mode {
-        Mode::List if today.tab == Tab::Done => DONE_HINTS,
+fn hints(view: &View) -> &'static [&'static str] {
+    match view.mode {
+        Mode::List if view.tab == Tab::Done => DONE_HINTS,
         Mode::List => LIST_HINTS,
         Mode::Choose { .. } => CHOOSE_HINTS,
         Mode::Write { .. } => WRITE_HINTS,
@@ -691,11 +686,11 @@ fn hints(today: &Today) -> &'static [&'static str] {
     }
 }
 
-fn draw_inside(frame: &mut Frame, today: &mut Today, area: Rect) {
-    let (foot_lines, cursor) = foot_lines(today, area.width.into());
+fn draw_inside(frame: &mut Frame, view: &mut View, area: Rect) {
+    let (foot_lines, cursor) = foot_lines(view, area.width.into());
     let foot_height = u16::try_from(foot_lines.len()).unwrap_or(u16::MAX);
 
-    let detail_lines = match today.tasks.get(today.picked) {
+    let detail_lines = match view.tasks.get(view.picked) {
         Some(task) => detail::lines(task, area.width.into()),
         None => Vec::new(),
     };
@@ -711,11 +706,11 @@ fn draw_inside(frame: &mut Frame, today: &mut Today, area: Rect) {
     ])
     .areas(area);
 
-    let columns = fitted_columns(&today.tasks, body.width.into());
-    let (lines, picked_line) = body_lines(today, &columns);
-    today.list_rows = body.height.into();
-    today.top = scroll_top(today.top, picked_line, lines.len(), today.list_rows);
-    let visible = lines.into_iter().skip(today.top).take(today.list_rows);
+    let columns = fitted_columns(&view.tasks, body.width.into());
+    let (lines, picked_line) = body_lines(view, &columns);
+    view.list_rows = body.height.into();
+    view.top = scroll_top(view.top, picked_line, lines.len(), view.list_rows);
+    let visible = lines.into_iter().skip(view.top).take(view.list_rows);
 
     frame.render_widget(date_labels(&columns), labels);
     frame.render_widget(Paragraph::new(visible.collect::<Vec<_>>()), body);
@@ -729,11 +724,11 @@ fn draw_inside(frame: &mut Frame, today: &mut Today, area: Rect) {
     }
 }
 
-fn foot_lines(today: &Today, width: usize) -> (Vec<Line<'static>>, Option<u16>) {
+fn foot_lines(view: &View, width: usize) -> (Vec<Line<'static>>, Option<u16>) {
     let mut lines = Vec::new();
     let mut cursor = None;
 
-    match &today.mode {
+    match &view.mode {
         Mode::List | Mode::Help { .. } => {}
         Mode::Choose {
             question,
@@ -763,7 +758,7 @@ fn foot_lines(today: &Today, width: usize) -> (Vec<Line<'static>>, Option<u16>) 
         }
     }
 
-    if let Some(error) = today.read_error.as_ref().or(today.action_error.as_ref()) {
+    if let Some(error) = view.read_error.as_ref().or(view.action_error.as_ref()) {
         let rows = detail::wrap(error, width.saturating_sub(2)).into_iter();
         lines.extend(rows.map(|row| Line::from(format!(" {row}")).fg(Color::Red)));
     }
@@ -820,21 +815,21 @@ fn tab_line(active: Tab) -> Line<'static> {
     Line::from(spans)
 }
 
-fn summary(today: &Today) -> String {
+fn summary(view: &View) -> String {
     let mut parts = Vec::new();
 
-    if let Some(project) = &today.only {
+    if let Some(project) = &view.only {
         parts.push(project.name.clone());
     }
 
-    parts.push(format!("{} open", today.open_count));
-    parts.push(format!("{} done", today.done_count));
+    parts.push(format!("{} open", view.open_count));
+    parts.push(format!("{} done", view.done_count));
 
-    if !today.find.is_empty() && matches!(today.mode, Mode::List) {
-        parts.push(format!("/{} · esc clears", today.find));
+    if !view.find.is_empty() && matches!(view.mode, Mode::List) {
+        parts.push(format!("/{} · esc clears", view.find));
     }
 
-    parts.extend(today.notice.clone());
+    parts.extend(view.notice.clone());
     parts.join(" · ")
 }
 
@@ -866,9 +861,9 @@ fn fitted_columns(tasks: &[Task], width: usize) -> Columns {
     columns
 }
 
-fn body_lines(today: &Today, columns: &Columns) -> (Vec<Line<'static>>, usize) {
-    if today.tasks.is_empty() {
-        let hint = match (today.find.is_empty(), today.tab) {
+fn body_lines(view: &View, columns: &Columns) -> (Vec<Line<'static>>, usize) {
+    if view.tasks.is_empty() {
+        let hint = match (view.find.is_empty(), view.tab) {
             (false, _) => " nothing matches",
             (true, Tab::Open) => " no open tasks, press a to add one",
             (true, Tab::Done) => " nothing done yet",
@@ -880,17 +875,17 @@ fn body_lines(today: &Today, columns: &Columns) -> (Vec<Line<'static>>, usize) {
     let mut picked_at = 0;
     let mut heading = None;
 
-    for (index, task) in today.tasks.iter().enumerate() {
+    for (index, task) in view.tasks.iter().enumerate() {
         if heading != Some(task.state) {
             if heading.is_some() {
                 lines.push(Line::default());
             }
 
-            lines.push(heading_line(task.state, today));
+            lines.push(heading_line(task.state, view));
             heading = Some(task.state);
         }
 
-        let is_picked = index == today.picked;
+        let is_picked = index == view.picked;
 
         if is_picked {
             picked_at = lines.len();
@@ -908,7 +903,7 @@ fn body_lines(today: &Today, columns: &Columns) -> (Vec<Line<'static>>, usize) {
     (lines, picked_at)
 }
 
-fn heading_line(state: State, today: &Today) -> Line<'static> {
+fn heading_line(state: State, view: &View) -> Line<'static> {
     let name = GROUPS
         .iter()
         .find(|(_, group)| *group == state)
@@ -916,7 +911,7 @@ fn heading_line(state: State, today: &Today) -> Line<'static> {
 
     Line::from(vec![
         Span::styled(format!(" {name}"), Style::new().fg(color_of(state)).bold()),
-        Span::from(format!(" {}", today.count(state))),
+        Span::from(format!(" {}", view.count(state))),
     ])
 }
 
@@ -983,16 +978,16 @@ mod tests {
         conn
     }
 
-    fn press(today: &mut Today, conn: &Connection, keys: &str) {
+    fn press(view: &mut View, conn: &Connection, keys: &str) {
         for key in keys.chars() {
-            let after = today.on_key(conn, KeyCode::Char(key).into());
+            let after = view.on_key(conn, KeyCode::Char(key).into());
             assert!(matches!(after, After::Nothing));
         }
     }
 
-    fn screen(today: &mut Today, width: u16, height: u16) -> Vec<String> {
+    fn screen(view: &mut View, width: u16, height: u16) -> Vec<String> {
         let mut terminal = Terminal::new(TestBackend::new(width + 2, height + 2)).unwrap();
-        terminal.draw(|frame| draw(frame, today)).unwrap();
+        terminal.draw(|frame| draw(frame, view)).unwrap();
 
         let buffer = terminal.backend().buffer();
         let rows = buffer.content().chunks(usize::from(width) + 2);
@@ -1006,10 +1001,10 @@ mod tests {
     #[test]
     fn the_cursor_follows_a_moved_task() {
         let conn = conn_with(&["Login", "A title that is too long"]);
-        let mut today = Today::default();
-        today.load(&conn).unwrap();
+        let mut view = View::default();
+        view.load(&conn).unwrap();
 
-        press(&mut today, &conn, "js");
+        press(&mut view, &conn, "js");
 
         let expected = [
             "",
@@ -1019,7 +1014,7 @@ mod tests {
             " Backlog 1",
             "   APP-1   Login            app",
         ];
-        assert_eq!(screen(&mut today, 31, 10)[..6], expected);
+        assert_eq!(screen(&mut view, 31, 10)[..6], expected);
     }
 
     #[test]
@@ -1028,142 +1023,142 @@ mod tests {
         db::register(&conn, "ARC", "arc", "/arc").unwrap();
         let arc = db::project_at(&conn, "/arc").unwrap().unwrap();
         db::add(&conn, arc.id, "Upload").unwrap();
-        let mut today = Today::default();
-        today.load(&conn).unwrap();
+        let mut view = View::default();
+        view.load(&conn).unwrap();
 
-        press(&mut today, &conn, "a");
-        let rows = screen(&mut today, 50, 14);
+        press(&mut view, &conn, "a");
+        let rows = screen(&mut view, 50, 14);
         assert_eq!(rows[12..14], [" ▌ APP   app", "   ARC   arc"]);
 
-        press(&mut today, &conn, "j");
-        today.on_key(&conn, KeyCode::Enter.into());
-        press(&mut today, &conn, "quit");
-        today.paste(&conn, "ting\nsd");
+        press(&mut view, &conn, "j");
+        view.on_key(&conn, KeyCode::Enter.into());
+        press(&mut view, &conn, "quit");
+        view.paste(&conn, "ting\nsd");
         assert_eq!(
-            screen(&mut today, 40, 12)[11],
+            screen(&mut view, 40, 12)[11],
             " new task in ARC: quitting sd"
         );
 
-        today.on_key(&conn, KeyCode::Enter.into());
+        view.on_key(&conn, KeyCode::Enter.into());
 
-        assert_eq!(today.tasks[today.picked].id, "ARC-2");
-        assert_eq!(today.tasks[today.picked].title, "quitting sd");
-        assert!(matches!(today.mode, Mode::List));
+        assert_eq!(view.tasks[view.picked].id, "ARC-2");
+        assert_eq!(view.tasks[view.picked].title, "quitting sd");
+        assert!(matches!(view.mode, Mode::List));
     }
 
     #[test]
     fn one_project_can_be_shown_and_added_to() {
         let conn = conn_with(&["Login"]);
         db::register(&conn, "ARC", "arc", "/arc").unwrap();
-        let mut today = Today::default();
-        today.load(&conn).unwrap();
+        let mut view = View::default();
+        view.load(&conn).unwrap();
 
-        press(&mut today, &conn, "pj");
-        today.on_key(&conn, KeyCode::Enter.into());
-        assert!(today.tasks.is_empty());
-        assert_eq!(summary(&today), "arc · 0 open · 0 done");
+        press(&mut view, &conn, "pj");
+        view.on_key(&conn, KeyCode::Enter.into());
+        assert!(view.tasks.is_empty());
+        assert_eq!(summary(&view), "arc · 0 open · 0 done");
 
-        press(&mut today, &conn, "aUpload");
-        today.on_key(&conn, KeyCode::Enter.into());
-        assert_eq!(today.tasks.len(), 1);
-        assert_eq!(today.tasks[0].id, "ARC-1");
+        press(&mut view, &conn, "aUpload");
+        view.on_key(&conn, KeyCode::Enter.into());
+        assert_eq!(view.tasks.len(), 1);
+        assert_eq!(view.tasks[0].id, "ARC-1");
 
-        press(&mut today, &conn, "p");
-        today.on_key(&conn, KeyCode::Enter.into());
-        assert_eq!(today.tasks.len(), 2);
+        press(&mut view, &conn, "p");
+        view.on_key(&conn, KeyCode::Enter.into());
+        assert_eq!(view.tasks.len(), 2);
     }
 
     #[test]
     fn a_title_can_be_edited() {
         let conn = conn_with(&["Fx login"]);
-        let mut today = Today::default();
-        today.load(&conn).unwrap();
+        let mut view = View::default();
+        view.load(&conn).unwrap();
 
-        press(&mut today, &conn, "e");
-        today.on_key(&conn, KeyCode::Home.into());
-        today.on_key(&conn, KeyCode::Right.into());
-        press(&mut today, &conn, "i");
-        assert_eq!(screen(&mut today, 60, 12)[11], " edit APP-1: Fix login");
+        press(&mut view, &conn, "e");
+        view.on_key(&conn, KeyCode::Home.into());
+        view.on_key(&conn, KeyCode::Right.into());
+        press(&mut view, &conn, "i");
+        assert_eq!(screen(&mut view, 60, 12)[11], " edit APP-1: Fix login");
 
-        today.on_key(&conn, KeyCode::Enter.into());
-        assert_eq!(today.tasks[0].title, "Fix login");
+        view.on_key(&conn, KeyCode::Enter.into());
+        assert_eq!(view.tasks[0].title, "Fix login");
     }
 
     #[test]
     fn deleting_takes_two_presses() {
         let conn = conn_with(&["Login", "Upload"]);
-        let mut today = Today::default();
-        today.load(&conn).unwrap();
+        let mut view = View::default();
+        view.load(&conn).unwrap();
 
-        press(&mut today, &conn, "dx ");
-        assert_eq!(screen(&mut today, 60, 12)[11], " delete APP-1 \"Login\"?");
-        assert_eq!(today.tasks.len(), 2);
+        press(&mut view, &conn, "dx ");
+        assert_eq!(screen(&mut view, 60, 12)[11], " delete APP-1 \"Login\"?");
+        assert_eq!(view.tasks.len(), 2);
 
-        press(&mut today, &conn, "d");
-        assert_eq!(today.tasks.len(), 1);
-        assert_eq!(today.tasks[today.picked].id, "APP-2");
-        assert!(today.tasks[0].state == State::Backlog);
+        press(&mut view, &conn, "d");
+        assert_eq!(view.tasks.len(), 1);
+        assert_eq!(view.tasks[view.picked].id, "APP-2");
+        assert!(view.tasks[0].state == State::Backlog);
     }
 
     #[test]
     fn space_finishes_a_task_and_reopens_it() {
         let conn = conn_with(&["Login"]);
-        let mut today = Today::default();
-        today.load(&conn).unwrap();
+        let mut view = View::default();
+        view.load(&conn).unwrap();
 
-        press(&mut today, &conn, " ");
-        assert!(today.tasks.is_empty());
-        assert_eq!(summary(&today), "0 open · 1 done · APP-1 is done");
+        press(&mut view, &conn, " ");
+        assert!(view.tasks.is_empty());
+        assert_eq!(summary(&view), "0 open · 1 done · APP-1 is done");
 
-        today.on_key(&conn, KeyCode::Tab.into());
-        press(&mut today, &conn, " ");
-        assert_eq!(summary(&today), "1 open · 0 done · APP-1 is in progress");
+        view.on_key(&conn, KeyCode::Tab.into());
+        press(&mut view, &conn, " ");
+        assert_eq!(summary(&view), "1 open · 0 done · APP-1 is in progress");
 
-        press(&mut today, &conn, "aNew");
-        today.on_key(&conn, KeyCode::Enter.into());
-        assert_eq!(titles(&today), ["Login", "New"]);
-        assert_eq!(today.picked, 1);
+        press(&mut view, &conn, "aNew");
+        view.on_key(&conn, KeyCode::Enter.into());
+        assert_eq!(titles(&view), ["Login", "New"]);
+        assert_eq!(view.picked, 1);
     }
 
     #[test]
     fn half_pages_follow_the_window() {
         let conn = conn_with(&["a"; 30]);
-        let mut today = Today::default();
-        today.load(&conn).unwrap();
-        screen(&mut today, 40, 11);
+        let mut view = View::default();
+        view.load(&conn).unwrap();
+        screen(&mut view, 40, 11);
 
         for (key, picked) in [('d', 5), ('d', 10), ('u', 5), ('u', 0), ('u', 0)] {
-            today.on_key(
+            view.on_key(
                 &conn,
                 KeyEvent::new(KeyCode::Char(key), KeyModifiers::CONTROL),
             );
-            assert_eq!(today.picked, picked);
+            assert_eq!(view.picked, picked);
         }
     }
 
     #[test]
     fn tasks_can_be_reordered_within_their_group() {
         let conn = conn_with(&["a", "b", "c"]);
-        let mut today = Today::default();
-        today.load(&conn).unwrap();
+        let mut view = View::default();
+        view.load(&conn).unwrap();
 
-        press(&mut today, &conn, "KJ");
-        assert_eq!(titles(&today), ["b", "a", "c"]);
-        assert_eq!(today.picked, 1);
+        press(&mut view, &conn, "KJ");
+        assert_eq!(titles(&view), ["b", "a", "c"]);
+        assert_eq!(view.picked, 1);
 
-        press(&mut today, &conn, "JJ");
-        assert_eq!(titles(&today), ["b", "c", "a"]);
+        press(&mut view, &conn, "JJ");
+        assert_eq!(titles(&view), ["b", "c", "a"]);
 
-        press(&mut today, &conn, "kknjjn");
-        assert_eq!(titles(&today), ["b", "a", "c"]);
-        assert_eq!(today.count(State::Next), 2);
+        press(&mut view, &conn, "kknjjn");
+        assert_eq!(titles(&view), ["b", "a", "c"]);
+        assert_eq!(view.count(State::Next), 2);
 
-        press(&mut today, &conn, "J");
-        assert_eq!(titles(&today), ["b", "a", "c"]);
+        press(&mut view, &conn, "J");
+        assert_eq!(titles(&view), ["b", "a", "c"]);
     }
 
-    fn titles(today: &Today) -> Vec<&str> {
-        let titles = today.tasks.iter().map(|task| task.title.as_str());
+    fn titles(view: &View) -> Vec<&str> {
+        let titles = view.tasks.iter().map(|task| task.title.as_str());
 
         titles.collect()
     }
@@ -1172,15 +1167,15 @@ mod tests {
     fn the_detail_pane_needs_a_tall_window() {
         let conn = conn_with(&["Login"]);
         save_notes(&conn, "APP-1", "Check the token first.").unwrap();
-        let mut today = Today::default();
-        today.load(&conn).unwrap();
+        let mut view = View::default();
+        view.load(&conn).unwrap();
 
-        let rows = screen(&mut today, 80, 16);
+        let rows = screen(&mut view, 80, 16);
         assert_eq!(rows[10], " Login");
         assert!(rows[11].starts_with(" APP-1 · backlog · app · created "));
         assert_eq!(rows[12], " Check the token first.");
 
-        let rows = screen(&mut today, 80, 15);
+        let rows = screen(&mut view, 80, 15);
         assert!(!rows.iter().any(|row| row.contains("token")));
     }
 
@@ -1191,28 +1186,28 @@ mod tests {
         save_notes(&conn, "APP-2", "same page as the login").unwrap();
         conn.execute_batch("UPDATE task SET done_at = 1 WHERE num = 3;")
             .unwrap();
-        let mut today = Today::default();
-        today.load(&conn).unwrap();
+        let mut view = View::default();
+        view.load(&conn).unwrap();
 
-        press(&mut today, &conn, "/LOGIN page");
-        assert_eq!(titles(&today), ["Login page", "Upload"]);
+        press(&mut view, &conn, "/LOGIN page");
+        assert_eq!(titles(&view), ["Login page", "Upload"]);
 
-        today.on_key(&conn, KeyCode::Esc.into());
-        press(&mut today, &conn, "/login");
-        today.on_key(&conn, KeyCode::Enter.into());
-        today.on_key(&conn, KeyCode::Tab.into());
-        assert_eq!(titles(&today), ["Old login"]);
-        assert_eq!(summary(&today), "2 open · 1 done · /login · esc clears");
+        view.on_key(&conn, KeyCode::Esc.into());
+        press(&mut view, &conn, "/login");
+        view.on_key(&conn, KeyCode::Enter.into());
+        view.on_key(&conn, KeyCode::Tab.into());
+        assert_eq!(titles(&view), ["Old login"]);
+        assert_eq!(summary(&view), "2 open · 1 done · /login · esc clears");
 
-        press(&mut today, &conn, "aNew one");
-        today.on_key(&conn, KeyCode::Enter.into());
-        assert_eq!(today.tasks[today.picked].title, "New one");
-        assert_eq!(titles(&today), ["Login page", "Upload", "Docs", "New one"]);
+        press(&mut view, &conn, "aNew one");
+        view.on_key(&conn, KeyCode::Enter.into());
+        assert_eq!(view.tasks[view.picked].title, "New one");
+        assert_eq!(titles(&view), ["Login page", "Upload", "Docs", "New one"]);
 
-        press(&mut today, &conn, "ggj");
-        assert_eq!(today.picked, 1);
-        press(&mut today, &conn, "Gg");
-        assert_eq!(today.picked, 3);
+        press(&mut view, &conn, "ggj");
+        assert_eq!(view.picked, 1);
+        press(&mut view, &conn, "Gg");
+        assert_eq!(view.picked, 3);
     }
 
     #[test]
@@ -1220,19 +1215,19 @@ mod tests {
         let titles: Vec<String> = (1..=30).map(|n| format!("task {n}")).collect();
         let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
         let conn = conn_with(&titles);
-        let mut today = Today::default();
-        today.load(&conn).unwrap();
+        let mut view = View::default();
+        view.load(&conn).unwrap();
 
         for key in [
             "jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj",
             "kkkkkkkkkkkkkkk",
             "kkkkkkkkkkkkkkkkkkkk",
         ] {
-            press(&mut today, &conn, key);
-            let rows = screen(&mut today, 40, 10);
+            press(&mut view, &conn, key);
+            let rows = screen(&mut view, 40, 10);
             assert!(rows.iter().any(|row| row.contains('▌')), "{rows:#?}");
         }
 
-        assert_eq!(screen(&mut today, 40, 10)[1], " Backlog 30");
+        assert_eq!(screen(&mut view, 40, 10)[1], " Backlog 30");
     }
 }
