@@ -26,6 +26,7 @@ pub enum Cmd {
     Init { key: String, name: Option<String> },
     Add { title: String },
     Ls,
+    Mv { id: String, state: State },
 }
 
 pub fn run(cmd: Cmd) -> io::Result<()> {
@@ -35,6 +36,7 @@ pub fn run(cmd: Cmd) -> io::Result<()> {
         Cmd::Init { key, name } => init(&conn, &key, name),
         Cmd::Add { title } => add(&conn, &title),
         Cmd::Ls => ls(&conn),
+        Cmd::Mv { id, state } => mv(&conn, &id, state),
     }
 }
 
@@ -150,6 +152,25 @@ fn pad(text: &str, width: usize) -> String {
     let gap = width.saturating_sub(text.width());
 
     format!("{text}{}", " ".repeat(gap))
+}
+
+fn mv(conn: &Connection, id: &str, state: State) -> io::Result<()> {
+    let (key, num) = parse_id(id).ok_or_else(|| {
+        io::Error::other(format!("{id:?} is not a task id, they look like RXB-1"))
+    })?;
+
+    if !db::set_state(conn, &key, num, state).map_err(io::Error::other)? {
+        return Err(io::Error::other(format!("no task {key}-{num}")));
+    }
+
+    println!("{key}-{num} => {}", state.as_str());
+    Ok(())
+}
+
+fn parse_id(id: &str) -> Option<(String, u32)> {
+    let (key, num) = id.split_once('-')?;
+
+    Some((key.to_ascii_uppercase(), num.parse().ok()?))
 }
 
 fn db_path() -> io::Result<PathBuf> {

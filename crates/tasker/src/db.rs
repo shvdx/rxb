@@ -1,8 +1,9 @@
 use std::path::Path;
 
+use clap::ValueEnum;
 use rusqlite::{
     Connection, OptionalExtension, Result, params,
-    types::{FromSql, FromSqlError, FromSqlResult, ValueRef},
+    types::{Assign, FromSql, FromSqlError, FromSqlResult, ToSql, ValueRef},
 };
 
 const SCHEMA: &str = "
@@ -37,12 +38,29 @@ pub struct Task {
     pub state: State,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum State {
     Backlog,
     Next,
     Doing,
     Done,
+}
+
+impl State {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            State::Backlog => "backlog",
+            State::Next => "next",
+            State::Doing => "doing",
+            State::Done => "done",
+        }
+    }
+}
+
+impl ToSql for State {
+    fn to_sql(&self, target: Assign<'_>) -> Result<()> {
+        self.as_str().to_sql(target)
+    }
 }
 
 impl FromSql for State {
@@ -137,9 +155,44 @@ fn one_line(text: String) -> String {
     text.replace(char::is_control, " ")
 }
 
+pub fn set_state(conn: &Connection, key: &str, num: u32, state: State) -> Result<bool> {
+    let changed = conn.execute(
+        "UPDATE task
+         SET state = ?3,
+             done_at = CASE WHEN ?3 = 'done' THEN COALESCE(done_at, unixepoch()) END
+         WHERE num = ?2 AND project = (SELECT id FROM project WHERE key = ?1)",
+        params![key, num, state],
+    )?;
+
+    Ok(changed == 1)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_done_tasks_keep_a_finish_time() {
+        let conn = Connection::open_in_memory().unwrap();
+        init(&conn).unwrap();
+
+        register(&conn, "ONE", "one", "/one").unwrap();
+        let project = project_at(&conn, "/one").unwrap().unwrap();
+        add(&conn, project.id, "a").unwrap();
+
+        for state in [State::Doing, State::Done, State::Next] {
+            assert!(set_state(&conn, "ONE", 1, state).unwrap());
+
+            let (saved, finished): (State, bool) = conn
+                .query_row("SELECT state, done_at IS NOT NULL FROM task", [], |row| {
+                    Ok((row.get(0)?, row.get(1)?))
+                })
+                .unwrap();
+
+            assert_eq!(saved, state);
+            assert_eq!(finished, state == State::Done);
+        }
+    }
 
     #[test]
     fn numbers_count_per_project() {
