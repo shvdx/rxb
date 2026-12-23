@@ -1,0 +1,955 @@
+mod draw;
+mod keys;
+
+use std::{
+    io::{self, IsTerminal},
+    mem,
+    time::Duration,
+};
+
+use ratatui::{
+    DefaultTerminal, Terminal,
+    backend::CrosstermBackend,
+    crossterm::{
+        cursor::Show,
+        event::{self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind},
+        execute,
+        terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
+    },
+};
+use rusqlite::Connection;
+
+use crate::{
+    add_comment, add_sub, add_task,
+    author::login_name,
+    db::{self, Project, State, Task},
+    detail, editor,
+    input::Input,
+    move_task,
+    page::Page,
+    rename_task, save_text,
+    tree::{Branch, branches, subs_of, tree_order},
+};
+
+pub use draw::{UNREAD_COLOR, color_of};
+use draw::{draw, named_state};
+
+const REFRESH: Duration = Duration::from_secs(1);
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    #[default]
+    Open,
+    Closed,
+}
+
+impl Tab {
+    fn of(state: State) -> Tab {
+        if state.is_closed() {
+            Tab::Closed
+        } else {
+            Tab::Open
+        }
+    }
+}
+
+#[derive(Default)]
+enum Mode {
+    #[default]
+    List,
+    Choose {
+        question: &'static str,
+        choices: Vec<Choice>,
+        picked: usize,
+    },
+    Write {
+        target: Target,
+        input: Input,
+    },
+    Delete {
+        comment: i64,
+        name: String,
+    },
+    Search(Input),
+    Help {
+        top: usize,
+    },
+}
+
+impl Mode {
+    fn add_to(project: Project) -> Mode {
+        Mode::Write {
+            target: Target::NewIn(project),
+            input: Input::default(),
+        }
+    }
+}
+
+enum Target {
+    NewIn(Project),
+    Under(String),
+    TitleOf(String),
+}
+
+impl Target {
+    fn label(&self) -> String {
+        match self {
+            Target::NewIn(project) => format!(" new task in {}: ", project.key),
+            Target::Under(parent) => format!(" new sub-issue of {parent}: "),
+            Target::TitleOf(id) => format!(" edit {id}: "),
+        }
+    }
+
+    fn save(&self, conn: &Connection, title: &str, author: &str) -> io::Result<String> {
+        match self {
+            Target::NewIn(project) => add_task(conn, project, title, "", author),
+            Target::Under(parent) => add_sub(conn, parent, title, "", author),
+            Target::TitleOf(id) => rename_task(conn, id, title),
+        }
+    }
+}
+
+enum Choice {
+    ShowAll,
+    Show(Project),
+    AddTo(Project),
+    CloseAs(State),
+}
+
+impl Choice {
+    fn label(&self) -> (&str, &str) {
+        match self {
+            Choice::ShowAll => ("all", "every project"),
+            Choice::Show(project) | Choice::AddTo(project) => (&project.key, &project.name),
+            Choice::CloseAs(state) => (detail::state_name(*state), ""),
+        }
+    }
+}
+
+#[derive(Default)]
+struct View {
+    author: String,
+    mode: Mode,
+    pending_g: bool,
+
+    tab: Tab,
+    only: Option<Project>,
+    find: String,
+
+    tasks: Vec<Task>,
+    picked: usize,
+    top: usize,
+    list_rows: usize,
+
+    page: Option<Page>,
+    parent_page: Option<Page>,
+
+    open_count: usize,
+    closed_count: usize,
+    unread_open: usize,
+    unread_closed: usize,
+
+    notice: Option<String>,
+    action_error: Option<String>,
+    read_error: Option<String>,
+}
+
+enum After {
+    Nothing,
+    EditPage,
+    Comment,
+    Quit,
+}
+
+pub fn run(conn: &Connection) -> io::Result<()> {
+    if !io::stdout().is_terminal() {
+        return Err(io::Error::other(
+            "this screen needs a terminal, use `rxb task ls` for plain text",
+        ));
+    }
+
+    let mut view = View::new(login_name());
+    view.load(conn)?;
+
+    let mut terminal = ratatui::try_init()?;
+    theme::load();
+
+    let result = execute!(io::stdout(), EnableBracketedPaste)
+        .and_then(|()| event_loop(&mut terminal, conn, &mut view));
+
+    let pasting = execute!(io::stdout(), DisableBracketedPaste);
+    let restored = ratatui::try_restore();
+
+    result.and(pasting).and(restored)
+}
+
+fn event_loop(
+    terminal: &mut DefaultTerminal,
+    conn: &Connection,
+    view: &mut View,
+) -> io::Result<()> {
+    loop {
+        terminal.draw(|frame| draw(frame, view))?;
+
+        if !event::poll(REFRESH)? {
+            theme::reload();
+            view.refresh(conn);
+            continue;
+        }
+
+        let event = event::read()?;
+
+        if let Event::Paste(text) = &event {
+            view.paste(conn, text);
+        }
+
+        let Event::Key(key) = event else {
+            continue;
+        };
+
+        if key.kind != KeyEventKind::Press {
+            continue;
+        }
+
+        match view.on_key(conn, key) {
+            After::Nothing => {}
+            After::EditPage => edit_page(terminal, conn, view)?,
+            After::Comment => write_comment(terminal, conn, view)?,
+            After::Quit => return Ok(()),
+        }
+    }
+}
+
+fn edit_page(terminal: &mut DefaultTerminal, conn: &Connection, view: &mut View) -> io::Result<()> {
+    let Some(task) = view.current().cloned() else {
+        return Ok(());
+    };
+
+    let text = format!("{}\n\n{}", task.title, task.notes);
+    let text = format!("{}\n", text.trim_end());
+
+    let result = outside(terminal, || {
+        editor::edit(&task.id, &text, |edited| save_text(conn, &task.id, edited))
+    })?;
+
+    view.refresh(conn);
+    view.action_error = result.err().map(|err| err.to_string());
+
+    Ok(())
+}
+
+fn write_comment(
+    terminal: &mut DefaultTerminal,
+    conn: &Connection,
+    view: &mut View,
+) -> io::Result<()> {
+    let Some(task) = view.current().cloned() else {
+        return Ok(());
+    };
+
+    let result = outside(terminal, || {
+        editor::edit(&format!("{}-comment", task.id), "", |text| {
+            add_comment(conn, &task.id, &view.author, text).map(|_| ())
+        })
+    })?;
+
+    view.refresh(conn);
+
+    match (result, &mut view.page) {
+        (Err(err), _) => view.fail(err),
+        (Ok(()), Some(page)) if page.task.id == task.id => page.go_bottom(),
+        (Ok(()), _) => {}
+    }
+
+    Ok(())
+}
+
+fn outside<T>(terminal: &mut DefaultTerminal, run: impl FnOnce() -> T) -> io::Result<T> {
+    disable_raw_mode()?;
+    execute!(
+        io::stdout(),
+        DisableBracketedPaste,
+        LeaveAlternateScreen,
+        Show
+    )?;
+
+    let result = run();
+
+    enable_raw_mode()?;
+    execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste)?;
+    *terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+
+    Ok(result)
+}
+
+impl View {
+    fn new(author: String) -> View {
+        View {
+            author,
+            ..View::default()
+        }
+    }
+
+    fn current(&self) -> Option<&Task> {
+        match &self.page {
+            Some(page) => Some(page.picked_sub().unwrap_or(&page.task)),
+            None => self.tasks.get(self.picked),
+        }
+    }
+
+    fn refresh(&mut self, conn: &Connection) {
+        let result = self.load(conn);
+
+        self.read_error = result
+            .err()
+            .map(|err| format!("could not read the tasks: {err}"));
+    }
+
+    fn load(&mut self, conn: &Connection) -> io::Result<()> {
+        let picked = self.tasks.get(self.picked).map(|task| task.id.clone());
+
+        self.tasks = db::all_tasks(conn, &self.author).map_err(io::Error::other)?;
+        self.load_page(conn)?;
+
+        self.tasks.retain(|task| is_match(task, &self.find));
+
+        if let Some(only) = &self.only {
+            self.tasks.retain(|task| task.project.id == only.id);
+        }
+
+        let closed = self.tasks.iter().filter(|task| task.state.is_closed());
+        self.closed_count = closed.count();
+        self.open_count = self.tasks.len() - self.closed_count;
+
+        self.unread_open = self.unread_count(Tab::Open);
+        self.unread_closed = self.unread_count(Tab::Closed);
+
+        self.tasks.retain(|task| Tab::of(task.state) == self.tab);
+        self.tasks = tree_order(mem::take(&mut self.tasks));
+
+        self.pick(self.picked);
+
+        if let Some(id) = picked {
+            self.pick_id(&id);
+        }
+
+        Ok(())
+    }
+
+    fn load_page(&mut self, conn: &Connection) -> io::Result<()> {
+        let Some(page) = &mut self.page else {
+            return Ok(());
+        };
+
+        match self.tasks.iter().find(|task| task.id == page.task.id) {
+            Some(task) => {
+                page.task = task.clone();
+                page.set_subs(subs_of(&self.tasks, &task.id));
+
+                let activity = db::activity(conn, task.row_id, &self.author);
+                page.set_activity(activity.map_err(io::Error::other)?);
+            }
+            None => {
+                self.notice = Some(format!("{} was deleted", page.task.id));
+                self.page = self.parent_page.take();
+            }
+        }
+
+        Ok(())
+    }
+
+    fn unread_count(&self, tab: Tab) -> usize {
+        let unread = self.tasks.iter().filter(|task| task.is_unread);
+
+        unread.filter(|task| Tab::of(task.state) == tab).count()
+    }
+
+    fn pick(&mut self, index: usize) {
+        self.picked = index.min(self.tasks.len().saturating_sub(1));
+    }
+
+    fn pick_id(&mut self, id: &str) -> bool {
+        let index = self.tasks.iter().position(|task| task.id == id);
+
+        if let Some(index) = index {
+            self.picked = index;
+        }
+
+        index.is_some()
+    }
+
+    fn fail(&mut self, err: impl ToString) {
+        self.action_error = Some(err.to_string());
+    }
+
+    fn open_page(&mut self, conn: &Connection, task: &Task) {
+        match db::activity(conn, task.row_id, &self.author) {
+            Ok(activity) => {
+                let page = Page::new(task.clone(), activity, &self.author);
+
+                self.parent_page = self.page.replace(page);
+                self.refresh(conn);
+            }
+            Err(err) => self.fail(err),
+        }
+
+        self.mark_read(conn);
+    }
+
+    fn mark_read(&mut self, conn: &Connection) {
+        let Some(page) = &self.page else {
+            return;
+        };
+
+        let Some(newest) = page.newest_unread() else {
+            return;
+        };
+
+        match db::mark_read(conn, page.task.row_id, newest) {
+            Ok(_) => self.refresh(conn),
+            Err(err) => self.fail(err),
+        }
+    }
+
+    fn close_page(&mut self, conn: &Connection) {
+        let Some(page) = self.page.take() else {
+            return;
+        };
+
+        self.pick_id(&page.task.id);
+
+        if self.parent_page.is_some() {
+            self.page = self.parent_page.take();
+            self.refresh(conn);
+        }
+    }
+
+    fn open_tab(&mut self, conn: &Connection, tab: Tab) {
+        self.tab = tab;
+        self.refresh(conn);
+    }
+
+    fn search(&mut self, conn: &Connection, find: String) {
+        if self.find != find {
+            self.find = find;
+            self.refresh(conn);
+        }
+    }
+
+    fn show(&mut self, conn: &Connection, only: Option<Project>) {
+        self.only = only;
+        self.mode = Mode::List;
+        self.refresh(conn);
+    }
+
+    fn reorder(&mut self, conn: &Connection, is_down: bool) {
+        let Some(task) = self.tasks.get(self.picked) else {
+            return;
+        };
+
+        if task.state.is_closed() {
+            self.fail("closed tasks stay sorted by finish time");
+            return;
+        }
+
+        let branches = branches(&self.tasks);
+        let place = |index: usize| {
+            let task = &self.tasks[index];
+            let parent = task.parent.as_ref();
+            let is_root = branches[index] == Branch::Root;
+
+            (task.state, parent.filter(|_| !is_root))
+        };
+        let is_beside = |index: &usize| place(*index) == place(self.picked);
+
+        let other = if is_down {
+            (self.picked + 1..self.tasks.len()).find(is_beside)
+        } else {
+            (0..self.picked).rev().find(is_beside)
+        };
+
+        let Some(other) = other.map(|index| &self.tasks[index]) else {
+            return;
+        };
+
+        match db::swap(conn, task.row_id, other.row_id) {
+            Ok(()) => self.refresh(conn),
+            Err(err) => self.fail(err),
+        }
+    }
+
+    fn toggle_done(&mut self, conn: &Connection) {
+        let state = self.current().map(|task| task.state);
+
+        match state {
+            Some(state) if state.is_closed() => self.move_picked(conn, State::Progress),
+            Some(_) => self.move_picked(conn, State::Done),
+            None => {}
+        }
+    }
+
+    fn move_picked(&mut self, conn: &Connection, state: State) {
+        let Some(task) = self.current() else {
+            return;
+        };
+
+        let is_leaving = Tab::of(state) != self.tab;
+        let name = named_state(task, state);
+
+        match move_task(conn, &task.id, state, &self.author) {
+            Ok(id) => {
+                self.notice = is_leaving.then(|| format!("{id} is {name}"));
+                self.refresh(conn);
+            }
+            Err(err) => self.fail(err),
+        }
+    }
+}
+
+fn is_match(task: &Task, find: &str) -> bool {
+    let text = format!("{} {} {}", task.id, task.title, task.notes).to_lowercase();
+
+    find.to_lowercase()
+        .split_whitespace()
+        .all(|word| text.contains(word))
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::{
+        backend::TestBackend,
+        crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
+    };
+
+    use super::{
+        draw::{summary, tab_line},
+        *,
+    };
+    use crate::{db::Entry, tests::conn_with};
+
+    fn press(view: &mut View, conn: &Connection, keys: &str) {
+        for key in keys.chars() {
+            let after = view.on_key(conn, KeyCode::Char(key).into());
+            assert!(matches!(after, After::Nothing));
+        }
+    }
+
+    fn screen(view: &mut View, width: u16, height: u16) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(width + 2, height + 2)).unwrap();
+        terminal.draw(|frame| draw(frame, view)).unwrap();
+
+        let buffer = terminal.backend().buffer();
+        let rows = buffer.content().chunks(usize::from(width) + 2);
+        rows.skip(1)
+            .take(height.into())
+            .map(|row| row[1..row.len() - 1].iter().map(|cell| cell.symbol()))
+            .map(|row| row.collect::<String>().trim_end().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn the_cursor_follows_a_moved_task() {
+        let conn = conn_with(&["Login", "A title that is too long"]);
+        let mut view = View::new("me".to_owned());
+        view.load(&conn).unwrap();
+
+        press(&mut view, &conn, "js");
+
+        let expected = [
+            "",
+            " In progress 1",
+            " ▌ APP-2   A title that…    app",
+            "",
+            " Backlog 1",
+            "   APP-1   Login            app",
+        ];
+        assert_eq!(screen(&mut view, 31, 10)[..6], expected);
+    }
+
+    #[test]
+    fn a_new_task_goes_to_the_picked_project() {
+        let conn = conn_with(&["Login"]);
+        db::register(&conn, "ARC", "arc", "/arc").unwrap();
+        let arc = db::project_at(&conn, "/arc").unwrap().unwrap();
+        db::add(&conn, arc.id, None, "Upload", "", "me").unwrap();
+        let mut view = View::new("me".to_owned());
+        view.load(&conn).unwrap();
+
+        press(&mut view, &conn, "a");
+        let rows = screen(&mut view, 50, 14);
+        assert_eq!(rows[12..14], [" ▌ APP   app", "   ARC   arc"]);
+
+        press(&mut view, &conn, "j");
+        view.on_key(&conn, KeyCode::Enter.into());
+        press(&mut view, &conn, "quit");
+        view.paste(&conn, "ting\nsd");
+        assert_eq!(
+            screen(&mut view, 40, 12)[11],
+            " new task in ARC: quitting sd"
+        );
+
+        view.on_key(&conn, KeyCode::Enter.into());
+
+        assert_eq!(view.tasks[view.picked].id, "ARC-2");
+        assert_eq!(view.tasks[view.picked].title, "quitting sd");
+        assert!(matches!(view.mode, Mode::List));
+    }
+
+    #[test]
+    fn one_project_can_be_shown_and_added_to() {
+        let conn = conn_with(&["Login"]);
+        db::register(&conn, "ARC", "arc", "/arc").unwrap();
+        let mut view = View::new("me".to_owned());
+        view.load(&conn).unwrap();
+
+        press(&mut view, &conn, "pj");
+        view.on_key(&conn, KeyCode::Enter.into());
+        assert!(view.tasks.is_empty());
+        assert_eq!(summary(&view), "arc · 0 open · 0 closed");
+
+        press(&mut view, &conn, "aUpload");
+        view.on_key(&conn, KeyCode::Enter.into());
+        assert_eq!(view.tasks.len(), 1);
+        assert_eq!(view.tasks[0].id, "ARC-1");
+
+        press(&mut view, &conn, "p");
+        view.on_key(&conn, KeyCode::Enter.into());
+        assert_eq!(view.tasks.len(), 2);
+    }
+
+    #[test]
+    fn a_title_can_be_edited() {
+        let conn = conn_with(&["Fx login"]);
+        let mut view = View::new("me".to_owned());
+        view.load(&conn).unwrap();
+
+        press(&mut view, &conn, "e");
+        view.on_key(&conn, KeyCode::Home.into());
+        view.on_key(&conn, KeyCode::Right.into());
+        press(&mut view, &conn, "i");
+        assert_eq!(screen(&mut view, 60, 12)[11], " edit APP-1: Fix login");
+
+        view.on_key(&conn, KeyCode::Enter.into());
+        assert_eq!(view.tasks[0].title, "Fix login");
+    }
+
+    #[test]
+    fn closing_asks_how() {
+        let conn = conn_with(&["Login", "Upload"]);
+        let mut view = View::new("me".to_owned());
+        view.load(&conn).unwrap();
+
+        press(&mut view, &conn, "dd");
+        assert!(matches!(view.mode, Mode::List));
+        assert_eq!(view.tasks.len(), 2);
+
+        press(&mut view, &conn, "cj");
+        let rows = screen(&mut view, 60, 12);
+        let expected = [" close it as?", "   done", " ▌ canceled", "   duplicate"];
+        assert_eq!(rows[8..], expected);
+
+        view.on_key(&conn, KeyCode::Enter.into());
+        assert_eq!(titles(&view), ["Upload"]);
+        assert_eq!(summary(&view), "1 open · 1 closed · APP-1 is canceled");
+
+        view.on_key(&conn, KeyCode::Enter.into());
+        press(&mut view, &conn, "c");
+        view.on_key(&conn, KeyCode::Esc.into());
+        assert_eq!(summary(&view), "APP-2 · backlog");
+
+        press(&mut view, &conn, "cG");
+        view.on_key(&conn, KeyCode::Enter.into());
+        assert_eq!(summary(&view), "APP-2 · done");
+    }
+
+    #[test]
+    fn space_finishes_a_task_and_reopens_it() {
+        let conn = conn_with(&["Login"]);
+        let mut view = View::new("me".to_owned());
+        view.load(&conn).unwrap();
+
+        press(&mut view, &conn, " ");
+        assert!(view.tasks.is_empty());
+        assert_eq!(summary(&view), "0 open · 1 closed · APP-1 is done");
+
+        view.on_key(&conn, KeyCode::Tab.into());
+        press(&mut view, &conn, " ");
+        assert_eq!(summary(&view), "1 open · 0 closed · APP-1 is in progress");
+
+        press(&mut view, &conn, "aNew");
+        view.on_key(&conn, KeyCode::Enter.into());
+        assert_eq!(titles(&view), ["Login", "New"]);
+        assert_eq!(view.picked, 1);
+    }
+
+    #[test]
+    fn a_page_keeps_its_task_while_it_changes() {
+        let conn = conn_with(&["Login", "Upload"]);
+        save_text(&conn, "APP-2", "Upload\n\none\ntwo").unwrap();
+        let mut view = View::new("me".to_owned());
+        view.load(&conn).unwrap();
+
+        press(&mut view, &conn, "j");
+        view.on_key(&conn, KeyCode::Enter.into());
+        let rows = screen(&mut view, 80, 8);
+        assert_eq!(rows[0], " Upload");
+        assert!(rows[1].starts_with(" APP-2 · backlog · app"));
+        assert_eq!(rows[3..5], [" one", " two"]);
+
+        press(&mut view, &conn, " ");
+        assert_eq!(summary(&view), "APP-2 · done");
+        press(&mut view, &conn, "s");
+        assert_eq!(summary(&view), "APP-2 · in progress");
+
+        view.on_key(&conn, KeyCode::Esc.into());
+        assert_eq!(view.tasks[view.picked].id, "APP-2");
+
+        add_comment(&conn, "APP-2", "claude (rxb-tm)", "see #16").unwrap();
+        view.on_key(&conn, KeyCode::Enter.into());
+        let rows = screen(&mut view, 80, 14);
+        assert!(rows[6].starts_with(" Activity 4 ──"));
+        assert_eq!(rows[7], " me added it · just now");
+        assert_eq!(rows[8], " me moved it to done · just now");
+        assert_eq!(
+            rows[11..13],
+            [" claude (rxb-tm) · just now · new", " │ see #16"]
+        );
+
+        press(&mut view, &conn, "jd");
+        assert!(matches!(view.mode, Mode::List));
+        press(&mut view, &conn, "Gdd");
+        assert_eq!(view.page.as_ref().unwrap().activity.len(), 3);
+
+        press(&mut view, &conn, "ggdd");
+        assert!(view.page.is_some());
+        assert_eq!(view.tasks.len(), 2);
+    }
+
+    #[test]
+    fn unread_marks_wait_until_the_task_is_opened() {
+        let conn = conn_with(&["Login", "Upload"]);
+        move_task(&conn, "APP-2", State::Done, "claude").unwrap();
+        add_comment(&conn, "APP-1", "claude", "look here").unwrap();
+        let mut view = View::new("me".to_owned());
+        view.load(&conn).unwrap();
+
+        assert_eq!(tab_line(&view).to_string(), "  Open ●1   Closed ●1  ");
+        assert!(screen(&mut view, 60, 14)[2].starts_with(" ▌●APP-1"));
+
+        view.on_key(&conn, KeyCode::Enter.into());
+        assert_eq!(tab_line(&view).to_string(), "  Open   Closed ●1  ");
+
+        add_comment(&conn, "APP-1", "claude", "while it is open").unwrap();
+        view.refresh(&conn);
+        assert_eq!(tab_line(&view).to_string(), "  Open ●1   Closed ●1  ");
+        let rows = screen(&mut view, 60, 14);
+        assert_eq!(rows.iter().filter(|row| row.ends_with("· new")).count(), 2);
+
+        press(&mut view, &conn, "j");
+        assert_eq!(tab_line(&view).to_string(), "  Open   Closed ●1  ");
+    }
+
+    #[test]
+    fn sub_issues_can_be_added_moved_and_closed() {
+        let conn = conn_with(&["Login", "Upload"]);
+        let mut view = View::new("me".to_owned());
+        view.load(&conn).unwrap();
+
+        for title in ["AForm", "AToken"] {
+            press(&mut view, &conn, title);
+            view.on_key(&conn, KeyCode::Enter.into());
+        }
+        assert_eq!(titles(&view), ["Login", "Form", "Token", "Upload"]);
+        assert_eq!(view.picked, 2);
+
+        press(&mut view, &conn, "K");
+        assert_eq!(titles(&view), ["Login", "Token", "Form", "Upload"]);
+        press(&mut view, &conn, "K");
+        assert_eq!(view.picked, 1);
+        press(&mut view, &conn, "kJ");
+        assert_eq!(titles(&view), ["Upload", "Login", "Token", "Form"]);
+
+        press(&mut view, &conn, "js");
+        let expected = [
+            "",
+            " Backlog 2",
+            "   APP-2     Upload       app",
+            "   APP-1     Login  0/2   app",
+            " ▌ ├ APP-4   Token        in progress",
+            "   └ APP-3   Form         backlog",
+        ];
+        assert_eq!(screen(&mut view, 38, 12)[..6], expected);
+
+        press(&mut view, &conn, " ");
+        assert_eq!(titles(&view), ["Upload", "Login", "Form"]);
+        press(&mut view, &conn, "k");
+        view.on_key(&conn, KeyCode::Enter.into());
+        let rows = screen(&mut view, 60, 16);
+        assert!(rows[5].starts_with(" Sub-issues 1/2 ──"));
+        let expected = ["  APP-3   backlog   Form", "  APP-4   done      Token"];
+        assert_eq!(rows[6..8], expected);
+
+        press(&mut view, &conn, "AMore");
+        view.on_key(&conn, KeyCode::Enter.into());
+        assert_eq!(view.page.as_ref().unwrap().subs.len(), 3);
+
+        press(&mut view, &conn, "js");
+        assert_eq!(summary(&view), "APP-1 › APP-3 · in progress");
+        press(&mut view, &conn, "jr");
+        assert_eq!(summary(&view), "APP-1 › APP-5 · in review");
+        assert_eq!(view.page.as_ref().unwrap().picked, 1);
+
+        view.on_key(&conn, KeyCode::Enter.into());
+        assert_eq!(summary(&view), "APP-5 · in review");
+        view.on_key(&conn, KeyCode::Esc.into());
+        assert_eq!(summary(&view), "APP-1 › APP-5 · in review");
+
+        press(&mut view, &conn, "jjj");
+        let page = view.page.as_ref().unwrap();
+        assert!(matches!(
+            page.picked_activity().unwrap().entry,
+            Entry::Added
+        ));
+        press(&mut view, &conn, "gg");
+        press(&mut view, &conn, " ");
+        assert_eq!(summary(&view), "APP-1 · done, 2 sub-issues still open");
+    }
+
+    #[test]
+    fn closed_tasks_share_a_tab() {
+        let conn = conn_with(&["a", "b", "c", "d"]);
+        move_task(&conn, "APP-1", State::Duplicate, "me").unwrap();
+        move_task(&conn, "APP-2", State::Canceled, "me").unwrap();
+        move_task(&conn, "APP-3", State::Done, "me").unwrap();
+        let mut view = View::new("me".to_owned());
+        view.load(&conn).unwrap();
+
+        press(&mut view, &conn, "r");
+        assert_eq!(view.tasks[0].state, State::Review);
+        assert_eq!(summary(&view), "1 open · 3 closed");
+
+        view.on_key(&conn, KeyCode::Tab.into());
+        assert_eq!(titles(&view), ["c", "b", "a"]);
+
+        press(&mut view, &conn, "j ");
+        assert_eq!(titles(&view), ["c", "a"]);
+        assert_eq!(summary(&view), "2 open · 2 closed · APP-2 is in progress");
+    }
+
+    #[test]
+    fn half_pages_follow_the_window() {
+        let conn = conn_with(&["a"; 30]);
+        let mut view = View::new("me".to_owned());
+        view.load(&conn).unwrap();
+        screen(&mut view, 40, 11);
+
+        for (key, picked) in [('d', 5), ('d', 10), ('u', 5), ('u', 0), ('u', 0)] {
+            view.on_key(
+                &conn,
+                KeyEvent::new(KeyCode::Char(key), KeyModifiers::CONTROL),
+            );
+            assert_eq!(view.picked, picked);
+        }
+    }
+
+    #[test]
+    fn tasks_can_be_reordered_within_their_group() {
+        let conn = conn_with(&["a", "b", "c"]);
+        let mut view = View::new("me".to_owned());
+        view.load(&conn).unwrap();
+
+        press(&mut view, &conn, "KJ");
+        assert_eq!(titles(&view), ["b", "a", "c"]);
+        assert_eq!(view.picked, 1);
+
+        press(&mut view, &conn, "JJ");
+        assert_eq!(titles(&view), ["b", "c", "a"]);
+
+        press(&mut view, &conn, "kknjjn");
+        assert_eq!(titles(&view), ["b", "a", "c"]);
+        assert_eq!(
+            view.tasks
+                .iter()
+                .filter(|task| task.state == State::Todo)
+                .count(),
+            2
+        );
+
+        press(&mut view, &conn, "J");
+        assert_eq!(titles(&view), ["b", "a", "c"]);
+    }
+
+    fn titles(view: &View) -> Vec<&str> {
+        let titles = view.tasks.iter().map(|task| task.title.as_str());
+
+        titles.collect()
+    }
+
+    #[test]
+    fn the_detail_pane_needs_a_tall_window() {
+        let conn = conn_with(&["Login"]);
+        save_text(&conn, "APP-1", "Login\n\nCheck the token first.").unwrap();
+        let mut view = View::new("me".to_owned());
+        view.load(&conn).unwrap();
+
+        let rows = screen(&mut view, 80, 16);
+        assert_eq!(rows[10], " Login");
+        assert!(rows[11].starts_with(" APP-1 · backlog · app · created "));
+        assert_eq!(rows[12], " Check the token first.");
+
+        let rows = screen(&mut view, 80, 15);
+        assert!(!rows.iter().any(|row| row.contains("token")));
+    }
+
+    #[test]
+    fn search_filters_both_tabs() {
+        let conn = conn_with(&["Login page", "Upload", "Old login", "Docs"]);
+        move_task(&conn, "APP-3", State::Done, "me").unwrap();
+        save_text(&conn, "APP-2", "Upload\nsame page as the login").unwrap();
+        conn.execute_batch("UPDATE task SET done_at = 1 WHERE num = 3;")
+            .unwrap();
+        let mut view = View::new("me".to_owned());
+        view.load(&conn).unwrap();
+
+        press(&mut view, &conn, "/LOGIN page");
+        assert_eq!(titles(&view), ["Login page", "Upload"]);
+
+        view.on_key(&conn, KeyCode::Esc.into());
+        press(&mut view, &conn, "/login");
+        view.on_key(&conn, KeyCode::Enter.into());
+        view.on_key(&conn, KeyCode::Tab.into());
+        assert_eq!(titles(&view), ["Old login"]);
+        assert_eq!(summary(&view), "2 open · 1 closed · /login · esc clears");
+
+        press(&mut view, &conn, "aNew one");
+        view.on_key(&conn, KeyCode::Enter.into());
+        assert_eq!(view.tasks[view.picked].title, "New one");
+        assert_eq!(titles(&view), ["Login page", "Upload", "Docs", "New one"]);
+
+        press(&mut view, &conn, "ggj");
+        assert_eq!(view.picked, 1);
+        press(&mut view, &conn, "Gg");
+        assert_eq!(view.picked, 3);
+    }
+
+    #[test]
+    fn scrolling_keeps_the_picked_task_in_view() {
+        let titles: Vec<String> = (1..=30).map(|n| format!("task {n}")).collect();
+        let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+        let conn = conn_with(&titles);
+        let mut view = View::new("me".to_owned());
+        view.load(&conn).unwrap();
+
+        for key in [
+            "jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj",
+            "kkkkkkkkkkkkkkk",
+            "kkkkkkkkkkkkkkkkkkkk",
+        ] {
+            press(&mut view, &conn, key);
+            let rows = screen(&mut view, 40, 10);
+            assert!(rows.iter().any(|row| row.contains('▌')), "{rows:#?}");
+        }
+
+        assert_eq!(screen(&mut view, 40, 10)[1], " Backlog 30");
+    }
+}

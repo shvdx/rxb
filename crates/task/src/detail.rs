@@ -1,15 +1,11 @@
-use std::mem;
-
 use ratatui::{
     style::Stylize,
     text::{Line, Span},
 };
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::{
-    ago,
     db::{State, Task},
-    view::shorten,
+    text::{ago, shorten, wrap},
 };
 
 const NOTE_ROWS: usize = 4;
@@ -91,87 +87,9 @@ fn note_rows(notes: &str, width: usize) -> Vec<String> {
     rows
 }
 
-pub fn wrap(line: &str, width: usize) -> Vec<String> {
-    let line = line.replace('\t', "    ").replace(char::is_control, " ");
-    let indent = indent_of(&line);
-
-    if indent == 0 || indent * 2 > width {
-        return wrap_words(&line, width);
-    }
-
-    let (start, text) = line.split_at(indent);
-    let rows = wrap_words(text, width - indent).into_iter().enumerate();
-
-    rows.map(|(index, row)| match index {
-        0 => format!("{start}{row}"),
-        _ => format!("{}{row}", " ".repeat(indent)),
-    })
-    .collect()
-}
-
-fn indent_of(line: &str) -> usize {
-    let text = line.trim_start_matches(' ');
-    let number = text.trim_start_matches(|letter: char| letter.is_ascii_digit());
-    let digits = text.len() - number.len();
-
-    let marker = if text.starts_with("- ") || text.starts_with("* ") {
-        2
-    } else if digits > 0 && number.starts_with(". ") {
-        digits + 2
-    } else {
-        0
-    };
-
-    line.len() - text.len() + marker
-}
-
-fn wrap_words(line: &str, width: usize) -> Vec<String> {
-    let mut rows = Vec::new();
-    let mut row = String::new();
-
-    for word in line.split_inclusive(' ') {
-        if !row.is_empty() && row.width() + word.trim_end().width() > width {
-            rows.push(mem::take(&mut row));
-        }
-
-        for letter in word.chars() {
-            let is_full = row.width() + letter.width().unwrap_or(0) > width;
-
-            if is_full && letter != ' ' && !row.is_empty() {
-                rows.push(mem::take(&mut row));
-            }
-
-            row.push(letter);
-        }
-    }
-
-    rows.push(row);
-    rows
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn notes_wrap_at_words_and_split_long_ones() {
-        assert_eq!(wrap("fix the crash", 8), ["fix the ", "crash"]);
-        assert_eq!(wrap("a verylongword", 6), ["a ", "verylo", "ngword"]);
-        assert_eq!(wrap("日本語", 4), ["日本", "語"]);
-        assert_eq!(wrap("", 4), [""]);
-    }
-
-    #[test]
-    fn list_items_wrap_under_their_text() {
-        assert_eq!(wrap("- fix the crash", 10), ["- fix the ", "  crash"]);
-        assert_eq!(
-            wrap("  12. fix the crash", 15),
-            ["  12. fix the ", "      crash"]
-        );
-        assert_eq!(wrap("- fix", 3), ["- ", "fix"]);
-        assert_eq!(wrap("-fix the crash", 9), ["-fix the ", "crash"]);
-        assert_eq!(wrap("   ", 9), ["   "]);
-    }
 
     #[test]
     fn cut_notes_end_with_a_mark() {

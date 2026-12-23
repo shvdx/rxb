@@ -7,11 +7,11 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 
 use crate::{
-    ago,
     db::{Activity, Entry, Task},
-    detail::{about_line, state_name, wrap},
-    sub_cells, subs_heading,
-    view::{UNREAD_COLOR, color_of, shorten},
+    detail::{about_line, state_name},
+    text::{ago, shorten, wrap},
+    tree::{sub_cells, subs_heading},
+    view::{UNREAD_COLOR, color_of},
 };
 
 const TEXT_WIDTH_MAX: usize = 100;
@@ -22,12 +22,13 @@ pub struct Page {
     pub task: Task,
     pub subs: Vec<Task>,
     pub activity: Vec<Activity>,
+    fresh: Vec<i64>,
+    me: String,
+
     pub picked: usize,
     pub top: usize,
-    me: String,
-    fresh: Vec<i64>,
-    items: Vec<Range<usize>>,
     height: usize,
+    items: Vec<Range<usize>>,
 }
 
 impl Page {
@@ -36,15 +37,17 @@ impl Page {
             task,
             subs: Vec::new(),
             activity: Vec::new(),
+            fresh: Vec::new(),
+            me: me.to_owned(),
+
             picked: 0,
             top: 0,
-            me: me.to_owned(),
-            fresh: Vec::new(),
-            items: Vec::new(),
             height: 0,
+            items: Vec::new(),
         };
 
         page.set_activity(activity);
+
         page
     }
 
@@ -58,6 +61,7 @@ impl Page {
             .filter(|id| !self.fresh.contains(id));
 
         self.fresh.extend(fresh.collect::<Vec<_>>());
+
         self.activity = activity;
     }
 
@@ -180,6 +184,7 @@ impl Page {
     fn lines(&mut self, width: usize) -> Vec<Line<'static>> {
         let room = width.saturating_sub(2);
         let text_room = room.min(TEXT_WIDTH_MAX);
+
         let mut lines = task_lines(&self.task, text_room);
         self.items.clear();
 
@@ -194,6 +199,7 @@ impl Page {
 
         lines.extend([Line::default(), activity_heading(self.activity.len(), room)]);
         self.items.push(self.items_end()..lines.len());
+
         let others = self.others();
 
         for (index, activity) in self.activity.iter().enumerate() {
@@ -203,12 +209,12 @@ impl Page {
                 lines.push(Line::default());
             }
 
-            let start = lines.len();
             let is_picked = self.picked == index + self.subs.len() + 1;
             let mark = if is_picked { "▌" } else { " " };
             let is_new = self.fresh.contains(&activity.id);
-
             let color = author_color(&others, &activity.author);
+
+            let start = lines.len();
             lines.extend(activity_lines(activity, color, mark, is_new, text_room));
             self.items.push(start..lines.len());
         }
@@ -243,10 +249,9 @@ fn author_color(others: &[String], author: &str) -> Color {
 
 fn task_lines(task: &Task, room: usize) -> Vec<Line<'static>> {
     let title = wrap(&task.title, room).into_iter();
+    let title = title.map(|row| Line::from(format!(" {row}")).bold());
 
-    let mut lines: Vec<Line> = title
-        .map(|row| Line::from(format!(" {row}")).bold())
-        .collect();
+    let mut lines: Vec<Line> = title.collect();
     lines.extend([about_line(task), Line::default()]);
 
     if task.notes.is_empty() {
@@ -274,6 +279,7 @@ fn sub_lines(subs: &[Task], picked: usize, room: usize) -> Vec<Line<'static>> {
     rows.map(|(index, (sub, [id, state]))| {
         let mark = if picked == index + 1 { "▌" } else { " " };
         let dot = if sub.is_unread { "●" } else { " " };
+
         let title_room = room.saturating_sub(id.width() + state.width() + 8);
         let title = shorten(&sub.title, title_room);
 
@@ -323,15 +329,15 @@ fn activity_lines(
             vec![Line::from(vec![mark, author, moved, state, age, new])]
         }
         Entry::Comment(text) => {
+            let bar = Span::from("│ ").fg(color);
             let rows = text
                 .lines()
-                .flat_map(|line| wrap(line, room.saturating_sub(2)));
-            let mut lines = vec![Line::from(vec![mark.clone(), author.bold(), age, new])];
+                .flat_map(|line| wrap(line, room.saturating_sub(2)))
+                .map(|row| Line::from(vec![mark.clone(), bar.clone(), row.into()]));
 
-            lines.extend(rows.map(|row| {
-                let bar = Span::from("│ ").fg(color);
-                Line::from(vec![mark.clone(), bar, row.into()])
-            }));
+            let mut lines = vec![Line::from(vec![mark.clone(), author.bold(), age, new])];
+            lines.extend(rows);
+
             lines
         }
     }
