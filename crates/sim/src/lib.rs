@@ -1,45 +1,46 @@
 mod device;
+mod setup;
 
 use std::io::{self, Write};
 
 use clap::Subcommand;
 
 use device::{Device, State};
+use setup::Platform;
 
-const NO_IOS: &str = "no iOS version is installed for simulators, get one (several GB) with:
-  xcodebuild -downloadPlatform iOS";
-
-const NO_DEVICES: &str = "there are no simulators yet, add one with:
-  xcrun simctl create \"iPhone 16\" \"iPhone 16\"";
+const NO_DEVICES: &str = "no simulator can run yet, set one up with: rxb sim setup ios";
 
 #[derive(Debug, Subcommand)]
 pub enum Cmd {
     Ls,
-    Boot { name: String },
-    Shutdown { name: String },
+    Boot {
+        name: String,
+    },
+    Shutdown {
+        name: String,
+    },
+    Setup {
+        platform: Platform,
+        name: Option<String>,
+    },
 }
 
 pub fn run(cmd: Cmd) -> io::Result<()> {
-    let devices = device::devices()?;
-
-    if !devices.iter().any(|device| device.is_available) {
-        return Err(io::Error::other(setup_hint()?));
-    }
-
     match cmd {
-        Cmd::Ls => io::stdout().write_all(list_text(&devices).as_bytes()),
-        Cmd::Boot { name } => boot(find(&devices, &name)?),
-        Cmd::Shutdown { name } => shut_down(find(&devices, &name)?),
+        Cmd::Ls => io::stdout().write_all(list_text(&devices_or_hint()?).as_bytes()),
+        Cmd::Boot { name } => boot(find(&devices_or_hint()?, &name)?),
+        Cmd::Shutdown { name } => shut_down(find(&devices_or_hint()?, &name)?),
+        Cmd::Setup { platform, name } => setup::run(platform, name.as_deref()),
     }
 }
 
-fn setup_hint() -> io::Result<&'static str> {
-    let runtimes = device::runtimes()?;
+fn devices_or_hint() -> io::Result<Vec<Device>> {
+    let devices = device::devices()?;
 
-    if runtimes.iter().any(|runtime| runtime.starts_with("iOS ")) {
-        Ok(NO_DEVICES)
+    if devices.iter().any(|device| device.is_available) {
+        Ok(devices)
     } else {
-        Ok(NO_IOS)
+        Err(io::Error::other(NO_DEVICES))
     }
 }
 
