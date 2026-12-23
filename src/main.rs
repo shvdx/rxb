@@ -20,6 +20,10 @@ enum Commands {
         #[command(subcommand)]
         open: Option<DiffOpen>,
     },
+    Sim {
+        #[command(subcommand)]
+        cmd: sim::Cmd,
+    },
     Task {
         #[command(subcommand)]
         cmd: Option<task::Cmd>,
@@ -51,6 +55,12 @@ fn main() {
             let pr = open.map(|DiffOpen::Pr { number, repo }| diff::PrTarget { number, repo });
 
             if let Err(err) = diff::diff(tab, pr) {
+                eprintln!("rxb: {err}");
+                std::process::exit(1);
+            }
+        }
+        Commands::Sim { cmd } => {
+            if let Err(err) = sim::run(cmd) {
                 eprintln!("rxb: {err}");
                 std::process::exit(1);
             }

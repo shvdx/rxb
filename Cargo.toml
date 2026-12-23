@@ -5,7 +5,7 @@ edition = "2024"
 license-file = "LICENSE"
 
 [workspace]
-members = ["crates/diff", "crates/task", "crates/theme"]
+members = ["crates/diff", "crates/sim", "crates/task", "crates/theme"]
 exclude = [".stream"]
 
 [workspace.dependencies]
@@ -17,6 +17,7 @@ tempfile = "3.27.0"
 [dependencies]
 clap.workspace = true
 diff = { path = "crates/diff" }
+sim = { path = "crates/sim" }
 task = { path = "crates/task" }
 
 [dev-dependencies]
