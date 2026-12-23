@@ -1,6 +1,16 @@
+#[cfg(target_os = "macos")]
+mod canvas;
 mod device;
+#[cfg(target_os = "macos")]
+mod open;
+#[cfg(target_os = "macos")]
+mod pane;
 mod prompt;
+#[cfg(target_os = "macos")]
+mod screen;
 mod setup;
+#[cfg(target_os = "macos")]
+mod skin;
 
 use std::io::{self, Write};
 
@@ -15,6 +25,9 @@ const NO_DEVICES: &str = "no simulator can run yet, set one up with: rxb sim set
 #[derive(Debug, Subcommand)]
 pub enum Cmd {
     Ls,
+    Open {
+        name: Option<String>,
+    },
     Boot {
         name: Option<String>,
     },
@@ -30,6 +43,7 @@ pub enum Cmd {
 pub fn run(cmd: Cmd) -> io::Result<()> {
     match cmd {
         Cmd::Ls => io::stdout().write_all(list_text(&devices_or_hint()?).as_bytes()),
+        Cmd::Open { name } => open(find_or_ask(&devices_or_hint()?, name, |_| true)?),
         Cmd::Boot { name } => boot(find_or_ask(&devices_or_hint()?, name, is_shut_down)?),
         Cmd::Shutdown { name } => shut_down(find(&devices_or_hint()?, &name)?),
         Cmd::Setup { platform, name } => setup::run(platform, name.as_deref()),
@@ -85,7 +99,9 @@ fn find_or_ask(
     }
 
     let usable = devices.iter().filter(|device| device.is_available);
-    let offered: Vec<&Device> = usable.filter(|device| is_offered(device)).collect();
+    let mut offered: Vec<&Device> = usable.filter(|device| is_offered(device)).collect();
+
+    offered.sort_by_key(|device| device.state != State::Booted);
 
     if offered.is_empty() {
         return Err(io::Error::other("every simulator is running already"));
@@ -155,6 +171,20 @@ fn several_error(devices: &[&Device]) -> io::Error {
     }
 
     io::Error::other(text)
+}
+
+#[cfg(target_os = "macos")]
+fn open(device: &Device) -> io::Result<()> {
+    if device.state == State::Shutdown {
+        boot(device)?;
+    }
+
+    open::run(device)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn open(_: &Device) -> io::Result<()> {
+    Err(io::Error::other("this needs a Mac with Xcode"))
 }
 
 fn boot(device: &Device) -> io::Result<()> {
