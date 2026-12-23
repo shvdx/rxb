@@ -33,6 +33,15 @@ To build from source you need Rust 1.89 or newer and a C compiler (for the bundl
 cargo install --git https://github.com/shvdx/rxb
 ```
 
+To teach your agents how to use rxb, install its skills. Run it again after an upgrade:
+
+```sh
+rxb skills install
+```
+
+It writes to `~/.agents/skills`, which Codex, opencode, pi and Gemini CLI read, and to
+`~/.claude/skills` for Claude Code.
+
 ## diff
 
 A keyboard-first git view: stage changes down to single lines, browse commits with a graph, switch

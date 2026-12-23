@@ -1,5 +1,6 @@
 use clap::{Parser, Subcommand};
 
+mod skills;
 mod upgrade;
 
 #[derive(Debug, Parser)]
@@ -23,12 +24,21 @@ enum Commands {
         #[command(subcommand)]
         cmd: Option<task::Cmd>,
     },
+    Skills {
+        #[command(subcommand)]
+        cmd: SkillsCmd,
+    },
     Upgrade,
 }
 
 #[derive(Debug, Subcommand)]
 enum DiffOpen {
     Pr { number: u32, repo: Option<String> },
+}
+
+#[derive(Debug, Subcommand)]
+enum SkillsCmd {
+    Install,
 }
 
 fn main() {
@@ -47,6 +57,14 @@ fn main() {
         }
         Commands::Task { cmd } => {
             if let Err(err) = task::run(cmd) {
+                eprintln!("rxb: {err}");
+                std::process::exit(1);
+            }
+        }
+        Commands::Skills {
+            cmd: SkillsCmd::Install,
+        } => {
+            if let Err(err) = skills::install() {
                 eprintln!("rxb: {err}");
                 std::process::exit(1);
             }
