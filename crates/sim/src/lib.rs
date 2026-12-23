@@ -1,4 +1,5 @@
 mod device;
+mod prompt;
 mod setup;
 
 use std::io::{self, Write};
@@ -6,6 +7,7 @@ use std::io::{self, Write};
 use clap::Subcommand;
 
 use device::{Device, State};
+use prompt::{ask, index_in, print};
 use setup::Platform;
 
 const NO_DEVICES: &str = "no simulator can run yet, set one up with: rxb sim setup ios";
@@ -14,7 +16,7 @@ const NO_DEVICES: &str = "no simulator can run yet, set one up with: rxb sim set
 pub enum Cmd {
     Ls,
     Boot {
-        name: String,
+        name: Option<String>,
     },
     Shutdown {
         name: String,
@@ -28,7 +30,7 @@ pub enum Cmd {
 pub fn run(cmd: Cmd) -> io::Result<()> {
     match cmd {
         Cmd::Ls => io::stdout().write_all(list_text(&devices_or_hint()?).as_bytes()),
-        Cmd::Boot { name } => boot(find(&devices_or_hint()?, &name)?),
+        Cmd::Boot { name } => boot(find_or_ask(&devices_or_hint()?, name, is_shut_down)?),
         Cmd::Shutdown { name } => shut_down(find(&devices_or_hint()?, &name)?),
         Cmd::Setup { platform, name } => setup::run(platform, name.as_deref()),
     }
@@ -67,6 +69,58 @@ fn list_text(devices: &[Device]) -> String {
     }
 
     text
+}
+
+fn is_shut_down(device: &Device) -> bool {
+    device.state == State::Shutdown
+}
+
+fn find_or_ask(
+    devices: &[Device],
+    name: Option<String>,
+    is_offered: impl Fn(&Device) -> bool,
+) -> io::Result<&Device> {
+    if let Some(name) = name {
+        return find(devices, &name);
+    }
+
+    let usable = devices.iter().filter(|device| device.is_available);
+    let offered: Vec<&Device> = usable.filter(|device| is_offered(device)).collect();
+
+    if offered.is_empty() {
+        return Err(io::Error::other("every simulator is running already"));
+    }
+
+    print(&format!("Which simulator?\n{}", menu(&offered)))?;
+    let answer = ask("number or name [1]: ")?;
+
+    match index_in(&answer, offered.len())? {
+        Some(index) => Ok(offered[index]),
+        None => find(devices, &answer),
+    }
+}
+
+fn menu(devices: &[&Device]) -> String {
+    let widths = devices.iter().map(|device| device.name.chars().count());
+    let name_width = widths.max().unwrap_or(0);
+
+    let lines = devices.iter().enumerate().map(|(index, device)| {
+        let number = index + 1;
+        let state = match &device.state {
+            State::Shutdown => "",
+            state => state.label(),
+        };
+
+        let name = &device.name;
+        let line = format!(
+            "  {number:>2}  {name:<name_width$}   {}   {state}",
+            device.runtime
+        );
+
+        format!("{}\n", line.trim_end())
+    });
+
+    lines.collect()
 }
 
 fn find<'a>(devices: &'a [Device], name: &str) -> io::Result<&'a Device> {
@@ -170,6 +224,17 @@ iOS 27.2
 
         assert_eq!(udid("ipad mini (a17 pro)"), "B-2");
         assert_eq!(udid("c-3"), "C-3");
+    }
+
+    #[test]
+    fn the_menu_shows_a_state_only_when_it_is_not_shut_down() {
+        let devices = devices();
+        let menu = menu(&[&devices[1], &devices[0]]);
+
+        assert_eq!(
+            menu,
+            "   1  iPad mini (A17 Pro)   iOS 18.5\n   2  iPhone 16             iOS 18.5   booted\n"
+        );
     }
 
     #[test]

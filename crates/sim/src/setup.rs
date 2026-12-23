@@ -1,8 +1,11 @@
-use std::io::{self, BufRead, Write};
+use std::io;
 
 use clap::ValueEnum;
 
-use crate::device::{self, Device, Model, Runtime};
+use crate::{
+    device::{self, Device, Model, Runtime},
+    prompt::{ask, index_in, print},
+};
 
 const SHOWN_MAX: usize = 10;
 
@@ -132,18 +135,10 @@ fn menu(choices: &[Choice], first: usize) -> String {
 fn pick<'a, 'b>(choices: &'a [Choice<'b>], answer: &str) -> io::Result<&'a Choice<'b>> {
     assert!(!choices.is_empty());
 
-    if answer.is_empty() {
-        return Ok(&choices[0]);
+    match index_in(answer, choices.len())? {
+        Some(index) => Ok(&choices[index]),
+        None => find(choices, answer),
     }
-
-    let Ok(number) = answer.parse::<usize>() else {
-        return find(choices, answer);
-    };
-
-    number
-        .checked_sub(1)
-        .and_then(|index| choices.get(index))
-        .ok_or_else(|| io::Error::other(format!("{number} is not in the list")))
 }
 
 fn add_device(choice: &Choice, devices: &[Device]) -> io::Result<()> {
@@ -155,26 +150,6 @@ fn add_device(choice: &Choice, devices: &[Device]) -> io::Result<()> {
     }
 
     print(&format!("{name} is ready: rxb sim boot \"{name}\"\n"))
-}
-
-fn ask(question: &str) -> io::Result<String> {
-    print(question)?;
-
-    let mut answer = String::new();
-
-    if io::stdin().lock().read_line(&mut answer)? == 0 {
-        print("\n")?;
-        return Err(io::Error::other("no answer, stopped"));
-    }
-
-    Ok(answer.trim().to_owned())
-}
-
-fn print(text: &str) -> io::Result<()> {
-    let mut stdout = io::stdout();
-
-    stdout.write_all(text.as_bytes())?;
-    stdout.flush()
 }
 
 #[cfg(test)]
