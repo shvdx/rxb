@@ -214,4 +214,6 @@ New tasks go to the backlog. A task that changes state goes to the bottom of its
 
 ## License
 
-MIT
+[MIT + NO CLAUDE](LICENSE) (MITNC-1.0): the terms of the MIT license for everyone except
+Anthropic. It isn't an OSI-approved open source license. Versions up to 0.2.1 were released under
+the MIT license.
