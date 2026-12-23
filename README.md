@@ -3,6 +3,8 @@
 A terminal toolbox written in Rust, one subcommand per tool. It's opinionated, built from first
 principles, and grows whenever I need something. Use it if it fits, patch it if it doesn't.
 
+The colors come from your terminal's theme, light or dark.
+
 ## Install
 
 On macOS or Linux (x86_64 or arm64):
@@ -61,8 +63,18 @@ the selected file on the right. Stage or unstage a folder, a file, one change or
 lines with `space`. `c` commits what is staged, and `e` opens the file in your git editor (vi,
 vim, nvim, nano and emacs open at the cursor's line).
 
+<p>
+  <img width="49%" alt="The Diff tab: changed and staged files and branches on the left, the diff of a file on the right, dark theme" src="assets/diff-changes-dark.png">
+  <img width="49%" alt="The same in a light theme" src="assets/diff-changes-light.png">
+</p>
+
 **Commits** shows the branches on the left, with remote branches folded under their remote, and
 the log of the selected branch with its graph on the right. `enter` opens a commit's diff.
+
+<p>
+  <img width="49%" alt="The Commits tab: branches on the left, the log with its graph on the right, dark theme" src="assets/diff-commits-dark.png">
+  <img width="49%" alt="The same in a light theme" src="assets/diff-commits-light.png">
+</p>
 
 **PRs** needs the [GitHub CLI](https://cli.github.com) (`gh`), logged in. The left pane has
 Open, Merged and Closed with the repo's totals, then the authors of the picked status. The list
@@ -75,6 +87,11 @@ tabs:
 - **Changes**: all changes, or one commit, then its files and diff. Lines with comments carry a
   `●` and the comments sit under them. `enter` on such a line lets you reply (`r`) or resolve
   (`x`).
+
+<p>
+  <img width="49%" alt="A pull request's Changes: its commits, files, and a diff with a comment and its reply under the line, dark theme" src="assets/diff-pr-dark.png">
+  <img width="49%" alt="The same in a light theme" src="assets/diff-pr-light.png">
+</p>
 
 A review stays on your machine until you send it: `c` on diff lines adds a pending comment, and `R`
 sends them all as a comment, an approval or a request for changes. `c` in Overview comments on the
@@ -130,8 +147,14 @@ themes. Copying uses OSC 52, so the terminal has to allow clipboard writes.
 
 ## task
 
-A task list for all your projects, kept in one SQLite database on your machine. Register each
-project once, in its top folder:
+A task list for all your projects, kept in one SQLite database on your machine.
+
+<p>
+  <img width="49%" alt="The task list: tasks of three projects grouped by state, with sub-issues under their task, dark theme" src="assets/task-list-dark.png">
+  <img width="49%" alt="The same in a light theme" src="assets/task-list-light.png">
+</p>
+
+Register each project once, in its top folder:
 
 ```sh
 cd ~/code/app
@@ -171,6 +194,11 @@ is the title, everything after it the notes. `m` adds a comment the same way. Be
 page lists who added the task, comments and every change of state, with who did it and when. That
 name is your login, or whatever `--by "someone"` says on `add`, `mv` and `comment`, up to 32
 characters.
+
+<p>
+  <img width="49%" alt="A task's page: notes, sub-issues, and a conversation with an agent, dark theme" src="assets/task-page-dark.png">
+  <img width="49%" alt="The same in a light theme" src="assets/task-page-light.png">
+</p>
 
 A `●` marks a task that someone else added, commented on or moved since you last opened it, and the
 tabs count them. Opening the task clears it.
