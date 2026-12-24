@@ -26,6 +26,15 @@ pub struct Rect {
     pub height: f64,
 }
 
+impl Rect {
+    pub fn has(&self, x: f64, y: f64) -> bool {
+        let is_across = x >= self.x && x < self.x + self.width;
+        let is_down = y >= self.y && y < self.y + self.height;
+
+        is_across && is_down
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Size {

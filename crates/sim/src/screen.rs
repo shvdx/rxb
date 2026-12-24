@@ -22,7 +22,7 @@ use objc2::{
 };
 use objc2_foundation::{NSSize, NSString, NSUUID};
 
-use crate::skin::Model;
+use crate::{hid::Hid, skin::Model};
 
 const CORE_SIMULATOR: &CStr =
     c"/Library/Developer/PrivateFrameworks/CoreSimulator.framework/CoreSimulator";
@@ -30,7 +30,10 @@ const DISPLAY_PORT: &str = "com.apple.framebuffer.display";
 const BGRA: u32 = u32::from_be_bytes(*b"BGRA");
 const READ_ONLY: u32 = 1;
 
-type Object = Retained<AnyObject>;
+const BGRA_TO_RGBA: [u8; 4] = [2, 1, 0, 3];
+const LAST_CHANNEL: u8 = 1;
+
+pub type Object = Retained<AnyObject>;
 
 #[link(name = "IOSurface", kind = "framework")]
 unsafe extern "C" {
@@ -51,6 +54,26 @@ unsafe extern "C" {
         source: *const ImageBuffer,
         target: *const ImageBuffer,
         scratch: *mut c_void,
+        flags: u32,
+    ) -> isize;
+    fn vImagePermuteChannels_ARGB8888(
+        source: *const ImageBuffer,
+        target: *const ImageBuffer,
+        order: *const u8,
+        flags: u32,
+    ) -> isize;
+    fn vImageOverwriteChannels_ARGB8888(
+        channel: *const ImageBuffer,
+        source: *const ImageBuffer,
+        target: *const ImageBuffer,
+        channels: u8,
+        flags: u32,
+    ) -> isize;
+    fn vImageOverwriteChannelsWithScalar_ARGB8888(
+        value: u8,
+        source: *const ImageBuffer,
+        target: *const ImageBuffer,
+        channels: u8,
         flags: u32,
     ) -> isize;
 }
@@ -91,7 +114,7 @@ pub struct Screen {
 
 impl Screen {
     pub fn connect(udid: &str) -> io::Result<Screen> {
-        load_core_simulator()?;
+        load(CORE_SIMULATOR)?;
 
         caught(|| {
             let device = find_device(udid)?;
@@ -117,12 +140,7 @@ impl Screen {
     fn watch(&mut self, sender: &SyncSender<()>) -> io::Result<()> {
         assert!(self.callbacks.is_empty());
 
-        let queue = unsafe { dispatch_queue_create(c"rxb.sim.screen".as_ptr(), ptr::null()) };
-
-        if queue.is_null() {
-            return Err(io::Error::other("could not create a dispatch queue"));
-        }
-
+        let queue = new_queue(c"rxb.sim.screen")?;
         let frames = sender.clone();
         let surfaces = sender.clone();
         let is_replaced = Arc::clone(&self.is_replaced);
@@ -181,6 +199,10 @@ impl Screen {
         })
     }
 
+    pub fn input(&self) -> io::Result<Hid> {
+        Hid::connect(&self.device)
+    }
+
     pub fn is_booted(&self) -> io::Result<bool> {
         caught(|| Ok(text_of(&self.device, "stateString")? == "Booted"))
     }
@@ -221,27 +243,15 @@ impl Screen {
 
         let mut pixels = scaled(surface, width, height)?;
 
-        for pixel in pixels.as_chunks_mut::<4>().0 {
-            pixel.swap(0, 2);
-            pixel[3] = 255;
-        }
-
-        if let Some(corners) = corners {
-            assert!(corners.len() == width * height);
-
-            for (pixel, alpha) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(corners) {
-                pixel[3] = *alpha;
-            }
-        }
-
+        to_rgba(&mut pixels, width, height, corners)?;
         self.copied = stamp;
 
         Ok(pixels)
     }
 }
 
-fn load_core_simulator() -> io::Result<()> {
-    let handle = unsafe { libc::dlopen(CORE_SIMULATOR.as_ptr(), libc::RTLD_NOW) };
+pub fn load(framework: &CStr) -> io::Result<()> {
+    let handle = unsafe { libc::dlopen(framework.as_ptr(), libc::RTLD_NOW) };
 
     if !handle.is_null() {
         return Ok(());
@@ -250,17 +260,25 @@ fn load_core_simulator() -> io::Result<()> {
     let reason = unsafe { libc::dlerror() };
 
     if reason.is_null() {
-        return Err(io::Error::other("could not load CoreSimulator"));
+        return Err(io::Error::other("could not load a simulator framework"));
     }
 
     let reason = unsafe { CStr::from_ptr(reason) }.to_string_lossy();
 
-    Err(io::Error::other(format!(
-        "could not load CoreSimulator: {reason}"
-    )))
+    Err(io::Error::other(format!("could not load it: {reason}")))
 }
 
-fn caught<T>(run: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
+pub fn new_queue(label: &CStr) -> io::Result<*mut AnyObject> {
+    let queue = unsafe { dispatch_queue_create(label.as_ptr(), ptr::null()) };
+
+    if queue.is_null() {
+        Err(io::Error::other("could not create a dispatch queue"))
+    } else {
+        Ok(queue)
+    }
+}
+
+pub fn caught<T>(run: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
     let result = exception::catch(AssertUnwindSafe(|| autoreleasepool(|_| run())));
 
     result.unwrap_or_else(|raised| {
@@ -304,7 +322,7 @@ fn find_device(udid: &str) -> io::Result<Object> {
     )))
 }
 
-fn developer_folder() -> io::Result<String> {
+pub fn developer_folder() -> io::Result<String> {
     let output = Command::new("xcode-select").arg("-p").output()?;
     let folder = String::from_utf8_lossy(&output.stdout).trim().to_owned();
 
@@ -422,6 +440,53 @@ fn scaled(surface: &AnyObject, width: usize, height: usize) -> io::Result<Vec<u8
     }
 }
 
+fn to_rgba(
+    pixels: &mut [u8],
+    width: usize,
+    height: usize,
+    corners: Option<&[u8]>,
+) -> io::Result<()> {
+    assert!(pixels.len() == width * height * 4);
+
+    let image = ImageBuffer {
+        data: pixels.as_mut_ptr().cast(),
+        height,
+        width,
+        row_bytes: width * 4,
+    };
+
+    let status =
+        unsafe { vImagePermuteChannels_ARGB8888(&image, &image, BGRA_TO_RGBA.as_ptr(), 0) };
+
+    if status != 0 {
+        return Err(io::Error::other(format!("vImage error {status}")));
+    }
+
+    let status = match corners {
+        None => unsafe {
+            vImageOverwriteChannelsWithScalar_ARGB8888(255, &image, &image, LAST_CHANNEL, 0)
+        },
+        Some(corners) => {
+            assert!(corners.len() == width * height);
+
+            let alpha = ImageBuffer {
+                data: corners.as_ptr().cast_mut().cast(),
+                height,
+                width,
+                row_bytes: width,
+            };
+
+            unsafe { vImageOverwriteChannels_ARGB8888(&alpha, &image, &image, LAST_CHANNEL, 0) }
+        }
+    };
+
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!("vImage error {status}")))
+    }
+}
+
 fn callback(run: impl Fn() + 'static) -> Callback {
     RcBlock::with_encoding::<_, _, _, NoArguments>(run)
 }
@@ -447,7 +512,7 @@ fn text_of(object: &AnyObject, key: &str) -> io::Result<String> {
     Ok(description(&*value_of(object, key)?))
 }
 
-fn description(object: &AnyObject) -> String {
+pub fn description(object: &AnyObject) -> String {
     let text: Retained<NSString> = unsafe { msg_send![object, description] };
 
     text.to_string()
@@ -458,4 +523,20 @@ fn items(array: &AnyObject) -> Vec<Object> {
     let item = |index: usize| unsafe { msg_send![array, objectAtIndex: index] };
 
     (0..count).map(item).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colors_are_reordered_and_corners_cut() {
+        let mut pixels = [1, 2, 3, 4, 5, 6, 7, 8];
+        to_rgba(&mut pixels, 2, 1, Some(&[0, 200])).unwrap();
+        assert_eq!(pixels, [3, 2, 1, 0, 7, 6, 5, 200]);
+
+        let mut pixels = [1, 2, 3, 4];
+        to_rgba(&mut pixels, 1, 1, None).unwrap();
+        assert_eq!(pixels, [3, 2, 1, 255]);
+    }
 }

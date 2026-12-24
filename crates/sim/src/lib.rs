@@ -2,6 +2,12 @@
 mod canvas;
 mod device;
 #[cfg(target_os = "macos")]
+mod finger;
+#[cfg(target_os = "macos")]
+mod hid;
+#[cfg(target_os = "macos")]
+mod input;
+#[cfg(target_os = "macos")]
 mod open;
 #[cfg(target_os = "macos")]
 mod pane;
@@ -11,6 +17,8 @@ mod screen;
 mod setup;
 #[cfg(target_os = "macos")]
 mod skin;
+#[cfg(target_os = "macos")]
+mod zlib;
 
 use std::io::{self, Write};
 

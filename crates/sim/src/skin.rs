@@ -9,6 +9,7 @@ use crate::canvas::{Artwork, Canvas, Rect};
 
 const FRAMES: &str = "/Library/Developer/DeviceKit/Chrome";
 const BUTTON_LIGHT: f64 = 0.25;
+const BUTTON_REACH: f64 = 8.0;
 
 const TILES: [&str; 8] = [
     "topLeft",
@@ -37,10 +38,23 @@ struct Edges {
     right: f64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Usage {
+    pub page: u32,
+    pub code: u32,
+    pub is_switch: bool,
+}
+
 struct Button {
+    usage: Usage,
     artwork: Artwork,
     place: Rect,
+
+    pressed_artwork: Artwork,
+    pressed_place: Rect,
+
     is_on_top: bool,
+    is_pressed_under: bool,
 }
 
 pub struct Skin {
@@ -54,7 +68,7 @@ pub struct Skin {
     scale_max: f64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
 pub struct Position {
     x: f64,
     y: f64,
@@ -62,6 +76,14 @@ pub struct Position {
 }
 
 impl Position {
+    pub fn moved(self, (x, y): (f64, f64)) -> Position {
+        Position {
+            x: self.x + x,
+            y: self.y + y,
+            ..self
+        }
+    }
+
     fn place(&self, rect: Rect) -> Rect {
         let x = (self.x + rect.x * self.scale).round();
         let y = (self.y + rect.y * self.scale).round();
@@ -144,11 +166,29 @@ impl Skin {
         position.place(self.screen)
     }
 
-    pub fn draw(&self, canvas: &mut Canvas, position: Position, blur: f64) {
-        for button in self.buttons.iter().filter(|button| !button.is_on_top) {
-            let place = position.place(button.place);
+    pub fn button_at(&self, position: Position, x: f64, y: f64) -> Option<Usage> {
+        let is_near = |button: &&Button| {
+            let place = position.place(Rect {
+                x: button.place.x - BUTTON_REACH,
+                y: button.place.y - BUTTON_REACH,
+                width: button.place.width + 2.0 * BUTTON_REACH,
+                height: button.place.height + 2.0 * BUTTON_REACH,
+            });
 
-            canvas.lit_artwork(&button.artwork, place, BUTTON_LIGHT);
+            place.has(x, y)
+        };
+
+        self.buttons.iter().find(is_near).map(|button| button.usage)
+    }
+
+    pub fn draw(&self, canvas: &mut Canvas, position: Position, blur: f64, pressed: Option<Usage>) {
+        for button in self.buttons.iter().filter(|button| !button.is_on_top) {
+            let (artwork, place) = match pressed == Some(button.usage) {
+                true => (&button.pressed_artwork, button.pressed_place),
+                false => (&button.artwork, button.place),
+            };
+
+            canvas.lit_artwork(artwork, position.place(place), BUTTON_LIGHT);
         }
 
         canvas.shadowed(blur / 3.0, blur, 0.4, |canvas| {
@@ -156,7 +196,16 @@ impl Skin {
         });
 
         for button in self.buttons.iter().filter(|button| button.is_on_top) {
-            canvas.artwork(&button.artwork, position.place(button.place));
+            let is_pressed = pressed == Some(button.usage);
+            let place = position.place(button.place);
+
+            if is_pressed {
+                canvas.artwork(&button.pressed_artwork, place);
+            }
+
+            if !is_pressed || button.is_pressed_under {
+                canvas.artwork(&button.artwork, place);
+            }
         }
     }
 
@@ -241,23 +290,39 @@ fn read_buttons(folder: &Path, frame: &Value, size: (f64, f64)) -> io::Result<Ve
 
     let buttons = inputs.iter().map(|input| {
         let artwork = open_pdf(folder, input, "image")?;
+        let pressed_artwork = open_pdf(folder, input, "imageDown")?;
+        let offsets = &input["offsets"];
+        let raised = match &offsets["rollover"] {
+            Value::Null => &offsets["normal"],
+            raised => raised,
+        };
 
         Ok(Button {
-            place: button_place(input, artwork.size(), size)?,
-            is_on_top: input["onTop"].as_bool().unwrap_or(false),
+            usage: Usage {
+                page: whole_number(input, "usagePage")?,
+                code: whole_number(input, "usage")?,
+                is_switch: input["type"] == "switch",
+            },
+            place: button_place(input, raised, artwork.size(), size)?,
             artwork,
+
+            pressed_place: button_place(input, &offsets["normal"], pressed_artwork.size(), size)?,
+            pressed_artwork,
+
+            is_on_top: input["onTop"].as_bool().unwrap_or(false),
+            is_pressed_under: input["imageDownDrawMode"] == "compositeUnder",
         })
     });
 
     buttons.collect()
 }
 
-fn button_place(input: &Value, button: (f64, f64), size: (f64, f64)) -> io::Result<Rect> {
-    let offsets = &input["offsets"];
-    let offset = match &offsets["rollover"] {
-        Value::Null => &offsets["normal"],
-        rollover => rollover,
-    };
+fn button_place(
+    input: &Value,
+    offset: &Value,
+    button: (f64, f64),
+    size: (f64, f64),
+) -> io::Result<Rect> {
     let (x, y) = (number(offset, "x")?, number(offset, "y")?);
 
     let room = (size.0 - button.0, size.1 - button.1);
@@ -291,6 +356,12 @@ fn open_pdf(folder: &Path, entry: &Value, key: &str) -> io::Result<Artwork> {
 
 fn number(entry: &Value, key: &str) -> io::Result<f64> {
     entry[key].as_f64().ok_or_else(|| incomplete(key))
+}
+
+fn whole_number(entry: &Value, key: &str) -> io::Result<u32> {
+    let number = entry[key].as_u64().ok_or_else(|| incomplete(key))?;
+
+    u32::try_from(number).map_err(|_| incomplete(key))
 }
 
 fn incomplete(key: &str) -> io::Error {
@@ -327,12 +398,9 @@ mod tests {
     #[test]
     fn buttons_sit_on_their_side() {
         let place = |anchor: &str, align: &str, x: f64, y: f64| {
-            let input = json!({
-                "anchor": anchor,
-                "align": align,
-                "offsets": {"normal": {"x": 99, "y": 99}, "rollover": {"x": x, "y": y}},
-            });
-            let rect = button_place(&input, (16.0, 64.0), (400.0, 900.0)).unwrap();
+            let input = json!({"anchor": anchor, "align": align});
+            let offset = json!({"x": x, "y": y});
+            let rect = button_place(&input, &offset, (16.0, 64.0), (400.0, 900.0)).unwrap();
 
             (rect.x, rect.y)
         };
