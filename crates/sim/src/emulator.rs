@@ -227,14 +227,20 @@ fn read_emulator(text: &str) -> io::Result<Emulator> {
         return Err(io::Error::other("its config.ini has no screen size"));
     };
 
-    let frame = property(&config, "skin.path").map(PathBuf::from);
-
     Ok(Emulator {
         port,
         token: token.to_owned(),
         display: (width, height),
-        frame: frame.filter(|frame| frame.join("layout").is_file()),
+        frame: find_frame(&config, &sdk()?),
     })
+}
+
+#[cfg(target_os = "macos")]
+fn find_frame(config: &str, sdk: &Sdk) -> Option<PathBuf> {
+    let own = property(config, "skin.path").map(PathBuf::from);
+    let own = own.filter(|frame| frame.join("layout").is_file());
+
+    own.or_else(|| sdk.skin(property(config, "hw.device.name")?))
 }
 
 #[cfg(target_os = "macos")]

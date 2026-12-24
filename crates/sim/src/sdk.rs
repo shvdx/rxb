@@ -24,6 +24,10 @@ const TOOLS_URL: &str = "https://dl.google.com/android/repository/\
     commandlinetools-mac_arm64-17093898_latest.zip";
 const TOOLS_SHA256: &str = "ad8b5eb52d4c3138caa7cc23533d6ac2fb2768276c4c2ccf903965e89a39bb9a";
 
+const SKINS_URL: &str = "https://android.googlesource.com/platform/tools/adt/idea/+archive/\
+    refs/heads/mirror-goog-studio-main/artwork/resources/device-art-resources";
+const SKIN_SECONDS_MAX: &str = "30";
+
 pub struct Sdk {
     root: PathBuf,
 }
@@ -73,6 +77,21 @@ impl Sdk {
         let folder = self.root.join("skins").join(id);
 
         folder.join("layout").is_file().then_some(folder)
+    }
+
+    pub fn fetch_skin(&self, id: &str) -> io::Result<()> {
+        let folder = self.root.join("skins");
+        let unpacking = folder.join(format!(".rxb-{}", process::id()));
+
+        fs::create_dir_all(&unpacking)?;
+        let unpacked = unpack_skin(id, &unpacking);
+        let moved = unpacked.and_then(|()| fs::rename(&unpacking, folder.join(id)));
+
+        if moved.is_err() {
+            fs::remove_dir_all(&unpacking)?;
+        }
+
+        moved
     }
 
     pub fn has_image(&self, folder: &str) -> bool {
@@ -300,6 +319,30 @@ fn fetch_tools(unpacking: &Path, target: &Path) -> io::Result<()> {
         .arg(unpacking))?;
 
     fs::rename(unpacking.join("cmdline-tools"), target)
+}
+
+fn unpack_skin(id: &str, folder: &Path) -> io::Result<()> {
+    let archive = folder.join("skin.tar.gz");
+
+    run(Command::new("curl")
+        .args(["--fail", "--silent", "--show-error", "--location"])
+        .args(["--max-time", SKIN_SECONDS_MAX, "--output"])
+        .arg(&archive)
+        .arg(format!("{SKINS_URL}/{id}.tar.gz")))?;
+
+    run(Command::new("tar")
+        .arg("-xzf")
+        .arg(&archive)
+        .arg("-C")
+        .arg(folder))?;
+
+    fs::remove_file(archive)?;
+
+    if folder.join("layout").is_file() {
+        Ok(())
+    } else {
+        Err(io::Error::other("Google sent something else"))
+    }
 }
 
 fn run(command: &mut Command) -> io::Result<()> {

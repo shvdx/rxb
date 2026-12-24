@@ -167,6 +167,15 @@ fn set_up_android(name: Option<&str>) -> io::Result<()> {
         None => ask_phone(&sdk)?,
     };
 
+    if sdk.skin(phone.id).is_none()
+        && let Err(err) = sdk.fetch_skin(phone.id)
+    {
+        print(&format!(
+            "{} gets a plain frame, its own could not be downloaded: {err}\n",
+            phone.name
+        ))?;
+    }
+
     add_phone(phone, &sdk)?;
     offer_google_tool(&sdk)
 }
