@@ -10,9 +10,9 @@ use std::{
 
 use crate::{
     android::{
-        emulator::{self, Emulator},
         grpc::{Connection, Event},
         keyboard::Keyboard,
+        live::{self, Emulator},
         protobuf::{Message, Value, fields},
     },
     common::{
@@ -73,7 +73,7 @@ struct Frame<'a> {
 
 impl Droid {
     pub fn connect(device: &Device) -> io::Result<(Droid, Emulator)> {
-        let emulator = emulator::find(device)?;
+        let emulator = live::find(device)?;
         let picture = Arc::new(Mutex::new(Picture::default()));
         let shown = Arc::clone(&picture);
         let (sender, changes) = mpsc::sync_channel(1);

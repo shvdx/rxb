@@ -9,12 +9,12 @@ use std::{
 };
 
 use crate::{
-    android::emulator,
+    android,
     common::{
         device::{Device, Platform},
         turn::Turn,
     },
-    ios::simctl,
+    ios,
 };
 
 const WAIT_MAX: Duration = Duration::from_secs(10);
@@ -63,12 +63,12 @@ impl Errand {
     fn run_on_android(self, serial: &str, name: &str) -> io::Result<Done> {
         match self {
             Errand::Screenshot => {
-                emulator::save_screenshot(serial, &screenshot_path("Emulator", name)?)?;
+                android::live::save_screenshot(serial, &screenshot_path("Emulator", name)?)?;
 
                 return Ok(Done::Saved);
             }
-            Errand::Rotation => emulator::rotate_right(serial)?,
-            Errand::Appearance => emulator::switch_appearance(serial)?,
+            Errand::Rotation => android::live::rotate_right(serial)?,
+            Errand::Appearance => android::live::switch_appearance(serial)?,
             Errand::Direction => {}
         }
 
@@ -78,10 +78,10 @@ impl Errand {
     fn run_on_ios(self, udid: &str, name: &str) -> io::Result<Done> {
         match self {
             Errand::Screenshot => {
-                simctl::save_screenshot(udid, &screenshot_path("Simulator", name)?)?;
+                ios::live::save_screenshot(udid, &screenshot_path("Simulator", name)?)?;
             }
-            Errand::Rotation => simctl::rotate_right(udid)?,
-            Errand::Appearance => simctl::switch_appearance(udid)?,
+            Errand::Rotation => ios::live::rotate_right(udid)?,
+            Errand::Appearance => ios::live::switch_appearance(udid)?,
             Errand::Direction => {}
         }
 
@@ -89,7 +89,7 @@ impl Errand {
             Errand::Screenshot => Done::Saved,
             Errand::Appearance => Done::Switched,
             Errand::Rotation | Errand::Direction => {
-                Done::Turned(Turn::of_device(simctl::orientation(udid)?))
+                Done::Turned(Turn::of_device(ios::live::orientation(udid)?))
             }
         })
     }

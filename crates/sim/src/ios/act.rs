@@ -14,7 +14,7 @@ use crate::{
         turn::Turn,
         typist::Typist,
     },
-    ios::{accessibility::Reader, elements::Reading, hid::Hid, screen::Screen, simctl},
+    ios::{accessibility::Reader, elements::Reading, hid::Hid, live, screen::Screen},
 };
 
 const TICK: Duration = Duration::from_millis(8);
@@ -271,7 +271,7 @@ pub fn swipe(device: &Device, path: &[String]) -> io::Result<()> {
 }
 
 pub fn type_text(device: &Device, text: &str) -> io::Result<()> {
-    let mut typist = Typist::new(simctl::clipboard(&device.udid));
+    let mut typist = Typist::new(live::clipboard(&device.udid));
     let mut keys = Keys::default();
 
     for letter in text.chars() {
@@ -308,7 +308,7 @@ pub fn press(device: &Device, name: &str) -> io::Result<()> {
         )));
     };
 
-    let mut typist = Typist::new(simctl::clipboard(&device.udid));
+    let mut typist = Typist::new(live::clipboard(&device.udid));
     typist.strokes(Keys::default().take(key));
 
     send_keys(device, typist)

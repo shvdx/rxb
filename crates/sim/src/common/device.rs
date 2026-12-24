@@ -8,7 +8,10 @@ use std::{
 
 use clap::ValueEnum;
 
-use crate::{android::emulator, ios::simctl};
+use crate::{
+    android::{boot, emulator},
+    ios::simctl,
+};
 
 const OUTPUT_CHECK: Duration = Duration::from_millis(10);
 
@@ -62,14 +65,14 @@ pub fn devices() -> io::Result<Vec<Device>> {
 pub fn boot(device: &Device) -> io::Result<String> {
     match device.platform {
         Platform::Ios => simctl::boot(device).map(|()| device.udid.clone()),
-        Platform::Android => emulator::boot(device),
+        Platform::Android => boot::boot(device),
     }
 }
 
 pub fn shut_down(device: &Device) -> io::Result<()> {
     match device.platform {
         Platform::Ios => simctl::shut_down(device),
-        Platform::Android => emulator::shut_down(device),
+        Platform::Android => boot::shut_down(device),
     }
 }
 

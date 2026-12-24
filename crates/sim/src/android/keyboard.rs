@@ -8,7 +8,7 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use crate::{android::emulator, common::keys::Stroke};
+use crate::{android::live, common::keys::Stroke};
 
 const WAITING_MAX: usize = 256;
 
@@ -134,7 +134,7 @@ impl Keyboard {
 
 fn connect(serial: &str, complaint: &Complaint) -> io::Result<Shell> {
     let (answers, output) = io::pipe()?;
-    let mut command = emulator::shell(serial)?;
+    let mut command = live::shell(serial)?;
     command
         .stdin(Stdio::piped())
         .stdout(output.try_clone()?)

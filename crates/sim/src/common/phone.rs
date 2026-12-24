@@ -1,7 +1,7 @@
 use std::{io, time::Duration};
 
 use crate::{
-    android::{self, droid::Droid, emulator::Emulator},
+    android::{self, droid::Droid, live::Emulator},
     common::{
         device::{Device, Platform},
         finger::{Point, Touch},
@@ -10,7 +10,7 @@ use crate::{
         turn::Turn,
         typist::Clipboard,
     },
-    ios::{self, hid::Hid, screen::Screen, simctl},
+    ios::{self, hid::Hid, screen::Screen},
 };
 
 pub enum Phone {
@@ -51,7 +51,7 @@ impl Phone {
 
     pub fn clipboard(&self, device: &Device) -> Clipboard {
         match self {
-            Phone::Ios { .. } => simctl::clipboard(&device.udid),
+            Phone::Ios { .. } => ios::live::clipboard(&device.udid),
             Phone::Android { droid, .. } => droid.clipboard(),
         }
     }

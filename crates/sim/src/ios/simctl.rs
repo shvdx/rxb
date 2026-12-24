@@ -1,21 +1,16 @@
+#[cfg(target_os = "macos")]
+use std::path::Path;
 use std::{
     io,
     process::{Command, ExitStatus, Stdio},
 };
-#[cfg(target_os = "macos")]
-use std::{path::Path, sync::Arc};
 
 use serde_json::Value;
 
 use crate::common::device::{Device, Platform, State};
-#[cfg(target_os = "macos")]
-use crate::common::typist::Clipboard;
 
 const IOS_FAMILIES: [&str; 2] = ["iPhone", "iPad"];
 const NO_VERSION_MAX: u32 = 65535;
-
-#[cfg(target_os = "macos")]
-const ORIENTATION: &str = "com.apple.backboardd.unambiguousOrientation";
 
 pub struct Model {
     pub id: String,
@@ -115,94 +110,7 @@ pub fn developer_folder() -> io::Result<String> {
     }
 }
 
-#[cfg(target_os = "macos")]
-pub fn clipboard(udid: &str) -> Clipboard {
-    assert!(!udid.is_empty());
-
-    let udid = udid.to_owned();
-
-    Arc::new(move |text| set_clipboard(&udid, text))
-}
-
-#[cfg(target_os = "macos")]
-fn set_clipboard(udid: &str, text: &str) -> io::Result<()> {
-    let mut child = Command::new("xcrun")
-        .args(["simctl", "pbcopy", udid])
-        .env("LC_CTYPE", "UTF-8")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(start_error)?;
-
-    let written = match child.stdin.take() {
-        Some(mut stdin) => io::Write::write_all(&mut stdin, text.as_bytes()),
-        None => Err(io::Error::other("simctl takes no text")),
-    };
-    let output = child.wait_with_output()?;
-
-    if output.status.success() {
-        written
-    } else {
-        Err(simctl_error(output.status, &output.stderr))
-    }
-}
-
-#[cfg(target_os = "macos")]
-pub fn save_screenshot(udid: &str, path: &Path) -> io::Result<()> {
-    simctl(&["io", udid, "screenshot", &path.to_string_lossy()]).map(drop)
-}
-
-#[cfg(target_os = "macos")]
-pub fn switch_appearance(udid: &str) -> io::Result<()> {
-    let appearance = simctl(&["ui", udid, "appearance"])?;
-
-    let next = match appearance.trim_ascii() {
-        b"light" => "dark",
-        b"dark" => "light",
-        other => {
-            let other = String::from_utf8_lossy(other);
-            return Err(io::Error::other(format!("its appearance is {other}")));
-        }
-    };
-
-    simctl(&["ui", udid, "appearance", next]).map(drop)
-}
-
-#[cfg(target_os = "macos")]
-pub fn orientation(udid: &str) -> io::Result<u32> {
-    let output = simctl(&["spawn", udid, "notifyutil", "-g", ORIENTATION])?;
-
-    parse_orientation(&String::from_utf8_lossy(&output))
-}
-
-#[cfg(target_os = "macos")]
-fn parse_orientation(text: &str) -> io::Result<u32> {
-    let value = text.trim().strip_prefix(ORIENTATION).map(str::trim);
-
-    match value.map(str::parse) {
-        Some(Ok(value)) => Ok(value),
-        _ => Err(io::Error::other(format!("iOS says {}", text.trim()))),
-    }
-}
-
-#[cfg(target_os = "macos")]
-pub fn rotate_right(udid: &str) -> io::Result<()> {
-    let output = Command::new("xcrun")
-        .args(["devicectl", "device", "orientation", "rotate", "right"])
-        .args(["--quiet", "--timeout", "5", "--device", udid])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(start_error)?;
-
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(simctl_error(output.status, &output.stderr))
-    }
-}
-
-fn simctl(args: &[&str]) -> io::Result<Vec<u8>> {
+pub fn simctl(args: &[&str]) -> io::Result<Vec<u8>> {
     let output = Command::new("xcrun")
         .arg("simctl")
         .args(args)
@@ -217,14 +125,14 @@ fn simctl(args: &[&str]) -> io::Result<Vec<u8>> {
     }
 }
 
-fn start_error(err: io::Error) -> io::Error {
+pub fn start_error(err: io::Error) -> io::Error {
     match err.kind() {
         io::ErrorKind::NotFound => io::Error::other("xcrun not found, this needs a Mac with Xcode"),
         _ => io::Error::other(format!("could not run xcrun: {err}")),
     }
 }
 
-fn simctl_error(status: ExitStatus, stderr: &[u8]) -> io::Error {
+pub fn simctl_error(status: ExitStatus, stderr: &[u8]) -> io::Error {
     let stderr = String::from_utf8_lossy(stderr);
 
     if stderr.trim().is_empty() {
@@ -365,16 +273,6 @@ fn runtime_name(id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn an_orientation_is_the_number_after_its_name() {
-        let parsed = parse_orientation("com.apple.backboardd.unambiguousOrientation 3\n");
-        assert_eq!(parsed.unwrap(), 3);
-
-        assert!(parse_orientation("com.apple.backboardd.unambiguousOrientation").is_err());
-        assert!(parse_orientation("failed 3").is_err());
-    }
 
     #[test]
     fn devices_are_read_in_simctls_order() {
