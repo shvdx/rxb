@@ -1,7 +1,8 @@
 # `rxb`
 
-A terminal toolbox written in Rust, one subcommand per tool. It's opinionated, built from first
-principles, and grows whenever I need something. Use it if it fits, patch it if it doesn't.
+A terminal toolbox: a task list, live iOS and Android simulators over kitty graphics (Rex, Ghostty),
+and a git and pull request view. It's opinionated, built from first principles, and grows whenever I
+need something. Use it if it fits, patch it if it doesn't.
 
 The colors come from your terminal's theme, light or dark.
 
@@ -199,7 +200,8 @@ Hold `shift` (or `option` in some terminals) to use the terminal's own text sele
 ### Terminal support
 
 rxb asks the terminal for its colors and builds its tints from them, so it follows light and dark
-themes. Copying uses OSC 52, so the terminal has to allow clipboard writes.
+themes. On Windows it uses built-in colors. Copying uses OSC 52, so the terminal has to allow
+clipboard writes.
 
 ## task
 
@@ -300,7 +302,8 @@ New tasks go to the backlog. A task that changes state goes to the bottom of its
 
 iOS simulators and Android emulators in a terminal pane: the live screen in the device's own frame,
 with mouse and keyboard. It needs a Mac, with Xcode for iOS, and a terminal on the same Mac that
-shows kitty graphics from shared memory, like [Ghostty](https://ghostty.org) or Rex.
+shows kitty graphics from shared memory, like [Rex](https://www.superlogical.com/rex) or
+[Ghostty](https://ghostty.org).
 
 <p>
   <img width="40%" alt="An iPhone 17 simulator in a terminal pane, with its toolbar under the phone, dark theme" src="assets/sim-ios-dark.png">
