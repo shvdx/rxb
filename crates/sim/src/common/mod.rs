@@ -17,6 +17,8 @@ pub mod open;
 pub mod pane;
 #[cfg(target_os = "macos")]
 pub mod phone;
+#[cfg(target_os = "macos")]
+pub mod picture;
 pub mod prompt;
 #[cfg(target_os = "macos")]
 pub mod reduced;

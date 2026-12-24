@@ -19,11 +19,11 @@ use crate::{
         device::Device,
         finger::{Phase, Touch},
         keys::Stroke,
+        picture::{scale_rgb, to_whole},
         skin::{BACK, HOME, POWER, Usage},
         turn::Turn,
         typist::Clipboard,
     },
-    ios::screen::{scale_rgb, to_whole},
 };
 
 const RGB: u64 = 2;

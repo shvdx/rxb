@@ -7,5 +7,7 @@ pub mod elements;
 #[cfg(target_os = "macos")]
 pub mod hid;
 #[cfg(target_os = "macos")]
+pub mod objc;
+#[cfg(target_os = "macos")]
 pub mod screen;
 pub mod simctl;

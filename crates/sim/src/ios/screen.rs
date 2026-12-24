@@ -1,9 +1,7 @@
 use std::{
-    ffi::{CStr, c_char, c_void},
+    ffi::{CStr, c_void},
     io, mem,
-    panic::AssertUnwindSafe,
-    path::{Path, PathBuf},
-    process::Command,
+    path::PathBuf,
     ptr,
     sync::{
         Arc,
@@ -15,16 +13,28 @@ use std::{
 
 use block2::{ManualBlockEncoding, RcBlock};
 use objc2::{
-    exception, msg_send,
-    rc::{Retained, autoreleasepool},
-    runtime::{AnyClass, AnyObject, Bool, Sel},
+    msg_send,
+    rc::Retained,
+    runtime::{AnyClass, AnyObject, Bool},
     sel,
 };
 use objc2_foundation::{NSSize, NSString, NSUUID};
 
 use crate::{
-    common::{finger::Point, skin::Model, turn::Turn},
-    ios::hid::Hid,
+    common::{
+        finger::Point,
+        picture::{ImageBuffer, rotate, to_rgb, vImageScale_ARGB8888},
+        skin::Model,
+        turn::Turn,
+    },
+    ios::{
+        hid::Hid,
+        objc::{
+            Object, caught, description, items, load, missing, new_queue, responds, text_of,
+            value_of,
+        },
+        simctl::developer_folder,
+    },
 };
 
 const CORE_SIMULATOR: &CStr =
@@ -32,8 +42,6 @@ const CORE_SIMULATOR: &CStr =
 const DISPLAY_PORT: &str = "com.apple.framebuffer.display";
 const BGRA: u32 = u32::from_be_bytes(*b"BGRA");
 const READ_ONLY: u32 = 1;
-
-pub type Object = Retained<AnyObject>;
 
 #[link(name = "IOSurface", kind = "framework")]
 unsafe extern "C" {
@@ -46,48 +54,6 @@ unsafe extern "C" {
     fn IOSurfaceGetBaseAddress(surface: *const AnyObject) -> *mut c_void;
     fn IOSurfaceLock(surface: *const AnyObject, options: u32, seed: *mut u32) -> i32;
     fn IOSurfaceUnlock(surface: *const AnyObject, options: u32, seed: *mut u32) -> i32;
-}
-
-#[link(name = "Accelerate", kind = "framework")]
-unsafe extern "C" {
-    fn vImageScale_ARGB8888(
-        source: *const ImageBuffer,
-        target: *const ImageBuffer,
-        scratch: *mut c_void,
-        flags: u32,
-    ) -> isize;
-    fn vImageRotate90_ARGB8888(
-        source: *const ImageBuffer,
-        target: *const ImageBuffer,
-        quarters: u8,
-        background: *const u8,
-        flags: u32,
-    ) -> isize;
-    fn vImageConvert_RGB888toBGRA8888(
-        source: *const ImageBuffer,
-        alpha: *const ImageBuffer,
-        alpha_value: u8,
-        target: *const ImageBuffer,
-        premultiply: bool,
-        flags: u32,
-    ) -> isize;
-    fn vImageConvert_BGRA8888toRGB888(
-        source: *const ImageBuffer,
-        target: *const ImageBuffer,
-        flags: u32,
-    ) -> isize;
-}
-
-unsafe extern "C" {
-    fn dispatch_queue_create(label: *const c_char, attributes: *const c_void) -> *mut AnyObject;
-}
-
-#[repr(C)]
-struct ImageBuffer {
-    data: *mut c_void,
-    height: usize,
-    width: usize,
-    row_bytes: usize,
 }
 
 struct NoArguments;
@@ -321,47 +287,6 @@ impl Screen {
     }
 }
 
-pub fn load(framework: &CStr) -> io::Result<()> {
-    let handle = unsafe { libc::dlopen(framework.as_ptr(), libc::RTLD_NOW) };
-
-    if !handle.is_null() {
-        return Ok(());
-    }
-
-    let reason = unsafe { libc::dlerror() };
-
-    if reason.is_null() {
-        return Err(io::Error::other("could not load a simulator framework"));
-    }
-
-    let reason = unsafe { CStr::from_ptr(reason) }.to_string_lossy();
-
-    Err(io::Error::other(format!("could not load it: {reason}")))
-}
-
-pub fn new_queue(label: &CStr) -> io::Result<*mut AnyObject> {
-    let queue = unsafe { dispatch_queue_create(label.as_ptr(), ptr::null()) };
-
-    if queue.is_null() {
-        Err(io::Error::other("could not create a dispatch queue"))
-    } else {
-        Ok(queue)
-    }
-}
-
-pub fn caught<T>(run: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
-    let result = exception::catch(AssertUnwindSafe(|| autoreleasepool(|_| run())));
-
-    result.unwrap_or_else(|raised| {
-        let reason = match raised {
-            Some(raised) => raised.to_string(),
-            None => "an unknown exception".to_owned(),
-        };
-
-        Err(io::Error::other(format!("CoreSimulator failed: {reason}")))
-    })
-}
-
 fn find_device(udid: &str) -> io::Result<Object> {
     let Some(contexts) = AnyClass::get(c"SimServiceContext") else {
         return Err(missing("SimServiceContext"));
@@ -391,17 +316,6 @@ fn find_device(udid: &str) -> io::Result<Object> {
     Err(io::Error::other(format!(
         "CoreSimulator has no device {udid}"
     )))
-}
-
-pub fn developer_folder() -> io::Result<String> {
-    let output = Command::new("xcode-select").arg("-p").output()?;
-    let folder = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-
-    if output.status.success() && Path::new(&folder).is_dir() {
-        Ok(folder)
-    } else {
-        Err(io::Error::other("xcode-select has no Xcode folder"))
-    }
 }
 
 fn displays_of(device: &AnyObject) -> io::Result<Vec<Object>> {
@@ -484,45 +398,6 @@ fn turn_of(display: &AnyObject) -> Option<(usize, Turn)> {
     Some((area_of(&*surface?), Turn::of_picture(orientation)))
 }
 
-fn rotate(
-    pixels: &[u8],
-    turned: &mut [u8],
-    (width, height): (usize, usize),
-    turn: Turn,
-) -> io::Result<()> {
-    assert!(pixels.len() == width * height * 4);
-    assert!(turned.len() == pixels.len());
-
-    let (phone_width, phone_height) = turn.size((width, height));
-    let source = ImageBuffer {
-        data: pixels.as_ptr().cast_mut().cast(),
-        height: phone_height,
-        width: phone_width,
-        row_bytes: phone_width * 4,
-    };
-    let target = ImageBuffer {
-        data: turned.as_mut_ptr().cast(),
-        height,
-        width,
-        row_bytes: width * 4,
-    };
-
-    let quarters = match turn {
-        Turn::Upright => 0,
-        Turn::Left => 1,
-        Turn::Down => 2,
-        Turn::Right => 3,
-    };
-    let black = [0, 0, 0, u8::MAX];
-
-    match unsafe { vImageRotate90_ARGB8888(&source, &target, quarters, black.as_ptr(), 0) } {
-        0 => Ok(()),
-        status => Err(io::Error::other(format!(
-            "could not turn the screen, vImage error {status}"
-        ))),
-    }
-}
-
 fn scale(
     surface: &AnyObject,
     pixels: &mut [u8],
@@ -569,205 +444,6 @@ fn scale(
     }
 }
 
-fn to_rgb(pixels: &[u8], colors: &mut [u8], (width, height): (usize, usize)) -> io::Result<()> {
-    assert!(pixels.len() == width * height * 4);
-    assert!(colors.len() == width * height * 3);
-
-    let source = ImageBuffer {
-        data: pixels.as_ptr().cast_mut().cast(),
-        height,
-        width,
-        row_bytes: width * 4,
-    };
-    let target = ImageBuffer {
-        data: colors.as_mut_ptr().cast(),
-        height,
-        width,
-        row_bytes: width * 3,
-    };
-
-    match unsafe { vImageConvert_BGRA8888toRGB888(&source, &target, 0) } {
-        0 => Ok(()),
-        status => Err(io::Error::other(format!("vImage error {status}"))),
-    }
-}
-
-pub fn to_whole(
-    source: &[u8],
-    (source_width, source_height): (usize, usize),
-    target: &mut [u8],
-    (width, height): (usize, usize),
-) -> bool {
-    assert!(source.len() == source_width * source_height * 3);
-    assert!(target.len() == width * height * 3);
-
-    if source_width.abs_diff(width) > 1 || source_height.abs_diff(height) > 1 {
-        return false;
-    }
-
-    let shared = width.min(source_width) * 3;
-    let last_row = source_height - 1;
-
-    for (index, row) in target.chunks_exact_mut(width * 3).enumerate() {
-        let start = index.min(last_row) * source_width * 3;
-        row[..shared].copy_from_slice(&source[start..start + shared]);
-
-        if width > source_width {
-            row.copy_within(shared - 3..shared, shared);
-        }
-    }
-
-    true
-}
-
-pub fn scale_rgb(
-    (colors, (source_width, source_height)): (&[u8], (usize, usize)),
-    pixels: &mut Vec<u8>,
-    (target, (width, height)): (&mut [u8], (usize, usize)),
-) -> io::Result<()> {
-    assert!(colors.len() == source_width * source_height * 3);
-
-    let source_size = source_width * source_height * 4;
-    pixels.resize(source_size + width * height * 4, 0);
-    let (whole, scaled) = pixels.split_at_mut(source_size);
-
-    let source = ImageBuffer {
-        data: colors.as_ptr().cast_mut().cast(),
-        height: source_height,
-        width: source_width,
-        row_bytes: source_width * 3,
-    };
-    let whole = ImageBuffer {
-        data: whole.as_mut_ptr().cast(),
-        height: source_height,
-        width: source_width,
-        row_bytes: source_width * 4,
-    };
-    let small = ImageBuffer {
-        data: scaled.as_mut_ptr().cast(),
-        height,
-        width,
-        row_bytes: width * 4,
-    };
-
-    let status = unsafe {
-        match vImageConvert_RGB888toBGRA8888(&source, ptr::null(), u8::MAX, &whole, false, 0) {
-            0 => vImageScale_ARGB8888(&whole, &small, ptr::null_mut(), 0),
-            status => status,
-        }
-    };
-
-    if status != 0 {
-        return Err(io::Error::other(format!(
-            "could not scale the screen, vImage error {status}"
-        )));
-    }
-
-    to_rgb(scaled, target, (width, height))
-}
-
 fn callback(run: impl Fn() + 'static) -> Callback {
     RcBlock::with_encoding::<_, _, _, NoArguments>(run)
-}
-
-fn missing(what: &str) -> io::Error {
-    io::Error::other(format!("this Xcode's CoreSimulator has no {what}"))
-}
-
-fn responds(object: &AnyObject, selector: Sel) -> bool {
-    let answer: Bool = unsafe { msg_send![object, respondsToSelector: selector] };
-
-    answer.as_bool()
-}
-
-fn value_of(object: &AnyObject, key: &str) -> io::Result<Object> {
-    let name = NSString::from_str(key);
-    let value: Option<Object> = unsafe { msg_send![object, valueForKey: &*name] };
-
-    value.ok_or_else(|| missing(key))
-}
-
-fn text_of(object: &AnyObject, key: &str) -> io::Result<String> {
-    Ok(description(&*value_of(object, key)?))
-}
-
-pub fn description(object: &AnyObject) -> String {
-    let text: Retained<NSString> = unsafe { msg_send![object, description] };
-
-    text.to_string()
-}
-
-pub fn items(array: &AnyObject) -> Vec<Object> {
-    let count: usize = unsafe { msg_send![array, count] };
-    let item = |index: usize| unsafe { msg_send![array, objectAtIndex: index] };
-
-    (0..count).map(item).collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_picture_turns_like_the_phone() {
-        let pixels = [1, 2, 3, 4, 5, 6].map(|value| [value; 4]);
-        let turned = |size, turn| {
-            let mut turned = [0; 24];
-            rotate(pixels.as_flattened(), &mut turned, size, turn).unwrap();
-
-            turned
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|pixel| pixel[0])
-                .collect::<Vec<_>>()
-        };
-
-        assert_eq!(turned((3, 2), Turn::Left), [2, 4, 6, 1, 3, 5]);
-        assert_eq!(turned((3, 2), Turn::Right), [5, 3, 1, 6, 4, 2]);
-        assert_eq!(turned((2, 3), Turn::Down), [6, 5, 4, 3, 2, 1]);
-    }
-
-    #[test]
-    fn a_picture_one_pixel_off_is_not_scaled() {
-        let source = [1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4];
-        let mut wider = [0; 27];
-
-        assert!(to_whole(&source, (2, 2), &mut wider, (3, 3)));
-        assert_eq!(wider[..9], [1, 1, 1, 2, 2, 2, 2, 2, 2]);
-        assert_eq!(wider[9..18], wider[18..]);
-
-        let mut smaller = [0; 3];
-        assert!(to_whole(&source, (2, 2), &mut smaller, (1, 1)));
-        assert_eq!(smaller, [1; 3]);
-
-        assert!(!to_whole(&source, (2, 2), &mut [0; 24], (4, 2)));
-    }
-
-    #[test]
-    fn a_scaled_picture_keeps_its_colors() {
-        let colors = [10, 20, 30].repeat(40 * 20);
-        let mut target = [0; 20 * 10 * 3];
-
-        scale_rgb(
-            (&colors, (40, 20)),
-            &mut Vec::new(),
-            (&mut target, (20, 10)),
-        )
-        .unwrap();
-        assert_eq!(target.to_vec(), [10, 20, 30].repeat(20 * 10));
-    }
-
-    #[test]
-    fn colors_are_reordered_and_lose_their_alpha() {
-        let mut colors = [0; 12];
-        to_rgb(
-            &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
-            &mut colors,
-            (2, 2),
-        )
-        .unwrap();
-
-        assert_eq!(colors, [3, 2, 1, 7, 6, 5, 11, 10, 9, 15, 14, 13]);
-    }
 }

@@ -18,7 +18,7 @@ use crate::{
     common::{canvas::Rect, finger::Point, turn::Turn},
     ios::{
         elements::{Element, Reading},
-        screen::{Object, caught, description, items, load, new_queue},
+        objc::{Object, caught, description, items, load, new_queue},
     },
 };
 

@@ -21,7 +21,10 @@ use crate::{
         skin::Usage,
         turn::Turn,
     },
-    ios::screen::{Object, caught, description, developer_folder, load, new_queue},
+    ios::{
+        objc::{Object, caught, description, load, new_queue},
+        simctl::developer_folder,
+    },
 };
 
 const FOLDERS: [&str; 2] = [
