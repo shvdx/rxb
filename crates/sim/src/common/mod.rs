@@ -1,5 +1,6 @@
 #[cfg(target_os = "macos")]
 pub mod canvas;
+pub mod choose;
 pub mod device;
 #[cfg(target_os = "macos")]
 pub mod errands;
