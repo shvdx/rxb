@@ -168,8 +168,8 @@ impl Finger {
     }
 
     pub fn touches(&mut self, now: Instant) -> Vec<Touch> {
-        self.start_path(now);
         self.move_on(now);
+        self.start_path(now);
         self.rest(now);
 
         mem::take(&mut self.touches)
@@ -229,7 +229,7 @@ impl Finger {
             }
         }
 
-        if contact.is_ending && contact.path.is_none() {
+        if contact.is_ending && contact.path.is_none() && contact.next.is_none() {
             self.lift();
         }
     }
@@ -380,6 +380,25 @@ mod tests {
                 .iter()
                 .all(|touch| touch.edge == Some(Turn::Upright))
         );
+    }
+
+    #[test]
+    fn a_report_in_every_round_keeps_the_finger_moving() {
+        for step in [1, 4, 8, 16] {
+            let start = Instant::now();
+            let mut finger = Finger::default();
+            finger.press(at(0.5, 0.8), None, start);
+
+            for ms in (step..=160).step_by(step as usize) {
+                let now = after(start, ms);
+
+                finger.drag(at(0.5, 0.8 - ms as f64 / 400.0), now);
+                finger.touches(now);
+            }
+
+            let reached = finger.contact.as_ref().unwrap().at.y;
+            assert!(reached < 0.45, "{step} ms: {reached}");
+        }
     }
 
     #[test]
