@@ -40,7 +40,7 @@ mod typist;
 #[cfg(target_os = "macos")]
 mod zlib;
 
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 
 use clap::{Args, Subcommand};
 
@@ -124,7 +124,7 @@ pub fn run(cmd: Cmd) -> io::Result<()> {
         Cmd::Boot { name } => {
             let devices = devices_or_hint()?;
 
-            boot(find_or_ask(&devices, name, is_shut_down, ALL_RUNNING)?)
+            boot_and_show(find_or_ask(&devices, name, is_shut_down, ALL_RUNNING)?)
         }
         Cmd::Shutdown { name } => {
             let devices = devices_or_hint()?;
@@ -322,17 +322,31 @@ fn several_error(devices: &[&Device]) -> io::Error {
     io::Error::other(text)
 }
 
-#[cfg(target_os = "macos")]
 fn open(device: &Device) -> io::Result<()> {
     if device.state == State::Shutdown {
         boot(device)?;
     }
 
+    show(device)
+}
+
+fn boot_and_show(device: &Device) -> io::Result<()> {
+    boot(device)?;
+
+    if io::stdout().is_terminal() {
+        show(device)
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn show(device: &Device) -> io::Result<()> {
     open::run(device)
 }
 
 #[cfg(not(target_os = "macos"))]
-fn open(_: &Device) -> io::Result<()> {
+fn show(_: &Device) -> io::Result<()> {
     Err(io::Error::other("this needs a Mac with Xcode"))
 }
 

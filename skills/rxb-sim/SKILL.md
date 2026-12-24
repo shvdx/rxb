@@ -15,7 +15,7 @@ If `rxb` has no `sim ui` command, it's too old. Ask the user to run `rxb upgrade
 
 ```sh
 rxb sim ls                       # names, what is running and its id
-rxb sim boot "iPhone 17"
+xcrun simctl boot "iPhone 17"    # `rxb sim boot` would show its live screen in a terminal
 ```
 
 With one simulator running, leave `--device` out. With several, pass `--device NAME` or its id to
