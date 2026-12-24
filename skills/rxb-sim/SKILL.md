@@ -14,7 +14,7 @@ If `rxb` has no `sim ui` command, it's too old. Ask the user to run `rxb upgrade
 ## Pick a simulator
 
 ```sh
-rxb sim ls                       # names and what is running
+rxb sim ls                       # names, what is running and its id
 rxb sim boot "iPhone 17"
 ```
 
@@ -65,7 +65,7 @@ rxb sim swipe 300 400 100 400    # from one point to another
 
 ## Everything else
 
-`booted` means the running simulator. With several running, use an id from `xcrun simctl list`.
+`booted` means the running simulator. With several running, use an id from `rxb sim ls`.
 
 ```sh
 xcrun simctl install booted path/to/My.app

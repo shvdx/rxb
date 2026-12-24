@@ -49,6 +49,8 @@ use prompt::{ask, index_in, print};
 use setup::Platform;
 
 const NO_DEVICES: &str = "no simulator can run yet, set one up with: rxb sim setup ios";
+const ALL_RUNNING: &str = "every simulator is running already";
+const NONE_RUNNING: &str = "no simulator is running";
 
 #[derive(Debug, Subcommand)]
 pub enum Cmd {
@@ -60,7 +62,7 @@ pub enum Cmd {
         name: Option<String>,
     },
     Shutdown {
-        name: String,
+        name: Option<String>,
     },
     Setup {
         platform: Platform,
@@ -113,9 +115,22 @@ pub struct On {
 pub fn run(cmd: Cmd) -> io::Result<()> {
     match cmd {
         Cmd::Ls => io::stdout().write_all(list_text(&devices_or_hint()?).as_bytes()),
-        Cmd::Open { name } => open(find_or_ask(&devices_or_hint()?, name, |_| true)?),
-        Cmd::Boot { name } => boot(find_or_ask(&devices_or_hint()?, name, is_shut_down)?),
-        Cmd::Shutdown { name } => shut_down(find(&devices_or_hint()?, &name)?),
+        Cmd::Open { name } => open(find_or_ask(
+            &devices_or_hint()?,
+            name,
+            |_| true,
+            NO_DEVICES,
+        )?),
+        Cmd::Boot { name } => {
+            let devices = devices_or_hint()?;
+
+            boot(find_or_ask(&devices, name, is_shut_down, ALL_RUNNING)?)
+        }
+        Cmd::Shutdown { name } => {
+            let devices = devices_or_hint()?;
+
+            shut_down(find_or_ask(&devices, name, is_started, NONE_RUNNING)?)
+        }
         Cmd::Setup { platform, name } => setup::run(platform, name.as_deref()),
         Cmd::Act(act) => run_act(act),
     }
@@ -202,7 +217,13 @@ fn list_text(devices: &[Device]) -> String {
         }
 
         let state = device.state.label();
-        text.push_str(&format!("  {:<name_width$}   {state}\n", device.name));
+        text.push_str(&format!("  {:<name_width$}   {state}", device.name));
+
+        if device.state == State::Booted {
+            text.push_str(&format!("   {}", device.udid));
+        }
+
+        text.push('\n');
     }
 
     text
@@ -212,11 +233,16 @@ fn is_shut_down(device: &Device) -> bool {
     device.state == State::Shutdown
 }
 
-fn find_or_ask(
-    devices: &[Device],
+fn is_started(device: &Device) -> bool {
+    matches!(device.state, State::Booting | State::Booted)
+}
+
+fn find_or_ask<'a>(
+    devices: &'a [Device],
     name: Option<String>,
     is_offered: impl Fn(&Device) -> bool,
-) -> io::Result<&Device> {
+    none_offered: &str,
+) -> io::Result<&'a Device> {
     if let Some(name) = name {
         return find(devices, &name);
     }
@@ -227,7 +253,7 @@ fn find_or_ask(
     offered.sort_by_key(|device| device.state != State::Booted);
 
     if offered.is_empty() {
-        return Err(io::Error::other("every simulator is running already"));
+        return Err(io::Error::other(none_offered));
     }
 
     print(&format!("Which simulator?\n{}", menu(&offered)))?;
@@ -312,12 +338,22 @@ fn open(_: &Device) -> io::Result<()> {
 
 fn boot(device: &Device) -> io::Result<()> {
     if device.state == State::Booted {
-        return writeln!(io::stdout(), "{} is already booted", device.name);
+        return writeln!(
+            io::stdout(),
+            "{} is already booted, id {}",
+            device.name,
+            device.udid
+        );
     }
 
     device::boot(device)?;
 
-    writeln!(io::stdout(), "{} is booted", device.name)
+    writeln!(
+        io::stdout(),
+        "{} is booted, id {}",
+        device.name,
+        device.udid
+    )
 }
 
 fn shut_down(device: &Device) -> io::Result<()> {
@@ -360,7 +396,7 @@ mod tests {
     fn usable_devices_are_listed_by_runtime() {
         let expected = "\
 iOS 18.5
-  iPhone 16             booted
+  iPhone 16             booted   A-1
   iPad mini (A17 Pro)   shut down
 
 iOS 27.2
@@ -414,6 +450,20 @@ iOS 27.2
             menu,
             "   1  iPad mini (A17 Pro)   iOS 18.5\n   2  iPhone 16             iOS 18.5   booted\n"
         );
+    }
+
+    #[test]
+    fn only_started_simulators_can_be_shut_down() {
+        let mut devices = devices();
+        devices[1].state = State::ShuttingDown;
+        devices[2].state = State::Booting;
+
+        let started = devices.iter().filter(|device| is_started(device));
+        let started: Vec<&str> = started.map(|device| device.udid.as_str()).collect();
+        assert_eq!(started, ["A-1", "C-3"]);
+
+        let nothing = find_or_ask(&devices[3..], None, is_started, NONE_RUNNING);
+        assert_eq!(nothing.unwrap_err().to_string(), NONE_RUNNING);
     }
 
     #[test]
