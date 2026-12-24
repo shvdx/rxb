@@ -17,6 +17,8 @@ const TAGS: [&str; 4] = [
     "google_apis_ps16k",
 ];
 
+pub const CAN_DOWNLOAD: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+
 const TOOLS_VERSION: &str = "24.0";
 const TOOLS_URL: &str = "https://dl.google.com/android/repository/\
     commandlinetools-mac_arm64-17093898_latest.zip";
@@ -187,25 +189,27 @@ impl Sdk {
         command
     }
 
-    fn installer(&self) -> io::Result<PathBuf> {
+    pub fn google_tool(&self) -> Option<PathBuf> {
         let folder = self.root.join("cmdline-tools");
-        let versions = ["latest", TOOLS_VERSION].map(|version| folder.join(version));
+        let versions = ["latest", TOOLS_VERSION].into_iter();
+        let mut tools = versions.map(|version| folder.join(version).join("bin/android"));
 
-        for version in &versions {
-            let installer = version.join("bin/android");
+        tools.find(|tool| tool.is_file())
+    }
 
-            if installer.is_file() {
-                return Ok(installer);
-            }
+    pub fn installer(&self) -> io::Result<PathBuf> {
+        if let Some(tool) = self.google_tool() {
+            return Ok(tool);
         }
 
-        if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        if !CAN_DOWNLOAD {
             return Err(io::Error::other(
                 "rxb can download it only on a Mac with Apple silicon, install Android Studio",
             ));
         }
 
-        let [_, target] = versions;
+        let folder = self.root.join("cmdline-tools");
+        let target = folder.join(TOOLS_VERSION);
         let unpacking = folder.join(format!(".rxb-{}", process::id()));
 
         fs::create_dir_all(&unpacking)?;

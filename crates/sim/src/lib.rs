@@ -57,11 +57,15 @@ mod typist;
 mod zlib;
 
 use std::io::{self, IsTerminal, Write};
+#[cfg(any(target_os = "macos", test))]
+use std::path::Path;
 
 use clap::{Args, Subcommand};
 
 use device::{Device, Platform, State};
 use prompt::{ask, index_in, print};
+#[cfg(any(target_os = "macos", test))]
+use sdk::Sdk;
 
 const NO_DEVICES: &str = "no simulator can run yet, set one up with: \
     rxb sim setup ios, or: rxb sim setup android";
@@ -204,10 +208,28 @@ fn running(devices: &[Device], on: On) -> io::Result<&Device> {
 fn only_ios(device: &Device) -> io::Result<&Device> {
     match device.platform {
         Platform::Ios => Ok(device),
-        Platform::Android => Err(io::Error::other(format!(
-            "{} runs Android, for now this works only on iOS",
-            device.name
-        ))),
+        Platform::Android => {
+            let tool = Sdk::find().and_then(|sdk| sdk.google_tool());
+
+            Err(io::Error::other(android_hint(device, tool.as_deref())))
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn android_hint(device: &Device, tool: Option<&Path>) -> String {
+    let Device { name, udid, .. } = device;
+
+    match tool {
+        Some(tool) => format!(
+            "{name} runs Android, use Google's tool for it:\n  \
+             {} --no-metrics layout --flat --no-idle --device={udid}",
+            tool.display()
+        ),
+        None => format!(
+            "{name} runs Android, that needs Google's android tool, \
+             get it with: rxb sim setup android"
+        ),
     }
 }
 
@@ -493,6 +515,20 @@ iOS 27.2
             "several simulators are running, pick one with --device:\n  \
              A-1   iPhone 16\n  C-3   iPhone 16"
         );
+    }
+
+    #[test]
+    fn an_android_phone_is_left_to_googles_tool() {
+        let mut pixel = device("emulator-5554", "Pixel 9", "Android 16", State::Booted);
+        pixel.platform = Platform::Android;
+
+        assert_eq!(
+            android_hint(&pixel, Some(Path::new("/sdk/bin/android"))),
+            "Pixel 9 runs Android, use Google's tool for it:\n  /sdk/bin/android \
+             --no-metrics layout --flat --no-idle --device=emulator-5554"
+        );
+        assert!(android_hint(&pixel, None).ends_with("rxb sim setup android"));
+        assert!(only_ios(&pixel).is_err());
     }
 
     #[test]

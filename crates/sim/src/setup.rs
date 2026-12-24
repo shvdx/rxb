@@ -1,10 +1,10 @@
-use std::io;
+use std::io::{self, IsTerminal};
 
 use crate::{
     avd::{self, PHONES, Phone},
     device::{self, Device, Platform},
     prompt::{ask, index_in, print},
-    sdk::Sdk,
+    sdk::{self, Sdk},
     simctl::{self, Model, Runtime},
 };
 
@@ -167,7 +167,8 @@ fn set_up_android(name: Option<&str>) -> io::Result<()> {
         None => ask_phone(&sdk)?,
     };
 
-    add_phone(phone, &sdk)
+    add_phone(phone, &sdk)?;
+    offer_google_tool(&sdk)
 }
 
 fn find_phone(name: &str) -> io::Result<&'static Phone> {
@@ -226,6 +227,24 @@ fn add_phone(phone: &Phone, sdk: &Sdk) -> io::Result<()> {
     }
 
     print_ready(phone.name)
+}
+
+fn offer_google_tool(sdk: &Sdk) -> io::Result<()> {
+    let is_needed = sdk.google_tool().is_none() && sdk::CAN_DOWNLOAD;
+
+    if !is_needed || !io::stdin().is_terminal() {
+        return Ok(());
+    }
+
+    let question = "\nAgents read and tap its screen with Google's android tool, it's missing.\n\
+                    Downloading it accepts Google's terms, \
+                    https://developer.android.com/studio/terms\n\
+                    Download it? 150 MB [y/N] ";
+
+    match ask(question)?.to_lowercase().as_str() {
+        "y" | "yes" => sdk.installer().map(drop),
+        _ => Ok(()),
+    }
 }
 
 #[cfg(test)]
