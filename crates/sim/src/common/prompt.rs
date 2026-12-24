@@ -20,6 +20,12 @@ pub fn ask(question: &str) -> io::Result<String> {
     Ok(answer.trim().to_owned())
 }
 
+pub fn agrees(question: &str) -> io::Result<bool> {
+    let answer = ask(question)?.to_lowercase();
+
+    Ok(["y", "yes"].contains(&answer.as_str()))
+}
+
 pub fn index_in(answer: &str, count: usize) -> io::Result<Option<usize>> {
     assert!(count > 0);
 

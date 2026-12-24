@@ -77,6 +77,20 @@ struct Answer(Object);
 
 unsafe impl Send for Answer {}
 
+pub struct Reader {
+    translator: Object,
+    bridge: Retained<Bridge>,
+}
+
+#[derive(Clone, Copy)]
+enum Text {
+    Role,
+    Subrole,
+    Label,
+    Value,
+    Id,
+}
+
 impl Courier {
     fn deadline(&self) -> MutexGuard<'_, Instant> {
         self.deadline.lock().unwrap_or_else(|err| err.into_inner())
@@ -112,11 +126,6 @@ impl Courier {
     }
 }
 
-pub struct Reader {
-    translator: Object,
-    bridge: Retained<Bridge>,
-}
-
 impl Reader {
     pub fn connect(device: &Object) -> io::Result<Reader> {
         load(TRANSLATION)?;
@@ -130,6 +139,7 @@ impl Reader {
                     "this macOS can't read a simulator's screen",
                 ));
             };
+
             let bridge_class = ptr::from_ref(Bridge::class()).cast_mut();
             unsafe { ffi::class_addProtocol(bridge_class, helper) };
 
@@ -160,6 +170,7 @@ impl Reader {
                     "the simulator doesn't describe its screen",
                 ));
             };
+
             let area = described(&app).area;
 
             Ok(Reading {
@@ -263,15 +274,6 @@ impl Reader {
             "the simulator doesn't say which app is in front, it may still be starting",
         ))
     }
-}
-
-#[derive(Clone, Copy)]
-enum Text {
-    Role,
-    Subrole,
-    Label,
-    Value,
-    Id,
 }
 
 fn elements_of(app: &Object, token: &NSString) -> Vec<Element> {

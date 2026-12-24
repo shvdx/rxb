@@ -1,5 +1,3 @@
-#[cfg(target_os = "macos")]
-use std::path::Path;
 use std::{
     io,
     process::{Command, ExitStatus, Stdio},
@@ -95,18 +93,6 @@ pub fn download_ios() -> io::Result<()> {
         Ok(())
     } else {
         Err(io::Error::other(format!("the download failed, {status}")))
-    }
-}
-
-#[cfg(target_os = "macos")]
-pub fn developer_folder() -> io::Result<String> {
-    let output = Command::new("xcode-select").arg("-p").output()?;
-    let folder = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-
-    if output.status.success() && Path::new(&folder).is_dir() {
-        Ok(folder)
-    } else {
-        Err(io::Error::other("xcode-select has no Xcode folder"))
     }
 }
 

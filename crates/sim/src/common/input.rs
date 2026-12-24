@@ -62,6 +62,15 @@ pub struct Reader {
     parser: Parser,
 }
 
+#[derive(Default)]
+struct Parser {
+    bytes: Vec<u8>,
+    is_in_pixels: bool,
+    has_releases: bool,
+    cell: Option<(f64, f64)>,
+    colors: String,
+}
+
 impl Reader {
     pub fn open() -> io::Result<Reader> {
         let tty = OpenOptions::new()
@@ -112,15 +121,6 @@ impl Reader {
     pub fn forget_colors(&mut self) {
         self.parser.colors.clear();
     }
-}
-
-#[derive(Default)]
-struct Parser {
-    bytes: Vec<u8>,
-    is_in_pixels: bool,
-    has_releases: bool,
-    cell: Option<(f64, f64)>,
-    colors: String,
 }
 
 impl Parser {

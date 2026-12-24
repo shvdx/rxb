@@ -3,7 +3,7 @@ use std::io;
 use crate::{
     common::{
         device::{self, Device},
-        prompt::{ask, index_in, print},
+        prompt::{agrees, ask, index_in, print},
         setup::{free_bytes, print_ready},
     },
     ios::simctl::{self, Model, Runtime},
@@ -64,9 +64,10 @@ fn download_ios() -> io::Result<()> {
     let question =
         format!("iOS is not installed. Download it? Several GB, {free_gb} GB free [y/N] ");
 
-    match ask(&question)?.to_lowercase().as_str() {
-        "y" | "yes" => simctl::download_ios(),
-        _ => Err(io::Error::other("nothing was downloaded")),
+    if agrees(&question)? {
+        simctl::download_ios()
+    } else {
+        Err(io::Error::other("nothing was downloaded"))
     }
 }
 
@@ -110,6 +111,7 @@ fn ask_model<'a, 'b>(choices: &'a [Choice<'b>]) -> io::Result<&'a Choice<'b>> {
     }
 
     print(&menu(&choices[shown..], shown + 1))?;
+
     pick(choices, &ask("number or name [1]: ")?)
 }
 

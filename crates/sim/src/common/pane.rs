@@ -1,5 +1,5 @@
 use std::{
-    io::{self, IsTerminal, Write},
+    io::{self, IsTerminal},
     mem, panic, thread,
     time::{Duration, Instant},
 };
@@ -20,9 +20,10 @@ use crate::common::{
     finger::Point,
     grid::Grid,
     input::{ASK_CELL, Event, Input, KEYS_OFF, KEYS_ON, MOUSE_OFF, MOUSE_ON, Reader},
-    kitty::{CLEAR_IMAGES, Format, SharedImage, base64},
+    kitty::{CLEAR_IMAGES, Format, SharedImage},
     labels,
     phone::Phone,
+    prompt::print,
     reduced::Reduced,
     skin::{Position, Skin, Usage},
     toolbar::{Tool, Toolbar},
@@ -51,9 +52,11 @@ const SCREEN_IDS: [u32; 2] = [2, 3];
 struct Layout {
     window: (usize, usize),
     cell: (f64, f64),
+
     turn: Turn,
     position: Position,
     screen: Rect,
+
     toolbar: Option<Toolbar>,
     reduced: Option<Reduced>,
     is_live: bool,
@@ -83,6 +86,7 @@ pub struct Pane {
 
     layout: Option<Layout>,
     is_body_old: bool,
+
     is_soft: bool,
     moved_at: Option<Instant>,
     last_reduced: Vec<u8>,
@@ -122,6 +126,7 @@ impl Pane {
 
             layout: None,
             is_body_old: false,
+
             is_soft: false,
             moved_at: None,
             last_reduced: Vec::new(),
@@ -132,7 +137,7 @@ impl Pane {
         };
 
         let checked = pane.check_images();
-        let started = checked.and_then(|()| write_out(&format!("{MOUSE_ON}{KEYS_ON}")));
+        let started = checked.and_then(|()| print(&format!("{MOUSE_ON}{KEYS_ON}")));
 
         match started.and_then(|()| pane.ask_cell()) {
             Ok(()) => Ok(pane),
@@ -145,12 +150,7 @@ impl Pane {
 
     fn check_images(&mut self) -> io::Result<()> {
         let image = self.share(&[0; 4])?;
-        let name = base64(image.name.as_bytes());
-
-        write_out(&format!(
-            "\x1b_Ga=q,i=1,f=32,t=s,o=z,s=1,v=1,S={},q=2;{name}\x1b\\",
-            image.size
-        ))?;
+        print(&image.check_command())?;
 
         while !image.is_read() {
             if image.sent_at.elapsed() >= CHECK_WAIT_MAX {
@@ -171,7 +171,7 @@ impl Pane {
         self.reader.forget_cell();
         self.asked_at = Instant::now();
 
-        write_out(ASK_CELL)
+        print(ASK_CELL)
     }
 
     fn follow_theme(&mut self) -> io::Result<()> {
@@ -188,7 +188,7 @@ impl Pane {
         self.colors_asked_at = Instant::now();
         self.reader.forget_colors();
 
-        write_out(theme::ASK_COLORS)
+        print(theme::ASK_COLORS)
     }
 
     fn share(&mut self, pixels: &[u8]) -> io::Result<SharedImage> {
@@ -225,7 +225,7 @@ impl Pane {
         if is_resized || is_late {
             self.remove_sent();
             self.layout = None;
-            write_out(&format!("{CLEAR_IMAGES}{CLEAR_TEXT}"))?;
+            print(&format!("{CLEAR_IMAGES}{CLEAR_TEXT}"))?;
         }
 
         Ok(is_resized || is_late)
@@ -366,7 +366,6 @@ impl Pane {
 
         let is_live = phone.size().is_some();
         let mut output = String::new();
-
         let drawn_live = self.layout.as_ref().map(|layout| layout.is_live);
 
         if self.is_body_old || drawn_live != Some(is_live) {
@@ -379,7 +378,7 @@ impl Pane {
         }
 
         if !output.is_empty() {
-            write_out(&format!("\x1b[?2026h{output}\x1b[?2026l"))?;
+            print(&format!("\x1b[?2026h{output}\x1b[?2026l"))?;
         }
 
         Ok(is_live)
@@ -451,9 +450,11 @@ impl Pane {
         Layout {
             window,
             cell,
+
             turn,
             position,
             screen,
+
             toolbar: Toolbar::fit(
                 self.platform,
                 Rect {
@@ -501,14 +502,16 @@ impl Pane {
         let Some(layout) = self.layout.take() else {
             return Ok(String::new());
         };
+
         let place = layout.screen;
+        let size = (place.width as usize, place.height as usize);
 
         if place.width < 1.0 || place.height < 1.0 {
             self.layout = Some(layout);
             return Ok(String::new());
         }
 
-        phone.will_show((place.width as usize, place.height as usize))?;
+        phone.will_show(size)?;
 
         let moving = layout.reduced.filter(|_| !is_still);
         let soft = match moving {
@@ -519,16 +522,12 @@ impl Pane {
 
         let colors = match soft {
             Some(_) => &self.last_reduced,
-            None => {
-                let size = (place.width as usize, place.height as usize);
-
-                phone.copy_scaled(size, layout.turn)?
-            }
+            None => phone.copy_scaled(size, layout.turn)?,
         };
 
         self.sent_count += 1;
-        let image = SharedImage::new(self.sent_count, colors)?;
 
+        let image = SharedImage::new(self.sent_count, colors)?;
         let [id, old_id] = match self.sent_count % 2 {
             0 => SCREEN_IDS,
             _ => [SCREEN_IDS[1], SCREEN_IDS[0]],
@@ -562,7 +561,7 @@ impl Pane {
     pub fn close(&mut self) -> io::Result<()> {
         self.remove_sent();
 
-        let quieted = write_out(KEYS_OFF);
+        let quieted = print(KEYS_OFF);
         thread::sleep(LAST_KEYS);
         self.reader.discard();
 
@@ -583,7 +582,7 @@ fn enter() -> io::Result<()> {
 }
 
 fn leave() -> io::Result<()> {
-    let cleared = write_out(&format!("{KEYS_OFF}{MOUSE_OFF}{CLEAR_IMAGES}"));
+    let cleared = print(&format!("{KEYS_OFF}{MOUSE_OFF}{CLEAR_IMAGES}"));
     let left = execute!(io::stdout(), Show, LeaveAlternateScreen);
 
     cleared.and(left).and(disable_raw_mode())
@@ -606,18 +605,16 @@ fn moved_rows(before: &[u8], after: &[u8], row_bytes: usize) -> f64 {
 }
 
 fn reduced_command(reduced: &Reduced, image: &SharedImage, id: u32, level: u32) -> String {
-    let (width, height) = reduced.size();
-    let (column, row) = reduced.first_cell();
     let (columns, rows) = reduced.cells();
-    let size = image.size;
-    let name = base64(image.name.as_bytes());
-
-    let cursor = format!("\x1b[{};{}H", row + 1, column + 1);
-    let bits = Format::Rgb as u32;
-    let pixels = format!("f={bits},t=s,o=z,s={width},v={height},S={size}");
     let place = format!("c={columns},r={rows},z={level},C=1");
 
-    format!("{cursor}\x1b_Ga=T,{pixels},i={id},p=1,{place},q=2;{name}\x1b\\")
+    image.command(
+        reduced.first_cell(),
+        Format::Rgb,
+        reduced.size(),
+        id,
+        &place,
+    )
 }
 
 fn rgb(color: ThemeColor) -> Color {
@@ -660,24 +657,12 @@ impl Layout {
         let left = (place.x - column * self.cell.0).round();
         let top = (place.y - row * self.cell.1).round();
 
-        let (width, height) = (place.width as usize, place.height as usize);
-        let size = image.size;
-        let name = base64(image.name.as_bytes());
-
-        let cursor = format!("\x1b[{};{}H", row + 1.0, column + 1.0);
-        let bits = format as u32;
-        let pixels = format!("f={bits},t=s,o=z,s={width},v={height},S={size}");
+        let first_cell = (column as usize, row as usize);
+        let size = (place.width as usize, place.height as usize);
         let place = format!("X={left},Y={top},z={level},C=1");
 
-        format!("{cursor}\x1b_Ga=T,{pixels},i={id},p=1,{place},q=2;{name}\x1b\\")
+        image.command(first_cell, format, size, id, &place)
     }
-}
-
-fn write_out(text: &str) -> io::Result<()> {
-    let mut stdout = io::stdout();
-
-    stdout.write_all(text.as_bytes())?;
-    stdout.flush()
 }
 
 #[cfg(test)]

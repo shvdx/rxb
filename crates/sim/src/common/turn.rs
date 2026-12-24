@@ -84,20 +84,20 @@ impl Turn {
         }
     }
 
-    fn back(self) -> Turn {
-        match self {
-            Turn::Left => Turn::Right,
-            Turn::Right => Turn::Left,
-            turn => turn,
-        }
-    }
-
     pub fn point_in_window(self, at: Point, window: (f64, f64)) -> Point {
         self.back().point_on_phone(at, self.size(window))
     }
 
     pub fn rect_in_window(self, rect: Rect, window: (f64, f64)) -> Rect {
         self.back().rect_on_phone(rect, self.size(window))
+    }
+
+    fn back(self) -> Turn {
+        match self {
+            Turn::Left => Turn::Right,
+            Turn::Right => Turn::Left,
+            turn => turn,
+        }
     }
 
     pub fn home_edge(self, at: Point, (width, height): (f64, f64)) -> Option<Turn> {

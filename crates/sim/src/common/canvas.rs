@@ -1,6 +1,6 @@
 use std::{
     ffi::{CString, c_char, c_void},
-    io,
+    io, mem,
     os::unix::ffi::OsStrExt,
     path::Path,
     ptr,
@@ -447,6 +447,7 @@ impl Canvas {
             let Some((image, area)) = symbol_image(name, size) else {
                 return Err(io::Error::other(format!("macOS has no symbol {name}")));
             };
+
             let rect = self.flipped(Rect {
                 x: center.0 - area.width / 2.0,
                 y: center.1 - area.height / 2.0,
@@ -532,10 +533,16 @@ impl Canvas {
         let status = unsafe { vImageUnpremultiplyData_RGBA8888(&buffer, &buffer, 0) };
 
         if status == 0 {
-            Ok(std::mem::take(&mut self.pixels))
+            Ok(mem::take(&mut self.pixels))
         } else {
             Err(io::Error::other(format!("vImage error {status}")))
         }
+    }
+}
+
+impl Drop for Canvas {
+    fn drop(&mut self) {
+        unsafe { CGContextRelease(self.context) };
     }
 }
 
@@ -575,12 +582,6 @@ fn symbol_image(name: &str, size: f64) -> Option<(*const c_void, NSSize)> {
 
 fn faded(value: u8, share: u8) -> u8 {
     ((u32::from(value) * u32::from(share) + 127) / 255) as u8
-}
-
-impl Drop for Canvas {
-    fn drop(&mut self) {
-        unsafe { CGContextRelease(self.context) };
-    }
 }
 
 #[cfg(test)]

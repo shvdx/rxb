@@ -52,104 +52,6 @@ pub struct Errands {
     waiting: VecDeque<Errand>,
 }
 
-impl Errand {
-    fn run(self, platform: Platform, udid: &str, name: &str) -> io::Result<Done> {
-        match platform {
-            Platform::Ios => self.run_on_ios(udid, name),
-            Platform::Android => self.run_on_android(udid, name),
-        }
-    }
-
-    fn run_on_android(self, serial: &str, name: &str) -> io::Result<Done> {
-        match self {
-            Errand::Screenshot => {
-                android::live::save_screenshot(serial, &screenshot_path("Emulator", name)?)?;
-
-                return Ok(Done::Saved);
-            }
-            Errand::Rotation => android::live::rotate_right(serial)?,
-            Errand::Appearance => android::live::switch_appearance(serial)?,
-            Errand::Direction => {}
-        }
-
-        Ok(Done::Switched)
-    }
-
-    fn run_on_ios(self, udid: &str, name: &str) -> io::Result<Done> {
-        match self {
-            Errand::Screenshot => {
-                ios::live::save_screenshot(udid, &screenshot_path("Simulator", name)?)?;
-            }
-            Errand::Rotation => ios::live::rotate_right(udid)?,
-            Errand::Appearance => ios::live::switch_appearance(udid)?,
-            Errand::Direction => {}
-        }
-
-        Ok(match self {
-            Errand::Screenshot => Done::Saved,
-            Errand::Appearance => Done::Switched,
-            Errand::Rotation | Errand::Direction => {
-                Done::Turned(Turn::of_device(ios::live::orientation(udid)?))
-            }
-        })
-    }
-
-    fn error(self, err: &io::Error) -> io::Error {
-        let what = match self {
-            Errand::Screenshot => "screenshot",
-            Errand::Rotation | Errand::Direction => "rotation",
-            Errand::Appearance => "dark mode",
-        };
-
-        io::Error::other(format!("no {what}: {}", reason(&err.to_string())))
-    }
-}
-
-fn screenshot_path(program: &str, name: &str) -> io::Result<PathBuf> {
-    let Some(home) = env::home_dir() else {
-        return Err(io::Error::other("this Mac has no home folder"));
-    };
-
-    let output = Command::new("date").arg("+%Y-%m-%d at %H.%M.%S").output()?;
-    let taken_at = String::from_utf8_lossy(&output.stdout);
-    let title = screenshot_title(program, name, taken_at.trim());
-
-    let folder = home.join("Desktop");
-
-    if !folder.is_dir() {
-        return Err(io::Error::other("there is no Desktop folder"));
-    }
-
-    let mut paths = (1..=SAME_SECOND_MAX).map(|count| match count {
-        1 => folder.join(format!("{title}.png")),
-        _ => folder.join(format!("{title} {count}.png")),
-    });
-
-    paths
-        .find(|path| !path.exists())
-        .ok_or_else(|| io::Error::other(format!("{title}.png is there already")))
-}
-
-fn screenshot_title(program: &str, name: &str, taken_at: &str) -> String {
-    let name = name.replace(['/', ':'], "-");
-
-    format!("{program} Screenshot - {name} - {taken_at}")
-}
-
-fn reason(text: &str) -> &str {
-    let mut lines = text.lines();
-    let found = lines.find(|line| line.starts_with(SIMCTL_ERROR));
-
-    let line = match found {
-        Some(_) => lines.next(),
-        None => text.lines().next(),
-    };
-
-    let line = line.unwrap_or(text).trim();
-
-    line.strip_prefix("ERROR: ").unwrap_or(line)
-}
-
 impl Errands {
     pub fn new(device: &Device) -> Errands {
         assert!(!device.udid.is_empty());
@@ -231,6 +133,104 @@ impl Errands {
 
 fn no_answer() -> io::Error {
     io::Error::other("the simulator doesn't answer")
+}
+
+impl Errand {
+    fn run(self, platform: Platform, udid: &str, name: &str) -> io::Result<Done> {
+        match platform {
+            Platform::Ios => self.run_on_ios(udid, name),
+            Platform::Android => self.run_on_android(udid, name),
+        }
+    }
+
+    fn run_on_ios(self, udid: &str, name: &str) -> io::Result<Done> {
+        match self {
+            Errand::Screenshot => {
+                ios::live::save_screenshot(udid, &screenshot_path("Simulator", name)?)?;
+            }
+            Errand::Rotation => ios::live::rotate_right(udid)?,
+            Errand::Appearance => ios::live::switch_appearance(udid)?,
+            Errand::Direction => {}
+        }
+
+        Ok(match self {
+            Errand::Screenshot => Done::Saved,
+            Errand::Appearance => Done::Switched,
+            Errand::Rotation | Errand::Direction => {
+                Done::Turned(Turn::of_device(ios::live::orientation(udid)?))
+            }
+        })
+    }
+
+    fn run_on_android(self, serial: &str, name: &str) -> io::Result<Done> {
+        match self {
+            Errand::Screenshot => {
+                android::live::save_screenshot(serial, &screenshot_path("Emulator", name)?)?;
+
+                return Ok(Done::Saved);
+            }
+            Errand::Rotation => android::live::rotate_right(serial)?,
+            Errand::Appearance => android::live::switch_appearance(serial)?,
+            Errand::Direction => {}
+        }
+
+        Ok(Done::Switched)
+    }
+
+    fn error(self, err: &io::Error) -> io::Error {
+        let what = match self {
+            Errand::Screenshot => "screenshot",
+            Errand::Rotation | Errand::Direction => "rotation",
+            Errand::Appearance => "dark mode",
+        };
+
+        io::Error::other(format!("no {what}: {}", reason(&err.to_string())))
+    }
+}
+
+fn screenshot_path(program: &str, name: &str) -> io::Result<PathBuf> {
+    let Some(home) = env::home_dir() else {
+        return Err(io::Error::other("this Mac has no home folder"));
+    };
+
+    let output = Command::new("date").arg("+%Y-%m-%d at %H.%M.%S").output()?;
+    let taken_at = String::from_utf8_lossy(&output.stdout);
+    let title = screenshot_title(program, name, taken_at.trim());
+
+    let folder = home.join("Desktop");
+
+    if !folder.is_dir() {
+        return Err(io::Error::other("there is no Desktop folder"));
+    }
+
+    let mut paths = (1..=SAME_SECOND_MAX).map(|count| match count {
+        1 => folder.join(format!("{title}.png")),
+        _ => folder.join(format!("{title} {count}.png")),
+    });
+
+    paths
+        .find(|path| !path.exists())
+        .ok_or_else(|| io::Error::other(format!("{title}.png is there already")))
+}
+
+fn screenshot_title(program: &str, name: &str, taken_at: &str) -> String {
+    let name = name.replace(['/', ':'], "-");
+
+    format!("{program} Screenshot - {name} - {taken_at}")
+}
+
+fn reason(text: &str) -> &str {
+    let mut lines = text.lines();
+    let found = lines.find(|line| line.starts_with(SIMCTL_ERROR));
+
+    let line = match found {
+        Some(_) => lines.next(),
+        None => text.lines().next(),
+    };
+
+    let line = line.unwrap_or(text).trim();
+
+    line.strip_prefix("ERROR: ").unwrap_or(line)
 }
 
 #[cfg(test)]

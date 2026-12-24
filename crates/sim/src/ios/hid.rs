@@ -1,6 +1,6 @@
 use std::{
     ffi::{CStr, CString, c_char, c_void},
-    io,
+    io, mem,
     os::unix::ffi::OsStrExt,
     path::Path,
     ptr,
@@ -21,10 +21,7 @@ use crate::{
         skin::Usage,
         turn::Turn,
     },
-    ios::{
-        objc::{Object, caught, description, load, new_queue},
-        simctl::developer_folder,
-    },
+    ios::objc::{Object, caught, description, developer_folder, load, new_queue},
 };
 
 const FOLDERS: [&str; 2] = [
@@ -80,12 +77,8 @@ impl Hid {
             completion,
             errors,
 
-            mouse_message: unsafe {
-                std::mem::transmute::<*mut c_void, MouseMessage>(mouse_message)
-            },
-            usage_message: unsafe {
-                std::mem::transmute::<*mut c_void, UsageMessage>(usage_message)
-            },
+            mouse_message: unsafe { mem::transmute::<*mut c_void, MouseMessage>(mouse_message) },
+            usage_message: unsafe { mem::transmute::<*mut c_void, UsageMessage>(usage_message) },
         })
     }
 
@@ -115,7 +108,7 @@ impl Hid {
 
     pub fn key(&self, stroke: Stroke) -> io::Result<()> {
         let key_message = symbol(c"IndigoHIDMessageForKeyboardArbitrary")?;
-        let key_message = unsafe { std::mem::transmute::<*mut c_void, KeyMessage>(key_message) };
+        let key_message = unsafe { mem::transmute::<*mut c_void, KeyMessage>(key_message) };
         let phase = if stroke.is_down { DOWN } else { UP };
 
         self.send(unsafe { key_message(stroke.usage, phase) })

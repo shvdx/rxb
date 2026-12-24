@@ -1,5 +1,6 @@
 use std::{
-    io,
+    io, mem,
+    ops::Range,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         mpsc::{self, Receiver},
@@ -116,7 +117,7 @@ impl Droid {
             .number(4, size.1 as u64);
 
         let call = self.connection.call("streamScreenshot")?;
-        let old = std::mem::replace(&mut lock(&self.picture).call, call);
+        let old = mem::replace(&mut lock(&self.picture).call, call);
 
         if old != 0 {
             self.connection.cancel(old)?;
@@ -308,7 +309,7 @@ fn read_frame(bytes: &[u8]) -> Option<Frame<'_>> {
     })
 }
 
-fn first_number(bytes: &[u8], message: std::ops::Range<usize>) -> u64 {
+fn first_number(bytes: &[u8], message: Range<usize>) -> u64 {
     let mut found = fields(bytes, message).filter_map(|field| match field {
         (1, Value::Number(value)) => Some(value),
         _ => None,

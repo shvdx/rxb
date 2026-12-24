@@ -2,6 +2,8 @@ use std::{
     ffi::{CStr, c_char, c_void},
     io,
     panic::AssertUnwindSafe,
+    path::Path,
+    process::Command,
     ptr,
 };
 
@@ -34,6 +36,17 @@ pub fn load(framework: &CStr) -> io::Result<()> {
     let reason = unsafe { CStr::from_ptr(reason) }.to_string_lossy();
 
     Err(io::Error::other(format!("could not load it: {reason}")))
+}
+
+pub fn developer_folder() -> io::Result<String> {
+    let output = Command::new("xcode-select").arg("-p").output()?;
+    let folder = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+
+    if output.status.success() && Path::new(&folder).is_dir() {
+        Ok(folder)
+    } else {
+        Err(io::Error::other("xcode-select has no Xcode folder"))
+    }
 }
 
 pub fn new_queue(label: &CStr) -> io::Result<*mut AnyObject> {

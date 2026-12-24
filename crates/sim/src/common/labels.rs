@@ -91,6 +91,7 @@ pub fn footer(columns: usize, note: Option<Note>, toolbar: Option<usize>) -> Opt
     let Some(toolbar) = toolbar else {
         return Some(centered(columns, QUIT, colors.muted));
     };
+
     let quit = Label::new(EDGE, QUIT, colors.muted);
 
     (quit.end() < toolbar).then_some(quit)

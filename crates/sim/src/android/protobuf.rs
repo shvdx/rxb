@@ -14,6 +14,12 @@ pub enum Value {
 #[derive(Default)]
 pub struct Message(Vec<u8>);
 
+pub struct Fields<'a> {
+    bytes: &'a [u8],
+    at: usize,
+    end: usize,
+}
+
 impl Message {
     pub fn number(mut self, field: u8, value: u64) -> Message {
         self.0.push(field << 3 | NUMBER);
@@ -35,12 +41,6 @@ impl Message {
     pub fn done(self) -> Vec<u8> {
         self.0
     }
-}
-
-pub struct Fields<'a> {
-    bytes: &'a [u8],
-    at: usize,
-    end: usize,
 }
 
 pub fn fields(bytes: &[u8], within: Range<usize>) -> Fields<'_> {

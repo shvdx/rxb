@@ -7,7 +7,7 @@ use crate::{
     },
     common::{
         device::{self, Device},
-        prompt::{ask, index_in, print},
+        prompt::{agrees, ask, index_in, print},
         setup::{free_bytes, print_ready},
     },
 };
@@ -57,9 +57,10 @@ fn download_android(sdk: &Sdk, missing: &[&str]) -> io::Result<()> {
          Download it? Several GB, {free_gb} GB free [y/N] "
     );
 
-    match ask(&question)?.to_lowercase().as_str() {
-        "y" | "yes" => sdk.download(),
-        _ => Err(io::Error::other("nothing was downloaded")),
+    if agrees(&question)? {
+        sdk.download()
+    } else {
+        Err(io::Error::other("nothing was downloaded"))
     }
 }
 
@@ -109,8 +110,9 @@ fn offer_google_tool(sdk: &Sdk) -> io::Result<()> {
                     https://developer.android.com/studio/terms\n\
                     Download it? 150 MB [y/N] ";
 
-    match ask(question)?.to_lowercase().as_str() {
-        "y" | "yes" => sdk.installer().map(drop),
-        _ => Ok(()),
+    if agrees(question)? {
+        sdk.installer().map(drop)
+    } else {
+        Ok(())
     }
 }

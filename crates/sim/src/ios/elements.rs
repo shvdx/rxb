@@ -108,6 +108,7 @@ impl Reading {
         let Some(visible) = element.visible(self.size) else {
             return Vec::new();
         };
+
         let (columns, rows) = (
             (visible.width / LOOK.0) as u32,
             (visible.height / LOOK.1) as u32,
@@ -205,11 +206,10 @@ impl Reading {
             return Err(io::Error::other("tap needs a name or a position"));
         }
 
-        let is_value = |element: &Element| element.value == target;
         let matches: [&dyn Fn(&Element) -> bool; 5] = [
             &|element| target.strip_prefix('#') == Some(element.id.as_str()),
             &|element| element.name() == target,
-            &is_value,
+            &|element| element.value == target,
             &|element| element.name().to_lowercase() == wanted,
             &|element| element.name().to_lowercase().contains(&wanted),
         ];

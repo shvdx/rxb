@@ -131,12 +131,6 @@ impl Finger {
         contact.is_ending = true;
     }
 
-    fn is_dragging(&self) -> bool {
-        let contact = self.contact.as_ref();
-
-        contact.is_some_and(|contact| contact.hold == Hold::Drag)
-    }
-
     pub fn scroll(&mut self, at: Point, right: f64, down: f64, now: Instant) {
         if self.is_dragging() {
             return;
@@ -157,6 +151,12 @@ impl Finger {
         }
     }
 
+    fn is_dragging(&self) -> bool {
+        let contact = self.contact.as_ref();
+
+        contact.is_some_and(|contact| contact.hold == Hold::Drag)
+    }
+
     pub fn is_down(&self) -> bool {
         self.contact.is_some() || !self.touches.is_empty()
     }
@@ -173,6 +173,31 @@ impl Finger {
         self.rest(now);
 
         mem::take(&mut self.touches)
+    }
+
+    fn move_on(&mut self, now: Instant) {
+        let Some(contact) = &mut self.contact else {
+            return;
+        };
+
+        if let Some(path) = &contact.path {
+            let to = path.at(now);
+
+            if now - path.start >= path.duration {
+                contact.path = None;
+            }
+
+            if to != contact.at {
+                contact.at = to;
+                contact.moved = now;
+                contact.rest_moves = 0;
+                self.touches.push(contact.touch(Phase::Move, to));
+            }
+        }
+
+        if contact.is_ending && contact.path.is_none() && contact.next.is_none() {
+            self.lift();
+        }
     }
 
     fn start_path(&mut self, now: Instant) {
@@ -207,31 +232,6 @@ impl Finger {
             start: now,
             duration: contact.gap,
         });
-    }
-
-    fn move_on(&mut self, now: Instant) {
-        let Some(contact) = &mut self.contact else {
-            return;
-        };
-
-        if let Some(path) = &contact.path {
-            let to = path.at(now);
-
-            if now - path.start >= path.duration {
-                contact.path = None;
-            }
-
-            if to != contact.at {
-                contact.at = to;
-                contact.moved = now;
-                contact.rest_moves = 0;
-                self.touches.push(contact.touch(Phase::Move, to));
-            }
-        }
-
-        if contact.is_ending && contact.path.is_none() && contact.next.is_none() {
-            self.lift();
-        }
     }
 
     fn scroll_rest(&mut self, left: Point) {

@@ -30,10 +30,9 @@ use crate::{
         frame::Model,
         hid::Hid,
         objc::{
-            Object, caught, description, items, load, missing, new_queue, responds, text_of,
-            value_of,
+            Object, caught, description, developer_folder, items, load, missing, new_queue,
+            responds, text_of, value_of,
         },
-        simctl::developer_folder,
     },
 };
 
@@ -78,6 +77,7 @@ pub struct Screen {
     turn: Option<Turn>,
     surface: Option<Object>,
     copied: Option<(u32, u32)>,
+
     pixels: Vec<u8>,
     turned: Vec<u8>,
     colors: Vec<u8>,
@@ -103,6 +103,7 @@ impl Screen {
                 turn: None,
                 surface: None,
                 copied: None,
+
                 pixels: Vec::new(),
                 turned: Vec::new(),
                 colors: Vec::new(),

@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     io::{self, BufReader, Read, Write},
-    net::{Ipv4Addr, SocketAddr, TcpStream},
+    net::{Ipv4Addr, Shutdown, SocketAddr, TcpStream},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     thread,
     time::Duration,
@@ -39,6 +39,7 @@ const MESSAGE_MAX: usize = 64 << 20;
 const READ_BUFFER: usize = 1 << 18;
 
 const PREFIX: usize = 5;
+const SHORT_TEXT_MAX: usize = 127;
 
 pub enum Event<'a> {
     Message(&'a [u8]),
@@ -58,6 +59,13 @@ pub struct Connection {
     writer: Arc<Mutex<Writer>>,
     port: u16,
     token: String,
+}
+
+#[derive(Default)]
+struct Listener {
+    payload: Vec<u8>,
+    messages: HashMap<u32, Vec<u8>>,
+    unanswered: u32,
 }
 
 impl Writer {
@@ -143,7 +151,7 @@ impl Connection {
 
 impl Drop for Connection {
     fn drop(&mut self) {
-        let _ = lock(&self.writer).socket.shutdown(std::net::Shutdown::Both);
+        let _ = lock(&self.writer).socket.shutdown(Shutdown::Both);
     }
 }
 
@@ -206,13 +214,11 @@ fn headers(path: &str, port: u16, token: &str) -> Vec<u8> {
 }
 
 fn put_text(bytes: &mut Vec<u8>, text: &str) {
-    const SHORT_MAX: usize = 127;
-
-    if text.len() < SHORT_MAX {
+    if text.len() < SHORT_TEXT_MAX {
         bytes.push(text.len() as u8);
     } else {
-        let mut rest = text.len() - SHORT_MAX;
-        bytes.push(SHORT_MAX as u8);
+        let mut rest = text.len() - SHORT_TEXT_MAX;
+        bytes.push(SHORT_TEXT_MAX as u8);
 
         while rest >= 0x80 {
             bytes.push(rest as u8 | 0x80);
@@ -236,13 +242,6 @@ fn listen(socket: TcpStream, writer: &Mutex<Writer>, mut on_event: impl FnMut(u3
     };
 
     on_event(0, Event::Ended(end.to_string()));
-}
-
-#[derive(Default)]
-struct Listener {
-    payload: Vec<u8>,
-    messages: HashMap<u32, Vec<u8>>,
-    unanswered: u32,
 }
 
 impl Listener {
@@ -331,6 +330,7 @@ fn whole_message(bytes: &[u8]) -> io::Result<Option<usize>> {
     let Some((prefix, rest)) = bytes.split_first_chunk::<PREFIX>() else {
         return Ok(None);
     };
+
     let [is_compressed, size @ ..] = *prefix;
     let size = u32::from_be_bytes(size) as usize;
 

@@ -8,6 +8,8 @@ use crate::common::zlib;
 
 const READ_WAIT_MAX: Duration = Duration::from_secs(5);
 
+const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
 pub const CLEAR_IMAGES: &str = "\x1b_Ga=d,d=A,q=2\x1b\\";
 
 pub struct SharedImage {
@@ -48,6 +50,31 @@ impl SharedImage {
         }
 
         Ok(image)
+    }
+
+    pub fn check_command(&self) -> String {
+        let size = self.size;
+        let name = base64(self.name.as_bytes());
+
+        format!("\x1b_Ga=q,i=1,f=32,t=s,o=z,s=1,v=1,S={size},q=2;{name}\x1b\\")
+    }
+
+    pub fn command(
+        &self,
+        (column, row): (usize, usize),
+        format: Format,
+        (width, height): (usize, usize),
+        id: u32,
+        place: &str,
+    ) -> String {
+        let size = self.size;
+        let name = base64(self.name.as_bytes());
+
+        let cursor = format!("\x1b[{};{}H", row + 1, column + 1);
+        let bits = format as u32;
+        let pixels = format!("f={bits},t=s,o=z,s={width},v={height},S={size}");
+
+        format!("{cursor}\x1b_Ga=T,{pixels},i={id},p=1,{place},q=2;{name}\x1b\\")
     }
 
     pub fn is_read(&self) -> bool {
@@ -94,9 +121,7 @@ fn fill(file: i32, pixels: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-pub fn base64(bytes: &[u8]) -> String {
-    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
+fn base64(bytes: &[u8]) -> String {
     let group = |chunk: &[u8]| {
         let byte = |index: usize| u32::from(chunk.get(index).copied().unwrap_or(0));
         let bits = byte(0) << 16 | byte(1) << 8 | byte(2);

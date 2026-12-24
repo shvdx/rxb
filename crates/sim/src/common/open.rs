@@ -194,8 +194,10 @@ fn show(device: &Device, phone: &mut Phone, pane: &mut Pane) -> io::Result<()> {
     let opened_at = Instant::now();
     let mut checked_at = Instant::now();
     let mut changed_at = Instant::now();
+
     let mut is_drawn = false;
     let mut is_prepared = false;
+
     let mut hand = Hand::new(device, phone);
 
     loop {
