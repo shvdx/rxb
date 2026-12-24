@@ -3,7 +3,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const BOTTOM_EDGE: f64 = 0.965;
+use crate::turn::Turn;
+
 const SCROLL_MARGIN: f64 = 0.08;
 
 const SCROLL_START: Duration = Duration::from_millis(8);
@@ -34,7 +35,7 @@ pub enum Phase {
 pub struct Touch {
     pub phase: Phase,
     pub at: Point,
-    pub is_from_bottom: bool,
+    pub edge: Option<Turn>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -52,6 +53,7 @@ struct Path {
 
 struct Contact {
     hold: Hold,
+    edge: Option<Turn>,
     start: Point,
     at: Point,
 
@@ -74,16 +76,17 @@ pub struct Finger {
 }
 
 impl Finger {
-    pub fn press(&mut self, at: Point, now: Instant) {
+    pub fn press(&mut self, at: Point, edge: Option<Turn>, now: Instant) {
         self.lift();
-        self.put_down(Hold::Drag, at, now);
+        self.put_down(Hold::Drag, at, edge, now);
     }
 
-    fn put_down(&mut self, hold: Hold, at: Point, now: Instant) {
+    fn put_down(&mut self, hold: Hold, at: Point, edge: Option<Turn>, now: Instant) {
         assert!(self.contact.is_none());
 
         let contact = Contact {
             hold,
+            edge,
             start: at,
             at,
 
@@ -140,7 +143,7 @@ impl Finger {
         }
 
         if self.contact.is_none() {
-            self.put_down(Hold::Scroll, inside(at), now);
+            self.put_down(Hold::Scroll, inside(at), None, now);
         }
 
         if let Some(contact) = &mut self.contact {
@@ -152,6 +155,10 @@ impl Finger {
 
             contact.report(to, now);
         }
+    }
+
+    pub fn is_down(&self) -> bool {
+        self.contact.is_some() || !self.touches.is_empty()
     }
 
     pub fn lift(&mut self) {
@@ -189,7 +196,7 @@ impl Finger {
             };
 
             self.lift();
-            self.put_down(Hold::Scroll, start, now);
+            self.put_down(Hold::Scroll, start, None, now);
             self.scroll_rest(left);
             return;
         }
@@ -298,7 +305,7 @@ impl Contact {
         Touch {
             phase,
             at,
-            is_from_bottom: self.hold == Hold::Drag && self.start.y >= BOTTOM_EDGE,
+            edge: self.edge,
         }
     }
 }
@@ -345,7 +352,7 @@ mod tests {
         let start = Instant::now();
         let mut finger = Finger::default();
 
-        finger.press(at(0.5, 0.4), start);
+        finger.press(at(0.5, 0.4), None, start);
         finger.release(at(0.5, 0.4), start);
 
         assert_eq!(
@@ -360,7 +367,7 @@ mod tests {
         let start = Instant::now();
         let mut finger = Finger::default();
 
-        finger.press(at(0.5, 0.98), start);
+        finger.press(at(0.5, 0.98), Some(Turn::Upright), start);
         finger.touches(start);
         finger.drag(at(0.5, 0.9), after(start, 32));
         finger.drag(at(0.5, 0.82), after(start, 32));
@@ -368,7 +375,11 @@ mod tests {
 
         let expected = [0.94, 0.9, 0.86, 0.82].map(|y| (Phase::Move, y));
         assert_eq!(phases(&touches), expected);
-        assert!(touches.iter().all(|touch| touch.is_from_bottom));
+        assert!(
+            touches
+                .iter()
+                .all(|touch| touch.edge == Some(Turn::Upright))
+        );
     }
 
     #[test]
@@ -376,7 +387,7 @@ mod tests {
         let start = Instant::now();
         let mut finger = Finger::default();
 
-        finger.press(at(0.5, 0.8), start);
+        finger.press(at(0.5, 0.8), None, start);
         finger.touches(start);
         finger.drag(at(0.5, 0.4), after(start, 32));
         finger.touches(after(start, 32));
@@ -395,7 +406,7 @@ mod tests {
         let start = Instant::now();
         let mut finger = Finger::default();
 
-        finger.press(at(0.5, 0.5), start);
+        finger.press(at(0.5, 0.5), None, start);
         finger.drag(at(0.5, 0.4), start);
         finger.touches(start);
         assert_eq!(finger.touches(after(start, 8)).len(), 1);

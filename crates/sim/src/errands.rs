@@ -6,7 +6,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::device::{self, Device};
+use crate::{
+    device::{self, Device},
+    turn::Turn,
+};
 
 const WAIT_MAX: Duration = Duration::from_secs(10);
 const WAITING_MAX: usize = 4;
@@ -15,12 +18,21 @@ const SIMCTL_ERROR: &str = "An error was encountered processing the command";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Errand {
     Screenshot,
+    Rotation,
     Appearance,
+    Direction,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Done {
+    Saved,
+    Switched,
+    Turned(Turn),
 }
 
 struct Running {
     errand: Errand,
-    result: Receiver<io::Result<()>>,
+    result: Receiver<io::Result<Done>>,
     started: Instant,
 }
 
@@ -33,16 +45,27 @@ pub struct Errands {
 }
 
 impl Errand {
-    fn run(self, udid: &str, name: &str) -> io::Result<()> {
+    fn run(self, udid: &str, name: &str) -> io::Result<Done> {
         match self {
-            Errand::Screenshot => device::save_screenshot(udid, name),
-            Errand::Appearance => device::switch_appearance(udid),
+            Errand::Screenshot => device::save_screenshot(udid, name)?,
+            Errand::Rotation => device::rotate_right(udid)?,
+            Errand::Appearance => device::switch_appearance(udid)?,
+            Errand::Direction => {}
         }
+
+        Ok(match self {
+            Errand::Screenshot => Done::Saved,
+            Errand::Appearance => Done::Switched,
+            Errand::Rotation | Errand::Direction => {
+                Done::Turned(Turn::of_device(device::orientation(udid)?))
+            }
+        })
     }
 
     fn error(self, err: &io::Error) -> io::Error {
         let what = match self {
             Errand::Screenshot => "screenshot",
+            Errand::Rotation | Errand::Direction => "rotation",
             Errand::Appearance => "dark mode",
         };
 
@@ -59,7 +82,9 @@ fn reason(text: &str) -> &str {
         None => text.lines().next(),
     };
 
-    line.unwrap_or(text).trim()
+    let line = line.unwrap_or(text).trim();
+
+    line.strip_prefix("ERROR: ").unwrap_or(line)
 }
 
 impl Errands {
@@ -110,7 +135,7 @@ impl Errands {
         self.running.as_ref().map(|running| running.errand)
     }
 
-    pub fn finished(&mut self, now: Instant) -> Option<io::Result<Errand>> {
+    pub fn finished(&mut self, now: Instant) -> Option<io::Result<Done>> {
         let running = self.running.as_ref()?;
         let errand = running.errand;
 
@@ -123,10 +148,7 @@ impl Errands {
         self.running = None;
         self.start_next();
 
-        Some(match result {
-            Ok(()) => Ok(errand),
-            Err(err) => Err(errand.error(&err)),
-        })
+        Some(result.map_err(|err| errand.error(&err)))
     }
 
     pub fn finish(&mut self) -> io::Result<()> {
@@ -150,7 +172,7 @@ fn no_answer() -> io::Error {
 mod tests {
     use super::*;
 
-    fn running(errand: Errand) -> (Errands, mpsc::Sender<io::Result<()>>) {
+    fn running(errand: Errand) -> (Errands, mpsc::Sender<io::Result<Done>>) {
         let (sender, result) = mpsc::channel();
         let errands = Errands {
             udid: "none".to_owned(),
@@ -175,8 +197,8 @@ mod tests {
         assert!(errands.finished(now).is_none());
         assert_eq!(errands.current(), Some(Errand::Screenshot));
 
-        sender.send(Ok(())).unwrap();
-        assert_eq!(errands.finished(now).unwrap().unwrap(), Errand::Screenshot);
+        sender.send(Ok(Done::Saved)).unwrap();
+        assert_eq!(errands.finished(now).unwrap().unwrap(), Done::Saved);
         assert_eq!(errands.current(), None);
         assert!(errands.finished(now).is_none());
     }
@@ -206,6 +228,7 @@ mod tests {
 
         assert_eq!(reason(text), "The disk is full.");
         assert_eq!(reason("Invalid device: x\nmore"), "Invalid device: x");
+        assert_eq!(reason("ERROR: Not found.\n  Name = x"), "Not found.");
         assert_eq!(reason(""), "");
     }
 
@@ -224,7 +247,7 @@ mod tests {
     #[test]
     fn quitting_waits_for_the_last_errand() {
         let (mut errands, sender) = running(Errand::Screenshot);
-        sender.send(Ok(())).unwrap();
+        sender.send(Ok(Done::Saved)).unwrap();
         assert!(errands.finish().is_ok());
 
         let (mut errands, sender) = running(Errand::Screenshot);

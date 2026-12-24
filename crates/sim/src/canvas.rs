@@ -13,6 +13,8 @@ use objc2::{
 };
 use objc2_foundation::{NSSize, NSString};
 
+use crate::turn::Turn;
+
 const RGBA_PREMULTIPLIED: u32 = 1;
 const MEDIA_BOX: i32 = 0;
 const BLEND_SOURCE_ATOP: i32 = 20;
@@ -48,6 +50,9 @@ struct Size {
 }
 
 #[repr(C)]
+struct Transform([f64; 6]);
+
+#[repr(C)]
 struct Buffer {
     data: *mut c_void,
     height: usize,
@@ -75,6 +80,7 @@ unsafe extern "C" {
     fn CGContextSaveGState(context: *mut c_void);
     fn CGContextRestoreGState(context: *mut c_void);
 
+    fn CGContextConcatCTM(context: *mut c_void, transform: Transform);
     fn CGContextTranslateCTM(context: *mut c_void, x: f64, y: f64);
     fn CGContextScaleCTM(context: *mut c_void, x: f64, y: f64);
     fn CGContextClipToRect(context: *mut c_void, rect: Rect);
@@ -177,6 +183,7 @@ pub struct Canvas {
     context: *mut c_void,
     width: usize,
     height: usize,
+    top: f64,
 }
 
 impl Canvas {
@@ -206,14 +213,36 @@ impl Canvas {
             context,
             width,
             height,
+            top: height as f64,
         })
     }
 
     fn flipped(&self, rect: Rect) -> Rect {
         Rect {
-            y: self.height as f64 - rect.y - rect.height,
+            y: self.top - rect.y - rect.height,
             ..rect
         }
+    }
+
+    pub fn turned(&mut self, turn: Turn, draw: impl FnOnce(&mut Canvas)) {
+        let (width, height) = (self.width as f64, self.height as f64);
+        let turning = match turn {
+            Turn::Upright => [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            Turn::Left => [0.0, 1.0, -1.0, 0.0, width, 0.0],
+            Turn::Down => [-1.0, 0.0, 0.0, -1.0, width, height],
+            Turn::Right => [0.0, -1.0, 1.0, 0.0, 0.0, height],
+        };
+
+        unsafe {
+            CGContextSaveGState(self.context);
+            CGContextConcatCTM(self.context, Transform(turning));
+        }
+
+        self.top = turn.size((width, height)).1;
+        draw(self);
+        self.top = height;
+
+        unsafe { CGContextRestoreGState(self.context) };
     }
 
     pub fn fill(&mut self, rect: Rect, color: Color) {
@@ -446,6 +475,30 @@ impl Drop for Canvas {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_turned_drawing_lands_where_the_turn_says() {
+        let place = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 1.0,
+            height: 2.0,
+        };
+
+        for turn in [Turn::Upright, Turn::Left, Turn::Down, Turn::Right] {
+            let mut canvas = Canvas::new(5, 4).unwrap();
+            canvas.turned(turn, |canvas| canvas.fill(place, (9, 9, 9)));
+
+            let drawn = turn.rect_in_window(place, (5.0, 4.0));
+            let expected = (0..20).map(|at| {
+                let (x, y) = (f64::from(at % 5), f64::from(at / 5));
+
+                if drawn.has(x, y) { u8::MAX } else { 0 }
+            });
+
+            assert_eq!(canvas.alpha(), expected.collect::<Vec<_>>(), "{turn:?}");
+        }
+    }
 
     #[test]
     fn a_hole_is_clear_and_its_edge_is_solid() {

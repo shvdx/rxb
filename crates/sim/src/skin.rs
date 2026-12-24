@@ -5,7 +5,10 @@ use std::{
 
 use serde_json::Value;
 
-use crate::canvas::{Artwork, Canvas, Rect};
+use crate::{
+    canvas::{Artwork, Canvas, Rect},
+    turn::Turn,
+};
 
 const FRAMES: &str = "/Library/Developer/DeviceKit/Chrome";
 const BUTTON_LIGHT: f64 = 0.25;
@@ -44,6 +47,17 @@ pub struct Usage {
     pub code: u32,
     pub is_switch: bool,
 }
+
+pub const HOME: Usage = Usage {
+    page: 12,
+    code: 64,
+    is_switch: false,
+};
+pub const POWER: Usage = Usage {
+    page: 12,
+    code: 48,
+    is_switch: false,
+};
 
 struct Button {
     usage: Usage,
@@ -239,19 +253,24 @@ impl Skin {
         assert!(tiles.next().is_none());
     }
 
-    pub fn corners(&self, width: usize, height: usize) -> io::Result<Option<Vec<u8>>> {
+    pub fn corners(
+        &self,
+        (width, height): (usize, usize),
+        turn: Turn,
+    ) -> io::Result<Option<Vec<u8>>> {
         let Some(mask) = &self.mask else {
             return Ok(None);
         };
 
         let mut canvas = Canvas::new(width, height)?;
+        let (width, height) = turn.size((width as f64, height as f64));
         let whole = Rect {
             x: 0.0,
             y: 0.0,
-            width: width as f64,
-            height: height as f64,
+            width,
+            height,
         };
-        canvas.artwork(mask, whole);
+        canvas.turned(turn, |canvas| canvas.artwork(mask, whole));
 
         Ok(Some(canvas.alpha()))
     }

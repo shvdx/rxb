@@ -19,6 +19,7 @@ use crate::{
     keys::Stroke,
     screen::{Object, caught, description, developer_folder, load, new_queue},
     skin::Usage,
+    turn::Turn,
 };
 
 const FOLDERS: [&str; 2] = [
@@ -29,8 +30,6 @@ const FOLDERS: [&str; 2] = [
 const SCREEN: u32 = 0x32;
 const DOWN: u32 = 1;
 const UP: u32 = 2;
-const NO_EDGE: u32 = 0;
-const BOTTOM_EDGE: u32 = 3;
 
 type MouseMessage = unsafe extern "C" fn(
     at: *const [f64; 2],
@@ -88,10 +87,12 @@ impl Hid {
     pub fn touch(&self, touch: Touch) -> io::Result<()> {
         let at = [touch.at.x.clamp(0.0, 1.0), touch.at.y.clamp(0.0, 1.0)];
         let phase = if touch.phase == Phase::Up { UP } else { DOWN };
-        let edge = if touch.is_from_bottom {
-            BOTTOM_EDGE
-        } else {
-            NO_EDGE
+        let edge = match touch.edge {
+            None => 0,
+            Some(Turn::Down) => 1,
+            Some(Turn::Left) => 2,
+            Some(Turn::Upright) => 3,
+            Some(Turn::Right) => 4,
         };
 
         let message =

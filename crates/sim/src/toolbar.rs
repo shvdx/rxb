@@ -3,7 +3,7 @@ use std::io;
 use crate::{
     canvas::{Canvas, Color, Rect},
     errands::Errand,
-    skin::Usage,
+    skin::{HOME, POWER, Usage},
 };
 
 const BAR_HEIGHT: f64 = 2.0;
@@ -16,21 +16,11 @@ const SYMBOL_SIZE: f64 = 0.8;
 const BAR_ALPHA: f64 = 0.08;
 const LIGHT_ALPHA: f64 = 0.16;
 
-const HOME: Usage = Usage {
-    page: 12,
-    code: 64,
-    is_switch: false,
-};
-const POWER: Usage = Usage {
-    page: 12,
-    code: 48,
-    is_switch: false,
-};
-
-const TOOLS: [(&str, Tool); 4] = [
+const TOOLS: [(&str, Tool); 5] = [
     ("house", Tool::Button(HOME)),
     ("lock", Tool::Button(POWER)),
     ("camera", Tool::Errand(Errand::Screenshot)),
+    ("rotate.right", Tool::Errand(Errand::Rotation)),
     ("circle.lefthalf.filled", Tool::Errand(Errand::Appearance)),
 ];
 
@@ -144,13 +134,14 @@ mod tests {
         let toolbar = Toolbar::fit(FOOTER, 20.0).unwrap();
         let tool_at = |x| toolbar.tool_at(x, 930.0);
 
-        assert_eq!(toolbar.left(), 396.0);
-        assert_eq!(tool_at(403.0), None);
-        assert_eq!(tool_at(405.0), Some(Tool::Button(HOME)));
-        assert_eq!(tool_at(453.0), Some(Tool::Button(POWER)));
-        assert_eq!(tool_at(501.0), Some(Tool::Errand(Errand::Screenshot)));
-        assert_eq!(tool_at(595.0), Some(Tool::Errand(Errand::Appearance)));
-        assert_eq!(tool_at(597.0), None);
+        assert_eq!(toolbar.left(), 372.0);
+        assert_eq!(tool_at(379.0), None);
+        assert_eq!(tool_at(381.0), Some(Tool::Button(HOME)));
+        assert_eq!(tool_at(429.0), Some(Tool::Button(POWER)));
+        assert_eq!(tool_at(477.0), Some(Tool::Errand(Errand::Screenshot)));
+        assert_eq!(tool_at(525.0), Some(Tool::Errand(Errand::Rotation)));
+        assert_eq!(tool_at(619.0), Some(Tool::Errand(Errand::Appearance)));
+        assert_eq!(tool_at(621.0), None);
 
         assert_eq!(toolbar.tool_at(405.0, 909.0), None);
         assert_eq!(toolbar.tool_at(405.0, 951.0), None);
@@ -159,7 +150,7 @@ mod tests {
     #[test]
     fn a_small_footer_has_no_toolbar() {
         let narrow = Rect {
-            width: 207.0,
+            width: 255.0,
             ..FOOTER
         };
         let low = Rect {

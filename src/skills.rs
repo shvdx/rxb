@@ -3,7 +3,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const SKILLS: [(&str, &str); 1] = [("rxb-task", include_str!("../skills/rxb-task/SKILL.md"))];
+const SKILLS: [(&str, &str); 2] = [
+    ("rxb-sim", include_str!("../skills/rxb-sim/SKILL.md")),
+    ("rxb-task", include_str!("../skills/rxb-task/SKILL.md")),
+];
 
 const MARK: &str = "<!-- Installed by `rxb skills install`";
 

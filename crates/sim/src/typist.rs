@@ -60,6 +60,10 @@ impl Typist {
         }
     }
 
+    pub fn is_done(&self) -> bool {
+        self.items.is_empty() && self.copying.is_none() && self.resume_at.is_none()
+    }
+
     pub fn forget(&mut self) {
         self.items.clear();
         self.copying = None;

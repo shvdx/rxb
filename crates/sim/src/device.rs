@@ -12,6 +12,8 @@ const NO_VERSION_MAX: u32 = 65535;
 
 #[cfg(target_os = "macos")]
 const SAME_SECOND_MAX: u32 = 9;
+#[cfg(target_os = "macos")]
+const ORIENTATION: &str = "com.apple.backboardd.unambiguousOrientation";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum State {
@@ -218,6 +220,39 @@ pub fn switch_appearance(udid: &str) -> io::Result<()> {
     simctl(&["ui", udid, "appearance", next]).map(drop)
 }
 
+#[cfg(target_os = "macos")]
+pub fn orientation(udid: &str) -> io::Result<u32> {
+    let output = simctl(&["spawn", udid, "notifyutil", "-g", ORIENTATION])?;
+
+    parse_orientation(&String::from_utf8_lossy(&output))
+}
+
+#[cfg(target_os = "macos")]
+fn parse_orientation(text: &str) -> io::Result<u32> {
+    let value = text.trim().strip_prefix(ORIENTATION).map(str::trim);
+
+    match value.map(str::parse) {
+        Some(Ok(value)) => Ok(value),
+        _ => Err(io::Error::other(format!("iOS says {}", text.trim()))),
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn rotate_right(udid: &str) -> io::Result<()> {
+    let output = Command::new("xcrun")
+        .args(["devicectl", "device", "orientation", "rotate", "right"])
+        .args(["--quiet", "--timeout", "5", "--device", udid])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(start_error)?;
+
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(simctl_error(output.status, &output.stderr))
+    }
+}
+
 fn simctl(args: &[&str]) -> io::Result<Vec<u8>> {
     let output = Command::new("xcrun")
         .arg("simctl")
@@ -370,6 +405,16 @@ fn runtime_name(id: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn an_orientation_is_the_number_after_its_name() {
+        let parsed = parse_orientation("com.apple.backboardd.unambiguousOrientation 3\n");
+        assert_eq!(parsed.unwrap(), 3);
+
+        assert!(parse_orientation("com.apple.backboardd.unambiguousOrientation").is_err());
+        assert!(parse_orientation("failed 3").is_err());
+    }
 
     #[cfg(target_os = "macos")]
     #[test]

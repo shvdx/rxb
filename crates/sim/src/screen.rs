@@ -1,6 +1,6 @@
 use std::{
     ffi::{CStr, c_char, c_void},
-    io,
+    io, mem,
     panic::AssertUnwindSafe,
     path::{Path, PathBuf},
     process::Command,
@@ -22,7 +22,7 @@ use objc2::{
 };
 use objc2_foundation::{NSSize, NSString, NSUUID};
 
-use crate::{hid::Hid, skin::Model};
+use crate::{finger::Point, hid::Hid, skin::Model, turn::Turn};
 
 const CORE_SIMULATOR: &CStr =
     c"/Library/Developer/PrivateFrameworks/CoreSimulator.framework/CoreSimulator";
@@ -51,6 +51,13 @@ unsafe extern "C" {
         source: *const ImageBuffer,
         target: *const ImageBuffer,
         scratch: *mut c_void,
+        flags: u32,
+    ) -> isize;
+    fn vImageRotate90_ARGB8888(
+        source: *const ImageBuffer,
+        target: *const ImageBuffer,
+        quarters: u8,
+        background: *const u8,
         flags: u32,
     ) -> isize;
     fn vImageConvert_BGRA8888toRGB888(
@@ -89,10 +96,13 @@ pub struct Screen {
 
     changes: Receiver<()>,
     is_replaced: Arc<AtomicBool>,
+    is_different: Arc<AtomicBool>,
 
+    turn: Option<Turn>,
     surface: Option<Object>,
     copied: Option<(u32, u32)>,
     pixels: Vec<u8>,
+    turned: Vec<u8>,
     colors: Vec<u8>,
 }
 
@@ -111,10 +121,13 @@ impl Screen {
 
                 changes,
                 is_replaced: Arc::new(AtomicBool::new(true)),
+                is_different: Arc::new(AtomicBool::new(true)),
 
+                turn: None,
                 surface: None,
                 copied: None,
                 pixels: Vec::new(),
+                turned: Vec::new(),
                 colors: Vec::new(),
             };
             screen.watch(&sender)?;
@@ -129,7 +142,10 @@ impl Screen {
         let queue = new_queue(c"rxb.sim.screen")?;
         let frames = sender.clone();
         let surfaces = sender.clone();
+        let properties = sender.clone();
+
         let is_replaced = Arc::clone(&self.is_replaced);
+        let is_different = Arc::clone(&self.is_different);
 
         let on_frame = callback(move || {
             let _ = frames.try_send(());
@@ -138,7 +154,10 @@ impl Screen {
             is_replaced.store(true, Ordering::Release);
             let _ = surfaces.try_send(());
         });
-        let on_properties = callback(|| {});
+        let on_properties = callback(move || {
+            is_different.store(true, Ordering::Release);
+            let _ = properties.try_send(());
+        });
 
         for display in &self.displays {
             let id = NSUUID::new();
@@ -183,6 +202,10 @@ impl Screen {
                 scale,
             })
         })
+    }
+
+    pub fn device(&self) -> &Object {
+        &self.device
     }
 
     pub fn input(&self) -> io::Result<Hid> {
@@ -233,19 +256,54 @@ impl Screen {
         self.surface.as_deref().map(size_of)
     }
 
-    pub fn copy_scaled(&mut self, width: usize, height: usize) -> io::Result<&[u8]> {
-        assert!(width > 0);
-        assert!(height > 0);
+    pub fn has_turned(&mut self) -> io::Result<bool> {
+        if !self.is_different.swap(false, Ordering::AcqRel) {
+            return Ok(false);
+        }
+
+        let turn = self.picture_turn()?;
+
+        Ok(self.turn.replace(turn) != Some(turn))
+    }
+
+    pub fn home_edge(&self, at: Point) -> io::Result<Option<Turn>> {
+        let Some((width, height)) = self.size() else {
+            return Ok(None);
+        };
+
+        Ok(self
+            .picture_turn()?
+            .home_edge(at, (width as f64, height as f64)))
+    }
+
+    pub fn picture_turn(&self) -> io::Result<Turn> {
+        caught(|| {
+            let turns = self.displays.iter().filter_map(|display| turn_of(display));
+
+            Ok(turns.max_by_key(|(area, _)| *area).unwrap_or_default().1)
+        })
+    }
+
+    pub fn copy_scaled(&mut self, size: (usize, usize), turn: Turn) -> io::Result<&[u8]> {
+        assert!(size.0 > 0);
+        assert!(size.1 > 0);
 
         let stamp = self.stamp();
         let Some(surface) = &self.surface else {
             return Err(io::Error::other("the simulator has no screen yet"));
         };
 
-        self.pixels.resize(width * height * 4, 0);
-        scale(surface, &mut self.pixels, width, height)?;
-        self.colors.resize(width * height * 3, 0);
-        to_rgb(&self.pixels, &mut self.colors, width, height)?;
+        self.pixels.resize(size.0 * size.1 * 4, 0);
+        self.colors.resize(size.0 * size.1 * 3, 0);
+        scale(surface, &mut self.pixels, turn.size(size))?;
+
+        if turn != Turn::Upright {
+            self.turned.resize(self.pixels.len(), 0);
+            rotate(&self.pixels, &mut self.turned, size, turn)?;
+            mem::swap(&mut self.pixels, &mut self.turned);
+        }
+
+        to_rgb(&self.pixels, &mut self.colors, size)?;
         self.copied = stamp;
 
         Ok(&self.colors)
@@ -401,7 +459,64 @@ fn size_of(surface: &AnyObject) -> (usize, usize) {
     unsafe { (IOSurfaceGetWidth(surface), IOSurfaceGetHeight(surface)) }
 }
 
-fn scale(surface: &AnyObject, pixels: &mut [u8], width: usize, height: usize) -> io::Result<()> {
+fn turn_of(display: &AnyObject) -> Option<(usize, Turn)> {
+    let surface: Option<Object> = unsafe { msg_send![display, framebufferSurface] };
+
+    if !responds(display, sel!(screenProperties)) {
+        return None;
+    }
+
+    let properties: Option<Object> = unsafe { msg_send![display, screenProperties] };
+    let properties = properties.filter(|object| responds(object, sel!(uiOrientation)))?;
+    let orientation: u32 = unsafe { msg_send![&*properties, uiOrientation] };
+
+    Some((area_of(&*surface?), Turn::of_picture(orientation)))
+}
+
+fn rotate(
+    pixels: &[u8],
+    turned: &mut [u8],
+    (width, height): (usize, usize),
+    turn: Turn,
+) -> io::Result<()> {
+    assert!(pixels.len() == width * height * 4);
+    assert!(turned.len() == pixels.len());
+
+    let (phone_width, phone_height) = turn.size((width, height));
+    let source = ImageBuffer {
+        data: pixels.as_ptr().cast_mut().cast(),
+        height: phone_height,
+        width: phone_width,
+        row_bytes: phone_width * 4,
+    };
+    let target = ImageBuffer {
+        data: turned.as_mut_ptr().cast(),
+        height,
+        width,
+        row_bytes: width * 4,
+    };
+
+    let quarters = match turn {
+        Turn::Upright => 0,
+        Turn::Left => 1,
+        Turn::Down => 2,
+        Turn::Right => 3,
+    };
+    let black = [0, 0, 0, u8::MAX];
+
+    match unsafe { vImageRotate90_ARGB8888(&source, &target, quarters, black.as_ptr(), 0) } {
+        0 => Ok(()),
+        status => Err(io::Error::other(format!(
+            "could not turn the screen, vImage error {status}"
+        ))),
+    }
+}
+
+fn scale(
+    surface: &AnyObject,
+    pixels: &mut [u8],
+    (width, height): (usize, usize),
+) -> io::Result<()> {
     assert!(pixels.len() == width * height * 4);
 
     let format = unsafe { IOSurfaceGetPixelFormat(surface) };
@@ -443,7 +558,7 @@ fn scale(surface: &AnyObject, pixels: &mut [u8], width: usize, height: usize) ->
     }
 }
 
-fn to_rgb(pixels: &[u8], colors: &mut [u8], width: usize, height: usize) -> io::Result<()> {
+fn to_rgb(pixels: &[u8], colors: &mut [u8], (width, height): (usize, usize)) -> io::Result<()> {
     assert!(pixels.len() == width * height * 4);
     assert!(colors.len() == width * height * 3);
 
@@ -497,7 +612,7 @@ pub fn description(object: &AnyObject) -> String {
     text.to_string()
 }
 
-fn items(array: &AnyObject) -> Vec<Object> {
+pub fn items(array: &AnyObject) -> Vec<Object> {
     let count: usize = unsafe { msg_send![array, count] };
     let item = |index: usize| unsafe { msg_send![array, objectAtIndex: index] };
 
@@ -509,13 +624,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_picture_turns_like_the_phone() {
+        let pixels = [1, 2, 3, 4, 5, 6].map(|value| [value; 4]);
+        let turned = |size, turn| {
+            let mut turned = [0; 24];
+            rotate(pixels.as_flattened(), &mut turned, size, turn).unwrap();
+
+            turned
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|pixel| pixel[0])
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(turned((3, 2), Turn::Left), [2, 4, 6, 1, 3, 5]);
+        assert_eq!(turned((3, 2), Turn::Right), [5, 3, 1, 6, 4, 2]);
+        assert_eq!(turned((2, 3), Turn::Down), [6, 5, 4, 3, 2, 1]);
+    }
+
+    #[test]
     fn colors_are_reordered_and_lose_their_alpha() {
         let mut colors = [0; 12];
         to_rgb(
             &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
             &mut colors,
-            2,
-            2,
+            (2, 2),
         )
         .unwrap();
 

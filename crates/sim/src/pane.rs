@@ -27,6 +27,7 @@ use crate::{
     screen::Screen,
     skin::{Position, Skin, Usage},
     toolbar::{Tool, Toolbar},
+    turn::Turn,
     zlib,
 };
 
@@ -68,6 +69,7 @@ struct Grid {
 struct Layout {
     window: (usize, usize),
     cell: (f64, f64),
+    turn: Turn,
     position: Position,
     screen: Rect,
     toolbar: Option<Toolbar>,
@@ -95,6 +97,7 @@ pub struct Pane {
 
     grid: Grid,
     asked_at: Instant,
+    turn: Turn,
 
     pressed: Option<Usage>,
     errand: Option<Errand>,
@@ -131,6 +134,7 @@ impl Pane {
 
             grid,
             asked_at: Instant::now(),
+            turn: Turn::Upright,
 
             pressed: None,
             errand: None,
@@ -246,7 +250,9 @@ impl Pane {
             return None;
         }
 
-        self.skin.button_at(layout.position, event.x, event.y)
+        let at = layout.on_phone(event);
+
+        self.skin.button_at(layout.position, at.x, at.y)
     }
 
     pub fn is_on_screen(&self, event: Event) -> bool {
@@ -256,29 +262,41 @@ impl Pane {
     }
 
     pub fn point_of(&self, event: Event) -> Option<Point> {
-        let screen = self.layout.as_ref()?.screen;
+        let layout = self.layout.as_ref()?;
+        let screen = self.skin.screen_at(layout.position);
 
         if screen.width < 1.0 || screen.height < 1.0 {
             return None;
         }
 
+        let at = layout.on_phone(event);
+
         Some(Point {
-            x: ((event.x - screen.x) / screen.width).clamp(0.0, 1.0),
-            y: ((event.y - screen.y) / screen.height).clamp(0.0, 1.0),
+            x: ((at.x - screen.x) / screen.width).clamp(0.0, 1.0),
+            y: ((at.y - screen.y) / screen.height).clamp(0.0, 1.0),
         })
     }
 
-    pub fn row_size(&self) -> Option<Point> {
+    pub fn rows_on_phone(&self, right: f64, down: f64) -> Option<(f64, f64)> {
         let layout = self.layout.as_ref()?;
+        let screen = self.skin.screen_at(layout.position);
+        let (right, down) = layout.turn.move_on_phone(right, down);
 
-        Some(Point {
-            x: layout.cell.1 / layout.screen.width.max(1.0),
-            y: layout.cell.1 / layout.screen.height.max(1.0),
-        })
+        Some((
+            right * layout.cell.1 / screen.width.max(1.0),
+            down * layout.cell.1 / screen.height.max(1.0),
+        ))
     }
 
     pub fn is_body_old(&self) -> bool {
         self.is_body_old
+    }
+
+    pub fn show_turn(&mut self, turn: Turn) {
+        if self.turn != turn {
+            self.turn = turn;
+            self.is_body_old = true;
+        }
     }
 
     pub fn show_pressed(&mut self, pressed: Option<Usage>) {
@@ -376,46 +394,21 @@ impl Pane {
             ));
         }
 
-        let cell = self.grid.cell(self.reader.cell());
-        let window = self.grid.size(cell);
-        let (width, height) = (window.0 as f64, window.1 as f64);
-
-        let (header, footer) = (HEADER_ROWS as f64 * cell.1, FOOTER_ROWS as f64 * cell.1);
-        let position = self.skin.fit(Rect {
-            x: cell.0,
-            y: header,
-            width: (width - 2.0 * cell.0).max(0.0),
-            height: (height - header - footer).max(0.0),
-        });
-        let screen = self.skin.screen_at(position);
+        let layout = self.new_layout(is_live);
+        let (turn, position, screen) = (layout.turn, layout.position, layout.screen);
         let has_room = screen.width >= 1.0 && screen.height >= 1.0;
-
-        let layout = Layout {
-            window,
-            cell,
-            position,
-            screen,
-            toolbar: Toolbar::fit(
-                Rect {
-                    x: 0.0,
-                    y: height - footer,
-                    width,
-                    height: footer,
-                },
-                cell.1,
-            ),
-            reduced: Reduced::new(screen, cell, self.grid.cells()),
-            is_live,
-        };
         let mut canvas = Canvas::new(layout.window.0, layout.window.1)?;
 
         if has_room {
-            self.skin.draw(&mut canvas, position, cell.1, self.pressed);
+            canvas.turned(turn, |canvas| {
+                self.skin
+                    .draw(canvas, position, layout.cell.1, self.pressed);
+            });
         }
 
         if has_room && is_live {
-            let (width, height) = (screen.width as usize, screen.height as usize);
-            let hole = self.skin.corners(width, height)?;
+            let size = (screen.width as usize, screen.height as usize);
+            let hole = self.skin.corners(size, turn)?;
             let area = layout.reduced.map_or(screen, |reduced| reduced.area());
 
             canvas.fill_behind(area, rgb(theme::tints().background));
@@ -438,6 +431,43 @@ impl Pane {
         self.layout = Some(layout);
 
         Ok(texts + &body)
+    }
+
+    fn new_layout(&self, is_live: bool) -> Layout {
+        let cell = self.grid.cell(self.reader.cell());
+        let window = self.grid.size(cell);
+        let (width, height) = (window.0 as f64, window.1 as f64);
+
+        let (header, footer) = (HEADER_ROWS as f64 * cell.1, FOOTER_ROWS as f64 * cell.1);
+        let room = Rect {
+            x: cell.0,
+            y: header,
+            width: (width - 2.0 * cell.0).max(0.0),
+            height: (height - header - footer).max(0.0),
+        };
+
+        let turn = self.turn;
+        let position = self.skin.fit(turn.rect_on_phone(room, (width, height)));
+        let screen = turn.rect_in_window(self.skin.screen_at(position), (width, height));
+
+        Layout {
+            window,
+            cell,
+            turn,
+            position,
+            screen,
+            toolbar: Toolbar::fit(
+                Rect {
+                    x: 0.0,
+                    y: height - footer,
+                    width,
+                    height: footer,
+                },
+                cell.1,
+            ),
+            reduced: Reduced::new(screen, cell, self.grid.cells()),
+            is_live,
+        }
     }
 
     fn texts_command(&self, layout: &Layout) -> String {
@@ -481,14 +511,18 @@ impl Pane {
 
         let moving = layout.reduced.filter(|_| !is_still);
         let soft = match moving {
-            Some(reduced) if self.is_moving(screen, &reduced)? => Some(reduced),
+            Some(reduced) if self.is_moving(screen, &reduced, layout.turn)? => Some(reduced),
             _ => None,
         };
         self.is_soft = soft.is_some();
 
         let colors = match soft {
             Some(_) => &self.last_reduced,
-            None => screen.copy_scaled(place.width as usize, place.height as usize)?,
+            None => {
+                let size = (place.width as usize, place.height as usize);
+
+                screen.copy_scaled(size, layout.turn)?
+            }
         };
 
         self.sent_count += 1;
@@ -509,9 +543,13 @@ impl Pane {
         Ok(format!("{show}\x1b_Ga=d,d=I,i={old_id},q=2\x1b\\"))
     }
 
-    fn is_moving(&mut self, screen: &mut Screen, reduced: &Reduced) -> io::Result<bool> {
-        let (width, height) = reduced.screen_size();
-        let colors = screen.copy_scaled(width, height)?;
+    fn is_moving(
+        &mut self,
+        screen: &mut Screen,
+        reduced: &Reduced,
+        turn: Turn,
+    ) -> io::Result<bool> {
+        let colors = screen.copy_scaled(reduced.screen_size(), turn)?;
         let row_bytes = reduced.size().0 * 3;
 
         reduced.pad(colors, &mut self.next_reduced);
@@ -634,6 +672,16 @@ fn rgb(color: ThemeColor) -> Color {
 }
 
 impl Layout {
+    fn on_phone(&self, event: Event) -> Point {
+        let window = (self.window.0 as f64, self.window.1 as f64);
+        let at = Point {
+            x: event.x,
+            y: event.y,
+        };
+
+        self.turn.point_on_phone(at, window)
+    }
+
     fn whole(&self) -> Rect {
         Rect {
             x: 0.0,
@@ -787,6 +835,7 @@ mod tests {
         let layout = Layout {
             window: (640, 384),
             cell: (8.0, 16.0),
+            turn: Turn::Upright,
             position: Position::default(),
             screen: Rect {
                 x: 21.0,

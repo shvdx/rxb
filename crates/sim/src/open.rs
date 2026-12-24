@@ -5,7 +5,7 @@ use std::{
 
 use crate::{
     device::Device,
-    errands::{Errand, Errands},
+    errands::{Done, Errand, Errands},
     finger::{Finger, Touch},
     hid::Hid,
     input::{Action, Event, Input},
@@ -53,20 +53,22 @@ impl Hand {
         }
     }
 
-    fn take(&mut self, input: Input, pane: &mut Pane) {
+    fn take(&mut self, input: Input, screen: &Screen, pane: &mut Pane) -> io::Result<()> {
         match input {
             Input::Quit => {}
             Input::FocusLost => self.typist.strokes(self.keys.lift()),
             Input::Key(key) => self.typist.strokes(self.keys.take(key)),
             Input::Text(text) => self.typist.paste(text),
-            Input::Mouse(event) => self.point(event, pane),
+            Input::Mouse(event) => self.point(event, screen, pane)?,
         }
+
+        Ok(())
     }
 
-    fn point(&mut self, event: Event, pane: &mut Pane) {
+    fn point(&mut self, event: Event, screen: &Screen, pane: &mut Pane) -> io::Result<()> {
         let now = Instant::now();
         let Some(point) = pane.point_of(event) else {
-            return;
+            return Ok(());
         };
 
         match event.action {
@@ -79,7 +81,7 @@ impl Hand {
                 } else if let Some(usage) = pane.button_at(event) {
                     self.hold(Some(usage), pane);
                 } else if pane.is_on_screen(event) {
-                    self.finger.press(point, now);
+                    self.finger.press(point, screen.home_edge(point)?, now);
                 }
             }
             Action::Drag => self.finger.drag(point, now),
@@ -88,13 +90,15 @@ impl Hand {
                 self.finger.release(point, now);
             }
             Action::Wheel { right, down } => {
-                if let Some(row) = pane.row_size()
+                if let Some((right, down)) = pane.rows_on_phone(right, down)
                     && pane.is_on_screen(event)
                 {
-                    self.finger.scroll(point, right * row.x, down * row.y, now);
+                    self.finger.scroll(point, right, down, now);
                 }
             }
         }
+
+        Ok(())
     }
 
     fn use_tool(&mut self, tool: Tool, pane: &mut Pane) {
@@ -161,8 +165,9 @@ impl Hand {
 
     fn show_errands(&mut self, now: Instant, pane: &mut Pane) {
         match self.errands.finished(now) {
-            Some(Ok(Errand::Screenshot)) => pane.show_done("Screenshot saved to Desktop"),
-            Some(Ok(Errand::Appearance)) | None => {}
+            Some(Ok(Done::Saved)) => pane.show_done("Screenshot saved to Desktop"),
+            Some(Ok(Done::Turned(turn))) => pane.show_turn(turn),
+            Some(Ok(Done::Switched)) | None => {}
             Some(Err(err)) => pane.show_error(err.to_string()),
         }
 
@@ -229,7 +234,7 @@ fn show(device: &Device, screen: &mut Screen, pane: &mut Pane) -> io::Result<()>
                 return hand.errands.finish();
             }
 
-            hand.take(input, pane);
+            hand.take(input, screen, pane)?;
         }
 
         hand.act(screen, pane);
@@ -261,6 +266,10 @@ fn show(device: &Device, screen: &mut Screen, pane: &mut Pane) -> io::Result<()>
 
         if !is_drawn && pane.is_ready() {
             is_drawn = pane.draw(screen, is_still)?;
+        }
+
+        if is_drawn && screen.has_turned()? {
+            hand.errands.add(Errand::Direction);
         }
 
         if is_drawn && !is_prepared {

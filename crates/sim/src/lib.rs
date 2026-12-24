@@ -1,6 +1,12 @@
 #[cfg(target_os = "macos")]
+mod accessibility;
+#[cfg(target_os = "macos")]
+mod act;
+#[cfg(target_os = "macos")]
 mod canvas;
 mod device;
+#[cfg(target_os = "macos")]
+mod elements;
 #[cfg(target_os = "macos")]
 mod errands;
 #[cfg(target_os = "macos")]
@@ -28,13 +34,15 @@ mod skin;
 #[cfg(target_os = "macos")]
 mod toolbar;
 #[cfg(target_os = "macos")]
+mod turn;
+#[cfg(target_os = "macos")]
 mod typist;
 #[cfg(target_os = "macos")]
 mod zlib;
 
 use std::io::{self, Write};
 
-use clap::Subcommand;
+use clap::{Args, Subcommand};
 
 use device::{Device, State};
 use prompt::{ask, index_in, print};
@@ -58,6 +66,48 @@ pub enum Cmd {
         platform: Platform,
         name: Option<String>,
     },
+    #[command(flatten)]
+    Act(Act),
+}
+
+#[derive(Debug, Subcommand)]
+pub enum Act {
+    Ui {
+        #[arg(long, value_name = "TEXT")]
+        wait: Option<String>,
+        #[command(flatten)]
+        on: On,
+    },
+    Tap {
+        #[arg(required = true, num_args = 1..=2)]
+        target: Vec<String>,
+        #[arg(long, value_name = "SECONDS")]
+        hold: Option<f64>,
+        #[command(flatten)]
+        on: On,
+    },
+    Type {
+        text: String,
+        #[command(flatten)]
+        on: On,
+    },
+    Swipe {
+        #[arg(required = true, num_args = 1..=4)]
+        path: Vec<String>,
+        #[command(flatten)]
+        on: On,
+    },
+    Press {
+        name: String,
+        #[command(flatten)]
+        on: On,
+    },
+}
+
+#[derive(Debug, Args)]
+pub struct On {
+    #[arg(long, short, value_name = "NAME")]
+    device: Option<String>,
 }
 
 pub fn run(cmd: Cmd) -> io::Result<()> {
@@ -67,6 +117,59 @@ pub fn run(cmd: Cmd) -> io::Result<()> {
         Cmd::Boot { name } => boot(find_or_ask(&devices_or_hint()?, name, is_shut_down)?),
         Cmd::Shutdown { name } => shut_down(find(&devices_or_hint()?, &name)?),
         Cmd::Setup { platform, name } => setup::run(platform, name.as_deref()),
+        Cmd::Act(act) => run_act(act),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn run_act(act: Act) -> io::Result<()> {
+    let devices = devices_or_hint()?;
+
+    match act {
+        Act::Ui { wait, on } => act::show(running(&devices, on)?, wait.as_deref()),
+        Act::Tap { target, hold, on } => act::tap(running(&devices, on)?, &target, hold),
+        Act::Type { text, on } => act::type_text(running(&devices, on)?, &text),
+        Act::Swipe { path, on } => act::swipe(running(&devices, on)?, &path),
+        Act::Press { name, on } => act::press(running(&devices, on)?, &name),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn run_act(_: Act) -> io::Result<()> {
+    Err(io::Error::other("this needs a Mac with Xcode"))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn running(devices: &[Device], on: On) -> io::Result<&Device> {
+    if let Some(name) = on.device {
+        let device = find(devices, &name)?;
+
+        return match device.state {
+            State::Booted => Ok(device),
+            _ => Err(io::Error::other(format!("{} isn't running", device.name))),
+        };
+    }
+
+    let booted = devices
+        .iter()
+        .filter(|device| device.state == State::Booted);
+    let booted: Vec<&Device> = booted.collect();
+
+    match booted.as_slice() {
+        [device] => Ok(device),
+        [] => Err(io::Error::other(
+            "no simulator is running, start one with: rxb sim boot",
+        )),
+        several => {
+            let lines = several
+                .iter()
+                .map(|device| format!("\n  {}   {}", device.udid, device.name));
+            let lines: String = lines.collect();
+
+            Err(io::Error::other(format!(
+                "several simulators are running, pick one with --device:{lines}"
+            )))
+        }
     }
 }
 
@@ -274,6 +377,32 @@ iOS 27.2
 
         assert_eq!(udid("ipad mini (a17 pro)"), "B-2");
         assert_eq!(udid("c-3"), "C-3");
+    }
+
+    #[test]
+    fn the_only_running_simulator_is_used() {
+        let mut devices = devices();
+        let udid = |devices: &[Device], name: Option<&str>| {
+            let device = name.map(str::to_owned);
+
+            running(devices, On { device })
+                .map(|device| device.udid.clone())
+                .map_err(|err| err.to_string())
+        };
+
+        assert_eq!(udid(&devices, None).unwrap(), "A-1");
+        assert_eq!(udid(&devices, Some("a-1")).unwrap(), "A-1");
+        assert_eq!(
+            udid(&devices, Some("c-3")).unwrap_err(),
+            "iPhone 16 isn't running"
+        );
+
+        devices[2].state = State::Booted;
+        assert_eq!(
+            udid(&devices, None).unwrap_err(),
+            "several simulators are running, pick one with --device:\n  \
+             A-1   iPhone 16\n  C-3   iPhone 16"
+        );
     }
 
     #[test]
