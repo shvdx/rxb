@@ -51,6 +51,7 @@ use setup::Platform;
 const NO_DEVICES: &str = "no simulator can run yet, set one up with: rxb sim setup ios";
 const ALL_RUNNING: &str = "every simulator is running already";
 const NONE_RUNNING: &str = "no simulator is running";
+const BOOT_FIRST: &str = "no simulator is running, start one with: rxb sim boot";
 
 #[derive(Debug, Subcommand)]
 pub enum Cmd {
@@ -115,12 +116,11 @@ pub struct On {
 pub fn run(cmd: Cmd) -> io::Result<()> {
     match cmd {
         Cmd::Ls => io::stdout().write_all(list_text(&devices_or_hint()?).as_bytes()),
-        Cmd::Open { name } => open(find_or_ask(
-            &devices_or_hint()?,
-            name,
-            |_| true,
-            NO_DEVICES,
-        )?),
+        Cmd::Open { name } => {
+            let devices = devices_or_hint()?;
+
+            open(find_or_ask(&devices, name, is_booted, BOOT_FIRST)?)
+        }
         Cmd::Boot { name } => {
             let devices = devices_or_hint()?;
 
@@ -165,16 +165,12 @@ fn running(devices: &[Device], on: On) -> io::Result<&Device> {
         };
     }
 
-    let booted = devices
-        .iter()
-        .filter(|device| device.state == State::Booted);
+    let booted = devices.iter().filter(|device| is_booted(device));
     let booted: Vec<&Device> = booted.collect();
 
     match booted.as_slice() {
         [device] => Ok(device),
-        [] => Err(io::Error::other(
-            "no simulator is running, start one with: rxb sim boot",
-        )),
+        [] => Err(io::Error::other(BOOT_FIRST)),
         several => {
             let lines = several
                 .iter()
@@ -231,6 +227,10 @@ fn list_text(devices: &[Device]) -> String {
 
 fn is_shut_down(device: &Device) -> bool {
     device.state == State::Shutdown
+}
+
+fn is_booted(device: &Device) -> bool {
+    device.state == State::Booted
 }
 
 fn is_started(device: &Device) -> bool {
