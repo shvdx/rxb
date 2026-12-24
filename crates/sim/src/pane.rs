@@ -23,8 +23,8 @@ use crate::{
     finger::Point,
     input::{ASK_CELL, Event, Input, KEYS_OFF, KEYS_ON, MOUSE_OFF, MOUSE_ON, Reader},
     labels,
+    phone::Phone,
     reduced::Reduced,
-    screen::Screen,
     skin::{Position, Skin, Usage},
     toolbar::{Tool, Toolbar},
     turn::Turn,
@@ -384,10 +384,10 @@ impl Pane {
         self.is_soft
     }
 
-    pub fn draw(&mut self, screen: &mut Screen, is_still: bool) -> io::Result<bool> {
+    pub fn draw(&mut self, phone: &mut Phone, is_still: bool) -> io::Result<bool> {
         assert!(self.sent.is_empty());
 
-        let is_live = screen.size().is_some();
+        let is_live = phone.size().is_some();
         let mut output = String::new();
 
         let drawn_live = self.layout.as_ref().map(|layout| layout.is_live);
@@ -398,7 +398,7 @@ impl Pane {
         }
 
         if is_live {
-            output += &self.screen_command(screen, is_still)?;
+            output += &self.screen_command(phone, is_still)?;
         }
 
         if !output.is_empty() {
@@ -519,7 +519,7 @@ impl Pane {
         }
     }
 
-    fn screen_command(&mut self, screen: &mut Screen, is_still: bool) -> io::Result<String> {
+    fn screen_command(&mut self, phone: &mut Phone, is_still: bool) -> io::Result<String> {
         let Some(layout) = self.layout.take() else {
             return Ok(String::new());
         };
@@ -530,9 +530,11 @@ impl Pane {
             return Ok(String::new());
         }
 
+        phone.will_show((place.width as usize, place.height as usize))?;
+
         let moving = layout.reduced.filter(|_| !is_still);
         let soft = match moving {
-            Some(reduced) if self.is_moving(screen, &reduced, layout.turn)? => Some(reduced),
+            Some(reduced) if self.is_moving(phone, &reduced, layout.turn)? => Some(reduced),
             _ => None,
         };
         self.is_soft = soft.is_some();
@@ -542,7 +544,7 @@ impl Pane {
             None => {
                 let size = (place.width as usize, place.height as usize);
 
-                screen.copy_scaled(size, layout.turn)?
+                phone.copy_scaled(size, layout.turn)?
             }
         };
 
@@ -564,13 +566,8 @@ impl Pane {
         Ok(format!("{show}\x1b_Ga=d,d=I,i={old_id},q=2\x1b\\"))
     }
 
-    fn is_moving(
-        &mut self,
-        screen: &mut Screen,
-        reduced: &Reduced,
-        turn: Turn,
-    ) -> io::Result<bool> {
-        let colors = screen.copy_scaled(reduced.screen_size(), turn)?;
+    fn is_moving(&mut self, phone: &mut Phone, reduced: &Reduced, turn: Turn) -> io::Result<bool> {
+        let colors = phone.copy_scaled(reduced.screen_size(), turn)?;
         let row_bytes = reduced.size().0 * 3;
 
         reduced.pad(colors, &mut self.next_reduced);

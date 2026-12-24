@@ -7,12 +7,16 @@ mod avd;
 mod canvas;
 mod device;
 #[cfg(target_os = "macos")]
+mod droid;
+#[cfg(target_os = "macos")]
 mod elements;
 mod emulator;
 #[cfg(target_os = "macos")]
 mod errands;
 #[cfg(target_os = "macos")]
 mod finger;
+#[cfg(target_os = "macos")]
+mod grpc;
 #[cfg(target_os = "macos")]
 mod hid;
 #[cfg(target_os = "macos")]
@@ -25,7 +29,13 @@ mod labels;
 mod open;
 #[cfg(target_os = "macos")]
 mod pane;
+#[cfg(target_os = "macos")]
+mod phone;
+#[cfg(target_os = "macos")]
+mod pixel;
 mod prompt;
+#[cfg(target_os = "macos")]
+mod protobuf;
 #[cfg(target_os = "macos")]
 mod reduced;
 #[cfg(target_os = "macos")]
@@ -188,11 +198,12 @@ fn running(devices: &[Device], on: On) -> io::Result<&Device> {
     }
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn only_ios(device: &Device) -> io::Result<&Device> {
     match device.platform {
         Platform::Ios => Ok(device),
         Platform::Android => Err(io::Error::other(format!(
-            "{} runs Android, rxb can't show or touch its screen yet",
+            "{} runs Android, for now this works only on iOS",
             device.name
         ))),
     }
@@ -338,20 +349,18 @@ fn several_error(devices: &[&Device]) -> io::Error {
 }
 
 fn open(device: &Device) -> io::Result<()> {
-    only_ios(device)?;
-
     if device.state == State::Shutdown {
-        boot(device)?;
+        show(&boot(device)?)
+    } else {
+        show(device)
     }
-
-    show(device)
 }
 
 fn boot_and_show(device: &Device) -> io::Result<()> {
-    boot(device)?;
+    let device = boot(device)?;
 
-    if device.platform == Platform::Ios && io::stdout().is_terminal() {
-        show(device)
+    if io::stdout().is_terminal() {
+        show(&device)
     } else {
         Ok(())
     }
@@ -367,14 +376,16 @@ fn show(_: &Device) -> io::Result<()> {
     Err(io::Error::other("this needs a Mac with Xcode"))
 }
 
-fn boot(device: &Device) -> io::Result<()> {
+fn boot(device: &Device) -> io::Result<Device> {
     if device.state == State::Booted {
-        return writeln!(
+        writeln!(
             io::stdout(),
             "{} is already booted, id {}",
             device.name,
             device.udid
-        );
+        )?;
+
+        return Ok(device.clone());
     }
 
     if device.platform == Platform::Android {
@@ -382,8 +393,13 @@ fn boot(device: &Device) -> io::Result<()> {
     }
 
     let id = device::boot(device)?;
+    writeln!(io::stdout(), "{} is booted, id {id}", device.name)?;
 
-    writeln!(io::stdout(), "{} is booted, id {id}", device.name)
+    Ok(Device {
+        udid: id,
+        state: State::Booted,
+        ..device.clone()
+    })
 }
 
 fn shut_down(device: &Device) -> io::Result<()> {

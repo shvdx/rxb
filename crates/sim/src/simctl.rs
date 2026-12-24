@@ -1,5 +1,5 @@
 #[cfg(target_os = "macos")]
-use std::env;
+use std::path::Path;
 use std::{
     io,
     process::{Command, ExitStatus, Stdio},
@@ -12,8 +12,6 @@ use crate::device::{Device, Platform, State};
 const IOS_FAMILIES: [&str; 2] = ["iPhone", "iPad"];
 const NO_VERSION_MAX: u32 = 65535;
 
-#[cfg(target_os = "macos")]
-const SAME_SECOND_MAX: u32 = 9;
 #[cfg(target_os = "macos")]
 const ORIENTATION: &str = "com.apple.backboardd.unambiguousOrientation";
 
@@ -141,38 +139,8 @@ pub fn set_clipboard(udid: &str, text: &str) -> io::Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-pub fn save_screenshot(udid: &str, name: &str) -> io::Result<()> {
-    let Some(home) = env::home_dir() else {
-        return Err(io::Error::other("this Mac has no home folder"));
-    };
-
-    let output = Command::new("date").arg("+%Y-%m-%d at %H.%M.%S").output()?;
-    let taken_at = String::from_utf8_lossy(&output.stdout);
-    let title = screenshot_title(name, taken_at.trim());
-
-    let folder = home.join("Desktop");
-
-    if !folder.is_dir() {
-        return Err(io::Error::other("there is no Desktop folder"));
-    }
-
-    let paths = (1..=SAME_SECOND_MAX).map(|count| match count {
-        1 => folder.join(format!("{title}.png")),
-        _ => folder.join(format!("{title} {count}.png")),
-    });
-
-    let Some(path) = paths.into_iter().find(|path| !path.exists()) else {
-        return Err(io::Error::other(format!("{title}.png is there already")));
-    };
-
+pub fn save_screenshot(udid: &str, path: &Path) -> io::Result<()> {
     simctl(&["io", udid, "screenshot", &path.to_string_lossy()]).map(drop)
-}
-
-#[cfg(target_os = "macos")]
-fn screenshot_title(name: &str, taken_at: &str) -> String {
-    let name = name.replace(['/', ':'], "-");
-
-    format!("Simulator Screenshot - {name} - {taken_at}")
 }
 
 #[cfg(target_os = "macos")]
@@ -396,19 +364,6 @@ mod tests {
 
         assert!(parse_orientation("com.apple.backboardd.unambiguousOrientation").is_err());
         assert!(parse_orientation("failed 3").is_err());
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn a_screenshot_is_named_like_apples() {
-        assert_eq!(
-            screenshot_title("iPhone 17", "2026-12-24 at 14.16.05"),
-            "Simulator Screenshot - iPhone 17 - 2026-12-24 at 14.16.05"
-        );
-        assert_eq!(
-            screenshot_title("../a:b", "now"),
-            "Simulator Screenshot - ..-a-b - now"
-        );
     }
 
     #[test]

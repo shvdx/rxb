@@ -1,15 +1,22 @@
 use std::{
     collections::VecDeque,
-    io,
+    env, io,
+    path::PathBuf,
+    process::Command,
     sync::mpsc::{self, Receiver, TryRecvError},
     thread,
     time::{Duration, Instant},
 };
 
-use crate::{device::Device, simctl, turn::Turn};
+use crate::{
+    device::{Device, Platform},
+    emulator, simctl,
+    turn::Turn,
+};
 
 const WAIT_MAX: Duration = Duration::from_secs(10);
 const WAITING_MAX: usize = 4;
+const SAME_SECOND_MAX: u32 = 9;
 const SIMCTL_ERROR: &str = "An error was encountered processing the command";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +41,7 @@ struct Running {
 }
 
 pub struct Errands {
+    platform: Platform,
     udid: String,
     name: String,
 
@@ -42,9 +50,33 @@ pub struct Errands {
 }
 
 impl Errand {
-    fn run(self, udid: &str, name: &str) -> io::Result<Done> {
+    fn run(self, platform: Platform, udid: &str, name: &str) -> io::Result<Done> {
+        match platform {
+            Platform::Ios => self.run_on_ios(udid, name),
+            Platform::Android => self.run_on_android(udid, name),
+        }
+    }
+
+    fn run_on_android(self, serial: &str, name: &str) -> io::Result<Done> {
         match self {
-            Errand::Screenshot => simctl::save_screenshot(udid, name)?,
+            Errand::Screenshot => {
+                emulator::save_screenshot(serial, &screenshot_path("Emulator", name)?)?;
+
+                return Ok(Done::Saved);
+            }
+            Errand::Rotation => emulator::rotate_right(serial)?,
+            Errand::Appearance => emulator::switch_appearance(serial)?,
+            Errand::Direction => {}
+        }
+
+        Ok(Done::Switched)
+    }
+
+    fn run_on_ios(self, udid: &str, name: &str) -> io::Result<Done> {
+        match self {
+            Errand::Screenshot => {
+                simctl::save_screenshot(udid, &screenshot_path("Simulator", name)?)?;
+            }
             Errand::Rotation => simctl::rotate_right(udid)?,
             Errand::Appearance => simctl::switch_appearance(udid)?,
             Errand::Direction => {}
@@ -70,6 +102,37 @@ impl Errand {
     }
 }
 
+fn screenshot_path(program: &str, name: &str) -> io::Result<PathBuf> {
+    let Some(home) = env::home_dir() else {
+        return Err(io::Error::other("this Mac has no home folder"));
+    };
+
+    let output = Command::new("date").arg("+%Y-%m-%d at %H.%M.%S").output()?;
+    let taken_at = String::from_utf8_lossy(&output.stdout);
+    let title = screenshot_title(program, name, taken_at.trim());
+
+    let folder = home.join("Desktop");
+
+    if !folder.is_dir() {
+        return Err(io::Error::other("there is no Desktop folder"));
+    }
+
+    let mut paths = (1..=SAME_SECOND_MAX).map(|count| match count {
+        1 => folder.join(format!("{title}.png")),
+        _ => folder.join(format!("{title} {count}.png")),
+    });
+
+    paths
+        .find(|path| !path.exists())
+        .ok_or_else(|| io::Error::other(format!("{title}.png is there already")))
+}
+
+fn screenshot_title(program: &str, name: &str, taken_at: &str) -> String {
+    let name = name.replace(['/', ':'], "-");
+
+    format!("{program} Screenshot - {name} - {taken_at}")
+}
+
 fn reason(text: &str) -> &str {
     let mut lines = text.lines();
     let found = lines.find(|line| line.starts_with(SIMCTL_ERROR));
@@ -89,6 +152,7 @@ impl Errands {
         assert!(!device.udid.is_empty());
 
         Errands {
+            platform: device.platform,
             udid: device.udid.clone(),
             name: device.name.clone(),
 
@@ -114,11 +178,12 @@ impl Errands {
             return;
         };
 
+        let platform = self.platform;
         let (udid, name) = (self.udid.clone(), self.name.clone());
         let (sender, result) = mpsc::channel();
 
         thread::spawn(move || {
-            let _ = sender.send(errand.run(&udid, &name));
+            let _ = sender.send(errand.run(platform, &udid, &name));
         });
 
         self.running = Some(Running {
@@ -172,6 +237,7 @@ mod tests {
     fn running(errand: Errand) -> (Errands, mpsc::Sender<io::Result<Done>>) {
         let (sender, result) = mpsc::channel();
         let errands = Errands {
+            platform: Platform::Ios,
             udid: "none".to_owned(),
             name: "iPhone".to_owned(),
 
@@ -214,6 +280,18 @@ mod tests {
         assert_eq!(
             err.to_string(),
             "no dark mode: the simulator doesn't answer"
+        );
+    }
+
+    #[test]
+    fn a_screenshot_is_named_like_apples() {
+        assert_eq!(
+            screenshot_title("Simulator", "iPhone 17", "2026-12-24 at 14.16.05"),
+            "Simulator Screenshot - iPhone 17 - 2026-12-24 at 14.16.05"
+        );
+        assert_eq!(
+            screenshot_title("Emulator", "../a:b", "now"),
+            "Emulator Screenshot - ..-a-b - now"
         );
     }
 

@@ -14,6 +14,7 @@ use crate::{
 };
 
 const ANSWER_WAIT_MAX: Duration = Duration::from_secs(10);
+const STATE_WAIT_MAX: Duration = Duration::from_secs(3);
 const BOOT_WAIT_MAX: Duration = Duration::from_secs(180);
 const SHUTDOWN_WAIT_MAX: Duration = Duration::from_secs(30);
 const NEXT_CHECK: Duration = Duration::from_millis(300);
@@ -21,6 +22,17 @@ const NEXT_CHECK: Duration = Duration::from_millis(300);
 const PORT_MIN: u16 = 5554;
 const PORT_MAX: u16 = 5584;
 const GRPC_OFFSET: u16 = 3000;
+
+#[cfg(target_os = "macos")]
+const PNG: &[u8] = b"\x89PNG";
+
+#[cfg(target_os = "macos")]
+pub struct Emulator {
+    pub port: u16,
+    pub token: String,
+    pub display: (u32, u32),
+    pub frame: Option<PathBuf>,
+}
 
 #[derive(Debug, PartialEq, Eq)]
 struct Running {
@@ -99,12 +111,21 @@ fn unreadable(path: &Path, err: &io::Error) -> io::Error {
 }
 
 fn running() -> io::Result<Vec<Running>> {
+    let texts = running_texts()?;
+
+    Ok(texts
+        .iter()
+        .filter_map(|text| parse_running(text))
+        .collect())
+}
+
+fn running_texts() -> io::Result<Vec<String>> {
     let Some(home) = env::home_dir() else {
         return Ok(Vec::new());
     };
 
     let folder = home.join("Library/Caches/TemporaryItems/avd/running");
-    let mut running = Vec::new();
+    let mut texts = Vec::new();
 
     for path in files_in(&folder, "ini")? {
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
@@ -114,12 +135,137 @@ fn running() -> io::Result<Vec<Running>> {
         };
 
         if is_emulator(pid)? {
-            let text = fs::read_to_string(&path).map_err(|err| unreadable(&path, &err))?;
-            running.extend(parse_running(&text));
+            texts.push(fs::read_to_string(&path).map_err(|err| unreadable(&path, &err))?);
         }
     }
 
-    Ok(running)
+    Ok(texts)
+}
+
+#[cfg(target_os = "macos")]
+pub fn find(device: &Device) -> io::Result<Emulator> {
+    assert!(device.platform == Platform::Android);
+
+    for text in running_texts()? {
+        let is_it = parse_running(&text).is_some_and(|running| running.serial == device.udid);
+
+        if is_it {
+            let emulator = read_emulator(&text)
+                .map_err(|err| io::Error::other(format!("{}: {err}", device.name)))?;
+
+            if let Some(frame) = &emulator.frame {
+                make_room_for_camera(&device.udid, frame)?;
+            }
+
+            return Ok(emulator);
+        }
+    }
+
+    Err(io::Error::other(format!("{} isn't running", device.name)))
+}
+
+#[cfg(target_os = "macos")]
+fn make_room_for_camera(serial: &str, frame: &Path) -> io::Result<()> {
+    let sdk = sdk()?;
+    let id = frame.file_name().unwrap_or_default().to_string_lossy();
+    let overlays = adb(&sdk, serial, &["shell", "cmd", "overlay", "list"])?;
+
+    for overlay in switched_off(&overlays, &id) {
+        let enable = ["shell", "cmd", "overlay", "enable", "--user", "0", overlay];
+
+        adb(&sdk, serial, &enable)?;
+    }
+
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn switched_off<'a>(overlays: &'a str, id: &str) -> Vec<&'a str> {
+    let ending = format!(".emulation.{id}");
+    let names = overlays
+        .lines()
+        .filter_map(|line| line.strip_prefix("[ ] "));
+
+    names
+        .map(str::trim)
+        .filter(|name| name.starts_with("com.android.") && name.ends_with(&ending))
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+fn read_emulator(text: &str) -> io::Result<Emulator> {
+    let port = property(text, "grpc.port").and_then(|port| port.parse().ok());
+    let token = property(text, "grpc.token").filter(|token| !token.is_empty());
+
+    let (Some(port), Some(token)) = (port, token) else {
+        return Err(io::Error::other(
+            "it was started by another program, shut it down and boot it with rxb",
+        ));
+    };
+
+    let folder = Path::new(property(text, "avd.dir").unwrap_or_default());
+    let path = folder.join("config.ini");
+    let config = fs::read_to_string(&path).map_err(|err| unreadable(&path, &err))?;
+
+    let side = |name: &str| property(&config, name).and_then(|side| side.parse::<u32>().ok());
+    let (width, height) = (side("hw.lcd.width"), side("hw.lcd.height"));
+
+    let (Some(width @ 1..), Some(height @ 1..)) = (width, height) else {
+        return Err(io::Error::other("its config.ini has no screen size"));
+    };
+
+    let frame = property(&config, "skin.path").map(PathBuf::from);
+
+    Ok(Emulator {
+        port,
+        token: token.to_owned(),
+        display: (width, height),
+        frame: frame.filter(|frame| frame.join("layout").is_file()),
+    })
+}
+
+#[cfg(target_os = "macos")]
+pub fn save_screenshot(serial: &str, path: &Path) -> io::Result<()> {
+    let sdk = sdk()?;
+    let mut command = Command::new(sdk.adb());
+    command.args(["-s", serial, "exec-out", "screencap", "-p"]);
+
+    let output = command.stdin(Stdio::null()).output()?;
+
+    if !output.stdout.starts_with(PNG) {
+        let reason = String::from_utf8_lossy(&output.stderr);
+
+        return Err(io::Error::other(match reason.trim() {
+            "" => "Android sent no picture".to_owned(),
+            reason => reason.to_owned(),
+        }));
+    }
+
+    fs::write(path, output.stdout)
+}
+
+#[cfg(target_os = "macos")]
+pub fn switch_appearance(serial: &str) -> io::Result<()> {
+    let sdk = sdk()?;
+    let mode = adb(&sdk, serial, &["shell", "cmd", "uimode", "night"])?;
+
+    let next = match mode.trim() {
+        "Night mode: yes" => "no",
+        "Night mode: no" | "Night mode: auto" => "yes",
+        other => return Err(io::Error::other(format!("Android says {other}"))),
+    };
+
+    adb(&sdk, serial, &["shell", "cmd", "uimode", "night", next]).map(drop)
+}
+
+#[cfg(target_os = "macos")]
+pub fn rotate_right(serial: &str) -> io::Result<()> {
+    let answer = adb(&sdk()?, serial, &["emu", "rotate"])?;
+
+    match answer.trim() {
+        "OK" => Ok(()),
+        other => Err(io::Error::other(format!("the emulator says {other}"))),
+    }
 }
 
 fn is_emulator(pid: &str) -> io::Result<bool> {
@@ -139,17 +285,25 @@ fn parse_running(text: &str) -> Option<Running> {
 }
 
 fn is_booted(sdk: &Sdk, serial: &str) -> io::Result<bool> {
-    let output = adb(sdk, serial, &["shell", "getprop", "sys.boot_completed"])?;
+    let question = ["shell", "getprop", "sys.boot_completed"];
 
-    Ok(output.trim() == "1")
+    match adb_within(sdk, serial, &question, STATE_WAIT_MAX) {
+        Ok(answer) => Ok(answer.trim() == "1"),
+        Err(err) if err.kind() == io::ErrorKind::TimedOut => Ok(false),
+        Err(err) => Err(err),
+    }
 }
 
 fn adb(sdk: &Sdk, serial: &str, args: &[&str]) -> io::Result<String> {
+    adb_within(sdk, serial, args, ANSWER_WAIT_MAX)
+}
+
+fn adb_within(sdk: &Sdk, serial: &str, args: &[&str], wait_max: Duration) -> io::Result<String> {
     let mut command = Command::new(sdk.adb());
     command.args(["-s", serial]).args(args);
 
-    let output = output_within(&mut command, ANSWER_WAIT_MAX)
-        .map_err(|err| io::Error::other(format!("adb: {err}")))?;
+    let output = output_within(&mut command, wait_max)
+        .map_err(|err| io::Error::new(err.kind(), format!("adb: {err}")))?;
 
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
@@ -304,6 +458,20 @@ mod tests {
         );
         assert_eq!(parse_running("port.serial=5556\n"), None);
         assert_eq!(parse_running("port.serial=x\navd.id=pixel_9\n"), None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_overlays_of_a_phone_are_found_when_off() {
+        let list = "android\n[x] com.android.internal.emulation.pixel_9\n\
+                    [ ] com.android.systemui.emulation.pixel_9\n\
+                    [ ] com.android.internal.emulation.pixel_9_pro\n--- a\n";
+
+        assert_eq!(
+            switched_off(list, "pixel_9"),
+            ["com.android.systemui.emulation.pixel_9"]
+        );
+        assert_eq!(switched_off(list, "pixel_8"), [""; 0]);
     }
 
     #[test]

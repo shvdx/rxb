@@ -1,5 +1,6 @@
 use std::{
     io,
+    path::Path,
     process::{Command, Output, Stdio},
     thread,
     time::{Duration, Instant},
@@ -17,7 +18,7 @@ pub enum Platform {
     Android,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
     Shutdown,
     Booting,
@@ -38,7 +39,7 @@ impl State {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Device {
     pub platform: Platform,
     pub udid: String,
@@ -83,11 +84,13 @@ pub fn output_within(command: &mut Command, wait_max: Duration) -> io::Result<Ou
             child.kill()?;
             child.wait()?;
 
-            let program = command.get_program().to_string_lossy();
+            let program = Path::new(command.get_program()).file_name();
+            let program = program.unwrap_or_default().to_string_lossy();
             let seconds = wait_max.as_secs();
-            return Err(io::Error::other(format!(
-                "{program} gave no answer in {seconds} s"
-            )));
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("{program} gave no answer in {seconds} s"),
+            ));
         }
 
         thread::sleep(OUTPUT_CHECK);
