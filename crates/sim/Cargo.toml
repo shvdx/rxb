@@ -1,0 +1,17 @@
+[package]
+name = "sim"
+edition = "2024"
+license-file = "../../LICENSE"
+publish = false
+
+[dependencies]
+clap.workspace = true
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+libc.workspace = true
+objc2 = { version = "0.6", features = ["disable-encoding-assertions", "exception"] }
+objc2-foundation = "0.3"
+ratatui.workspace = true
+theme = { path = "../theme" }
