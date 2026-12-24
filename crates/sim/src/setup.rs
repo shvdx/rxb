@@ -1,18 +1,14 @@
 use std::io;
 
-use clap::ValueEnum;
-
 use crate::{
-    device::{self, Device, Model, Runtime},
+    avd::{self, PHONES, Phone},
+    device::{self, Device, Platform},
     prompt::{ask, index_in, print},
+    sdk::Sdk,
+    simctl::{self, Model, Runtime},
 };
 
 const SHOWN_MAX: usize = 10;
-
-#[derive(Debug, Clone, Copy, ValueEnum)]
-pub enum Platform {
-    Ios,
-}
 
 struct Choice<'a> {
     model: &'a Model,
@@ -22,12 +18,13 @@ struct Choice<'a> {
 pub fn run(platform: Platform, name: Option<&str>) -> io::Result<()> {
     match platform {
         Platform::Ios => set_up_ios(name),
+        Platform::Android => set_up_android(name),
     }
 }
 
 fn set_up_ios(name: Option<&str>) -> io::Result<()> {
-    let models = device::models()?;
-    let mut runtimes = device::ios_runtimes()?;
+    let models = simctl::models()?;
+    let mut runtimes = simctl::ios_runtimes()?;
 
     let wanted = match name {
         Some(name) => Some(find_model(&models, name)?),
@@ -45,7 +42,7 @@ fn set_up_ios(name: Option<&str>) -> io::Result<()> {
         }
 
         download_ios()?;
-        runtimes = device::ios_runtimes()?;
+        runtimes = simctl::ios_runtimes()?;
     }
 
     if runtimes.is_empty() {
@@ -69,12 +66,12 @@ fn find_model<'a>(models: &'a [Model], name: &str) -> io::Result<&'a Model> {
 }
 
 fn download_ios() -> io::Result<()> {
-    let free_gb = device::free_bytes()? / 1_000_000_000;
+    let free_gb = simctl::free_bytes()? / 1_000_000_000;
     let question =
         format!("iOS is not installed. Download it? Several GB, {free_gb} GB free [y/N] ");
 
     match ask(&question)?.to_lowercase().as_str() {
-        "y" | "yes" => device::download_ios(),
+        "y" | "yes" => simctl::download_ios(),
         _ => Err(io::Error::other("nothing was downloaded")),
     }
 }
@@ -146,10 +143,89 @@ fn add_device(choice: &Choice, devices: &[Device]) -> io::Result<()> {
     let is_there = |device: &Device| device.is_available && device.name == *name;
 
     if !devices.iter().any(is_there) {
-        device::create(choice.model, choice.runtime)?;
+        simctl::create(choice.model, choice.runtime)?;
     }
 
+    print_ready(name)
+}
+
+fn print_ready(name: &str) -> io::Result<()> {
     print(&format!("{name} is ready: rxb sim boot \"{name}\"\n"))
+}
+
+fn set_up_android(name: Option<&str>) -> io::Result<()> {
+    let wanted = name.map(find_phone).transpose()?;
+    let sdk = Sdk::find_or_new()?;
+    let missing = sdk.missing()?;
+
+    if !missing.is_empty() {
+        download_android(&sdk, &missing)?;
+    }
+
+    let phone = match wanted {
+        Some(phone) => phone,
+        None => ask_phone(&sdk)?,
+    };
+
+    add_phone(phone, &sdk)
+}
+
+fn find_phone(name: &str) -> io::Result<&'static Phone> {
+    let is_named = |phone: &&Phone| phone.name.eq_ignore_ascii_case(name) || phone.id == name;
+
+    PHONES
+        .iter()
+        .find(is_named)
+        .ok_or_else(|| io::Error::other(format!("rxb knows no Android phone called {name}")))
+}
+
+fn download_android(sdk: &Sdk, missing: &[&str]) -> io::Result<()> {
+    let missing = missing.join(", ");
+    let free_gb = simctl::free_bytes()? / 1_000_000_000;
+    let question = format!(
+        "Missing for Android: {missing}. Downloading it from Google accepts its terms,\n\
+         https://developer.android.com/studio/terms\n\
+         Download it? Several GB, {free_gb} GB free [y/N] "
+    );
+
+    match ask(&question)?.to_lowercase().as_str() {
+        "y" | "yes" => sdk.download(),
+        _ => Err(io::Error::other("nothing was downloaded")),
+    }
+}
+
+fn ask_phone(sdk: &Sdk) -> io::Result<&'static Phone> {
+    let mut phones: Vec<&Phone> = PHONES.iter().collect();
+    phones.sort_by_key(|phone| sdk.skin(phone.id).is_none());
+
+    let lines = phones.iter().enumerate().map(|(index, phone)| {
+        let number = index + 1;
+
+        format!("  {number:>2}  {}\n", phone.name)
+    });
+    let menu: String = lines.collect();
+
+    print(&format!("Which phone?\n{menu}"))?;
+    let answer = ask("number or name [1]: ")?;
+
+    match index_in(&answer, phones.len())? {
+        Some(index) => Ok(phones[index]),
+        None => find_phone(&answer),
+    }
+}
+
+fn add_phone(phone: &Phone, sdk: &Sdk) -> io::Result<()> {
+    let is_there = |device: &Device| device.is_available && device.name == phone.name;
+
+    if !device::devices()?.iter().any(is_there) {
+        let Some(image) = sdk.newest_image()? else {
+            return Err(io::Error::other("no Android is installed"));
+        };
+
+        avd::create(phone, &image, sdk)?;
+    }
+
+    print_ready(phone.name)
 }
 
 #[cfg(test)]

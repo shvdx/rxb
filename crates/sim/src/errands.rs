@@ -6,10 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{
-    device::{self, Device},
-    turn::Turn,
-};
+use crate::{device::Device, simctl, turn::Turn};
 
 const WAIT_MAX: Duration = Duration::from_secs(10);
 const WAITING_MAX: usize = 4;
@@ -47,9 +44,9 @@ pub struct Errands {
 impl Errand {
     fn run(self, udid: &str, name: &str) -> io::Result<Done> {
         match self {
-            Errand::Screenshot => device::save_screenshot(udid, name)?,
-            Errand::Rotation => device::rotate_right(udid)?,
-            Errand::Appearance => device::switch_appearance(udid)?,
+            Errand::Screenshot => simctl::save_screenshot(udid, name)?,
+            Errand::Rotation => simctl::rotate_right(udid)?,
+            Errand::Appearance => simctl::switch_appearance(udid)?,
             Errand::Direction => {}
         }
 
@@ -57,7 +54,7 @@ impl Errand {
             Errand::Screenshot => Done::Saved,
             Errand::Appearance => Done::Switched,
             Errand::Rotation | Errand::Direction => {
-                Done::Turned(Turn::of_device(device::orientation(udid)?))
+                Done::Turned(Turn::of_device(simctl::orientation(udid)?))
             }
         })
     }

@@ -7,8 +7,8 @@ use std::{
 };
 
 use crate::{
-    device,
     keys::{self, Kind, Stroke},
+    simctl,
 };
 
 const COPY_WAIT_MAX: Duration = Duration::from_secs(5);
@@ -131,7 +131,7 @@ fn copy(udid: &str, text: String, now: Instant) -> Copying {
     let (sender, result) = mpsc::channel();
 
     thread::spawn(move || {
-        let _ = sender.send(device::set_clipboard(&udid, &text));
+        let _ = sender.send(simctl::set_clipboard(&udid, &text));
     });
 
     Copying {

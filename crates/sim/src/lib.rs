@@ -2,11 +2,13 @@
 mod accessibility;
 #[cfg(target_os = "macos")]
 mod act;
+mod avd;
 #[cfg(target_os = "macos")]
 mod canvas;
 mod device;
 #[cfg(target_os = "macos")]
 mod elements;
+mod emulator;
 #[cfg(target_os = "macos")]
 mod errands;
 #[cfg(target_os = "macos")]
@@ -28,7 +30,9 @@ mod prompt;
 mod reduced;
 #[cfg(target_os = "macos")]
 mod screen;
+mod sdk;
 mod setup;
+mod simctl;
 #[cfg(target_os = "macos")]
 mod skin;
 #[cfg(target_os = "macos")]
@@ -44,11 +48,11 @@ use std::io::{self, IsTerminal, Write};
 
 use clap::{Args, Subcommand};
 
-use device::{Device, State};
+use device::{Device, Platform, State};
 use prompt::{ask, index_in, print};
-use setup::Platform;
 
-const NO_DEVICES: &str = "no simulator can run yet, set one up with: rxb sim setup ios";
+const NO_DEVICES: &str = "no simulator can run yet, set one up with: \
+    rxb sim setup ios, or: rxb sim setup android";
 const ALL_RUNNING: &str = "every simulator is running already";
 const NONE_RUNNING: &str = "no simulator is running";
 const BOOT_FIRST: &str = "no simulator is running, start one with: rxb sim boot";
@@ -160,7 +164,7 @@ fn running(devices: &[Device], on: On) -> io::Result<&Device> {
         let device = find(devices, &name)?;
 
         return match device.state {
-            State::Booted => Ok(device),
+            State::Booted => only_ios(device),
             _ => Err(io::Error::other(format!("{} isn't running", device.name))),
         };
     }
@@ -169,7 +173,7 @@ fn running(devices: &[Device], on: On) -> io::Result<&Device> {
     let booted: Vec<&Device> = booted.collect();
 
     match booted.as_slice() {
-        [device] => Ok(device),
+        [device] => only_ios(device),
         [] => Err(io::Error::other(BOOT_FIRST)),
         several => {
             let lines = several
@@ -181,6 +185,16 @@ fn running(devices: &[Device], on: On) -> io::Result<&Device> {
                 "several simulators are running, pick one with --device:{lines}"
             )))
         }
+    }
+}
+
+fn only_ios(device: &Device) -> io::Result<&Device> {
+    match device.platform {
+        Platform::Ios => Ok(device),
+        Platform::Android => Err(io::Error::other(format!(
+            "{} runs Android, rxb can't show or touch its screen yet",
+            device.name
+        ))),
     }
 }
 
@@ -269,6 +283,9 @@ fn menu(devices: &[&Device]) -> String {
     let widths = devices.iter().map(|device| device.name.chars().count());
     let name_width = widths.max().unwrap_or(0);
 
+    let widths = devices.iter().map(|device| device.runtime.chars().count());
+    let runtime_width = widths.max().unwrap_or(0);
+
     let lines = devices.iter().enumerate().map(|(index, device)| {
         let number = index + 1;
         let state = match &device.state {
@@ -276,11 +293,9 @@ fn menu(devices: &[&Device]) -> String {
             state => state.label(),
         };
 
-        let name = &device.name;
-        let line = format!(
-            "  {number:>2}  {name:<name_width$}   {}   {state}",
-            device.runtime
-        );
+        let (name, runtime) = (&device.name, &device.runtime);
+        let line =
+            format!("  {number:>2}  {name:<name_width$}   {runtime:<runtime_width$}   {state}");
 
         format!("{}\n", line.trim_end())
     });
@@ -323,6 +338,8 @@ fn several_error(devices: &[&Device]) -> io::Error {
 }
 
 fn open(device: &Device) -> io::Result<()> {
+    only_ios(device)?;
+
     if device.state == State::Shutdown {
         boot(device)?;
     }
@@ -333,7 +350,7 @@ fn open(device: &Device) -> io::Result<()> {
 fn boot_and_show(device: &Device) -> io::Result<()> {
     boot(device)?;
 
-    if io::stdout().is_terminal() {
+    if device.platform == Platform::Ios && io::stdout().is_terminal() {
         show(device)
     } else {
         Ok(())
@@ -360,14 +377,13 @@ fn boot(device: &Device) -> io::Result<()> {
         );
     }
 
-    device::boot(device)?;
+    if device.platform == Platform::Android {
+        print(&format!("{} is booting\n", device.name))?;
+    }
 
-    writeln!(
-        io::stdout(),
-        "{} is booted, id {}",
-        device.name,
-        device.udid
-    )
+    let id = device::boot(device)?;
+
+    writeln!(io::stdout(), "{} is booted, id {id}", device.name)
 }
 
 fn shut_down(device: &Device) -> io::Result<()> {
@@ -386,6 +402,7 @@ mod tests {
 
     fn device(udid: &str, name: &str, runtime: &str, state: State) -> Device {
         Device {
+            platform: Platform::Ios,
             udid: udid.to_owned(),
             name: name.to_owned(),
             runtime: runtime.to_owned(),
@@ -458,11 +475,18 @@ iOS 27.2
     #[test]
     fn the_menu_shows_a_state_only_when_it_is_not_shut_down() {
         let devices = devices();
-        let menu = menu(&[&devices[1], &devices[0]]);
+        let mut pixel = device("emulator-5554", "Pixel 9", "Android 16", State::Booted);
+        pixel.platform = Platform::Android;
+        let menu = menu(&[&devices[1], &devices[0], &pixel]);
+        let lines: Vec<&str> = menu.lines().collect();
 
         assert_eq!(
-            menu,
-            "   1  iPad mini (A17 Pro)   iOS 18.5\n   2  iPhone 16             iOS 18.5   booted\n"
+            lines,
+            [
+                "   1  iPad mini (A17 Pro)   iOS 18.5",
+                "   2  iPhone 16             iOS 18.5     booted",
+                "   3  Pixel 9               Android 16   booted",
+            ]
         );
     }
 
