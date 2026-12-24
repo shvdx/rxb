@@ -1,0 +1,171 @@
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+use crate::{
+    android::{
+        emulator::{adb, parse_running, running_texts, sdk, unreadable},
+        sdk::{Sdk, property},
+    },
+    common::device::{Device, Platform},
+};
+
+const PNG: &[u8] = b"\x89PNG";
+
+pub struct Emulator {
+    pub port: u16,
+    pub token: String,
+    pub display: (u32, u32),
+    pub frame: Option<PathBuf>,
+}
+
+pub fn find(device: &Device) -> io::Result<Emulator> {
+    assert!(device.platform == Platform::Android);
+
+    for (pid, text) in running_texts()? {
+        let is_it = parse_running(&pid, &text).is_some_and(|running| running.serial == device.udid);
+
+        if is_it {
+            let emulator = read_emulator(&text)
+                .map_err(|err| io::Error::other(format!("{}: {err}", device.name)))?;
+
+            if let Some(frame) = &emulator.frame {
+                make_room_for_camera(&device.udid, frame)?;
+            }
+
+            return Ok(emulator);
+        }
+    }
+
+    Err(io::Error::other(format!("{} isn't running", device.name)))
+}
+
+fn read_emulator(text: &str) -> io::Result<Emulator> {
+    let port = property(text, "grpc.port").and_then(|port| port.parse().ok());
+    let token = property(text, "grpc.token").filter(|token| !token.is_empty());
+
+    let (Some(port), Some(token)) = (port, token) else {
+        return Err(io::Error::other(
+            "it was started by another program, shut it down and boot it with rxb",
+        ));
+    };
+
+    let folder = Path::new(property(text, "avd.dir").unwrap_or_default());
+    let path = folder.join("config.ini");
+    let config = fs::read_to_string(&path).map_err(|err| unreadable(&path, &err))?;
+
+    let side = |name: &str| property(&config, name).and_then(|side| side.parse::<u32>().ok());
+    let (width, height) = (side("hw.lcd.width"), side("hw.lcd.height"));
+
+    let (Some(width @ 1..), Some(height @ 1..)) = (width, height) else {
+        return Err(io::Error::other("its config.ini has no screen size"));
+    };
+
+    Ok(Emulator {
+        port,
+        token: token.to_owned(),
+        display: (width, height),
+        frame: find_frame(&config, &sdk()?),
+    })
+}
+
+fn find_frame(config: &str, sdk: &Sdk) -> Option<PathBuf> {
+    let own = property(config, "skin.path").map(PathBuf::from);
+    let own = own.filter(|frame| frame.join("layout").is_file());
+
+    own.or_else(|| sdk.skin(property(config, "hw.device.name")?))
+}
+
+fn make_room_for_camera(serial: &str, frame: &Path) -> io::Result<()> {
+    let sdk = sdk()?;
+    let id = frame.file_name().unwrap_or_default().to_string_lossy();
+    let overlays = adb(&sdk, serial, &["shell", "cmd", "overlay", "list"])?;
+
+    for overlay in switched_off(&overlays, &id) {
+        let enable = ["shell", "cmd", "overlay", "enable", "--user", "0", overlay];
+
+        adb(&sdk, serial, &enable)?;
+    }
+
+    Ok(())
+}
+
+fn switched_off<'a>(overlays: &'a str, id: &str) -> Vec<&'a str> {
+    let ending = format!(".emulation.{id}");
+    let names = overlays
+        .lines()
+        .filter_map(|line| line.strip_prefix("[ ] "));
+
+    names
+        .map(str::trim)
+        .filter(|name| name.starts_with("com.android.") && name.ends_with(&ending))
+        .collect()
+}
+
+pub fn shell(serial: &str) -> io::Result<Command> {
+    let mut command = Command::new(sdk()?.adb());
+    command.args(["-s", serial, "shell", "-T"]);
+
+    Ok(command)
+}
+
+pub fn save_screenshot(serial: &str, path: &Path) -> io::Result<()> {
+    let sdk = sdk()?;
+    let mut command = Command::new(sdk.adb());
+    command.args(["-s", serial, "exec-out", "screencap", "-p"]);
+
+    let output = command.stdin(Stdio::null()).output()?;
+
+    if !output.stdout.starts_with(PNG) {
+        let reason = String::from_utf8_lossy(&output.stderr);
+
+        return Err(io::Error::other(match reason.trim() {
+            "" => "Android sent no picture".to_owned(),
+            reason => reason.to_owned(),
+        }));
+    }
+
+    fs::write(path, output.stdout)
+}
+
+pub fn switch_appearance(serial: &str) -> io::Result<()> {
+    let sdk = sdk()?;
+    let mode = adb(&sdk, serial, &["shell", "cmd", "uimode", "night"])?;
+
+    let next = match mode.trim() {
+        "Night mode: yes" => "no",
+        "Night mode: no" | "Night mode: auto" => "yes",
+        other => return Err(io::Error::other(format!("Android says {other}"))),
+    };
+
+    adb(&sdk, serial, &["shell", "cmd", "uimode", "night", next]).map(drop)
+}
+
+pub fn rotate_right(serial: &str) -> io::Result<()> {
+    let answer = adb(&sdk()?, serial, &["emu", "rotate"])?;
+
+    match answer.trim() {
+        "OK" => Ok(()),
+        other => Err(io::Error::other(format!("the emulator says {other}"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_overlays_of_a_phone_are_found_when_off() {
+        let list = "android\n[x] com.android.internal.emulation.pixel_9\n\
+                    [ ] com.android.systemui.emulation.pixel_9\n\
+                    [ ] com.android.internal.emulation.pixel_9_pro\n--- a\n";
+
+        assert_eq!(
+            switched_off(list, "pixel_9"),
+            ["com.android.systemui.emulation.pixel_9"]
+        );
+        assert_eq!(switched_off(list, "pixel_8"), [""; 0]);
+    }
+}

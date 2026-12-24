@@ -1,0 +1,332 @@
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
+use std::{
+    env, fs, io,
+    net::{Ipv4Addr, TcpListener},
+    path::PathBuf,
+    process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+use crate::{
+    android::{
+        emulator::{
+            ANSWER_WAIT_MAX, Running, adb, is_booted, is_emulator, running, sdk, unreadable,
+        },
+        sdk::Sdk,
+    },
+    common::{
+        device::{Device, Platform, State, output_within},
+        prompt::print,
+    },
+};
+
+const WAKE_WAIT_MAX: Duration = Duration::from_secs(10);
+const BOOT_WAIT_MAX: Duration = Duration::from_secs(180);
+const SHUTDOWN_WAIT_MAX: Duration = Duration::from_secs(30);
+const NEXT_CHECK: Duration = Duration::from_millis(300);
+
+const PORT_MIN: u16 = 5554;
+const PORT_MAX: u16 = 5584;
+const GRPC_OFFSET: u16 = 3000;
+
+const SAVED_STATE: &str = "Successfully loaded snapshot";
+
+struct Started {
+    child: Child,
+    serial: String,
+    _claim: fs::File,
+}
+
+pub fn boot(device: &Device) -> io::Result<String> {
+    assert!(device.platform == Platform::Android);
+    assert!(device.is_available);
+
+    let sdk = sdk()?;
+    let name = &device.name;
+
+    let avd = if device.state == State::Shutdown {
+        let avd = device.udid.clone();
+        let mut started = start(&sdk, &avd, &[])?;
+
+        if wakes_up(
+            name,
+            &sdk,
+            (&avd, &started.serial),
+            Some(&mut started.child),
+        )? {
+            return Ok(started.serial);
+        }
+
+        started.child.kill()?;
+        started.child.wait()?;
+
+        avd
+    } else {
+        let running = running_as(device)?;
+
+        if wakes_up(name, &sdk, (&running.avd, &running.serial), None)? {
+            return Ok(running.serial);
+        }
+
+        stop(&running)?;
+
+        running.avd
+    };
+
+    print(&format!(
+        "{name} doesn't wake up from its saved state, starting it fresh\n"
+    ))?;
+
+    let mut started = start(&sdk, &avd, &["-no-snapshot-load"])?;
+
+    match wakes_up(
+        name,
+        &sdk,
+        (&avd, &started.serial),
+        Some(&mut started.child),
+    )? {
+        true => Ok(started.serial),
+        false => Err(io::Error::other(format!("{name} doesn't start"))),
+    }
+}
+
+fn start(sdk: &Sdk, avd: &str, more: &[&str]) -> io::Result<Started> {
+    wait_until_gone(avd)?;
+
+    let (port, claim) = claim_port()?;
+
+    let log_path = log_path(avd);
+    let log = fs::File::create(&log_path).map_err(|err| unreadable(&log_path, &err))?;
+
+    let mut command = Command::new(sdk.emulator());
+    command
+        .args(["-avd", avd, "-no-window", "-no-audio", "-no-boot-anim"])
+        .args(["-gpu", "host", "-port", &port.to_string()])
+        .args(["-grpc", &(port + GRPC_OFFSET).to_string()])
+        .arg("-grpc-use-token")
+        .args(more)
+        .stdin(Stdio::null())
+        .stdout(log.try_clone()?)
+        .stderr(log);
+
+    #[cfg(unix)]
+    command.process_group(0);
+
+    let child = command
+        .spawn()
+        .map_err(|err| io::Error::other(format!("could not run the emulator: {err}")))?;
+
+    Ok(Started {
+        child,
+        serial: format!("emulator-{port}"),
+        _claim: claim,
+    })
+}
+
+fn wait_until_gone(avd: &str) -> io::Result<()> {
+    let started_at = Instant::now();
+
+    while started_at.elapsed() < SHUTDOWN_WAIT_MAX {
+        let mut command = Command::new("ps");
+        let output = output_within(command.args(["-Axww", "-o", "args="]), ANSWER_WAIT_MAX)?;
+
+        if !runs(&String::from_utf8_lossy(&output.stdout), avd) {
+            break;
+        }
+
+        thread::sleep(NEXT_CHECK);
+    }
+
+    Ok(())
+}
+
+fn runs(processes: &str, avd: &str) -> bool {
+    let mut emulators = processes
+        .lines()
+        .filter(|line| line.contains("qemu-system"));
+
+    emulators.any(|line| {
+        let mut words = line.split_whitespace();
+
+        words.any(|word| word == "-avd") && words.next() == Some(avd)
+    })
+}
+
+fn claim_port() -> io::Result<(u16, fs::File)> {
+    let is_free = |port: u16| TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok();
+
+    for port in (PORT_MIN..=PORT_MAX).step_by(2) {
+        let path = env::temp_dir().join(format!("rxb-emulator-{port}.lock"));
+        let claim = fs::File::create(&path).map_err(|err| unreadable(&path, &err))?;
+
+        if claim.try_lock().is_ok()
+            && is_free(port)
+            && is_free(port + 1)
+            && is_free(port + GRPC_OFFSET)
+        {
+            return Ok((port, claim));
+        }
+    }
+
+    Err(io::Error::other("too many emulators are running"))
+}
+
+fn log_path(avd: &str) -> PathBuf {
+    env::temp_dir().join(format!("rxb-emulator-{avd}.log"))
+}
+
+fn wakes_up(
+    name: &str,
+    sdk: &Sdk,
+    (avd, serial): (&str, &str),
+    mut child: Option<&mut Child>,
+) -> io::Result<bool> {
+    let started_at = Instant::now();
+    let is_it = |running: &Running| running.avd == avd && running.serial == serial;
+
+    while started_at.elapsed() < BOOT_WAIT_MAX {
+        if let Some(child) = &mut child
+            && let Some(status) = child.try_wait()?
+        {
+            let reason = failure_in(&read_log(avd)).unwrap_or(status.to_string());
+
+            return Err(io::Error::other(format!("{name}: {reason}")));
+        }
+
+        if let Some(running) = running()?.into_iter().find(is_it) {
+            if is_booted(sdk, serial)? {
+                return Ok(true);
+            }
+
+            if started_at.elapsed() >= WAKE_WAIT_MAX && was_saved(&running) {
+                return Ok(false);
+            }
+        } else if child.is_none() {
+            return Ok(false);
+        }
+
+        thread::sleep(NEXT_CHECK);
+    }
+
+    Err(io::Error::other(format!(
+        "{name} is still booting after {} s",
+        BOOT_WAIT_MAX.as_secs()
+    )))
+}
+
+fn read_log(avd: &str) -> String {
+    let log = fs::read(log_path(avd)).unwrap_or_default();
+
+    String::from_utf8_lossy(&log).into_owned()
+}
+
+fn failure_in(log: &str) -> Option<String> {
+    let messages = |level: &str| {
+        let lines = log.lines().filter_map(|line| line.split_once('|'));
+        let mut lines = lines.filter(|(found, _)| found.trim() == level);
+
+        lines.next().map(|(_, message)| message.trim().to_owned())
+    };
+
+    messages("FATAL").or_else(|| messages("ERROR"))
+}
+
+fn was_saved(running: &Running) -> bool {
+    has_loaded(&read_log(&running.avd), &running.pid)
+}
+
+fn has_loaded(log: &str, pid: &str) -> bool {
+    log.contains(&format!("pid_{pid}.ini")) && log.contains(SAVED_STATE)
+}
+
+fn running_as(device: &Device) -> io::Result<Running> {
+    let mut all = running()?.into_iter();
+
+    all.find(|running| running.serial == device.udid)
+        .ok_or_else(|| io::Error::other(format!("{} shut down", device.name)))
+}
+
+fn stop(frozen: &Running) -> io::Result<()> {
+    if !is_emulator(&frozen.pid)? {
+        return Ok(());
+    }
+
+    let started_at = Instant::now();
+    Command::new("kill").args(["-9", &frozen.pid]).status()?;
+
+    while is_emulator(&frozen.pid)? {
+        if started_at.elapsed() >= SHUTDOWN_WAIT_MAX {
+            return Err(io::Error::other(format!("could not stop {}", frozen.avd)));
+        }
+
+        thread::sleep(NEXT_CHECK);
+    }
+
+    Ok(())
+}
+
+pub fn shut_down(device: &Device) -> io::Result<()> {
+    assert!(device.platform == Platform::Android);
+    assert!(device.state != State::Shutdown);
+
+    let answer = adb(&sdk()?, &device.udid, &["emu", "kill"])?;
+    let started_at = Instant::now();
+
+    while started_at.elapsed() < SHUTDOWN_WAIT_MAX {
+        let is_there = |running: &Running| running.serial == device.udid;
+
+        if !running()?.iter().any(is_there) {
+            return Ok(());
+        }
+
+        thread::sleep(NEXT_CHECK);
+    }
+
+    Err(io::Error::other(format!(
+        "{} doesn't shut down: {}",
+        device.name,
+        answer.trim()
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_state_counts_only_for_its_own_emulator() {
+        let log = "Advertising in: /running/pid_42.ini\n\
+                   Successfully loaded snapshot 'default_boot' using 604 ms\n";
+
+        assert!(has_loaded(log, "42"));
+        assert!(!has_loaded(log, "4"));
+        assert!(!has_loaded("Advertising in: /running/pid_42.ini\n", "42"));
+        assert!(!has_loaded("", "42"));
+    }
+
+    #[test]
+    fn an_emulator_is_found_by_its_whole_name() {
+        let processes = "zsh -avd pixel_8\n/sdk/qemu-system-aarch64-headless -avd pixel_9_pro -x\n";
+
+        assert!(runs(processes, "pixel_9_pro"));
+        assert!(!runs(processes, "pixel_9"));
+        assert!(!runs(processes, "pixel_8"));
+    }
+
+    #[test]
+    fn a_failed_start_says_the_worst_reason() {
+        let log = "INFO | a\nERROR        | no space\nFATAL | Running multiple emulators | x\n";
+
+        assert_eq!(
+            failure_in(log).as_deref(),
+            Some("Running multiple emulators | x")
+        );
+        assert_eq!(
+            failure_in("ERROR | no space\n").as_deref(),
+            Some("no space")
+        );
+        assert_eq!(failure_in("INFO | fine\n"), None);
+    }
+}
