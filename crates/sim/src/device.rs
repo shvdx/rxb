@@ -1,8 +1,8 @@
 use std::{
-    io,
+    io::{self, Read},
     path::Path,
     process::{Command, Output, Stdio},
-    thread,
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
@@ -11,6 +11,8 @@ use clap::ValueEnum;
 use crate::{emulator, simctl};
 
 const OUTPUT_CHECK: Duration = Duration::from_millis(10);
+
+type Reading = JoinHandle<io::Result<Vec<u8>>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Platform {
@@ -79,7 +81,14 @@ pub fn output_within(command: &mut Command, wait_max: Duration) -> io::Result<Ou
         .stderr(Stdio::piped())
         .spawn()?;
 
-    while child.try_wait()?.is_none() {
+    let stdout = child.stdout.take().map(read_all);
+    let stderr = child.stderr.take().map(read_all);
+
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+
         if started_at.elapsed() >= wait_max {
             child.kill()?;
             child.wait()?;
@@ -94,7 +103,46 @@ pub fn output_within(command: &mut Command, wait_max: Duration) -> io::Result<Ou
         }
 
         thread::sleep(OUTPUT_CHECK);
+    };
+
+    let read = |reader: Option<Reading>| reader.and_then(|reader| reader.join().ok());
+
+    Ok(Output {
+        status,
+        stdout: read(stdout).unwrap_or(Ok(Vec::new()))?,
+        stderr: read(stderr).unwrap_or(Ok(Vec::new()))?,
+    })
+}
+
+fn read_all(mut pipe: impl Read + Send + 'static) -> Reading {
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        pipe.read_to_end(&mut bytes)?;
+
+        Ok(bytes)
+    })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_output_is_read_whole() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "head -c 300000 /dev/zero; echo no >&2; exit 3"]);
+
+        let output = output_within(&mut command, Duration::from_secs(20)).unwrap();
+        assert_eq!(output.stdout.len(), 300_000);
+        assert_eq!(output.stderr, b"no\n");
+        assert_eq!(output.status.code(), Some(3));
     }
 
-    child.wait_with_output()
+    #[test]
+    fn a_silent_command_is_stopped() {
+        let mut command = Command::new("sleep");
+        let err = output_within(command.arg("20"), Duration::from_millis(50)).unwrap_err();
+
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    }
 }

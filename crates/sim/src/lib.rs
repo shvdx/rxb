@@ -349,10 +349,15 @@ fn several_error(devices: &[&Device]) -> io::Error {
 }
 
 fn open(device: &Device) -> io::Result<()> {
-    if device.state == State::Shutdown {
-        show(&boot(device)?)
-    } else {
+    let is_ready = match device.platform {
+        Platform::Ios => device.state != State::Shutdown,
+        Platform::Android => device.state == State::Booted,
+    };
+
+    if is_ready {
         show(device)
+    } else {
+        show(&boot(device)?)
     }
 }
 
