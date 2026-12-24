@@ -5,6 +5,8 @@ pub mod act;
 #[cfg(target_os = "macos")]
 pub mod elements;
 #[cfg(target_os = "macos")]
+pub mod frame;
+#[cfg(target_os = "macos")]
 pub mod hid;
 #[cfg(target_os = "macos")]
 pub mod objc;

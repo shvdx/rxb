@@ -24,10 +24,10 @@ use crate::{
     common::{
         finger::Point,
         picture::{ImageBuffer, rotate, to_rgb, vImageScale_ARGB8888},
-        skin::Model,
         turn::Turn,
     },
     ios::{
+        frame::Model,
         hid::Hid,
         objc::{
             Object, caught, description, items, load, missing, new_queue, responds, text_of,

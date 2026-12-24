@@ -1,7 +1,7 @@
 use std::{io, time::Duration};
 
 use crate::{
-    android::{droid::Droid, emulator::Emulator},
+    android::{self, droid::Droid, emulator::Emulator},
     common::{
         device::{Device, Platform},
         finger::{Point, Touch},
@@ -10,7 +10,7 @@ use crate::{
         turn::Turn,
         typist::Clipboard,
     },
-    ios::{hid::Hid, screen::Screen, simctl},
+    ios::{self, hid::Hid, screen::Screen, simctl},
 };
 
 pub enum Phone {
@@ -35,9 +35,9 @@ impl Phone {
 
     pub fn skin(&self) -> io::Result<Skin> {
         match self {
-            Phone::Ios { screen, .. } => Skin::load(&screen.model()?),
+            Phone::Ios { screen, .. } => ios::frame::skin(&screen.model()?),
             Phone::Android { emulator, .. } => {
-                Skin::of_android(emulator.display, emulator.frame.as_deref())
+                android::frame::skin(emulator.display, emulator.frame.as_deref())
             }
         }
     }

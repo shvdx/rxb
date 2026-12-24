@@ -1,19 +1,10 @@
-use std::{
-    fs, io,
-    path::{Path, PathBuf},
+use std::io;
+
+use crate::common::{
+    canvas::{Artwork, Canvas, Color, Rect},
+    turn::Turn,
 };
 
-use serde_json::Value;
-
-use crate::{
-    android::pixel,
-    common::{
-        canvas::{Artwork, Canvas, Color, Rect},
-        turn::Turn,
-    },
-};
-
-const FRAMES: &str = "/Library/Developer/DeviceKit/Chrome";
 const BUTTON_LIGHT: f64 = 0.25;
 const BUTTON_REACH: f64 = 8.0;
 
@@ -22,33 +13,6 @@ const PLAIN_RIM: f64 = 0.2;
 const PLAIN_CORNER: f64 = 0.055;
 const GLASS_EDGE: f64 = 1.0;
 const RIM_COLOR: Color = (72, 72, 76);
-
-const TILES: [&str; 8] = [
-    "topLeft",
-    "top",
-    "topRight",
-    "left",
-    "right",
-    "bottomLeft",
-    "bottom",
-    "bottomRight",
-];
-
-pub struct Model {
-    pub frame_id: String,
-    pub mask: Option<PathBuf>,
-
-    pub width: f64,
-    pub height: f64,
-    pub scale: f64,
-}
-
-struct Edges {
-    top: f64,
-    left: f64,
-    bottom: f64,
-    right: f64,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Usage {
@@ -73,39 +37,39 @@ pub const POWER: Usage = Usage {
     is_switch: false,
 };
 
-struct Button {
-    usage: Usage,
-    artwork: Artwork,
-    place: Rect,
+pub struct Button {
+    pub usage: Usage,
+    pub artwork: Artwork,
+    pub place: Rect,
 
-    pressed_artwork: Artwork,
-    pressed_place: Rect,
+    pub pressed_artwork: Artwork,
+    pub pressed_place: Rect,
 
-    is_on_top: bool,
-    is_pressed_under: bool,
+    pub is_on_top: bool,
+    pub is_pressed_under: bool,
 }
 
-enum Shell {
+pub enum Shell {
     Tiles(Vec<Artwork>),
     Whole(Artwork),
     Plain,
 }
 
-enum Hole {
+pub enum Hole {
     Square,
     Masked(Artwork),
     Rounded { corner: f64, cover: Option<Artwork> },
 }
 
 pub struct Skin {
-    shell: Shell,
-    buttons: Vec<Button>,
-    hole: Hole,
+    pub shell: Shell,
+    pub buttons: Vec<Button>,
+    pub hole: Hole,
 
-    body: Rect,
-    screen: Rect,
-    size: (f64, f64),
-    scale_max: f64,
+    pub body: Rect,
+    pub screen: Rect,
+    pub size: (f64, f64),
+    pub scale_max: f64,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -130,101 +94,7 @@ impl Position {
 }
 
 impl Skin {
-    pub fn load(model: &Model) -> io::Result<Skin> {
-        assert!(model.scale > 0.0);
-
-        let name = model.frame_id.rsplit('.').next().unwrap_or_default();
-        let folder = Path::new(FRAMES).join(format!("{name}.devicechrome/Contents/Resources"));
-        let frame = read_frame(&folder.join("chrome.json"))?;
-
-        let images = &frame["images"];
-        let sizing = &images["sizing"];
-        let border = Edges {
-            top: number(sizing, "topHeight")?,
-            left: number(sizing, "leftWidth")?,
-            bottom: number(sizing, "bottomHeight")?,
-            right: number(sizing, "rightWidth")?,
-        };
-
-        let padding = &images["devicePadding"];
-        let margin = Edges {
-            top: number(padding, "top")?,
-            left: number(padding, "left")?,
-            bottom: number(padding, "bottom")?,
-            right: number(padding, "right")?,
-        };
-
-        let screen = Rect {
-            x: margin.left + border.left,
-            y: margin.top + border.top,
-            width: model.width / model.scale,
-            height: model.height / model.scale,
-        };
-        let body = Rect {
-            x: margin.left,
-            y: margin.top,
-            width: border.left + screen.width + border.right,
-            height: border.top + screen.height + border.bottom,
-        };
-        let size = (
-            margin.left + body.width + margin.right,
-            margin.top + body.height + margin.bottom,
-        );
-
-        Ok(Skin {
-            shell: Shell::Tiles(read_tiles(&folder, images)?),
-            buttons: read_buttons(&folder, &frame, size)?,
-            hole: match &model.mask {
-                Some(mask) => Hole::Masked(Artwork::open(mask)?),
-                None => Hole::Square,
-            },
-
-            body,
-            screen,
-            size,
-            scale_max: model.scale,
-        })
-    }
-
-    pub fn of_android(display: (u32, u32), frame: Option<&Path>) -> io::Result<Skin> {
-        let display = (f64::from(display.0), f64::from(display.1));
-        let frame = frame.map(pixel::read).transpose()?;
-
-        match frame.filter(|frame| frame.display == display) {
-            Some(frame) => Skin::pixel(&frame),
-            None => Ok(Skin::plain(display)),
-        }
-    }
-
-    fn pixel(frame: &pixel::Frame) -> io::Result<Skin> {
-        let cover = frame.mask.as_deref().map(Artwork::open_image);
-
-        Ok(Skin {
-            shell: Shell::Whole(Artwork::open_image(&frame.back)?),
-            buttons: Vec::new(),
-            hole: Hole::Rounded {
-                corner: frame.corner,
-                cover: cover.transpose()?,
-            },
-
-            body: Rect {
-                x: 0.0,
-                y: 0.0,
-                width: frame.size.0,
-                height: frame.size.1,
-            },
-            screen: Rect {
-                x: frame.at.0,
-                y: frame.at.1,
-                width: frame.display.0,
-                height: frame.display.1,
-            },
-            size: frame.size,
-            scale_max: 1.0,
-        })
-    }
-
-    fn plain((width, height): (f64, f64)) -> Skin {
+    pub fn plain((width, height): (f64, f64)) -> Skin {
         let border = (width.min(height) * PLAIN_BORDER).round();
         let size = (width + 2.0 * border, height + 2.0 * border);
 
@@ -424,113 +294,8 @@ impl Skin {
     }
 }
 
-fn read_frame(path: &Path) -> io::Result<Value> {
-    let unreadable = |reason: String| {
-        io::Error::other(format!(
-            "could not read the device frame {}: {reason}",
-            path.display()
-        ))
-    };
-    let text = fs::read(path).map_err(|err| unreadable(err.to_string()))?;
-
-    serde_json::from_slice(&text).map_err(|err| unreadable(err.to_string()))
-}
-
-fn read_tiles(folder: &Path, images: &Value) -> io::Result<Vec<Artwork>> {
-    let tiles = TILES.iter().map(|tile| open_pdf(folder, images, tile));
-
-    tiles.collect()
-}
-
-fn read_buttons(folder: &Path, frame: &Value, size: (f64, f64)) -> io::Result<Vec<Button>> {
-    let Some(inputs) = frame["inputs"].as_array() else {
-        return Err(incomplete("inputs"));
-    };
-
-    let buttons = inputs.iter().map(|input| {
-        let artwork = open_pdf(folder, input, "image")?;
-        let pressed_artwork = open_pdf(folder, input, "imageDown")?;
-        let offsets = &input["offsets"];
-        let raised = match &offsets["rollover"] {
-            Value::Null => &offsets["normal"],
-            raised => raised,
-        };
-
-        Ok(Button {
-            usage: Usage {
-                page: whole_number(input, "usagePage")?,
-                code: whole_number(input, "usage")?,
-                is_switch: input["type"] == "switch",
-            },
-            place: button_place(input, raised, artwork.size(), size)?,
-            artwork,
-
-            pressed_place: button_place(input, &offsets["normal"], pressed_artwork.size(), size)?,
-            pressed_artwork,
-
-            is_on_top: input["onTop"].as_bool().unwrap_or(false),
-            is_pressed_under: input["imageDownDrawMode"] == "compositeUnder",
-        })
-    });
-
-    buttons.collect()
-}
-
-fn button_place(
-    input: &Value,
-    offset: &Value,
-    button: (f64, f64),
-    size: (f64, f64),
-) -> io::Result<Rect> {
-    let (x, y) = (number(offset, "x")?, number(offset, "y")?);
-
-    let room = (size.0 - button.0, size.1 - button.1);
-    let along = |room: f64| match input["align"].as_str() {
-        Some("trailing") => room,
-        Some("center") => room / 2.0,
-        _ => 0.0,
-    };
-
-    let (x, y) = match input["anchor"].as_str() {
-        Some("left") => (x, y + along(room.1)),
-        Some("right") => (x + room.0, y + along(room.1)),
-        Some("top") => (x + along(room.0), y),
-        Some("bottom") => (x + along(room.0), y + size.1),
-        _ => return Err(incomplete("anchor")),
-    };
-
-    Ok(Rect {
-        x,
-        y,
-        width: button.0,
-        height: button.1,
-    })
-}
-
-fn open_pdf(folder: &Path, entry: &Value, key: &str) -> io::Result<Artwork> {
-    let name = entry[key].as_str().ok_or_else(|| incomplete(key))?;
-
-    Artwork::open(&folder.join(format!("{name}.pdf")))
-}
-
-fn number(entry: &Value, key: &str) -> io::Result<f64> {
-    entry[key].as_f64().ok_or_else(|| incomplete(key))
-}
-
-fn whole_number(entry: &Value, key: &str) -> io::Result<u32> {
-    let number = entry[key].as_u64().ok_or_else(|| incomplete(key))?;
-
-    u32::try_from(number).map_err(|_| incomplete(key))
-}
-
-fn incomplete(key: &str) -> io::Error {
-    io::Error::other(format!("the device frame has no {key}"))
-}
-
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
 
     #[test]
@@ -552,21 +317,5 @@ mod tests {
 
         assert_eq!(left.x + left.width, right.x);
         assert_eq!(left.x.fract(), 0.0);
-    }
-
-    #[test]
-    fn buttons_sit_on_their_side() {
-        let place = |anchor: &str, align: &str, x: f64, y: f64| {
-            let input = json!({"anchor": anchor, "align": align});
-            let offset = json!({"x": x, "y": y});
-            let rect = button_place(&input, &offset, (16.0, 64.0), (400.0, 900.0)).unwrap();
-
-            (rect.x, rect.y)
-        };
-
-        assert_eq!(place("left", "leading", 3.0, 221.0), (3.0, 221.0));
-        assert_eq!(place("right", "leading", -3.0, 262.0), (381.0, 262.0));
-        assert_eq!(place("top", "trailing", -82.0, 3.0), (302.0, 3.0));
-        assert_eq!(place("bottom", "center", 0.0, -90.0), (192.0, 810.0));
     }
 }

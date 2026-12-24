@@ -3,19 +3,62 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use crate::common::{
+    canvas::{Artwork, Rect},
+    skin::{Hole, Shell, Skin},
+};
+
 #[derive(Debug, PartialEq)]
-pub struct Frame {
-    pub display: (f64, f64),
-    pub corner: f64,
+struct Frame {
+    display: (f64, f64),
+    corner: f64,
 
-    pub size: (f64, f64),
-    pub at: (f64, f64),
+    size: (f64, f64),
+    at: (f64, f64),
 
-    pub back: PathBuf,
-    pub mask: Option<PathBuf>,
+    back: PathBuf,
+    mask: Option<PathBuf>,
 }
 
-pub fn read(folder: &Path) -> io::Result<Frame> {
+pub fn skin(display: (u32, u32), frame: Option<&Path>) -> io::Result<Skin> {
+    let display = (f64::from(display.0), f64::from(display.1));
+    let frame = frame.map(read).transpose()?;
+
+    match frame.filter(|frame| frame.display == display) {
+        Some(frame) => framed(&frame),
+        None => Ok(Skin::plain(display)),
+    }
+}
+
+fn framed(frame: &Frame) -> io::Result<Skin> {
+    let cover = frame.mask.as_deref().map(Artwork::open_image);
+
+    Ok(Skin {
+        shell: Shell::Whole(Artwork::open_image(&frame.back)?),
+        buttons: Vec::new(),
+        hole: Hole::Rounded {
+            corner: frame.corner,
+            cover: cover.transpose()?,
+        },
+
+        body: Rect {
+            x: 0.0,
+            y: 0.0,
+            width: frame.size.0,
+            height: frame.size.1,
+        },
+        screen: Rect {
+            x: frame.at.0,
+            y: frame.at.1,
+            width: frame.display.0,
+            height: frame.display.1,
+        },
+        size: frame.size,
+        scale_max: 1.0,
+    })
+}
+
+fn read(folder: &Path) -> io::Result<Frame> {
     let path = folder.join("layout");
     let wrong = |reason: &str| {
         io::Error::other(format!(
