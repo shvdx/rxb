@@ -1,7 +1,7 @@
 use std::{
     ffi::CString,
     io::{self, IsTerminal, Write},
-    panic, process, ptr, slice, thread,
+    mem, panic, process, ptr, slice, thread,
     time::{Duration, Instant},
 };
 
@@ -21,6 +21,7 @@ use crate::{
     canvas::{Canvas, Color, Rect, Text},
     finger::Point,
     input::{ASK_CELL, Event, MOUSE_OFF, MOUSE_ON, Reader},
+    reduced::Reduced,
     screen::Screen,
     skin::{Position, Skin, Usage},
     zlib,
@@ -33,13 +34,14 @@ const READ_CHECK: Duration = Duration::from_millis(5);
 const CLEAR_IMAGES: &str = "\x1b_Ga=d,d=A,q=2\x1b\\";
 
 const BAR_ROWS: f64 = 2.0;
+const CELLS_SHARE_MIN: f64 = 0.75;
 const NO_THEME: Color = (128, 128, 128);
 
-const SHARP_PIXELS_MAX: usize = 600_000;
 const MOVING_ROWS: f64 = 0.25;
 const MOVING: Duration = Duration::from_millis(150);
 
 const BODY_ID: u32 = 1;
+const BODY_LEVEL: u32 = i32::MAX as u32;
 const SCREEN_IDS: [u32; 2] = [2, 3];
 
 struct SharedImage {
@@ -61,18 +63,14 @@ struct Layout {
     cell: (f64, f64),
     position: Position,
     screen: Rect,
-    corners: Option<Vec<u8>>,
-    half: Option<Half>,
+    reduced: Option<Reduced>,
     is_live: bool,
 }
 
-struct Half {
-    cells: Rect,
-    size: (usize, usize),
-
-    offset: (usize, usize),
-    screen: (usize, usize),
-    corners: Option<Vec<u8>>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Format {
+    Rgb = 24,
+    Rgba = 32,
 }
 
 pub struct Pane {
@@ -91,7 +89,8 @@ pub struct Pane {
     is_body_old: bool,
     is_soft: bool,
     moved_at: Option<Instant>,
-    last_half: Vec<u8>,
+    last_reduced: Vec<u8>,
+    next_reduced: Vec<u8>,
 
     sent: Vec<SharedImage>,
     sent_count: u32,
@@ -125,7 +124,8 @@ impl Pane {
             is_body_old: false,
             is_soft: false,
             moved_at: None,
-            last_half: Vec::new(),
+            last_reduced: Vec::new(),
+            next_reduced: Vec::new(),
 
             sent: Vec::new(),
             sent_count: 0,
@@ -327,8 +327,7 @@ impl Pane {
             width: (width - 2.0 * cell.0).max(0.0),
             height: (height - 2.0 * bar).max(0.0),
         });
-        let position = position.moved(even_shift(self.skin.screen_at(position), cell));
-        let screen = even_size(self.skin.screen_at(position));
+        let screen = self.skin.screen_at(position);
         let has_room = screen.width >= 1.0 && screen.height >= 1.0;
 
         let layout = Layout {
@@ -336,13 +335,7 @@ impl Pane {
             cell,
             position,
             screen,
-            corners: match has_room {
-                true => self
-                    .skin
-                    .corners(screen.width as usize, screen.height as usize)?,
-                false => None,
-            },
-            half: self.half_of(screen, cell)?,
+            reduced: Reduced::new(screen, cell, self.grid.cells()),
             is_live,
         };
         let mut canvas = Canvas::new(layout.window.0, layout.window.1)?;
@@ -351,41 +344,25 @@ impl Pane {
             self.skin.draw(&mut canvas, position, cell.1, self.pressed);
         }
 
+        if has_room && is_live {
+            let (width, height) = (screen.width as usize, screen.height as usize);
+            let hole = self.skin.corners(width, height)?;
+            let area = layout.reduced.map_or(screen, |reduced| reduced.area());
+
+            canvas.fill_behind(area, rgb(theme::tints().background));
+            canvas.cut_hole(screen, hole.as_deref());
+        }
+
         self.draw_header(&mut canvas, &layout)?;
         self.draw_footer(&mut canvas, &layout)?;
 
         let image = self.share(&canvas.into_pixels()?)?;
-        let command = layout.command(&image, layout.whole(), BODY_ID, 0);
+        let command = layout.command(&image, layout.whole(), Format::Rgba, BODY_ID, BODY_LEVEL);
 
         self.sent.push(image);
         self.layout = Some(layout);
 
         Ok(command)
-    }
-
-    fn half_of(&self, screen: Rect, cell: (f64, f64)) -> io::Result<Option<Half>> {
-        let (width, height) = (screen.width as usize, screen.height as usize);
-
-        if width * height <= SHARP_PIXELS_MAX {
-            return Ok(None);
-        }
-
-        let cells = cells_around(screen, cell);
-        let left = screen.x - cells.x * cell.0;
-        let top = screen.y - cells.y * cell.1;
-        let screen = (width / 2, height / 2);
-
-        Ok(Some(Half {
-            cells,
-            size: (
-                (cells.width * cell.0 / 2.0).round() as usize,
-                (cells.height * cell.1 / 2.0).round() as usize,
-            ),
-
-            offset: (left as usize / 2, top as usize / 2),
-            screen,
-            corners: self.skin.corners(screen.0, screen.1)?,
-        }))
     }
 
     fn draw_header(&self, canvas: &mut Canvas, layout: &Layout) -> io::Result<()> {
@@ -461,29 +438,28 @@ impl Pane {
             return Ok(String::new());
         }
 
-        let soft = match &layout.half {
-            Some(half) if !is_still => self.moving_pixels(screen, half)?,
+        let moving = layout.reduced.filter(|_| !is_still);
+        let soft = match moving {
+            Some(reduced) if self.is_moving(screen, &reduced)? => Some(reduced),
             _ => None,
         };
         self.is_soft = soft.is_some();
 
-        let pixels = match soft {
-            Some(pixels) => pixels,
-            None => screen.copy_scaled(
-                place.width as usize,
-                place.height as usize,
-                layout.corners.as_deref(),
-            )?,
+        let colors = match soft {
+            Some(_) => &self.last_reduced,
+            None => screen.copy_scaled(place.width as usize, place.height as usize)?,
         };
-        let image = self.share(&pixels)?;
+
+        self.sent_count += 1;
+        let image = SharedImage::new(self.sent_count, colors)?;
 
         let [id, old_id] = match self.sent_count % 2 {
             0 => SCREEN_IDS,
             _ => [SCREEN_IDS[1], SCREEN_IDS[0]],
         };
-        let show = match &layout.half {
-            Some(half) if self.is_soft => half.command(&image, id, self.sent_count),
-            _ => layout.command(&image, place, id, self.sent_count),
+        let show = match soft {
+            Some(reduced) => reduced_command(&reduced, &image, id, self.sent_count),
+            None => layout.command(&image, place, Format::Rgb, id, self.sent_count),
         };
 
         self.sent.push(image);
@@ -492,20 +468,20 @@ impl Pane {
         Ok(format!("{show}\x1b_Ga=d,d=I,i={old_id},q=2\x1b\\"))
     }
 
-    fn moving_pixels(&mut self, screen: &mut Screen, half: &Half) -> io::Result<Option<Vec<u8>>> {
-        let (width, height) = half.screen;
-        let pixels = screen.copy_scaled(width, height, half.corners.as_deref())?;
+    fn is_moving(&mut self, screen: &mut Screen, reduced: &Reduced) -> io::Result<bool> {
+        let (width, height) = reduced.screen_size();
+        let colors = screen.copy_scaled(width, height)?;
+        let row_bytes = reduced.size().0 * 3;
 
-        if moved_rows(&self.last_half, &pixels, width * 4) > MOVING_ROWS {
+        reduced.pad(colors, &mut self.next_reduced);
+
+        if moved_rows(&self.last_reduced, &self.next_reduced, row_bytes) > MOVING_ROWS {
             self.moved_at = Some(Instant::now());
         }
 
-        let is_moving = self.moved_at.is_some_and(|at| at.elapsed() < MOVING);
+        mem::swap(&mut self.last_reduced, &mut self.next_reduced);
 
-        let padded = is_moving.then(|| half.padded(&pixels));
-        self.last_half = pixels;
-
-        Ok(padded)
+        Ok(self.moved_at.is_some_and(|at| at.elapsed() < MOVING))
     }
 
     pub fn close(&mut self) -> io::Result<()> {
@@ -550,39 +526,26 @@ fn moved_rows(before: &[u8], after: &[u8], row_bytes: usize) -> f64 {
     moved.count() as f64 / count as f64
 }
 
-fn cells_around(rect: Rect, cell: (f64, f64)) -> Rect {
-    let x = (rect.x / cell.0).floor();
-    let y = (rect.y / cell.1).floor();
+fn reduced_command(reduced: &Reduced, image: &SharedImage, id: u32, level: u32) -> String {
+    let (width, height) = reduced.size();
+    let (column, row) = reduced.first_cell();
+    let (columns, rows) = reduced.cells();
+    let size = image.size;
+    let name = base64(image.name.as_bytes());
 
-    let even = |count: f64, size: f64| match (count * size) as usize % 2 {
-        0 => count,
-        _ => count + 1.0,
-    };
+    let cursor = format!("\x1b[{};{}H", row + 1, column + 1);
+    let bits = Format::Rgb as u32;
+    let pixels = format!("f={bits},t=s,o=z,s={width},v={height},S={size}");
+    let place = format!("c={columns},r={rows},z={level},C=1");
 
-    Rect {
-        x,
-        y,
-        width: even(((rect.x + rect.width) / cell.0).ceil() - x, cell.0),
-        height: even(((rect.y + rect.height) / cell.1).ceil() - y, cell.1),
-    }
-}
-
-fn even_shift(rect: Rect, cell: (f64, f64)) -> (f64, f64) {
-    let left = rect.x - (rect.x / cell.0).floor() * cell.0;
-    let top = rect.y - (rect.y / cell.1).floor() * cell.1;
-
-    (-(left.floor() % 2.0), -(top.floor() % 2.0))
-}
-
-fn even_size(rect: Rect) -> Rect {
-    Rect {
-        width: rect.width + rect.width % 2.0,
-        height: rect.height + rect.height % 2.0,
-        ..rect
-    }
+    format!("{cursor}\x1b_Ga=T,{pixels},i={id},p=1,{place},q=2;{name}\x1b\\")
 }
 
 impl Grid {
+    fn cells(&self) -> (usize, usize) {
+        (self.columns.into(), self.rows.into())
+    }
+
     fn read() -> io::Result<Grid> {
         let window = window_size()?;
 
@@ -598,12 +561,14 @@ impl Grid {
         let (columns, rows) = (f64::from(self.columns), f64::from(self.rows));
         let (width, height) = (f64::from(self.width), f64::from(self.height));
 
+        let fits = |count: f64, size: f64, whole: f64| {
+            let covered = count * size;
+
+            covered <= whole && covered >= whole * CELLS_SHARE_MIN
+        };
+
         match told {
-            Some(cell)
-                if (width / cell.0).floor() == columns && (height / cell.1).floor() == rows =>
-            {
-                cell
-            }
+            Some(cell) if fits(columns, cell.0, width) && fits(rows, cell.1, height) => cell,
             _ => (width / columns, height / rows),
         }
     }
@@ -613,39 +578,6 @@ impl Grid {
         let height = f64::from(self.rows) * cell.1;
 
         (width.round() as usize, height.round() as usize)
-    }
-}
-
-impl Half {
-    fn padded(&self, pixels: &[u8]) -> Vec<u8> {
-        let row_bytes = self.screen.0 * 4;
-        let target_bytes = self.size.0 * 4;
-        let left = self.offset.0 * 4;
-
-        assert!(left + row_bytes <= target_bytes);
-        assert!(self.offset.1 + self.screen.1 <= self.size.1);
-
-        let mut target = vec![0; target_bytes * self.size.1];
-        let rows = target.chunks_exact_mut(target_bytes).skip(self.offset.1);
-
-        for (target, source) in rows.zip(pixels.chunks_exact(row_bytes)) {
-            target[left..left + row_bytes].copy_from_slice(source);
-        }
-
-        target
-    }
-
-    fn command(&self, image: &SharedImage, id: u32, level: u32) -> String {
-        let (width, height) = self.size;
-        let size = image.size;
-        let name = base64(image.name.as_bytes());
-
-        let cells = self.cells;
-        let cursor = format!("\x1b[{};{}H", cells.y + 1.0, cells.x + 1.0);
-        let pixels = format!("f=32,t=s,o=z,s={width},v={height},S={size}");
-        let place = format!("c={},r={},z={level},C=1", cells.width, cells.height);
-
-        format!("{cursor}\x1b_Ga=T,{pixels},i={id},p=1,{place},q=2;{name}\x1b\\")
     }
 }
 
@@ -666,7 +598,14 @@ impl Layout {
         }
     }
 
-    fn command(&self, image: &SharedImage, place: Rect, id: u32, level: u32) -> String {
+    fn command(
+        &self,
+        image: &SharedImage,
+        place: Rect,
+        format: Format,
+        id: u32,
+        level: u32,
+    ) -> String {
         let column = (place.x / self.cell.0).floor();
         let row = (place.y / self.cell.1).floor();
         let left = (place.x - column * self.cell.0).round();
@@ -677,7 +616,8 @@ impl Layout {
         let name = base64(image.name.as_bytes());
 
         let cursor = format!("\x1b[{};{}H", row + 1.0, column + 1.0);
-        let pixels = format!("f=32,t=s,o=z,s={width},v={height},S={size}");
+        let bits = format as u32;
+        let pixels = format!("f={bits},t=s,o=z,s={width},v={height},S={size}");
         let place = format!("X={left},Y={top},z={level},C=1");
 
         format!("{cursor}\x1b_Ga=T,{pixels},i={id},p=1,{place},q=2;{name}\x1b\\")
@@ -809,8 +749,7 @@ mod tests {
                 width: 100.0,
                 height: 200.0,
             },
-            corners: None,
-            half: None,
+            reduced: None,
             is_live: true,
         };
         let image = SharedImage {
@@ -820,8 +759,8 @@ mod tests {
         };
 
         assert_eq!(
-            layout.command(&image, layout.screen, 2, 7),
-            "\x1b[3;3H\x1b_Ga=T,f=32,t=s,o=z,s=100,v=200,S=80011,i=2,p=1,X=5,Y=0,z=7,C=1,q=2;\
+            layout.command(&image, layout.screen, Format::Rgb, 2, 7),
+            "\x1b[3;3H\x1b_Ga=T,f=24,t=s,o=z,s=100,v=200,S=80011,i=2,p=1,X=5,Y=0,z=7,C=1,q=2;\
              L3J4Yg==\x1b\\"
         );
     }
@@ -843,76 +782,24 @@ mod tests {
         assert_eq!(grid.cell(Some((8.0, 16.0))), divided);
         assert_eq!(grid.cell(Some((17.0, 33.0))), divided);
         assert_eq!(grid.size(divided), (1644, 2422));
-    }
 
+        let padded = Grid {
+            columns: 30,
+            rows: 20,
+            width: 503,
+            height: 700,
+        };
+        assert_eq!(padded.cell(Some((16.0, 35.0))), (16.0, 35.0));
+    }
     #[test]
     fn a_blinking_cursor_is_not_movement() {
-        let before = vec![0; 100 * 8];
+        let before = vec![0; 100 * 9];
         let mut after = before.clone();
-        after[8 * 40..8 * 45].fill(1);
+        after[9 * 40..9 * 45].fill(1);
 
-        assert_eq!(moved_rows(&before, &after, 8), 0.05);
-        assert_eq!(moved_rows(&before, &before, 8), 0.0);
-        assert_eq!(moved_rows(&[], &after, 8), 0.0);
-        assert_eq!(moved_rows(&before, &[1; 800], 8), 1.0);
-    }
-
-    #[test]
-    fn a_half_picture_covers_the_same_pixels() {
-        let cell = (17.0, 34.0);
-        let screen = Rect {
-            x: 141.0,
-            y: 103.0,
-            width: 700.0,
-            height: 1500.0,
-        };
-
-        let shift = even_shift(screen, cell);
-        let screen = Rect {
-            x: screen.x + shift.0,
-            y: screen.y + shift.1,
-            ..screen
-        };
-        let cells = cells_around(screen, cell);
-
-        assert_eq!((screen.x - cells.x * cell.0) % 2.0, 0.0);
-        assert_eq!((screen.y - cells.y * cell.1) % 2.0, 0.0);
-        assert_eq!((cells.width * cell.0) % 2.0, 0.0);
-        assert!(cells.x * cell.0 <= screen.x);
-        assert!((cells.x + cells.width) * cell.0 >= screen.x + screen.width);
-    }
-
-    #[test]
-    fn a_screen_has_an_even_size() {
-        let screen = Rect {
-            x: 141.0,
-            y: 103.0,
-            width: 700.0,
-            height: 1501.0,
-        };
-
-        let even = even_size(screen);
-        assert_eq!((even.x, even.y), (141.0, 103.0));
-        assert_eq!((even.width, even.height), (700.0, 1502.0));
-    }
-
-    #[test]
-    fn a_half_picture_is_padded_with_nothing() {
-        let half = Half {
-            cells: Rect {
-                x: 0.0,
-                y: 0.0,
-                width: 1.0,
-                height: 1.0,
-            },
-            size: (3, 2),
-            offset: (1, 1),
-            screen: (1, 1),
-            corners: None,
-        };
-
-        let mut expected = vec![0; 24];
-        expected[16..20].copy_from_slice(&[1, 2, 3, 4]);
-        assert_eq!(half.padded(&[1, 2, 3, 4]), expected);
+        assert_eq!(moved_rows(&before, &after, 9), 0.05);
+        assert_eq!(moved_rows(&before, &before, 9), 0.0);
+        assert_eq!(moved_rows(&[], &after, 9), 0.0);
+        assert_eq!(moved_rows(&before, &[1; 900], 9), 1.0);
     }
 }

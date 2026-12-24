@@ -76,14 +76,6 @@ pub struct Position {
 }
 
 impl Position {
-    pub fn moved(self, (x, y): (f64, f64)) -> Position {
-        Position {
-            x: self.x + x,
-            y: self.y + y,
-            ..self
-        }
-    }
-
     fn place(&self, rect: Rect) -> Rect {
         let x = (self.x + rect.x * self.scale).round();
         let y = (self.y + rect.y * self.scale).round();

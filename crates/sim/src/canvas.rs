@@ -11,6 +11,7 @@ use objc2_foundation::NSString;
 const RGBA_PREMULTIPLIED: u32 = 1;
 const MEDIA_BOX: i32 = 0;
 const BLEND_SOURCE_ATOP: i32 = 20;
+const BLEND_DESTINATION_OVER: i32 = 21;
 
 const FONT_REGULAR: u32 = 2;
 const FONT_BOLD: u32 = 3;
@@ -403,6 +404,39 @@ impl Canvas {
         pixels.iter().map(|pixel| pixel[3]).collect()
     }
 
+    pub fn fill_behind(&mut self, rect: Rect, color: Color) {
+        let rect = self.flipped(rect);
+
+        self.set_color(color, 1.0);
+
+        unsafe {
+            CGContextSaveGState(self.context);
+            CGContextSetBlendMode(self.context, BLEND_DESTINATION_OVER);
+            CGContextFillRect(self.context, rect);
+            CGContextRestoreGState(self.context);
+        }
+    }
+
+    pub fn cut_hole(&mut self, place: Rect, hole: Option<&[u8]>) {
+        let (left, top) = (place.x as usize, place.y as usize);
+        let (width, height) = (place.width as usize, place.height as usize);
+
+        assert!(left + width <= self.width);
+        assert!(top + height <= self.height);
+        assert!(hole.is_none_or(|hole| hole.len() == width * height));
+
+        for row in 0..height {
+            let start = ((top + row) * self.width + left) * 4;
+            let pixels = self.pixels[start..start + width * 4].as_chunks_mut::<4>().0;
+
+            for (column, pixel) in pixels.iter_mut().enumerate() {
+                let open = hole.map_or(u8::MAX, |hole| hole[row * width + column]);
+
+                *pixel = pixel.map(|value| faded(value, u8::MAX - open));
+            }
+        }
+    }
+
     pub fn into_pixels(mut self) -> io::Result<Vec<u8>> {
         let buffer = Buffer {
             data: self.pixels.as_mut_ptr().cast(),
@@ -421,8 +455,47 @@ impl Canvas {
     }
 }
 
+fn faded(value: u8, share: u8) -> u8 {
+    ((u32::from(value) * u32::from(share) + 127) / 255) as u8
+}
+
 impl Drop for Canvas {
     fn drop(&mut self) {
         unsafe { CGContextRelease(self.context) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hole_is_clear_and_its_edge_is_solid() {
+        let mut canvas = Canvas::new(4, 3).unwrap();
+        let row = |x, width| Rect {
+            x,
+            y: 1.0,
+            width,
+            height: 1.0,
+        };
+
+        canvas.fill(row(0.0, 1.0), (0, 0, 0));
+        canvas.fill_behind(row(0.0, 4.0), (10, 20, 30));
+        canvas.cut_hole(row(1.0, 2.0), Some(&[0, 255]));
+
+        let pixels = canvas.into_pixels().unwrap();
+        let mut expected = [0; 48];
+        expected[16..20].copy_from_slice(&[0, 0, 0, 255]);
+        expected[20..24].copy_from_slice(&[10, 20, 30, 255]);
+        expected[28..32].copy_from_slice(&[10, 20, 30, 255]);
+
+        assert_eq!(pixels, expected);
+    }
+
+    #[test]
+    fn a_hole_fades_at_its_edge() {
+        assert_eq!(faded(200, 51), 40);
+        assert_eq!(faded(255, 255), 255);
+        assert_eq!(faded(255, 0), 0);
     }
 }

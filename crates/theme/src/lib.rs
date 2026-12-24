@@ -17,6 +17,7 @@ pub struct Tints {
     pub staged_select: Color,
     pub branch_select: Color,
 
+    pub background: Color,
     pub text: Color,
     pub muted: Color,
     pub rule: Color,
@@ -49,6 +50,7 @@ const FALLBACK: Tints = Tints {
     staged_select: Color::Rgb(0x1c, 0x40, 0x2c),
     branch_select: Color::Rgb(0x3e, 0x22, 0x48),
 
+    background: Color::Reset,
     text: Color::Reset,
     muted: Color::DarkGray,
     rule: Color::DarkGray,
@@ -133,6 +135,7 @@ fn query() -> Option<Tints> {
         staged_select: mix(bg, green, pick, 5),
         branch_select: mix(bg, magenta, pick, 5),
 
+        background: Color::Rgb(bg.0, bg.1, bg.2),
         text: Color::Rgb(fg.0, fg.1, fg.2),
         muted: mix(bg, fg, 3, 5),
         rule: mix(bg, fg, 2, 5),

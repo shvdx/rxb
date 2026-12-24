@@ -13,6 +13,8 @@ mod open;
 mod pane;
 mod prompt;
 #[cfg(target_os = "macos")]
+mod reduced;
+#[cfg(target_os = "macos")]
 mod screen;
 mod setup;
 #[cfg(target_os = "macos")]

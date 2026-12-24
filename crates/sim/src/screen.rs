@@ -30,9 +30,6 @@ const DISPLAY_PORT: &str = "com.apple.framebuffer.display";
 const BGRA: u32 = u32::from_be_bytes(*b"BGRA");
 const READ_ONLY: u32 = 1;
 
-const BGRA_TO_RGBA: [u8; 4] = [2, 1, 0, 3];
-const LAST_CHANNEL: u8 = 1;
-
 pub type Object = Retained<AnyObject>;
 
 #[link(name = "IOSurface", kind = "framework")]
@@ -56,24 +53,9 @@ unsafe extern "C" {
         scratch: *mut c_void,
         flags: u32,
     ) -> isize;
-    fn vImagePermuteChannels_ARGB8888(
+    fn vImageConvert_BGRA8888toRGB888(
         source: *const ImageBuffer,
         target: *const ImageBuffer,
-        order: *const u8,
-        flags: u32,
-    ) -> isize;
-    fn vImageOverwriteChannels_ARGB8888(
-        channel: *const ImageBuffer,
-        source: *const ImageBuffer,
-        target: *const ImageBuffer,
-        channels: u8,
-        flags: u32,
-    ) -> isize;
-    fn vImageOverwriteChannelsWithScalar_ARGB8888(
-        value: u8,
-        source: *const ImageBuffer,
-        target: *const ImageBuffer,
-        channels: u8,
         flags: u32,
     ) -> isize;
 }
@@ -110,6 +92,8 @@ pub struct Screen {
 
     surface: Option<Object>,
     copied: Option<(u32, u32)>,
+    pixels: Vec<u8>,
+    colors: Vec<u8>,
 }
 
 impl Screen {
@@ -130,6 +114,8 @@ impl Screen {
 
                 surface: None,
                 copied: None,
+                pixels: Vec::new(),
+                colors: Vec::new(),
             };
             screen.watch(&sender)?;
 
@@ -227,12 +213,7 @@ impl Screen {
         self.surface.as_deref().map(size_of)
     }
 
-    pub fn copy_scaled(
-        &mut self,
-        width: usize,
-        height: usize,
-        corners: Option<&[u8]>,
-    ) -> io::Result<Vec<u8>> {
+    pub fn copy_scaled(&mut self, width: usize, height: usize) -> io::Result<&[u8]> {
         assert!(width > 0);
         assert!(height > 0);
 
@@ -241,12 +222,13 @@ impl Screen {
             return Err(io::Error::other("the simulator has no screen yet"));
         };
 
-        let mut pixels = scaled(surface, width, height)?;
-
-        to_rgba(&mut pixels, width, height, corners)?;
+        self.pixels.resize(width * height * 4, 0);
+        scale(surface, &mut self.pixels, width, height)?;
+        self.colors.resize(width * height * 3, 0);
+        to_rgb(&self.pixels, &mut self.colors, width, height)?;
         self.copied = stamp;
 
-        Ok(pixels)
+        Ok(&self.colors)
     }
 }
 
@@ -399,7 +381,9 @@ fn size_of(surface: &AnyObject) -> (usize, usize) {
     unsafe { (IOSurfaceGetWidth(surface), IOSurfaceGetHeight(surface)) }
 }
 
-fn scaled(surface: &AnyObject, width: usize, height: usize) -> io::Result<Vec<u8>> {
+fn scale(surface: &AnyObject, pixels: &mut [u8], width: usize, height: usize) -> io::Result<()> {
+    assert!(pixels.len() == width * height * 4);
+
     let format = unsafe { IOSurfaceGetPixelFormat(surface) };
 
     if format != BGRA {
@@ -408,7 +392,6 @@ fn scaled(surface: &AnyObject, width: usize, height: usize) -> io::Result<Vec<u8
         )));
     }
 
-    let mut pixels = vec![0; width * height * 4];
     let target = ImageBuffer {
         data: pixels.as_mut_ptr().cast(),
         height,
@@ -432,7 +415,7 @@ fn scaled(surface: &AnyObject, width: usize, height: usize) -> io::Result<Vec<u8
     unsafe { IOSurfaceUnlock(surface, READ_ONLY, ptr::null_mut()) };
 
     if status == 0 {
-        Ok(pixels)
+        Ok(())
     } else {
         Err(io::Error::other(format!(
             "could not scale the screen, vImage error {status}"
@@ -440,50 +423,26 @@ fn scaled(surface: &AnyObject, width: usize, height: usize) -> io::Result<Vec<u8
     }
 }
 
-fn to_rgba(
-    pixels: &mut [u8],
-    width: usize,
-    height: usize,
-    corners: Option<&[u8]>,
-) -> io::Result<()> {
+fn to_rgb(pixels: &[u8], colors: &mut [u8], width: usize, height: usize) -> io::Result<()> {
     assert!(pixels.len() == width * height * 4);
+    assert!(colors.len() == width * height * 3);
 
-    let image = ImageBuffer {
-        data: pixels.as_mut_ptr().cast(),
+    let source = ImageBuffer {
+        data: pixels.as_ptr().cast_mut().cast(),
         height,
         width,
         row_bytes: width * 4,
     };
-
-    let status =
-        unsafe { vImagePermuteChannels_ARGB8888(&image, &image, BGRA_TO_RGBA.as_ptr(), 0) };
-
-    if status != 0 {
-        return Err(io::Error::other(format!("vImage error {status}")));
-    }
-
-    let status = match corners {
-        None => unsafe {
-            vImageOverwriteChannelsWithScalar_ARGB8888(255, &image, &image, LAST_CHANNEL, 0)
-        },
-        Some(corners) => {
-            assert!(corners.len() == width * height);
-
-            let alpha = ImageBuffer {
-                data: corners.as_ptr().cast_mut().cast(),
-                height,
-                width,
-                row_bytes: width,
-            };
-
-            unsafe { vImageOverwriteChannels_ARGB8888(&alpha, &image, &image, LAST_CHANNEL, 0) }
-        }
+    let target = ImageBuffer {
+        data: colors.as_mut_ptr().cast(),
+        height,
+        width,
+        row_bytes: width * 3,
     };
 
-    if status == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::other(format!("vImage error {status}")))
+    match unsafe { vImageConvert_BGRA8888toRGB888(&source, &target, 0) } {
+        0 => Ok(()),
+        status => Err(io::Error::other(format!("vImage error {status}"))),
     }
 }
 
@@ -530,13 +489,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn colors_are_reordered_and_corners_cut() {
-        let mut pixels = [1, 2, 3, 4, 5, 6, 7, 8];
-        to_rgba(&mut pixels, 2, 1, Some(&[0, 200])).unwrap();
-        assert_eq!(pixels, [3, 2, 1, 0, 7, 6, 5, 200]);
+    fn colors_are_reordered_and_lose_their_alpha() {
+        let mut colors = [0; 12];
+        to_rgb(
+            &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
+            &mut colors,
+            2,
+            2,
+        )
+        .unwrap();
 
-        let mut pixels = [1, 2, 3, 4];
-        to_rgba(&mut pixels, 1, 1, None).unwrap();
-        assert_eq!(pixels, [3, 2, 1, 255]);
+        assert_eq!(colors, [3, 2, 1, 7, 6, 5, 11, 10, 9, 15, 14, 13]);
     }
 }
