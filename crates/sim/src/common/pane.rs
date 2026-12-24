@@ -1,7 +1,6 @@
 use std::{
-    ffi::CString,
     io::{self, IsTerminal, Write},
-    mem, panic, process, ptr, slice, thread,
+    mem, panic, thread,
     time::{Duration, Instant},
 };
 
@@ -9,10 +8,7 @@ use ratatui::{
     crossterm::{
         cursor::{Hide, Show},
         execute,
-        terminal::{
-            EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
-            window_size,
-        },
+        terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
     },
     style::Color as ThemeColor,
 };
@@ -22,29 +18,27 @@ use crate::common::{
     device::{Device, Platform},
     errands::Errand,
     finger::Point,
+    grid::Grid,
     input::{ASK_CELL, Event, Input, KEYS_OFF, KEYS_ON, MOUSE_OFF, MOUSE_ON, Reader},
+    kitty::{CLEAR_IMAGES, Format, SharedImage, base64},
     labels,
     phone::Phone,
     reduced::Reduced,
     skin::{Position, Skin, Usage},
     toolbar::{Tool, Toolbar},
     turn::Turn,
-    zlib,
 };
 
 const CHECK_WAIT_MAX: Duration = Duration::from_secs(1);
 const CELL_WAIT_MAX: Duration = Duration::from_millis(200);
 const THEME_CHECK: Duration = Duration::from_secs(1);
-const READ_WAIT_MAX: Duration = Duration::from_secs(5);
 const READ_CHECK: Duration = Duration::from_millis(5);
 const DONE_NOTE: Duration = Duration::from_secs(2);
 const LAST_KEYS: Duration = Duration::from_millis(40);
-const CLEAR_IMAGES: &str = "\x1b_Ga=d,d=A,q=2\x1b\\";
 const CLEAR_TEXT: &str = "\x1b[2J";
 
 const HEADER_ROWS: usize = 3;
 const FOOTER_ROWS: usize = 3;
-const CELLS_SHARE_MIN: f64 = 0.75;
 const NO_THEME: Color = (128, 128, 128);
 
 const MOVING_ROWS: f64 = 0.25;
@@ -53,20 +47,6 @@ const MOVING: Duration = Duration::from_millis(150);
 const BODY_ID: u32 = 1;
 const BODY_LEVEL: u32 = i32::MAX as u32;
 const SCREEN_IDS: [u32; 2] = [2, 3];
-
-struct SharedImage {
-    name: CString,
-    size: usize,
-    sent_at: Instant,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Grid {
-    columns: u16,
-    rows: u16,
-    width: u16,
-    height: u16,
-}
 
 struct Layout {
     window: (usize, usize),
@@ -83,12 +63,6 @@ struct Layout {
 struct Note {
     text: String,
     ends_at: Option<Instant>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Format {
-    Rgb = 24,
-    Rgba = 32,
 }
 
 pub struct Pane {
@@ -646,46 +620,6 @@ fn reduced_command(reduced: &Reduced, image: &SharedImage, id: u32, level: u32) 
     format!("{cursor}\x1b_Ga=T,{pixels},i={id},p=1,{place},q=2;{name}\x1b\\")
 }
 
-impl Grid {
-    fn cells(&self) -> (usize, usize) {
-        (self.columns.into(), self.rows.into())
-    }
-
-    fn read() -> io::Result<Grid> {
-        let window = window_size()?;
-
-        Ok(Grid {
-            columns: window.columns,
-            rows: window.rows,
-            width: window.width,
-            height: window.height,
-        })
-    }
-
-    fn cell(&self, told: Option<(f64, f64)>) -> (f64, f64) {
-        let (columns, rows) = (f64::from(self.columns), f64::from(self.rows));
-        let (width, height) = (f64::from(self.width), f64::from(self.height));
-
-        let fits = |count: f64, size: f64, whole: f64| {
-            let covered = count * size;
-
-            covered <= whole && covered >= whole * CELLS_SHARE_MIN
-        };
-
-        match told {
-            Some(cell) if fits(columns, cell.0, width) && fits(rows, cell.1, height) => cell,
-            _ => (width / columns, height / rows),
-        }
-    }
-
-    fn size(&self, cell: (f64, f64)) -> (usize, usize) {
-        let width = f64::from(self.columns) * cell.0;
-        let height = f64::from(self.rows) * cell.1;
-
-        (width.round() as usize, height.round() as usize)
-    }
-}
-
 fn rgb(color: ThemeColor) -> Color {
     match color {
         ThemeColor::Rgb(red, green, blue) => (red, green, blue),
@@ -739,78 +673,6 @@ impl Layout {
     }
 }
 
-impl SharedImage {
-    fn new(count: u32, pixels: &[u8]) -> io::Result<SharedImage> {
-        assert!(!pixels.is_empty());
-
-        let name = CString::new(format!("/rxb-{}-{count}", process::id()))?;
-        let flags = libc::O_CREAT | libc::O_EXCL | libc::O_RDWR;
-        let file = unsafe { libc::shm_open(name.as_ptr(), flags, 0o600 as libc::c_uint) };
-
-        if file < 0 {
-            return Err(io::Error::last_os_error());
-        }
-
-        let image = SharedImage {
-            name,
-            size: zlib::stored_size(pixels.len()),
-            sent_at: Instant::now(),
-        };
-        let filled = fill(file, pixels);
-        unsafe { libc::close(file) };
-
-        if let Err(err) = filled {
-            image.remove();
-            return Err(err);
-        }
-
-        Ok(image)
-    }
-
-    fn is_read(&self) -> bool {
-        let file = unsafe { libc::shm_open(self.name.as_ptr(), libc::O_RDONLY) };
-
-        if file < 0 {
-            return io::Error::last_os_error().kind() == io::ErrorKind::NotFound;
-        }
-
-        unsafe { libc::close(file) };
-
-        false
-    }
-
-    fn is_late(&self) -> bool {
-        self.sent_at.elapsed() >= READ_WAIT_MAX
-    }
-
-    fn remove(&self) {
-        unsafe { libc::shm_unlink(self.name.as_ptr()) };
-    }
-}
-
-fn fill(file: i32, pixels: &[u8]) -> io::Result<()> {
-    let size = zlib::stored_size(pixels.len());
-    let file_size = libc::off_t::try_from(size).map_err(io::Error::other)?;
-
-    if unsafe { libc::ftruncate(file, file_size) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-
-    let access = libc::PROT_READ | libc::PROT_WRITE;
-    let memory = unsafe { libc::mmap(ptr::null_mut(), size, access, libc::MAP_SHARED, file, 0) };
-
-    if memory == libc::MAP_FAILED {
-        return Err(io::Error::last_os_error());
-    }
-
-    unsafe {
-        zlib::store(pixels, slice::from_raw_parts_mut(memory.cast(), size));
-        libc::munmap(memory, size);
-    }
-
-    Ok(())
-}
-
 fn write_out(text: &str) -> io::Result<()> {
     let mut stdout = io::stdout();
 
@@ -818,39 +680,9 @@ fn write_out(text: &str) -> io::Result<()> {
     stdout.flush()
 }
 
-fn base64(bytes: &[u8]) -> String {
-    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-    let group = |chunk: &[u8]| {
-        let byte = |index: usize| u32::from(chunk.get(index).copied().unwrap_or(0));
-        let bits = byte(0) << 16 | byte(1) << 8 | byte(2);
-
-        (0..4)
-            .map(move |index| {
-                let letter = LETTERS[(bits >> (18 - 6 * index) & 63) as usize];
-
-                if index <= chunk.len() {
-                    char::from(letter)
-                } else {
-                    '='
-                }
-            })
-            .collect::<String>()
-    };
-
-    bytes.chunks(3).map(group).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn names_are_encoded() {
-        assert_eq!(base64(b"/rxb-1-23"), "L3J4Yi0xLTIz");
-        assert_eq!(base64(b"/rxb-1-2"), "L3J4Yi0xLTI=");
-        assert_eq!(base64(b"/rxb-1-"), "L3J4Yi0xLQ==");
-    }
 
     #[test]
     fn an_image_starts_at_its_exact_pixel() {
@@ -882,32 +714,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn space_left_of_a_cell_is_not_part_of_the_cells() {
-        let grid = Grid {
-            columns: 102,
-            rows: 73,
-            width: 1644,
-            height: 2422,
-        };
-
-        assert_eq!(grid.cell(Some((16.0, 33.0))), (16.0, 33.0));
-        assert_eq!(grid.size((16.0, 33.0)), (1632, 2409));
-
-        let divided = (1644.0 / 102.0, 2422.0 / 73.0);
-        assert_eq!(grid.cell(None), divided);
-        assert_eq!(grid.cell(Some((8.0, 16.0))), divided);
-        assert_eq!(grid.cell(Some((17.0, 33.0))), divided);
-        assert_eq!(grid.size(divided), (1644, 2422));
-
-        let padded = Grid {
-            columns: 30,
-            rows: 20,
-            width: 503,
-            height: 700,
-        };
-        assert_eq!(padded.cell(Some((16.0, 35.0))), (16.0, 35.0));
-    }
     #[test]
     fn a_blinking_cursor_is_not_movement() {
         let before = vec![0; 100 * 9];

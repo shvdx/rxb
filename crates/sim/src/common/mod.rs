@@ -6,9 +6,13 @@ pub mod errands;
 #[cfg(target_os = "macos")]
 pub mod finger;
 #[cfg(target_os = "macos")]
+pub mod grid;
+#[cfg(target_os = "macos")]
 pub mod input;
 #[cfg(target_os = "macos")]
 pub mod keys;
+#[cfg(target_os = "macos")]
+pub mod kitty;
 #[cfg(target_os = "macos")]
 pub mod labels;
 #[cfg(target_os = "macos")]
