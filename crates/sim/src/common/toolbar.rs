@@ -1,6 +1,6 @@
 use std::io;
 
-use crate::{
+use crate::common::{
     canvas::{Canvas, Color, Rect},
     device::Platform,
     errands::Errand,

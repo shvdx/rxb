@@ -6,16 +6,15 @@ use std::{
 };
 
 use crate::{
-    accessibility::Reader,
-    device::Device,
-    elements::Reading,
-    finger::{Finger, Point},
-    hid::Hid,
-    keys::{self, Keys},
-    screen::Screen,
-    skin::{HOME, POWER, Usage},
-    turn::Turn,
-    typist::{self, Typist},
+    common::{
+        device::Device,
+        finger::{Finger, Point},
+        keys::{self, Keys},
+        skin::{HOME, POWER, Usage},
+        turn::Turn,
+        typist::{self, Typist},
+    },
+    ios::{accessibility::Reader, elements::Reading, hid::Hid, screen::Screen},
 };
 
 const TICK: Duration = Duration::from_millis(8);

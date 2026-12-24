@@ -10,8 +10,8 @@ use std::{
 };
 
 use crate::{
-    keys::{self, Kind, Stroke},
-    simctl,
+    common::keys::{self, Kind, Stroke},
+    ios::simctl,
 };
 
 const COPY_WAIT_MAX: Duration = Duration::from_secs(5);

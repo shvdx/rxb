@@ -9,17 +9,21 @@ use std::{
 };
 
 use crate::{
-    device::Device,
-    emulator::{self, Emulator},
-    finger::{Phase, Touch},
-    grpc::{Connection, Event},
-    keyboard::Keyboard,
-    keys::Stroke,
-    protobuf::{Message, Value, fields},
-    screen::{scale_rgb, to_whole},
-    skin::{BACK, HOME, POWER, Usage},
-    turn::Turn,
-    typist::Clipboard,
+    android::{
+        emulator::{self, Emulator},
+        grpc::{Connection, Event},
+        keyboard::Keyboard,
+        protobuf::{Message, Value, fields},
+    },
+    common::{
+        device::Device,
+        finger::{Phase, Touch},
+        keys::Stroke,
+        skin::{BACK, HOME, POWER, Usage},
+        turn::Turn,
+        typist::Clipboard,
+    },
+    ios::screen::{scale_rgb, to_whole},
 };
 
 const RGB: u64 = 2;

@@ -8,7 +8,7 @@ use std::{
     thread::{self, JoinHandle},
 };
 
-use crate::{emulator, keys::Stroke};
+use crate::{android::emulator, common::keys::Stroke};
 
 const WAITING_MAX: usize = 256;
 
@@ -206,7 +206,7 @@ fn code_of(usage: u32) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keys::{self, Key, KeyPhase, Keys};
+    use crate::common::keys::{self, Key, KeyPhase, Keys};
 
     fn commands(key: Key) -> Vec<String> {
         let mut keyboard = Keyboard::new("none");

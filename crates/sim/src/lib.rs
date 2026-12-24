@@ -1,62 +1,6 @@
-#[cfg(target_os = "macos")]
-mod accessibility;
-#[cfg(target_os = "macos")]
-mod act;
-mod avd;
-#[cfg(target_os = "macos")]
-mod canvas;
-mod device;
-#[cfg(target_os = "macos")]
-mod droid;
-#[cfg(target_os = "macos")]
-mod elements;
-mod emulator;
-#[cfg(target_os = "macos")]
-mod errands;
-#[cfg(target_os = "macos")]
-mod finger;
-#[cfg(target_os = "macos")]
-mod grpc;
-#[cfg(target_os = "macos")]
-mod hid;
-#[cfg(target_os = "macos")]
-mod input;
-#[cfg(target_os = "macos")]
-mod keyboard;
-#[cfg(target_os = "macos")]
-mod keys;
-#[cfg(target_os = "macos")]
-mod labels;
-#[cfg(target_os = "macos")]
-mod open;
-#[cfg(target_os = "macos")]
-mod pane;
-#[cfg(target_os = "macos")]
-mod phone;
-#[cfg(target_os = "macos")]
-mod pixel;
-mod prompt;
-#[cfg(target_os = "macos")]
-mod protobuf;
-#[cfg(target_os = "macos")]
-mod reduced;
-#[cfg(target_os = "macos")]
-mod screen;
-mod sdk;
-mod setup;
-mod simctl;
-#[cfg(target_os = "macos")]
-mod skin;
-#[cfg(target_os = "macos")]
-mod split;
-#[cfg(target_os = "macos")]
-mod toolbar;
-#[cfg(target_os = "macos")]
-mod turn;
-#[cfg(target_os = "macos")]
-mod typist;
-#[cfg(target_os = "macos")]
-mod zlib;
+mod android;
+mod common;
+mod ios;
 
 use std::io::{self, IsTerminal, Write};
 #[cfg(any(target_os = "macos", test))]
@@ -64,10 +8,17 @@ use std::path::Path;
 
 use clap::{Args, Subcommand, ValueEnum};
 
-use device::{Device, Platform, State};
-use prompt::{ask, index_in, print};
 #[cfg(any(target_os = "macos", test))]
-use sdk::Sdk;
+use android::sdk::Sdk;
+use common::{
+    device::{self, Device, Platform, State},
+    prompt::{ask, index_in, print},
+    setup,
+};
+#[cfg(target_os = "macos")]
+use common::{open, split};
+#[cfg(target_os = "macos")]
+use ios::act;
 
 const NO_DEVICES: &str = "no simulator can run yet, set one up with: \
     rxb sim setup ios, or: rxb sim setup android";

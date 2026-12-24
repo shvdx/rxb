@@ -22,7 +22,10 @@ use objc2::{
 };
 use objc2_foundation::{NSSize, NSString, NSUUID};
 
-use crate::{finger::Point, hid::Hid, skin::Model, turn::Turn};
+use crate::{
+    common::{finger::Point, skin::Model, turn::Turn},
+    ios::hid::Hid,
+};
 
 const CORE_SIMULATOR: &CStr =
     c"/Library/Developer/PrivateFrameworks/CoreSimulator.framework/CoreSimulator";

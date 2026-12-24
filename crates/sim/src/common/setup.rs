@@ -1,11 +1,15 @@
 use std::io::{self, IsTerminal};
 
 use crate::{
-    avd::{self, PHONES, Phone},
-    device::{self, Device, Platform},
-    prompt::{ask, index_in, print},
-    sdk::{self, Sdk},
-    simctl::{self, Model, Runtime},
+    android::{
+        avd::{self, PHONES, Phone},
+        sdk::{self, Sdk},
+    },
+    common::{
+        device::{self, Device, Platform},
+        prompt::{ask, index_in, print},
+    },
+    ios::simctl::{self, Model, Runtime},
 };
 
 const SHOWN_MAX: usize = 10;

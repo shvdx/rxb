@@ -8,7 +8,7 @@ use std::{
 
 use crate::{
     Side,
-    device::{Device, output_within},
+    common::device::{Device, output_within},
 };
 
 const ANSWER_WAIT_MAX: Duration = Duration::from_secs(20);

@@ -9,9 +9,12 @@ use std::{
 };
 
 use crate::{
-    device::{Device, Platform},
-    emulator, simctl,
-    turn::Turn,
+    android::emulator,
+    common::{
+        device::{Device, Platform},
+        turn::Turn,
+    },
+    ios::simctl,
 };
 
 const WAIT_MAX: Duration = Duration::from_secs(10);

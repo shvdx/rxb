@@ -15,11 +15,13 @@ use objc2::{
 };
 
 use crate::{
-    finger::{Phase, Touch},
-    keys::Stroke,
-    screen::{Object, caught, description, developer_folder, load, new_queue},
-    skin::Usage,
-    turn::Turn,
+    common::{
+        finger::{Phase, Touch},
+        keys::Stroke,
+        skin::Usage,
+        turn::Turn,
+    },
+    ios::screen::{Object, caught, description, developer_folder, load, new_queue},
 };
 
 const FOLDERS: [&str; 2] = [

@@ -1,16 +1,16 @@
 use std::{io, time::Duration};
 
 use crate::{
-    device::{Device, Platform},
-    droid::Droid,
-    emulator::Emulator,
-    finger::{Point, Touch},
-    hid::Hid,
-    keys::{Keys, Stroke},
-    screen::Screen,
-    skin::{Skin, Usage},
-    turn::Turn,
-    typist::{self, Clipboard},
+    android::{droid::Droid, emulator::Emulator},
+    common::{
+        device::{Device, Platform},
+        finger::{Point, Touch},
+        keys::{Keys, Stroke},
+        skin::{Skin, Usage},
+        turn::Turn,
+        typist::{self, Clipboard},
+    },
+    ios::{hid::Hid, screen::Screen},
 };
 
 pub enum Phone {

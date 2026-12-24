@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::sdk::{Image, Sdk, folder_in};
+use crate::android::sdk::{Image, Sdk, folder_in};
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Phone {

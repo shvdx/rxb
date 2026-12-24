@@ -3,7 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{
+use crate::common::{
     device::Device,
     errands::{Done, Errand, Errands},
     finger::Finger,

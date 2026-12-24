@@ -8,10 +8,14 @@ use std::{
 };
 
 use crate::{
-    avd,
-    device::{Device, Platform, State, output_within},
-    prompt::print,
-    sdk::{Sdk, property},
+    android::{
+        avd,
+        sdk::{Sdk, property},
+    },
+    common::{
+        device::{Device, Platform, State, output_within},
+        prompt::print,
+    },
 };
 
 const ANSWER_WAIT_MAX: Duration = Duration::from_secs(10);

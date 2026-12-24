@@ -13,7 +13,7 @@ use objc2::{
 };
 use objc2_foundation::{NSSize, NSString};
 
-use crate::turn::Turn;
+use crate::common::turn::Turn;
 
 const RGBA_PREMULTIPLIED: u32 = 1;
 const MEDIA_BOX: i32 = 0;

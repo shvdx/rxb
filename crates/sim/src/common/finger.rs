@@ -3,7 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::turn::Turn;
+use crate::common::turn::Turn;
 
 const SCROLL_MARGIN: f64 = 0.08;
 

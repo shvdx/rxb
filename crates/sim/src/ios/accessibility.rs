@@ -15,11 +15,11 @@ use objc2::{
 use objc2_foundation::{NSPoint, NSRect, NSString, NSUUID};
 
 use crate::{
-    canvas::Rect,
-    elements::{Element, Reading},
-    finger::Point,
-    screen::{Object, caught, description, items, load, new_queue},
-    turn::Turn,
+    common::{canvas::Rect, finger::Point, turn::Turn},
+    ios::{
+        elements::{Element, Reading},
+        screen::{Object, caught, description, items, load, new_queue},
+    },
 };
 
 const TRANSLATION: &CStr = c"/System/Library/PrivateFrameworks/\

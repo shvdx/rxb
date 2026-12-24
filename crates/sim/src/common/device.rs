@@ -8,7 +8,7 @@ use std::{
 
 use clap::ValueEnum;
 
-use crate::{emulator, simctl};
+use crate::{android::emulator, ios::simctl};
 
 const OUTPUT_CHECK: Duration = Duration::from_millis(10);
 

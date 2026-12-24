@@ -5,7 +5,7 @@ use std::{
     os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
 };
 
-use crate::keys::{self, Key, KeyPhase, tapped};
+use crate::common::keys::{self, Key, KeyPhase, tapped};
 
 const READS_MAX: usize = 16;
 const SEQUENCE_MAX: usize = 256;

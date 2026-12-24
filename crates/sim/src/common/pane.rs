@@ -17,7 +17,7 @@ use ratatui::{
     style::Color as ThemeColor,
 };
 
-use crate::{
+use crate::common::{
     canvas::{Canvas, Color, Rect},
     device::{Device, Platform},
     errands::Errand,

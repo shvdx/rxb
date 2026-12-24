@@ -1,6 +1,6 @@
 use std::{fmt, io};
 
-use crate::{canvas::Rect, finger::Point, turn::Turn};
+use crate::common::{canvas::Rect, finger::Point, turn::Turn};
 
 const NAME_MAX: usize = 500;
 const PASSIVE: [&str; 4] = ["text", "heading", "image", "group"];

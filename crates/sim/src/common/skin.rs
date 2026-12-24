@@ -6,9 +6,11 @@ use std::{
 use serde_json::Value;
 
 use crate::{
-    canvas::{Artwork, Canvas, Color, Rect},
-    pixel,
-    turn::Turn,
+    android::pixel,
+    common::{
+        canvas::{Artwork, Canvas, Color, Rect},
+        turn::Turn,
+    },
 };
 
 const FRAMES: &str = "/Library/Developer/DeviceKit/Chrome";

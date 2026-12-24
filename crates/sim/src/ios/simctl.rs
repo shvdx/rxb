@@ -7,7 +7,7 @@ use std::{
 
 use serde_json::Value;
 
-use crate::device::{Device, Platform, State};
+use crate::common::device::{Device, Platform, State};
 
 const IOS_FAMILIES: [&str; 2] = ["iPhone", "iPad"];
 const NO_VERSION_MAX: u32 = 65535;
