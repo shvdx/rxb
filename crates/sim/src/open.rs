@@ -36,7 +36,7 @@ struct Hand {
 }
 
 impl Hand {
-    fn new(device: &Device) -> Hand {
+    fn new(device: &Device, phone: &Phone) -> Hand {
         Hand {
             finger: Finger::default(),
 
@@ -44,8 +44,8 @@ impl Hand {
             is_silent: false,
             buttons: Vec::new(),
 
-            keys: Keys::default(),
-            typist: Typist::new(&device.udid),
+            keys: phone.keys(),
+            typist: Typist::new(phone.clipboard(device)),
             errands: Errands::new(device),
         }
     }
@@ -54,7 +54,6 @@ impl Hand {
         match input {
             Input::Quit => {}
             Input::FocusLost => self.typist.strokes(self.keys.lift()),
-            Input::Key(_) | Input::Text(_) if !phone.has_keyboard() => {}
             Input::Key(key) => self.typist.strokes(self.keys.take(key)),
             Input::Text(text) => self.typist.paste(text),
             Input::Mouse(event) => self.point(event, phone, pane)?,
@@ -159,6 +158,16 @@ impl Hand {
         has_input
     }
 
+    fn finish(&mut self, phone: &mut Phone, pane: &mut Pane) -> io::Result<()> {
+        self.let_go(pane);
+
+        if self.act(phone, pane) {
+            thread::sleep(LAST_SEND);
+        }
+
+        self.errands.finish()
+    }
+
     fn show_errands(&mut self, now: Instant, pane: &mut Pane) {
         match self.errands.finished(now) {
             Some(Ok(Done::Saved)) => pane.show_done("Screenshot saved to Desktop"),
@@ -173,7 +182,7 @@ impl Hand {
 
 pub fn run(device: &Device) -> io::Result<()> {
     let mut phone = Phone::connect(device)?;
-    let mut pane = Pane::open(&device.name, &device.runtime, phone.skin()?)?;
+    let mut pane = Pane::open(device, phone.skin()?)?;
 
     let result = show(device, &mut phone, &mut pane);
     let closed = pane.close();
@@ -187,18 +196,12 @@ fn show(device: &Device, phone: &mut Phone, pane: &mut Pane) -> io::Result<()> {
     let mut changed_at = Instant::now();
     let mut is_drawn = false;
     let mut is_prepared = false;
-    let mut hand = Hand::new(device);
+    let mut hand = Hand::new(device, phone);
 
     loop {
         for input in pane.inputs()? {
             if input == Input::Quit {
-                hand.let_go(pane);
-
-                if hand.act(phone, pane) {
-                    thread::sleep(LAST_SEND);
-                }
-
-                return hand.errands.finish();
+                return hand.finish(phone, pane);
             }
 
             hand.take(input, phone, pane)?;

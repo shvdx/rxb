@@ -238,6 +238,14 @@ fn read_emulator(text: &str) -> io::Result<Emulator> {
 }
 
 #[cfg(target_os = "macos")]
+pub fn shell(serial: &str) -> io::Result<Command> {
+    let mut command = Command::new(sdk()?.adb());
+    command.args(["-s", serial, "shell", "-T"]);
+
+    Ok(command)
+}
+
+#[cfg(target_os = "macos")]
 pub fn save_screenshot(serial: &str, path: &Path) -> io::Result<()> {
     let sdk = sdk()?;
     let mut command = Command::new(sdk.adb());

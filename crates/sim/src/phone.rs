@@ -6,10 +6,11 @@ use crate::{
     emulator::Emulator,
     finger::{Point, Touch},
     hid::Hid,
-    keys::Stroke,
+    keys::{Keys, Stroke},
     screen::Screen,
     skin::{Skin, Usage},
     turn::Turn,
+    typist::{self, Clipboard},
 };
 
 pub enum Phone {
@@ -41,8 +42,18 @@ impl Phone {
         }
     }
 
-    pub fn has_keyboard(&self) -> bool {
-        matches!(self, Phone::Ios { .. })
+    pub fn keys(&self) -> Keys {
+        match self {
+            Phone::Ios { .. } => Keys::default(),
+            Phone::Android { .. } => Keys::repeating(),
+        }
+    }
+
+    pub fn clipboard(&self, device: &Device) -> Clipboard {
+        match self {
+            Phone::Ios { .. } => typist::simulator_clipboard(&device.udid),
+            Phone::Android { droid, .. } => droid.clipboard(),
+        }
     }
 
     pub fn is_booted(&self) -> io::Result<bool> {
@@ -125,14 +136,16 @@ impl Phone {
                 *hid = Some(connected);
             }
             Phone::Android { droid, .. } => {
-                assert!(strokes.is_empty());
-
                 for (usage, is_down) in buttons {
                     droid.button(*usage, *is_down)?;
                 }
 
                 for touch in touches {
                     droid.touch(*touch)?;
+                }
+
+                for stroke in strokes {
+                    droid.key(*stroke)?;
                 }
             }
         }
@@ -141,14 +154,15 @@ impl Phone {
     }
 
     pub fn input_error(&mut self) -> Option<String> {
-        let Phone::Ios { hid, .. } = self else {
-            return None;
-        };
+        match self {
+            Phone::Ios { hid, .. } => {
+                let error = hid.as_ref().and_then(Hid::error)?;
+                *hid = None;
 
-        let error = hid.as_ref().and_then(Hid::error)?;
-        *hid = None;
-
-        Some(error)
+                Some(error)
+            }
+            Phone::Android { droid, .. } => droid.input_error(),
+        }
     }
 }
 

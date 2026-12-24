@@ -19,6 +19,7 @@ use ratatui::{
 
 use crate::{
     canvas::{Canvas, Color, Rect},
+    device::{Device, Platform},
     errands::Errand,
     finger::Point,
     input::{ASK_CELL, Event, Input, KEYS_OFF, KEYS_ON, MOUSE_OFF, MOUSE_ON, Reader},
@@ -91,6 +92,7 @@ enum Format {
 }
 
 pub struct Pane {
+    platform: Platform,
     title: String,
     system: String,
     skin: Skin,
@@ -117,7 +119,7 @@ pub struct Pane {
 }
 
 impl Pane {
-    pub fn open(title: &str, system: &str, skin: Skin) -> io::Result<Pane> {
+    pub fn open(device: &Device, skin: Skin) -> io::Result<Pane> {
         if !io::stdout().is_terminal() {
             return Err(io::Error::other("the screen needs a terminal"));
         }
@@ -129,8 +131,9 @@ impl Pane {
         theme::load();
 
         let mut pane = Pane {
-            title: title.to_owned(),
-            system: system.to_owned(),
+            platform: device.platform,
+            title: device.name.clone(),
+            system: device.runtime.clone(),
             skin,
             reader,
 
@@ -478,6 +481,7 @@ impl Pane {
             position,
             screen,
             toolbar: Toolbar::fit(
+                self.platform,
                 Rect {
                     x: 0.0,
                     y: height - footer,

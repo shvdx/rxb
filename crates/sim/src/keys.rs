@@ -84,6 +84,7 @@ pub struct Stroke {
 pub struct Keys {
     held: Vec<(u32, u32)>,
     modifiers: u8,
+    is_repeating: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,6 +141,13 @@ impl Key {
 }
 
 impl Keys {
+    pub fn repeating() -> Keys {
+        Keys {
+            is_repeating: true,
+            ..Keys::default()
+        }
+    }
+
     pub fn take(&mut self, key: Key) -> Vec<Stroke> {
         let mut strokes = Vec::new();
 
@@ -156,7 +164,11 @@ impl Keys {
             KeyPhase::Press if !key.is_shortcut() => {
                 self.hold(key.code, usage, modifiers, &mut strokes);
             }
-            KeyPhase::Repeat if !key.is_shortcut() => {}
+            KeyPhase::Repeat if !key.is_shortcut() => {
+                if self.is_repeating {
+                    strokes.push(down(usage));
+                }
+            }
             _ => self.tap(usage, modifiers, &mut strokes),
         }
 

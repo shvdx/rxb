@@ -54,6 +54,11 @@ pub struct Usage {
     pub is_switch: bool,
 }
 
+pub const BACK: Usage = Usage {
+    page: 12,
+    code: 0x224,
+    is_switch: false,
+};
 pub const HOME: Usage = Usage {
     page: 12,
     code: 64,

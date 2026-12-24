@@ -2,8 +2,9 @@ use std::io;
 
 use crate::{
     canvas::{Canvas, Color, Rect},
+    device::Platform,
     errands::Errand,
-    skin::{HOME, POWER, Usage},
+    skin::{BACK, HOME, POWER, Usage},
 };
 
 const BAR_HEIGHT: f64 = 2.0;
@@ -16,7 +17,8 @@ const SYMBOL_SIZE: f64 = 0.8;
 const BAR_ALPHA: f64 = 0.08;
 const LIGHT_ALPHA: f64 = 0.16;
 
-const TOOLS: [(&str, Tool); 5] = [
+const TOOLS: [(&str, Tool); 6] = [
+    ("chevron.left", Tool::Button(BACK)),
     ("house", Tool::Button(HOME)),
     ("lock", Tool::Button(POWER)),
     ("camera", Tool::Errand(Errand::Screenshot)),
@@ -32,15 +34,20 @@ pub enum Tool {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Toolbar {
+    tools: &'static [(&'static str, Tool)],
     bar: Rect,
     row: f64,
 }
 
 impl Toolbar {
-    pub fn fit(footer: Rect, row: f64) -> Option<Toolbar> {
+    pub fn fit(platform: Platform, footer: Rect, row: f64) -> Option<Toolbar> {
         assert!(row > 0.0);
 
-        let width = (TOOLS.len() as f64 * SLOT_WIDTH + 2.0 * BAR_END) * row;
+        let tools = match platform {
+            Platform::Ios => &TOOLS[1..],
+            Platform::Android => &TOOLS,
+        };
+        let width = (tools.len() as f64 * SLOT_WIDTH + 2.0 * BAR_END) * row;
         let height = BAR_HEIGHT * row;
 
         if width > footer.width || height > footer.height || footer.y < 0.0 {
@@ -48,6 +55,7 @@ impl Toolbar {
         }
 
         Some(Toolbar {
+            tools,
             bar: Rect {
                 x: (footer.x + (footer.width - width) / 2.0).round(),
                 y: (footer.y + (footer.height - height) / 2.0).round(),
@@ -66,10 +74,10 @@ impl Toolbar {
         let start = self.bar.x + BAR_END * self.row;
         let width = SLOT_WIDTH * self.row;
 
-        TOOLS
-            .into_iter()
+        self.tools
+            .iter()
             .enumerate()
-            .map(move |(index, (symbol, tool))| {
+            .map(move |(index, &(symbol, tool))| {
                 let slot = Rect {
                     x: start + index as f64 * width,
                     width,
@@ -131,7 +139,7 @@ mod tests {
 
     #[test]
     fn a_click_finds_its_tool() {
-        let toolbar = Toolbar::fit(FOOTER, 20.0).unwrap();
+        let toolbar = Toolbar::fit(Platform::Ios, FOOTER, 20.0).unwrap();
         let tool_at = |x| toolbar.tool_at(x, 930.0);
 
         assert_eq!(toolbar.left(), 372.0);
@@ -148,6 +156,17 @@ mod tests {
     }
 
     #[test]
+    fn only_android_has_a_back_button() {
+        let toolbar = Toolbar::fit(Platform::Android, FOOTER, 20.0).unwrap();
+        let tool_at = |x| toolbar.tool_at(x, 930.0);
+
+        assert_eq!(toolbar.left(), 348.0);
+        assert_eq!(tool_at(357.0), Some(Tool::Button(BACK)));
+        assert_eq!(tool_at(405.0), Some(Tool::Button(HOME)));
+        assert_eq!(tool_at(643.0), Some(Tool::Errand(Errand::Appearance)));
+    }
+
+    #[test]
     fn a_small_footer_has_no_toolbar() {
         let narrow = Rect {
             width: 255.0,
@@ -159,15 +178,15 @@ mod tests {
         };
         let outside = Rect { y: -1.0, ..FOOTER };
 
-        assert_eq!(Toolbar::fit(narrow, 20.0), None);
-        assert_eq!(Toolbar::fit(low, 20.0), None);
-        assert_eq!(Toolbar::fit(outside, 20.0), None);
+        assert_eq!(Toolbar::fit(Platform::Ios, narrow, 20.0), None);
+        assert_eq!(Toolbar::fit(Platform::Ios, low, 20.0), None);
+        assert_eq!(Toolbar::fit(Platform::Ios, outside, 20.0), None);
     }
 
     #[test]
     fn every_symbol_can_be_drawn() {
         let mut canvas = Canvas::new(1000, 960).unwrap();
-        let toolbar = Toolbar::fit(FOOTER, 20.0).unwrap();
+        let toolbar = Toolbar::fit(Platform::Android, FOOTER, 20.0).unwrap();
 
         toolbar
             .draw(&mut canvas, (255, 255, 255), |_| false)

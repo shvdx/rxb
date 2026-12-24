@@ -4,6 +4,7 @@ use std::{
         Arc, Mutex, MutexGuard, PoisonError,
         mpsc::{self, Receiver},
     },
+    thread,
     time::Duration,
 };
 
@@ -12,10 +13,13 @@ use crate::{
     emulator::{self, Emulator},
     finger::{Phase, Touch},
     grpc::{Connection, Event},
+    keyboard::Keyboard,
+    keys::Stroke,
     protobuf::{Message, Value, fields},
     screen::{scale_rgb, to_whole},
-    skin::{HOME, POWER, Usage},
+    skin::{BACK, HOME, POWER, Usage},
     turn::Turn,
+    typist::Clipboard,
 };
 
 const RGB: u64 = 2;
@@ -26,6 +30,8 @@ const NEVER_EXPIRES: u64 = 1;
 
 const KEY_DOWN: u64 = 0;
 const KEY_UP: u64 = 1;
+
+const CLIPBOARD_WAIT: Duration = Duration::from_millis(50);
 
 #[derive(Default)]
 struct Picture {
@@ -41,9 +47,10 @@ struct Picture {
 }
 
 pub struct Droid {
-    connection: Connection,
+    connection: Arc<Connection>,
     display: (u32, u32),
     input: Option<u32>,
+    keyboard: Keyboard,
 
     picture: Arc<Mutex<Picture>>,
     changes: Receiver<()>,
@@ -73,9 +80,10 @@ impl Droid {
         })?;
 
         let mut droid = Droid {
-            connection,
+            connection: Arc::new(connection),
             display: emulator.display,
             input: None,
+            keyboard: Keyboard::new(&device.udid),
 
             picture,
             changes,
@@ -185,6 +193,7 @@ impl Droid {
 
     pub fn button(&mut self, usage: Usage, is_down: bool) -> io::Result<()> {
         let name = match usage {
+            BACK => "GoBack",
             HOME => "GoHome",
             POWER => "Power",
             _ => return Err(io::Error::other("Android has no such button")),
@@ -196,6 +205,28 @@ impl Droid {
             .bytes(4, name.as_bytes());
 
         self.send(&Message::default().message(1, key).done())
+    }
+
+    pub fn key(&mut self, stroke: Stroke) -> io::Result<()> {
+        self.keyboard.key(stroke)
+    }
+
+    pub fn input_error(&self) -> Option<String> {
+        self.keyboard.error()
+    }
+
+    pub fn clipboard(&self) -> Clipboard {
+        let connection = Arc::clone(&self.connection);
+
+        Arc::new(move |text| {
+            let call = connection.call("setClipboard")?;
+            let content = Message::default().bytes(1, text.as_bytes());
+
+            connection.send(call, &content.done(), true)?;
+            thread::sleep(CLIPBOARD_WAIT);
+
+            Ok(())
+        })
     }
 
     fn send(&mut self, event: &[u8]) -> io::Result<()> {
