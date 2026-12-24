@@ -248,10 +248,25 @@ fn list_text(devices: &[Device]) -> String {
     let name_width = usable().map(|device| device.name.chars().count()).max();
     let name_width = name_width.unwrap_or(0);
 
+    grouped(usable(), |device| {
+        let state = device.state.label();
+        let line = format!("  {:<name_width$}   {state}", device.name);
+
+        match device.state {
+            State::Booted => format!("{line}   {}", device.udid),
+            _ => line,
+        }
+    })
+}
+
+fn grouped<'a>(
+    devices: impl Iterator<Item = &'a Device>,
+    mut line: impl FnMut(&Device) -> String,
+) -> String {
     let mut text = String::new();
     let mut heading = None;
 
-    for device in usable() {
+    for device in devices {
         if heading != Some(&device.runtime) {
             if heading.is_some() {
                 text.push('\n');
@@ -261,14 +276,7 @@ fn list_text(devices: &[Device]) -> String {
             heading = Some(&device.runtime);
         }
 
-        let state = device.state.label();
-        text.push_str(&format!("  {:<name_width$}   {state}", device.name));
-
-        if device.state == State::Booted {
-            text.push_str(&format!("   {}", device.udid));
-        }
-
-        text.push('\n');
+        text.push_str(&format!("{}\n", line(device)));
     }
 
     text
@@ -297,9 +305,7 @@ fn find_or_ask<'a>(
     }
 
     let usable = devices.iter().filter(|device| device.is_available);
-    let mut offered: Vec<&Device> = usable.filter(|device| is_offered(device)).collect();
-
-    offered.sort_by_key(|device| device.state != State::Booted);
+    let offered: Vec<&Device> = usable.filter(|device| is_offered(device)).collect();
 
     if offered.is_empty() {
         return Err(io::Error::other(none_offered));
@@ -317,25 +323,19 @@ fn find_or_ask<'a>(
 fn menu(devices: &[&Device]) -> String {
     let widths = devices.iter().map(|device| device.name.chars().count());
     let name_width = widths.max().unwrap_or(0);
+    let mut number = 0;
 
-    let widths = devices.iter().map(|device| device.runtime.chars().count());
-    let runtime_width = widths.max().unwrap_or(0);
+    grouped(devices.iter().copied(), |device| {
+        number += 1;
 
-    let lines = devices.iter().enumerate().map(|(index, device)| {
-        let number = index + 1;
         let state = match &device.state {
             State::Shutdown => "",
             state => state.label(),
         };
+        let line = format!("  {number:>2}  {:<name_width$}   {state}", device.name);
 
-        let (name, runtime) = (&device.name, &device.runtime);
-        let line =
-            format!("  {number:>2}  {name:<name_width$}   {runtime:<runtime_width$}   {state}");
-
-        format!("{}\n", line.trim_end())
-    });
-
-    lines.collect()
+        line.trim_end().to_owned()
+    })
 }
 
 fn find<'a>(devices: &'a [Device], name: &str) -> io::Result<&'a Device> {
@@ -532,19 +532,25 @@ iOS 27.2
     }
 
     #[test]
-    fn the_menu_shows_a_state_only_when_it_is_not_shut_down() {
+    fn the_menu_is_grouped_and_numbered_through() {
         let devices = devices();
         let mut pixel = device("emulator-5554", "Pixel 9", "Android 16", State::Booted);
         pixel.platform = Platform::Android;
-        let menu = menu(&[&devices[1], &devices[0], &pixel]);
+        let menu = menu(&[&devices[0], &devices[1], &devices[2], &pixel]);
         let lines: Vec<&str> = menu.lines().collect();
 
         assert_eq!(
             lines,
             [
-                "   1  iPad mini (A17 Pro)   iOS 18.5",
-                "   2  iPhone 16             iOS 18.5     booted",
-                "   3  Pixel 9               Android 16   booted",
+                "iOS 18.5",
+                "   1  iPhone 16             booted",
+                "   2  iPad mini (A17 Pro)",
+                "",
+                "iOS 27.2",
+                "   3  iPhone 16",
+                "",
+                "Android 16",
+                "   4  Pixel 9               booted",
             ]
         );
     }
