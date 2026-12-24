@@ -2,6 +2,8 @@
 mod canvas;
 mod device;
 #[cfg(target_os = "macos")]
+mod errands;
+#[cfg(target_os = "macos")]
 mod finger;
 #[cfg(target_os = "macos")]
 mod hid;
@@ -9,6 +11,8 @@ mod hid;
 mod input;
 #[cfg(target_os = "macos")]
 mod keys;
+#[cfg(target_os = "macos")]
+mod labels;
 #[cfg(target_os = "macos")]
 mod open;
 #[cfg(target_os = "macos")]
@@ -21,6 +25,8 @@ mod screen;
 mod setup;
 #[cfg(target_os = "macos")]
 mod skin;
+#[cfg(target_os = "macos")]
+mod toolbar;
 #[cfg(target_os = "macos")]
 mod typist;
 #[cfg(target_os = "macos")]

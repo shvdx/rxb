@@ -5,6 +5,7 @@ use std::{
 
 use crate::{
     device::Device,
+    errands::{Errand, Errands},
     finger::{Finger, Touch},
     hid::Hid,
     input::{Action, Event, Input},
@@ -12,6 +13,7 @@ use crate::{
     pane::Pane,
     screen::Screen,
     skin::{Skin, Usage},
+    toolbar::Tool,
     typist::Typist,
 };
 
@@ -32,10 +34,11 @@ struct Hand {
 
     keys: Keys,
     typist: Typist,
+    errands: Errands,
 }
 
 impl Hand {
-    fn new(udid: &str) -> Hand {
+    fn new(device: &Device) -> Hand {
         Hand {
             hid: None,
             finger: Finger::default(),
@@ -45,7 +48,8 @@ impl Hand {
             buttons: Vec::new(),
 
             keys: Keys::default(),
-            typist: Typist::new(udid),
+            typist: Typist::new(&device.udid),
+            errands: Errands::new(device),
         }
     }
 
@@ -67,9 +71,12 @@ impl Hand {
 
         match event.action {
             Action::Press => {
-                pane.show_note(None);
+                let tool = pane.tool_at(event);
+                pane.clear_note();
 
-                if let Some(usage) = pane.button_at(event) {
+                if let Some(tool) = tool {
+                    self.use_tool(tool, pane);
+                } else if let Some(usage) = pane.button_at(event) {
                     self.hold(Some(usage), pane);
                 } else if pane.is_on_screen(event) {
                     self.finger.press(point, now);
@@ -87,6 +94,13 @@ impl Hand {
                     self.finger.scroll(point, right * row.x, down * row.y, now);
                 }
             }
+        }
+    }
+
+    fn use_tool(&mut self, tool: Tool, pane: &mut Pane) {
+        match tool {
+            Tool::Button(usage) => self.hold(Some(usage), pane),
+            Tool::Errand(errand) => self.errands.add(errand),
         }
     }
 
@@ -124,7 +138,7 @@ impl Hand {
         let buttons = mem::take(&mut self.buttons);
 
         let strokes = self.typist.ready(now).unwrap_or_else(|err| {
-            pane.show_note(Some(format!("no paste: {err}")));
+            pane.show_error(format!("no paste: {err}"));
             Vec::new()
         });
 
@@ -132,15 +146,27 @@ impl Hand {
 
         if has_input && let Err(err) = self.send(screen, &touches, &buttons, &strokes) {
             self.hid = None;
-            pane.show_note(Some(format!("no input: {err}")));
+            pane.show_error(format!("no input: {err}"));
         }
 
         if let Some(error) = self.hid.as_ref().and_then(Hid::error) {
             self.hid = None;
-            pane.show_note(Some(format!("no input: {error}")));
+            pane.show_error(format!("no input: {error}"));
         }
 
+        self.show_errands(now, pane);
+
         has_input
+    }
+
+    fn show_errands(&mut self, now: Instant, pane: &mut Pane) {
+        match self.errands.finished(now) {
+            Some(Ok(Errand::Screenshot)) => pane.show_done("Screenshot saved to Desktop"),
+            Some(Ok(Errand::Appearance)) | None => {}
+            Some(Err(err)) => pane.show_error(err.to_string()),
+        }
+
+        pane.show_errand(self.errands.current());
     }
 
     fn send(
@@ -189,7 +215,7 @@ fn show(device: &Device, screen: &mut Screen, pane: &mut Pane) -> io::Result<()>
     let mut changed_at = Instant::now();
     let mut is_drawn = false;
     let mut is_prepared = false;
-    let mut hand = Hand::new(&device.udid);
+    let mut hand = Hand::new(device);
 
     loop {
         for input in pane.inputs()? {
@@ -200,7 +226,7 @@ fn show(device: &Device, screen: &mut Screen, pane: &mut Pane) -> io::Result<()>
                     thread::sleep(LAST_SEND);
                 }
 
-                return Ok(());
+                return hand.errands.finish();
             }
 
             hand.take(input, pane);
@@ -241,7 +267,7 @@ fn show(device: &Device, screen: &mut Screen, pane: &mut Pane) -> io::Result<()>
             is_prepared = true;
 
             if let Err(err) = screen.keep_keyboard() {
-                pane.show_note(Some(format!("the on-screen keyboard hides: {err}")));
+                pane.show_error(format!("the on-screen keyboard hides: {err}"));
             }
         }
     }

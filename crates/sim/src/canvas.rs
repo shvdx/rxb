@@ -6,15 +6,19 @@ use std::{
     ptr,
 };
 
-use objc2_foundation::NSString;
+use objc2::{
+    class, msg_send,
+    rc::{Retained, autoreleasepool},
+    runtime::AnyObject,
+};
+use objc2_foundation::{NSSize, NSString};
 
 const RGBA_PREMULTIPLIED: u32 = 1;
 const MEDIA_BOX: i32 = 0;
 const BLEND_SOURCE_ATOP: i32 = 20;
 const BLEND_DESTINATION_OVER: i32 = 21;
 
-const FONT_REGULAR: u32 = 2;
-const FONT_BOLD: u32 = 3;
+const SYMBOL_WEIGHT: f64 = 0.23;
 
 pub type Color = (u8, u8, u8);
 
@@ -49,11 +53,6 @@ struct Buffer {
     height: usize,
     width: usize,
     row_bytes: usize,
-}
-
-#[repr(C)]
-struct Callbacks {
-    _private: [u8; 0],
 }
 
 #[link(name = "CoreGraphics", kind = "framework")]
@@ -91,9 +90,18 @@ unsafe extern "C" {
 
     fn CGContextSetRGBFillColor(context: *mut c_void, r: f64, g: f64, b: f64, alpha: f64);
     fn CGContextFillRect(context: *mut c_void, rect: Rect);
-    fn CGContextFillEllipseInRect(context: *mut c_void, rect: Rect);
-    fn CGContextSetTextPosition(context: *mut c_void, x: f64, y: f64);
+    fn CGContextFillPath(context: *mut c_void);
+    fn CGContextAddPath(context: *mut c_void, path: *const c_void);
+    fn CGContextDrawImage(context: *mut c_void, rect: Rect, image: *const c_void);
     fn CGContextDrawPDFPage(context: *mut c_void, page: *mut c_void);
+
+    fn CGPathCreateWithRoundedRect(
+        rect: Rect,
+        corner_width: f64,
+        corner_height: f64,
+        transform: *const c_void,
+    ) -> *const c_void;
+    fn CGPathRelease(path: *const c_void);
 
     fn CGDataProviderCreateWithFilename(name: *const c_char) -> *mut c_void;
     fn CGDataProviderRelease(provider: *mut c_void);
@@ -101,48 +109,6 @@ unsafe extern "C" {
     fn CGPDFDocumentRelease(document: *mut c_void);
     fn CGPDFDocumentGetPage(document: *mut c_void, number: usize) -> *mut c_void;
     fn CGPDFPageGetBoxRect(page: *mut c_void, kind: i32) -> Rect;
-}
-
-#[link(name = "CoreFoundation", kind = "framework")]
-unsafe extern "C" {
-    static kCFTypeDictionaryKeyCallBacks: Callbacks;
-    static kCFTypeDictionaryValueCallBacks: Callbacks;
-    static kCFBooleanTrue: *const c_void;
-
-    fn CFRelease(object: *const c_void);
-    fn CFDictionaryCreate(
-        allocator: *const c_void,
-        keys: *const *const c_void,
-        values: *const *const c_void,
-        count: isize,
-        key_callbacks: *const Callbacks,
-        value_callbacks: *const Callbacks,
-    ) -> *const c_void;
-    fn CFAttributedStringCreate(
-        allocator: *const c_void,
-        text: *const NSString,
-        attributes: *const c_void,
-    ) -> *const c_void;
-}
-
-#[link(name = "CoreText", kind = "framework")]
-unsafe extern "C" {
-    static kCTFontAttributeName: *const c_void;
-    static kCTForegroundColorFromContextAttributeName: *const c_void;
-
-    fn CTFontCreateUIFontForLanguage(
-        kind: u32,
-        size: f64,
-        language: *const c_void,
-    ) -> *const c_void;
-    fn CTLineCreateWithAttributedString(text: *const c_void) -> *const c_void;
-    fn CTLineGetTypographicBounds(
-        line: *const c_void,
-        ascent: *mut f64,
-        descent: *mut f64,
-        leading: *mut f64,
-    ) -> f64;
-    fn CTLineDraw(line: *const c_void, context: *mut c_void);
 }
 
 #[link(name = "Accelerate", kind = "framework")]
@@ -153,6 +119,9 @@ unsafe extern "C" {
         flags: u32,
     ) -> isize;
 }
+
+#[link(name = "AppKit", kind = "framework")]
+unsafe extern "C" {}
 
 pub struct Artwork {
     document: *mut c_void,
@@ -200,68 +169,6 @@ impl Artwork {
 impl Drop for Artwork {
     fn drop(&mut self) {
         unsafe { CGPDFDocumentRelease(self.document) };
-    }
-}
-
-pub struct Text {
-    line: *const c_void,
-    pub width: f64,
-    height: f64,
-    descent: f64,
-}
-
-impl Text {
-    pub fn new(text: &str, size: f64, is_bold: bool) -> io::Result<Text> {
-        let kind = if is_bold { FONT_BOLD } else { FONT_REGULAR };
-        let text = NSString::from_str(text);
-
-        let line = unsafe {
-            let font = CTFontCreateUIFontForLanguage(kind, size, ptr::null());
-
-            if font.is_null() {
-                return Err(io::Error::other("macOS has no system font"));
-            }
-
-            let keys = [
-                kCTFontAttributeName,
-                kCTForegroundColorFromContextAttributeName,
-            ];
-            let values = [font, kCFBooleanTrue];
-            let attributes = CFDictionaryCreate(
-                ptr::null(),
-                keys.as_ptr(),
-                values.as_ptr(),
-                2,
-                &raw const kCFTypeDictionaryKeyCallBacks,
-                &raw const kCFTypeDictionaryValueCallBacks,
-            );
-
-            let styled = CFAttributedStringCreate(ptr::null(), &*text, attributes);
-            let line = CTLineCreateWithAttributedString(styled);
-
-            CFRelease(styled);
-            CFRelease(attributes);
-            CFRelease(font);
-
-            line
-        };
-
-        let (mut ascent, mut descent) = (0.0, 0.0);
-        let width =
-            unsafe { CTLineGetTypographicBounds(line, &mut ascent, &mut descent, ptr::null_mut()) };
-
-        Ok(Text {
-            line,
-            width,
-            height: ascent + descent,
-            descent,
-        })
-    }
-}
-
-impl Drop for Text {
-    fn drop(&mut self) {
-        unsafe { CFRelease(self.line) };
     }
 }
 
@@ -314,13 +221,6 @@ impl Canvas {
 
         self.set_color(color, 1.0);
         unsafe { CGContextFillRect(self.context, rect) };
-    }
-
-    pub fn dot(&mut self, rect: Rect, color: Color) {
-        let rect = self.flipped(rect);
-
-        self.set_color(color, 1.0);
-        unsafe { CGContextFillEllipseInRect(self.context, rect) };
     }
 
     fn set_color(&mut self, (red, green, blue): Color, alpha: f64) {
@@ -387,15 +287,59 @@ impl Canvas {
         }
     }
 
-    pub fn text(&mut self, text: &Text, x: f64, center_y: f64, color: Color) {
-        let bottom = self.height as f64 - center_y - text.height / 2.0;
+    pub fn pill(&mut self, rect: Rect, color: Color, alpha: f64) {
+        assert!(rect.height > 0.0);
+        assert!(rect.width >= rect.height);
 
-        self.set_color(color, 1.0);
+        let rect = self.flipped(rect);
+        let corner = rect.height / 2.0;
+
+        self.set_color(color, alpha);
 
         unsafe {
-            CGContextSetTextPosition(self.context, x, bottom + text.descent);
-            CTLineDraw(text.line, self.context);
+            let path = CGPathCreateWithRoundedRect(rect, corner, corner, ptr::null());
+
+            CGContextAddPath(self.context, path);
+            CGContextFillPath(self.context);
+            CGPathRelease(path);
         }
+    }
+
+    pub fn symbol(
+        &mut self,
+        name: &str,
+        center: (f64, f64),
+        size: f64,
+        color: Color,
+    ) -> io::Result<()> {
+        assert!(size > 0.0);
+
+        autoreleasepool(|_| {
+            let Some((image, area)) = symbol_image(name, size) else {
+                return Err(io::Error::other(format!("macOS has no symbol {name}")));
+            };
+            let rect = self.flipped(Rect {
+                x: center.0 - area.width / 2.0,
+                y: center.1 - area.height / 2.0,
+                width: area.width,
+                height: area.height,
+            });
+
+            unsafe {
+                CGContextBeginTransparencyLayer(self.context, ptr::null());
+                CGContextDrawImage(self.context, rect, image);
+                CGContextSetBlendMode(self.context, BLEND_SOURCE_ATOP);
+            }
+
+            self.set_color(color, 1.0);
+
+            unsafe {
+                CGContextFillRect(self.context, rect);
+                CGContextEndTransparencyLayer(self.context);
+            }
+
+            Ok(())
+        })
     }
 
     pub fn alpha(&self) -> Vec<u8> {
@@ -453,6 +397,40 @@ impl Canvas {
             Err(io::Error::other(format!("vImage error {status}")))
         }
     }
+}
+
+fn symbol_image(name: &str, size: f64) -> Option<(*const c_void, NSSize)> {
+    let name = NSString::from_str(name);
+
+    let image: Option<Retained<AnyObject>> = unsafe {
+        msg_send![
+            class!(NSImage),
+            imageWithSystemSymbolName: &*name,
+            accessibilityDescription: None::<&NSString>
+        ]
+    };
+    let style: Option<Retained<AnyObject>> = unsafe {
+        msg_send![
+            class!(NSImageSymbolConfiguration),
+            configurationWithPointSize: size,
+            weight: SYMBOL_WEIGHT
+        ]
+    };
+    let image: Option<Retained<AnyObject>> =
+        unsafe { msg_send![&*image?, imageWithSymbolConfiguration: &*style?] };
+
+    let image = image?;
+    let area: NSSize = unsafe { msg_send![&*image, size] };
+    let pixels: *const c_void = unsafe {
+        msg_send![
+            &*image,
+            CGImageForProposedRect: ptr::null_mut::<c_void>(),
+            context: None::<&AnyObject>,
+            hints: None::<&AnyObject>
+        ]
+    };
+
+    (!pixels.is_null()).then_some((pixels, area))
 }
 
 fn faded(value: u8, share: u8) -> u8 {

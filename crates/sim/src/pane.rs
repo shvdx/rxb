@@ -18,12 +18,15 @@ use ratatui::{
 };
 
 use crate::{
-    canvas::{Canvas, Color, Rect, Text},
+    canvas::{Canvas, Color, Rect},
+    errands::Errand,
     finger::Point,
     input::{ASK_CELL, Event, Input, KEYS_OFF, KEYS_ON, MOUSE_OFF, MOUSE_ON, Reader},
+    labels,
     reduced::Reduced,
     screen::Screen,
     skin::{Position, Skin, Usage},
+    toolbar::{Tool, Toolbar},
     zlib,
 };
 
@@ -31,10 +34,13 @@ const CHECK_WAIT_MAX: Duration = Duration::from_secs(1);
 const CELL_WAIT_MAX: Duration = Duration::from_millis(200);
 const READ_WAIT_MAX: Duration = Duration::from_secs(5);
 const READ_CHECK: Duration = Duration::from_millis(5);
+const DONE_NOTE: Duration = Duration::from_secs(2);
 const LAST_KEYS: Duration = Duration::from_millis(40);
 const CLEAR_IMAGES: &str = "\x1b_Ga=d,d=A,q=2\x1b\\";
+const CLEAR_TEXT: &str = "\x1b[2J";
 
-const BAR_ROWS: f64 = 2.0;
+const HEADER_ROWS: usize = 3;
+const FOOTER_ROWS: usize = 3;
 const CELLS_SHARE_MIN: f64 = 0.75;
 const NO_THEME: Color = (128, 128, 128);
 
@@ -64,8 +70,15 @@ struct Layout {
     cell: (f64, f64),
     position: Position,
     screen: Rect,
+    toolbar: Option<Toolbar>,
     reduced: Option<Reduced>,
     is_live: bool,
+}
+
+#[derive(PartialEq, Eq)]
+struct Note {
+    text: String,
+    ends_at: Option<Instant>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,7 +97,8 @@ pub struct Pane {
     asked_at: Instant,
 
     pressed: Option<Usage>,
-    note: Option<String>,
+    errand: Option<Errand>,
+    note: Option<Note>,
 
     layout: Option<Layout>,
     is_body_old: bool,
@@ -119,6 +133,7 @@ impl Pane {
             asked_at: Instant::now(),
 
             pressed: None,
+            errand: None,
             note: None,
 
             layout: None,
@@ -189,6 +204,7 @@ impl Pane {
 
     pub fn refresh(&mut self) -> io::Result<bool> {
         self.sent.retain(|image| !image.is_read());
+        self.end_note(Instant::now());
 
         let grid = Grid::read()?;
 
@@ -207,10 +223,20 @@ impl Pane {
         if is_resized || is_late {
             self.remove_sent();
             self.layout = None;
-            write_out(CLEAR_IMAGES)?;
+            write_out(&format!("{CLEAR_IMAGES}{CLEAR_TEXT}"))?;
         }
 
         Ok(is_resized || is_late)
+    }
+
+    pub fn tool_at(&self, event: Event) -> Option<Tool> {
+        if self.note.is_some() {
+            return None;
+        }
+
+        let toolbar = self.layout.as_ref()?.toolbar.as_ref()?;
+
+        toolbar.tool_at(event.x, event.y)
     }
 
     pub fn button_at(&self, event: Event) -> Option<Usage> {
@@ -262,10 +288,43 @@ impl Pane {
         }
     }
 
-    pub fn show_note(&mut self, note: Option<String>) {
+    pub fn show_errand(&mut self, errand: Option<Errand>) {
+        if self.errand != errand {
+            self.errand = errand;
+            self.is_body_old = true;
+        }
+    }
+
+    pub fn show_error(&mut self, text: String) {
+        self.set_note(Some(Note {
+            text,
+            ends_at: None,
+        }));
+    }
+
+    pub fn show_done(&mut self, text: &str) {
+        self.set_note(Some(Note {
+            text: text.to_owned(),
+            ends_at: Some(Instant::now() + DONE_NOTE),
+        }));
+    }
+
+    pub fn clear_note(&mut self) {
+        self.set_note(None);
+    }
+
+    fn set_note(&mut self, note: Option<Note>) {
         if self.note != note {
             self.note = note;
             self.is_body_old = true;
+        }
+    }
+
+    fn end_note(&mut self, now: Instant) {
+        let ends_at = self.note.as_ref().and_then(|note| note.ends_at);
+
+        if ends_at.is_some_and(|at| now >= at) {
+            self.clear_note();
         }
     }
 
@@ -321,12 +380,12 @@ impl Pane {
         let window = self.grid.size(cell);
         let (width, height) = (window.0 as f64, window.1 as f64);
 
-        let bar = BAR_ROWS * cell.1;
+        let (header, footer) = (HEADER_ROWS as f64 * cell.1, FOOTER_ROWS as f64 * cell.1);
         let position = self.skin.fit(Rect {
             x: cell.0,
-            y: bar,
+            y: header,
             width: (width - 2.0 * cell.0).max(0.0),
-            height: (height - 2.0 * bar).max(0.0),
+            height: (height - header - footer).max(0.0),
         });
         let screen = self.skin.screen_at(position);
         let has_room = screen.width >= 1.0 && screen.height >= 1.0;
@@ -336,6 +395,15 @@ impl Pane {
             cell,
             position,
             screen,
+            toolbar: Toolbar::fit(
+                Rect {
+                    x: 0.0,
+                    y: height - footer,
+                    width,
+                    height: footer,
+                },
+                cell.1,
+            ),
             reduced: Reduced::new(screen, cell, self.grid.cells()),
             is_live,
         };
@@ -354,78 +422,50 @@ impl Pane {
             canvas.cut_hole(screen, hole.as_deref());
         }
 
-        self.draw_header(&mut canvas, &layout)?;
-        self.draw_footer(&mut canvas, &layout)?;
+        if let Some(toolbar) = &layout.toolbar
+            && self.note.is_none()
+        {
+            let color = rgb(theme::tints().text);
+
+            toolbar.draw(&mut canvas, color, |tool| self.is_lit(tool))?;
+        }
 
         let image = self.share(&canvas.into_pixels()?)?;
-        let command = layout.command(&image, layout.whole(), Format::Rgba, BODY_ID, BODY_LEVEL);
+        let texts = self.texts_command(&layout);
+        let body = layout.command(&image, layout.whole(), Format::Rgba, BODY_ID, BODY_LEVEL);
 
         self.sent.push(image);
         self.layout = Some(layout);
 
-        Ok(command)
+        Ok(texts + &body)
     }
 
-    fn draw_header(&self, canvas: &mut Canvas, layout: &Layout) -> io::Result<()> {
-        let colors = theme::tints();
-        let (gap, size) = (layout.cell.0, layout.cell.1 * 0.8);
-        let center = layout.cell.1 * BAR_ROWS / 2.0;
-        let width = layout.window.0 as f64;
+    fn texts_command(&self, layout: &Layout) -> String {
+        let (columns, rows) = self.grid.cells();
+        let labels = labels::header(columns, &self.title, &self.system, layout.is_live);
+        let header = labels::command(HEADER_ROWS / 2, labels);
 
-        let title = Text::new(&self.title, size, true)?;
-        let system = Text::new(&self.system, size, false)?;
-        let status = Text::new(
-            if layout.is_live { "live" } else { "starting" },
-            size,
-            false,
-        )?;
-
-        let system_x = 2.0 * gap + title.width + gap;
-        let status_x = width - 2.0 * gap - status.width;
-        let dot = size * 0.45;
-        let dot_x = status_x - gap - dot;
-
-        canvas.text(&title, 2.0 * gap, center, rgb(colors.text));
-
-        if system_x + system.width + gap <= width {
-            canvas.text(&system, system_x, center, rgb(colors.muted));
+        if rows < HEADER_ROWS + FOOTER_ROWS {
+            return header;
         }
 
-        if system_x + system.width + 2.0 * gap <= dot_x {
-            let [green, yellow, ..] = colors.tab_bands;
-            let color = if layout.is_live { green.0 } else { yellow.0 };
-            let place = Rect {
-                x: dot_x,
-                y: center - dot / 2.0,
-                width: dot,
-                height: dot,
-            };
+        let note = self.note.as_ref().map(|note| labels::Note {
+            text: &note.text,
+            is_error: note.ends_at.is_none(),
+        });
+        let toolbar = layout
+            .toolbar
+            .map(|toolbar| (toolbar.left() / layout.cell.0) as usize);
+        let footer = labels::footer(columns, note, toolbar);
 
-            canvas.dot(place, rgb(color));
-            canvas.text(&status, status_x, center, rgb(colors.muted));
-        }
-
-        Ok(())
+        header + &labels::command(rows - 1 - FOOTER_ROWS / 2, footer)
     }
 
-    fn draw_footer(&self, canvas: &mut Canvas, layout: &Layout) -> io::Result<()> {
-        let colors = theme::tints();
-        let (text, color) = match &self.note {
-            Some(note) => (note.as_str(), colors.conflict_band.0),
-            None => ("ctrl+q quit", colors.muted),
-        };
-
-        let text = Text::new(text, layout.cell.1 * 0.7, false)?;
-        let (width, height) = (layout.window.0 as f64, layout.window.1 as f64);
-
-        if height >= 2.0 * BAR_ROWS * layout.cell.1 {
-            let x = ((width - text.width) / 2.0).max(layout.cell.0);
-            let center = height - layout.cell.1 * BAR_ROWS / 2.0;
-
-            canvas.text(&text, x, center, rgb(color));
+    fn is_lit(&self, tool: Tool) -> bool {
+        match tool {
+            Tool::Button(usage) => self.pressed == Some(usage),
+            Tool::Errand(errand) => self.errand == Some(errand),
         }
-
-        Ok(())
     }
 
     fn screen_command(&mut self, screen: &mut Screen, is_still: bool) -> io::Result<String> {
@@ -754,6 +794,7 @@ mod tests {
                 width: 100.0,
                 height: 200.0,
             },
+            toolbar: None,
             reduced: None,
             is_live: true,
         };
