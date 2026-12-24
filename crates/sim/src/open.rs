@@ -6,13 +6,12 @@ use std::{
 use crate::{
     device::Device,
     errands::{Done, Errand, Errands},
-    finger::{Finger, Touch},
-    hid::Hid,
+    finger::Finger,
     input::{Action, Event, Input},
-    keys::{Keys, Stroke},
+    keys::Keys,
     pane::Pane,
-    screen::Screen,
-    skin::{Skin, Usage},
+    phone::Phone,
+    skin::Usage,
     toolbar::Tool,
     typist::Typist,
 };
@@ -25,7 +24,6 @@ const STATE_CHECK: Duration = Duration::from_secs(1);
 const SCREEN_WAIT_MAX: Duration = Duration::from_secs(60);
 
 struct Hand {
-    hid: Option<Hid>,
     finger: Finger,
 
     held: Option<Usage>,
@@ -38,34 +36,33 @@ struct Hand {
 }
 
 impl Hand {
-    fn new(device: &Device) -> Hand {
+    fn new(device: &Device, phone: &Phone) -> Hand {
         Hand {
-            hid: None,
             finger: Finger::default(),
 
             held: None,
             is_silent: false,
             buttons: Vec::new(),
 
-            keys: Keys::default(),
-            typist: Typist::new(&device.udid),
+            keys: phone.keys(),
+            typist: Typist::new(phone.clipboard(device)),
             errands: Errands::new(device),
         }
     }
 
-    fn take(&mut self, input: Input, screen: &Screen, pane: &mut Pane) -> io::Result<()> {
+    fn take(&mut self, input: Input, phone: &mut Phone, pane: &mut Pane) -> io::Result<()> {
         match input {
             Input::Quit => {}
             Input::FocusLost => self.typist.strokes(self.keys.lift()),
             Input::Key(key) => self.typist.strokes(self.keys.take(key)),
             Input::Text(text) => self.typist.paste(text),
-            Input::Mouse(event) => self.point(event, screen, pane)?,
+            Input::Mouse(event) => self.point(event, phone, pane)?,
         }
 
         Ok(())
     }
 
-    fn point(&mut self, event: Event, screen: &Screen, pane: &mut Pane) -> io::Result<()> {
+    fn point(&mut self, event: Event, phone: &mut Phone, pane: &mut Pane) -> io::Result<()> {
         let now = Instant::now();
         let Some(point) = pane.point_of(event) else {
             return Ok(());
@@ -81,7 +78,7 @@ impl Hand {
                 } else if let Some(usage) = pane.button_at(event) {
                     self.hold(Some(usage), pane);
                 } else if pane.is_on_screen(event) {
-                    self.finger.press(point, screen.home_edge(point)?, now);
+                    self.finger.press(point, phone.home_edge(point)?, now);
                 }
             }
             Action::Drag => self.finger.drag(point, now),
@@ -136,7 +133,7 @@ impl Hand {
         self.typist.strokes(self.keys.lift());
     }
 
-    fn act(&mut self, screen: &Screen, pane: &mut Pane) -> bool {
+    fn act(&mut self, phone: &mut Phone, pane: &mut Pane) -> bool {
         let now = Instant::now();
         let touches = self.finger.touches(now);
         let buttons = mem::take(&mut self.buttons);
@@ -148,19 +145,27 @@ impl Hand {
 
         let has_input = !touches.is_empty() || !buttons.is_empty() || !strokes.is_empty();
 
-        if has_input && let Err(err) = self.send(screen, &touches, &buttons, &strokes) {
-            self.hid = None;
+        if has_input && let Err(err) = phone.send(&touches, &buttons, &strokes) {
             pane.show_error(format!("no input: {err}"));
         }
 
-        if let Some(error) = self.hid.as_ref().and_then(Hid::error) {
-            self.hid = None;
+        if let Some(error) = phone.input_error() {
             pane.show_error(format!("no input: {error}"));
         }
 
         self.show_errands(now, pane);
 
         has_input
+    }
+
+    fn finish(&mut self, phone: &mut Phone, pane: &mut Pane) -> io::Result<()> {
+        self.let_go(pane);
+
+        if self.act(phone, pane) {
+            thread::sleep(LAST_SEND);
+        }
+
+        self.errands.finish()
     }
 
     fn show_errands(&mut self, now: Instant, pane: &mut Pane) {
@@ -173,85 +178,54 @@ impl Hand {
 
         pane.show_errand(self.errands.current());
     }
-
-    fn send(
-        &mut self,
-        screen: &Screen,
-        touches: &[Touch],
-        buttons: &[(Usage, bool)],
-        strokes: &[Stroke],
-    ) -> io::Result<()> {
-        let hid = match self.hid.take() {
-            Some(hid) => hid,
-            None => screen.input()?,
-        };
-        let hid = self.hid.insert(hid);
-
-        for (usage, is_down) in buttons {
-            hid.button(*usage, *is_down)?;
-        }
-
-        for touch in touches {
-            hid.touch(*touch)?;
-        }
-
-        for stroke in strokes {
-            hid.key(*stroke)?;
-        }
-
-        Ok(())
-    }
 }
 
 pub fn run(device: &Device) -> io::Result<()> {
-    let mut screen = Screen::connect(&device.udid)?;
-    let skin = Skin::load(&screen.model()?)?;
-    let mut pane = Pane::open(&device.name, &device.runtime, skin)?;
+    let mut phone = Phone::connect(device)?;
+    let mut pane = Pane::open(device, phone.skin()?)?;
 
-    let result = show(device, &mut screen, &mut pane);
+    let result = show(device, &mut phone, &mut pane);
     let closed = pane.close();
 
     result.and(closed)
 }
 
-fn show(device: &Device, screen: &mut Screen, pane: &mut Pane) -> io::Result<()> {
+fn show(device: &Device, phone: &mut Phone, pane: &mut Pane) -> io::Result<()> {
     let opened_at = Instant::now();
     let mut checked_at = Instant::now();
     let mut changed_at = Instant::now();
     let mut is_drawn = false;
     let mut is_prepared = false;
-    let mut hand = Hand::new(device);
+    let mut hand = Hand::new(device, phone);
 
     loop {
         for input in pane.inputs()? {
             if input == Input::Quit {
-                hand.let_go(pane);
-
-                if hand.act(screen, pane) {
-                    thread::sleep(LAST_SEND);
-                }
-
-                return hand.errands.finish();
+                return hand.finish(phone, pane);
             }
 
-            hand.take(input, screen, pane)?;
+            hand.take(input, phone, pane)?;
         }
 
-        hand.act(screen, pane);
+        hand.act(phone, pane);
 
         if checked_at.elapsed() >= STATE_CHECK {
             checked_at = Instant::now();
 
-            if !screen.is_booted()? {
+            if !phone.is_booted()? {
                 return Err(io::Error::other(format!("{} shut down", device.name)));
             }
         }
 
         let wait = if pane.is_ready() { TICK } else { SENT_TICK };
 
-        if screen.has_changed(wait)? {
+        if phone.has_changed(wait)? {
             changed_at = Instant::now();
             is_drawn = false;
+        }
+
+        if let Some(turn) = phone.turn() {
+            pane.show_turn(turn);
         }
 
         let is_still = changed_at.elapsed() >= STILL;
@@ -260,22 +234,22 @@ fn show(device: &Device, screen: &mut Screen, pane: &mut Pane) -> io::Result<()>
             is_drawn = false;
         }
 
-        if screen.size().is_none() && opened_at.elapsed() >= SCREEN_WAIT_MAX {
+        if phone.size().is_none() && opened_at.elapsed() >= SCREEN_WAIT_MAX {
             return Err(io::Error::other(format!("{} shows no screen", device.name)));
         }
 
         if !is_drawn && pane.is_ready() {
-            is_drawn = pane.draw(screen, is_still)?;
+            is_drawn = pane.draw(phone, is_still)?;
         }
 
-        if is_drawn && screen.has_turned()? {
+        if is_drawn && phone.has_turned()? {
             hand.errands.add(Errand::Direction);
         }
 
         if is_drawn && !is_prepared {
             is_prepared = true;
 
-            if let Err(err) = screen.keep_keyboard() {
+            if let Err(err) = phone.keep_keyboard() {
                 pane.show_error(format!("the on-screen keyboard hides: {err}"));
             }
         }

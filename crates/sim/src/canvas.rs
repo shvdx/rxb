@@ -19,6 +19,9 @@ const RGBA_PREMULTIPLIED: u32 = 1;
 const MEDIA_BOX: i32 = 0;
 const BLEND_SOURCE_ATOP: i32 = 20;
 const BLEND_DESTINATION_OVER: i32 = 21;
+const BLEND_DESTINATION_OUT: i32 = 23;
+
+const SMOOTH: i32 = 3;
 
 const SYMBOL_WEIGHT: f64 = 0.23;
 
@@ -39,6 +42,15 @@ impl Rect {
         let is_down = y >= self.y && y < self.y + self.height;
 
         is_across && is_down
+    }
+
+    pub fn grown(self, by: f64) -> Rect {
+        Rect {
+            x: self.x - by,
+            y: self.y - by,
+            width: self.width + 2.0 * by,
+            height: self.height + 2.0 * by,
+        }
     }
 }
 
@@ -85,6 +97,7 @@ unsafe extern "C" {
     fn CGContextScaleCTM(context: *mut c_void, x: f64, y: f64);
     fn CGContextClipToRect(context: *mut c_void, rect: Rect);
     fn CGContextSetBlendMode(context: *mut c_void, mode: i32);
+    fn CGContextSetInterpolationQuality(context: *mut c_void, quality: i32);
     fn CGContextSetShadowWithColor(
         context: *mut c_void,
         offset: Size,
@@ -115,6 +128,28 @@ unsafe extern "C" {
     fn CGPDFDocumentRelease(document: *mut c_void);
     fn CGPDFDocumentGetPage(document: *mut c_void, number: usize) -> *mut c_void;
     fn CGPDFPageGetBoxRect(page: *mut c_void, kind: i32) -> Rect;
+
+    fn CGImageGetWidth(image: *const c_void) -> usize;
+    fn CGImageGetHeight(image: *const c_void) -> usize;
+    fn CGImageRelease(image: *const c_void);
+}
+
+#[link(name = "ImageIO", kind = "framework")]
+unsafe extern "C" {
+    fn CGImageSourceCreateWithDataProvider(
+        provider: *mut c_void,
+        options: *const c_void,
+    ) -> *mut c_void;
+    fn CGImageSourceCreateImageAtIndex(
+        source: *mut c_void,
+        index: usize,
+        options: *const c_void,
+    ) -> *const c_void;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFRelease(object: *const c_void);
 }
 
 #[link(name = "Accelerate", kind = "framework")]
@@ -129,9 +164,16 @@ unsafe extern "C" {
 #[link(name = "AppKit", kind = "framework")]
 unsafe extern "C" {}
 
+enum Content {
+    Pdf {
+        document: *mut c_void,
+        page: *mut c_void,
+    },
+    Image(*const c_void),
+}
+
 pub struct Artwork {
-    document: *mut c_void,
-    page: *mut c_void,
+    content: Content,
     media: Rect,
 }
 
@@ -161,9 +203,46 @@ impl Artwork {
         }
 
         Ok(Artwork {
-            document,
-            page,
+            content: Content::Pdf { document, page },
             media: unsafe { CGPDFPageGetBoxRect(page, MEDIA_BOX) },
+        })
+    }
+
+    pub fn open_image(path: &Path) -> io::Result<Artwork> {
+        let name = CString::new(path.as_os_str().as_bytes())?;
+        let mut image = ptr::null();
+
+        unsafe {
+            let provider = CGDataProviderCreateWithFilename(name.as_ptr());
+
+            if !provider.is_null() {
+                let source = CGImageSourceCreateWithDataProvider(provider, ptr::null());
+                CGDataProviderRelease(provider);
+
+                if !source.is_null() {
+                    image = CGImageSourceCreateImageAtIndex(source, 0, ptr::null());
+                    CFRelease(source);
+                }
+            }
+        }
+
+        if image.is_null() {
+            return Err(io::Error::other(format!(
+                "could not read {}",
+                path.display()
+            )));
+        }
+
+        let (width, height) = unsafe { (CGImageGetWidth(image), CGImageGetHeight(image)) };
+
+        Ok(Artwork {
+            content: Content::Image(image),
+            media: Rect {
+                x: 0.0,
+                y: 0.0,
+                width: width as f64,
+                height: height as f64,
+            },
         })
     }
 
@@ -174,7 +253,10 @@ impl Artwork {
 
 impl Drop for Artwork {
     fn drop(&mut self) {
-        unsafe { CGPDFDocumentRelease(self.document) };
+        match self.content {
+            Content::Pdf { document, .. } => unsafe { CGPDFDocumentRelease(document) },
+            Content::Image(image) => unsafe { CGImageRelease(image) },
+        }
     }
 }
 
@@ -264,6 +346,18 @@ impl Canvas {
         let rect = self.flipped(rect);
         let media = artwork.media;
 
+        let page = match artwork.content {
+            Content::Pdf { page, .. } => page,
+            Content::Image(image) => {
+                unsafe {
+                    CGContextSetInterpolationQuality(self.context, SMOOTH);
+                    CGContextDrawImage(self.context, rect, image);
+                }
+
+                return;
+            }
+        };
+
         unsafe {
             CGContextSaveGState(self.context);
             CGContextClipToRect(self.context, rect);
@@ -274,7 +368,7 @@ impl Canvas {
                 rect.height / media.height,
             );
             CGContextTranslateCTM(self.context, -media.x, -media.y);
-            CGContextDrawPDFPage(self.context, artwork.page);
+            CGContextDrawPDFPage(self.context, page);
             CGContextRestoreGState(self.context);
         }
     }
@@ -317,11 +411,17 @@ impl Canvas {
     }
 
     pub fn pill(&mut self, rect: Rect, color: Color, alpha: f64) {
-        assert!(rect.height > 0.0);
         assert!(rect.width >= rect.height);
 
+        self.rounded(rect, rect.height / 2.0, color, alpha);
+    }
+
+    pub fn rounded(&mut self, rect: Rect, corner: f64, color: Color, alpha: f64) {
+        assert!(rect.width > 0.0);
+        assert!(rect.height > 0.0);
+
         let rect = self.flipped(rect);
-        let corner = rect.height / 2.0;
+        let corner = corner.min(rect.width / 2.0).min(rect.height / 2.0);
 
         self.set_color(color, alpha);
 
@@ -369,6 +469,17 @@ impl Canvas {
 
             Ok(())
         })
+    }
+
+    pub fn cut_out(&mut self, artwork: &Artwork, rect: Rect) {
+        unsafe {
+            CGContextSaveGState(self.context);
+            CGContextSetBlendMode(self.context, BLEND_DESTINATION_OUT);
+        }
+
+        self.artwork(artwork, rect);
+
+        unsafe { CGContextRestoreGState(self.context) };
     }
 
     pub fn alpha(&self) -> Vec<u8> {

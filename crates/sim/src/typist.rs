@@ -1,19 +1,24 @@
 use std::{
     collections::VecDeque,
     io,
-    sync::mpsc::{self, Receiver, TryRecvError},
+    sync::{
+        Arc,
+        mpsc::{self, Receiver, TryRecvError},
+    },
     thread,
     time::{Duration, Instant},
 };
 
 use crate::{
-    device,
     keys::{self, Kind, Stroke},
+    simctl,
 };
 
 const COPY_WAIT_MAX: Duration = Duration::from_secs(5);
 const PASTE_WAIT: Duration = Duration::from_millis(150);
 const SWITCH_WAIT: Duration = Duration::from_millis(50);
+
+pub type Clipboard = Arc<dyn Fn(&str) -> io::Result<()> + Send + Sync>;
 
 enum Item {
     Stroke(Stroke),
@@ -26,7 +31,7 @@ struct Copying {
 }
 
 pub struct Typist {
-    udid: String,
+    clipboard: Clipboard,
     items: VecDeque<Item>,
 
     copying: Option<Copying>,
@@ -35,11 +40,9 @@ pub struct Typist {
 }
 
 impl Typist {
-    pub fn new(udid: &str) -> Typist {
-        assert!(!udid.is_empty());
-
+    pub fn new(clipboard: Clipboard) -> Typist {
         Typist {
-            udid: udid.to_owned(),
+            clipboard,
             items: VecDeque::new(),
 
             copying: None,
@@ -110,7 +113,7 @@ impl Typist {
                     strokes.push(stroke);
                     self.last = stroke.kind().map(|kind| (kind, now)).or(self.last);
                 }
-                Some(Item::Paste(text)) => self.copying = Some(copy(&self.udid, text, now)),
+                Some(Item::Paste(text)) => self.copying = Some(copy(&self.clipboard, text, now)),
                 None => break,
             }
         }
@@ -126,12 +129,20 @@ impl Typist {
     }
 }
 
-fn copy(udid: &str, text: String, now: Instant) -> Copying {
+pub fn simulator_clipboard(udid: &str) -> Clipboard {
+    assert!(!udid.is_empty());
+
     let udid = udid.to_owned();
+
+    Arc::new(move |text| simctl::set_clipboard(&udid, text))
+}
+
+fn copy(clipboard: &Clipboard, text: String, now: Instant) -> Copying {
+    let clipboard = Arc::clone(clipboard);
     let (sender, result) = mpsc::channel();
 
     thread::spawn(move || {
-        let _ = sender.send(device::set_clipboard(&udid, &text));
+        let _ = sender.send(clipboard(&text));
     });
 
     Copying {
@@ -151,10 +162,14 @@ mod tests {
         }
     }
 
+    fn typist() -> Typist {
+        Typist::new(Arc::new(|_| Ok(())))
+    }
+
     #[test]
     fn keys_wait_for_a_paste_before_them() {
         let now = Instant::now();
-        let mut typist = Typist::new("none");
+        let mut typist = typist();
         let (sender, result) = mpsc::channel();
 
         typist.copying = Some(Copying {
@@ -176,7 +191,7 @@ mod tests {
     #[test]
     fn a_failed_paste_says_why_and_typing_goes_on() {
         let now = Instant::now();
-        let mut typist = Typist::new("none");
+        let mut typist = typist();
         let (_sender, result) = mpsc::channel();
 
         typist.copying = Some(Copying {
@@ -192,7 +207,7 @@ mod tests {
     #[test]
     fn letters_and_arrows_keep_their_distance() {
         let now = Instant::now();
-        let mut typist = Typist::new("none");
+        let mut typist = typist();
         let (letter, left, shift) = (stroke(4), stroke(0x50), stroke(0xe1));
 
         typist.strokes(vec![letter, letter, shift, left, left, letter]);
@@ -206,7 +221,7 @@ mod tests {
 
     #[test]
     fn texts_in_a_row_are_one_paste() {
-        let mut typist = Typist::new("none");
+        let mut typist = typist();
 
         typist.paste("é".to_owned());
         typist.paste("ü".to_owned());
