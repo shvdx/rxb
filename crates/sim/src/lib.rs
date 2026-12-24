@@ -48,6 +48,8 @@ mod simctl;
 #[cfg(target_os = "macos")]
 mod skin;
 #[cfg(target_os = "macos")]
+mod split;
+#[cfg(target_os = "macos")]
 mod toolbar;
 #[cfg(target_os = "macos")]
 mod turn;
@@ -60,7 +62,7 @@ use std::io::{self, IsTerminal, Write};
 #[cfg(any(target_os = "macos", test))]
 use std::path::Path;
 
-use clap::{Args, Subcommand};
+use clap::{Args, Subcommand, ValueEnum};
 
 use device::{Device, Platform, State};
 use prompt::{ask, index_in, print};
@@ -78,9 +80,13 @@ pub enum Cmd {
     Ls,
     Open {
         name: Option<String>,
+        #[arg(long, value_name = "SIDE")]
+        split: Option<Side>,
     },
     Boot {
         name: Option<String>,
+        #[arg(long, value_name = "SIDE")]
+        split: Option<Side>,
     },
     Shutdown {
         name: Option<String>,
@@ -91,6 +97,14 @@ pub enum Cmd {
     },
     #[command(flatten)]
     Act(Act),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Side {
+    Up,
+    Down,
+    Left,
+    Right,
 }
 
 #[derive(Debug, Subcommand)]
@@ -136,15 +150,20 @@ pub struct On {
 pub fn run(cmd: Cmd) -> io::Result<()> {
     match cmd {
         Cmd::Ls => io::stdout().write_all(list_text(&devices_or_hint()?).as_bytes()),
-        Cmd::Open { name } => {
+        Cmd::Open { name, split } => {
+            let place = Place::new(split)?;
             let devices = devices_or_hint()?;
 
-            open(find_or_ask(&devices, name, is_booted, BOOT_FIRST)?)
+            open(find_or_ask(&devices, name, is_booted, BOOT_FIRST)?, &place)
         }
-        Cmd::Boot { name } => {
+        Cmd::Boot { name, split } => {
+            let place = Place::new(split)?;
             let devices = devices_or_hint()?;
 
-            boot_and_show(find_or_ask(&devices, name, is_shut_down, ALL_RUNNING)?)
+            boot_and_show(
+                find_or_ask(&devices, name, is_shut_down, ALL_RUNNING)?,
+                &place,
+            )
         }
         Cmd::Shutdown { name } => {
             let devices = devices_or_hint()?;
@@ -372,37 +391,66 @@ fn several_error(devices: &[&Device]) -> io::Error {
     io::Error::other(text)
 }
 
-fn open(device: &Device) -> io::Result<()> {
+fn open(device: &Device, place: &Place) -> io::Result<()> {
     let is_ready = match device.platform {
         Platform::Ios => device.state != State::Shutdown,
         Platform::Android => device.state == State::Booted,
     };
 
     if is_ready {
-        show(device)
+        place.show(device)
     } else {
-        show(&boot(device)?)
+        place.show(&boot(device)?)
     }
 }
 
-fn boot_and_show(device: &Device) -> io::Result<()> {
+fn boot_and_show(device: &Device, place: &Place) -> io::Result<()> {
     let device = boot(device)?;
 
-    if io::stdout().is_terminal() {
-        show(&device)
+    if place.is_elsewhere() || io::stdout().is_terminal() {
+        place.show(&device)
     } else {
         Ok(())
     }
 }
 
 #[cfg(target_os = "macos")]
-fn show(device: &Device) -> io::Result<()> {
-    open::run(device)
+struct Place(Option<split::Split>);
+
+#[cfg(target_os = "macos")]
+impl Place {
+    fn new(side: Option<Side>) -> io::Result<Place> {
+        side.map(split::Split::new).transpose().map(Place)
+    }
+
+    fn is_elsewhere(&self) -> bool {
+        self.0.is_some()
+    }
+
+    fn show(&self, device: &Device) -> io::Result<()> {
+        match &self.0 {
+            Some(split) => split.show(device),
+            None => open::run(device),
+        }
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
-fn show(_: &Device) -> io::Result<()> {
-    Err(io::Error::other("this needs a Mac with Xcode"))
+struct Place;
+
+#[cfg(not(target_os = "macos"))]
+impl Place {
+    fn new(_: Option<Side>) -> io::Result<Place> {
+        Ok(Place)
+    }
+
+    fn is_elsewhere(&self) -> bool {
+        false
+    }
+
+    fn show(&self, _: &Device) -> io::Result<()> {
+        Err(io::Error::other("this needs a Mac with Xcode"))
+    }
 }
 
 fn boot(device: &Device) -> io::Result<Device> {

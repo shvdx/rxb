@@ -81,9 +81,6 @@ xcrun simctl shutdown "iPhone 17"
 xcrun devicectl device orientation set --device ID landscapeLeft   # or portrait
 ```
 
-To let the user watch, ask them to run `rxb sim open "iPhone 17"` in a pane. It shows everything you
-do, live. Don't open it yourself in a shell without a terminal.
-
 ## Android
 
 `rxb sim ls` prints the id of a running phone, like `emulator-5554`. Pass it to every command. The
@@ -134,4 +131,16 @@ adb -s emulator-5554 shell cmd uimode night yes                             # da
 adb -s emulator-5554 emu rotate
 ```
 
-To let the user watch, ask them to run `rxb sim open "Pixel 9"` in a pane.
+## Let the user watch
+
+The live screen shows everything you do. In Rex, when `REX_BLOCK` is set, open it next to your own
+pane:
+
+```sh
+rxb sim open "iPhone 17" --split right    # or left, up, down
+```
+
+It returns at once and doesn't take the focus. Do it once, and only if the user wants to watch. The
+pane is theirs then, so don't close it. Anywhere else ask the user to run `rxb sim open "iPhone 17"`
+in a pane. Never run `rxb sim open` without `--split` yourself, it needs a terminal. All of this is
+the same for an Android phone.

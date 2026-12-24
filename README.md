@@ -319,8 +319,12 @@ rxb sim ls                       # lists the simulators, with an id for the runn
 rxb sim open "iPhone 17"         # shows its live screen, and boots it first if needed
 rxb sim open                     # asks which of the running ones
 rxb sim boot "iPhone 17"         # boots it and shows it, in a script it only boots
+rxb sim boot --split right       # shows it in a new pane: up, down, left or right, also with open
 rxb sim shutdown "iPhone 17"     # without a name it asks which one
 ```
+
+`--split` works in Rex and Ghostty. Android's setup also fetches the phone's own frame from Google,
+without it the phone gets a plain one.
 
 Click to tap, drag to swipe and scroll with the wheel. A swipe up from the bottom edge goes home.
 The buttons on an iPhone's frame work too.
