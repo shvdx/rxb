@@ -16,6 +16,7 @@ use objc2::{
 
 use crate::{
     finger::{Phase, Touch},
+    keys::Stroke,
     screen::{Object, caught, description, developer_folder, load, new_queue},
     skin::Usage,
 };
@@ -42,6 +43,8 @@ type MouseMessage = unsafe extern "C" fn(
 ) -> *mut c_void;
 type UsageMessage =
     unsafe extern "C" fn(target: u32, page: u32, usage: u32, phase: u32) -> *mut c_void;
+
+type KeyMessage = unsafe extern "C" fn(usage: u32, phase: u32) -> *mut c_void;
 
 pub struct Hid {
     client: Object,
@@ -102,6 +105,14 @@ impl Hid {
         let message = unsafe { (self.usage_message)(SCREEN, usage.page, usage.code, phase) };
 
         self.send(message)
+    }
+
+    pub fn key(&self, stroke: Stroke) -> io::Result<()> {
+        let key_message = symbol(c"IndigoHIDMessageForKeyboardArbitrary")?;
+        let key_message = unsafe { std::mem::transmute::<*mut c_void, KeyMessage>(key_message) };
+        let phase = if stroke.is_down { DOWN } else { UP };
+
+        self.send(unsafe { key_message(stroke.usage, phase) })
     }
 
     fn send(&self, message: *mut c_void) -> io::Result<()> {

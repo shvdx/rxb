@@ -8,6 +8,8 @@ mod hid;
 #[cfg(target_os = "macos")]
 mod input;
 #[cfg(target_os = "macos")]
+mod keys;
+#[cfg(target_os = "macos")]
 mod open;
 #[cfg(target_os = "macos")]
 mod pane;
@@ -19,6 +21,8 @@ mod screen;
 mod setup;
 #[cfg(target_os = "macos")]
 mod skin;
+#[cfg(target_os = "macos")]
+mod typist;
 #[cfg(target_os = "macos")]
 mod zlib;
 

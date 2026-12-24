@@ -189,6 +189,26 @@ impl Screen {
         Hid::connect(&self.device)
     }
 
+    pub fn keep_keyboard(&self) -> io::Result<()> {
+        caught(|| {
+            let mut error: *mut AnyObject = ptr::null_mut();
+            let is_done: Bool = unsafe {
+                msg_send![
+                    &*self.device,
+                    setHardwareKeyboardEnabled: Bool::NO,
+                    keyboardType: 0u32,
+                    error: &mut error
+                ]
+            };
+
+            match unsafe { error.as_ref() } {
+                _ if is_done.as_bool() => Ok(()),
+                Some(error) => Err(io::Error::other(description(error))),
+                None => Err(io::Error::other("the simulator refused")),
+            }
+        })
+    }
+
     pub fn is_booted(&self) -> io::Result<bool> {
         caught(|| Ok(text_of(&self.device, "stateString")? == "Booted"))
     }

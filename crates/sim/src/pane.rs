@@ -20,7 +20,7 @@ use ratatui::{
 use crate::{
     canvas::{Canvas, Color, Rect, Text},
     finger::Point,
-    input::{ASK_CELL, Event, MOUSE_OFF, MOUSE_ON, Reader},
+    input::{ASK_CELL, Event, Input, KEYS_OFF, KEYS_ON, MOUSE_OFF, MOUSE_ON, Reader},
     reduced::Reduced,
     screen::Screen,
     skin::{Position, Skin, Usage},
@@ -31,6 +31,7 @@ const CHECK_WAIT_MAX: Duration = Duration::from_secs(1);
 const CELL_WAIT_MAX: Duration = Duration::from_millis(200);
 const READ_WAIT_MAX: Duration = Duration::from_secs(5);
 const READ_CHECK: Duration = Duration::from_millis(5);
+const LAST_KEYS: Duration = Duration::from_millis(40);
 const CLEAR_IMAGES: &str = "\x1b_Ga=d,d=A,q=2\x1b\\";
 
 const BAR_ROWS: f64 = 2.0;
@@ -132,7 +133,7 @@ impl Pane {
         };
 
         let checked = pane.check_images();
-        let started = checked.and_then(|()| write_out(MOUSE_ON));
+        let started = checked.and_then(|()| write_out(&format!("{MOUSE_ON}{KEYS_ON}")));
 
         match started.and_then(|()| pane.ask_cell()) {
             Ok(()) => Ok(pane),
@@ -180,10 +181,10 @@ impl Pane {
         SharedImage::new(self.sent_count, pixels)
     }
 
-    pub fn events(&mut self) -> io::Result<Vec<Event>> {
+    pub fn inputs(&mut self) -> io::Result<Vec<Input>> {
         let cell = self.layout.as_ref().map(|layout| layout.cell);
 
-        self.reader.events(cell.unwrap_or((1.0, 1.0)))
+        self.reader.inputs(cell.unwrap_or((1.0, 1.0)))
     }
 
     pub fn refresh(&mut self) -> io::Result<bool> {
@@ -487,7 +488,11 @@ impl Pane {
     pub fn close(&mut self) -> io::Result<()> {
         self.remove_sent();
 
-        leave()
+        let quieted = write_out(KEYS_OFF);
+        thread::sleep(LAST_KEYS);
+        self.reader.discard();
+
+        quieted.and(leave())
     }
 }
 
@@ -504,7 +509,7 @@ fn enter() -> io::Result<()> {
 }
 
 fn leave() -> io::Result<()> {
-    let cleared = write_out(&format!("{MOUSE_OFF}{CLEAR_IMAGES}"));
+    let cleared = write_out(&format!("{KEYS_OFF}{MOUSE_OFF}{CLEAR_IMAGES}"));
     let left = execute!(io::stdout(), Show, LeaveAlternateScreen);
 
     cleared.and(left).and(disable_raw_mode())

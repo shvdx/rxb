@@ -7,10 +7,12 @@ use crate::{
     device::Device,
     finger::{Finger, Touch},
     hid::Hid,
-    input::{Event, Input},
+    input::{Action, Event, Input},
+    keys::{Keys, Stroke},
     pane::Pane,
     screen::Screen,
     skin::{Skin, Usage},
+    typist::Typist,
 };
 
 const TICK: Duration = Duration::from_millis(8);
@@ -20,7 +22,6 @@ const LAST_SEND: Duration = Duration::from_millis(50);
 const STATE_CHECK: Duration = Duration::from_secs(1);
 const SCREEN_WAIT_MAX: Duration = Duration::from_secs(60);
 
-#[derive(Default)]
 struct Hand {
     hid: Option<Hid>,
     finger: Finger,
@@ -28,18 +29,44 @@ struct Hand {
     held: Option<Usage>,
     is_silent: bool,
     buttons: Vec<(Usage, bool)>,
+
+    keys: Keys,
+    typist: Typist,
 }
 
 impl Hand {
-    fn take(&mut self, event: Event, pane: &mut Pane) {
+    fn new(udid: &str) -> Hand {
+        Hand {
+            hid: None,
+            finger: Finger::default(),
+
+            held: None,
+            is_silent: false,
+            buttons: Vec::new(),
+
+            keys: Keys::default(),
+            typist: Typist::new(udid),
+        }
+    }
+
+    fn take(&mut self, input: Input, pane: &mut Pane) {
+        match input {
+            Input::Quit => {}
+            Input::FocusLost => self.typist.strokes(self.keys.lift()),
+            Input::Key(key) => self.typist.strokes(self.keys.take(key)),
+            Input::Text(text) => self.typist.paste(text),
+            Input::Mouse(event) => self.point(event, pane),
+        }
+    }
+
+    fn point(&mut self, event: Event, pane: &mut Pane) {
         let now = Instant::now();
         let Some(point) = pane.point_of(event) else {
             return;
         };
 
-        match event.input {
-            Input::Quit => {}
-            Input::Press => {
+        match event.action {
+            Action::Press => {
                 pane.show_note(None);
 
                 if let Some(usage) = pane.button_at(event) {
@@ -48,12 +75,12 @@ impl Hand {
                     self.finger.press(point, now);
                 }
             }
-            Input::Drag => self.finger.drag(point, now),
-            Input::Release => {
+            Action::Drag => self.finger.drag(point, now),
+            Action::Release => {
                 self.hold(None, pane);
                 self.finger.release(point, now);
             }
-            Input::Wheel { right, down } => {
+            Action::Wheel { right, down } => {
                 if let Some(row) = pane.row_size()
                     && pane.is_on_screen(event)
                 {
@@ -86,22 +113,31 @@ impl Hand {
     fn let_go(&mut self, pane: &mut Pane) {
         self.hold(None, pane);
         self.finger.lift();
+
+        self.typist.forget();
+        self.typist.strokes(self.keys.lift());
     }
 
     fn act(&mut self, screen: &Screen, pane: &mut Pane) -> bool {
-        let touches = self.finger.touches(Instant::now());
+        let now = Instant::now();
+        let touches = self.finger.touches(now);
         let buttons = mem::take(&mut self.buttons);
 
-        let has_input = !touches.is_empty() || !buttons.is_empty();
+        let strokes = self.typist.ready(now).unwrap_or_else(|err| {
+            pane.show_note(Some(format!("no paste: {err}")));
+            Vec::new()
+        });
 
-        if has_input && let Err(err) = self.send(screen, &touches, &buttons) {
+        let has_input = !touches.is_empty() || !buttons.is_empty() || !strokes.is_empty();
+
+        if has_input && let Err(err) = self.send(screen, &touches, &buttons, &strokes) {
             self.hid = None;
-            pane.show_note(Some(format!("no touch: {err}")));
+            pane.show_note(Some(format!("no input: {err}")));
         }
 
         if let Some(error) = self.hid.as_ref().and_then(Hid::error) {
             self.hid = None;
-            pane.show_note(Some(format!("no touch: {error}")));
+            pane.show_note(Some(format!("no input: {error}")));
         }
 
         has_input
@@ -112,6 +148,7 @@ impl Hand {
         screen: &Screen,
         touches: &[Touch],
         buttons: &[(Usage, bool)],
+        strokes: &[Stroke],
     ) -> io::Result<()> {
         let hid = match self.hid.take() {
             Some(hid) => hid,
@@ -125,6 +162,10 @@ impl Hand {
 
         for touch in touches {
             hid.touch(*touch)?;
+        }
+
+        for stroke in strokes {
+            hid.key(*stroke)?;
         }
 
         Ok(())
@@ -147,11 +188,12 @@ fn show(device: &Device, screen: &mut Screen, pane: &mut Pane) -> io::Result<()>
     let mut checked_at = Instant::now();
     let mut changed_at = Instant::now();
     let mut is_drawn = false;
-    let mut hand = Hand::default();
+    let mut is_prepared = false;
+    let mut hand = Hand::new(&device.udid);
 
     loop {
-        for event in pane.events()? {
-            if event.input == Input::Quit {
+        for input in pane.inputs()? {
+            if input == Input::Quit {
                 hand.let_go(pane);
 
                 if hand.act(screen, pane) {
@@ -161,7 +203,7 @@ fn show(device: &Device, screen: &mut Screen, pane: &mut Pane) -> io::Result<()>
                 return Ok(());
             }
 
-            hand.take(event, pane);
+            hand.take(input, pane);
         }
 
         hand.act(screen, pane);
@@ -193,6 +235,14 @@ fn show(device: &Device, screen: &mut Screen, pane: &mut Pane) -> io::Result<()>
 
         if !is_drawn && pane.is_ready() {
             is_drawn = pane.draw(screen, is_still)?;
+        }
+
+        if is_drawn && !is_prepared {
+            is_prepared = true;
+
+            if let Err(err) = screen.keep_keyboard() {
+                pane.show_note(Some(format!("the on-screen keyboard hides: {err}")));
+            }
         }
     }
 }

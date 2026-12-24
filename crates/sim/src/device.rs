@@ -138,6 +138,30 @@ pub fn free_bytes() -> io::Result<u64> {
     }
 }
 
+#[cfg(target_os = "macos")]
+pub fn set_clipboard(udid: &str, text: &str) -> io::Result<()> {
+    let mut child = Command::new("xcrun")
+        .args(["simctl", "pbcopy", udid])
+        .env("LC_CTYPE", "UTF-8")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(start_error)?;
+
+    let written = match child.stdin.take() {
+        Some(mut stdin) => io::Write::write_all(&mut stdin, text.as_bytes()),
+        None => Err(io::Error::other("simctl takes no text")),
+    };
+    let output = child.wait_with_output()?;
+
+    if output.status.success() {
+        written
+    } else {
+        Err(simctl_error(output.status, &output.stderr))
+    }
+}
+
 fn simctl(args: &[&str]) -> io::Result<Vec<u8>> {
     let output = Command::new("xcrun")
         .arg("simctl")
