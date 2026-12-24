@@ -276,7 +276,7 @@ pub fn named(name: &str) -> Option<Key> {
     Some(tapped(code, held, None))
 }
 
-fn tapped(code: u32, modifiers: u8, text: Option<char>) -> Key {
+pub fn tapped(code: u32, modifiers: u8, text: Option<char>) -> Key {
     Key {
         code,
         modifiers,

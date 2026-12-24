@@ -5,7 +5,7 @@ use std::{
     os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
 };
 
-use crate::keys::{self, Key, KeyPhase};
+use crate::keys::{self, Key, KeyPhase, tapped};
 
 const READS_MAX: usize = 16;
 const SEQUENCE_MAX: usize = 256;
@@ -185,6 +185,7 @@ impl Parser {
 
                 None
             }
+            [ESC] => Some(Input::Key(tapped(keys::ESCAPE, 0, None))),
             [ESC, ..] => None,
             _ => typed(sequence),
         }
@@ -236,6 +237,7 @@ fn sequence_length(bytes: &[u8]) -> Option<usize> {
             .position(|pair| pair == b"\x1b\\")
             .map(|index| index + 2),
         b'O' => (bytes.len() >= 3).then_some(3),
+        &ESC => Some(1),
         _ => Some(2),
     };
 
@@ -269,12 +271,9 @@ fn typed(sequence: &[u8]) -> Option<Input> {
         _ => return Some(Input::Text(text.to_string())),
     };
 
-    Some(Input::Key(Key {
-        code,
-        modifiers,
-        text: (' '..='~').contains(&text).then_some(text),
-        phase: KeyPhase::Tap,
-    }))
+    let printed = (' '..='~').contains(&text).then_some(text);
+
+    Some(Input::Key(tapped(code, modifiers, printed)))
 }
 
 fn key(fields: &[u8], last: u8, has_releases: bool) -> Option<Input> {
@@ -417,6 +416,21 @@ mod tests {
             read(&mut parser, b"\x1b[<32;0;17M\x1b[<0;-4;17m"),
             [(Action::Drag, 0.0, 17.0), (Action::Release, -4.0, 17.0)]
         );
+    }
+
+    #[test]
+    fn a_plain_escape_doesnt_break_the_answer_after_it() {
+        let mut parser = Parser::default();
+
+        assert!(inputs(&mut parser, b"\x1b").is_empty());
+        assert_eq!(
+            inputs(&mut parser, b"\x1b]10;rgb:ee/ee/ee\x1b\\a"),
+            [
+                key_input(keys::ESCAPE, 0, None, KeyPhase::Tap),
+                key_input('a'.into(), 0, Some('a'), KeyPhase::Tap),
+            ]
+        );
+        assert_eq!(parser.colors, "]10;rgb:ee/ee/ee\x1b\\");
     }
 
     #[test]
