@@ -9,11 +9,14 @@ use crate::keys::{self, Key, KeyPhase};
 
 const READS_MAX: usize = 16;
 const SEQUENCE_MAX: usize = 256;
+const COLORS_MAX: usize = 1024;
+const LAST_COLOR: &str = "]4;5;";
 const PASTE_MAX: usize = 1 << 20;
 
 const CTRL_C: u8 = 0x03;
 const CTRL_Q: u8 = 0x11;
 const ESC: u8 = 0x1b;
+const BELL: u8 = 0x07;
 
 const PASTE_START: &[u8] = b"\x1b[200~";
 const PASTE_END: &[u8] = b"\x1b[201~";
@@ -99,6 +102,16 @@ impl Reader {
     pub fn forget_cell(&mut self) {
         self.parser.cell = None;
     }
+
+    pub fn colors(&mut self) -> Option<String> {
+        let is_whole = self.parser.colors.contains(LAST_COLOR);
+
+        is_whole.then(|| mem::take(&mut self.parser.colors))
+    }
+
+    pub fn forget_colors(&mut self) {
+        self.parser.colors.clear();
+    }
 }
 
 #[derive(Default)]
@@ -107,6 +120,7 @@ struct Parser {
     is_in_pixels: bool,
     has_releases: bool,
     cell: Option<(f64, f64)>,
+    colors: String,
 }
 
 impl Parser {
@@ -163,6 +177,14 @@ impl Parser {
             }
             [ESC, b'[', b'<', ..] => mouse(sequence, self.is_in_pixels, cell).map(Input::Mouse),
             [ESC, b'[', fields @ .., last] => key(fields, *last, self.has_releases),
+            [ESC, b']', color @ ..] => {
+                if self.colors.len() + sequence.len() <= COLORS_MAX {
+                    self.colors.push(']');
+                    self.colors.push_str(&String::from_utf8_lossy(color));
+                }
+
+                None
+            }
             [ESC, ..] => None,
             _ => typed(sequence),
         }
@@ -208,7 +230,8 @@ fn sequence_length(bytes: &[u8]) -> Option<usize> {
             .iter()
             .position(|byte| (0x40..=0x7e).contains(byte))
             .map(|index| index + 3),
-        b']' | b'_' | b'P' => bytes
+        b']' => color_length(bytes),
+        b'_' | b'P' => bytes
             .windows(2)
             .position(|pair| pair == b"\x1b\\")
             .map(|index| index + 2),
@@ -220,6 +243,14 @@ fn sequence_length(bytes: &[u8]) -> Option<usize> {
         None if bytes.len() > SEQUENCE_MAX => Some(1),
         end => end,
     }
+}
+
+fn color_length(bytes: &[u8]) -> Option<usize> {
+    let is_end = |byte: &u8| [BELL, ESC].contains(byte);
+    let end = bytes[2..].iter().position(is_end)? + 2;
+    let length = if bytes[end] == BELL { end + 1 } else { end + 2 };
+
+    (bytes.len() >= length).then_some(length)
 }
 
 fn number(digits: &[u8]) -> Option<u32> {
@@ -385,6 +416,23 @@ mod tests {
         assert_eq!(
             read(&mut parser, b"\x1b[<32;0;17M\x1b[<0;-4;17m"),
             [(Action::Drag, 0.0, 17.0), (Action::Release, -4.0, 17.0)]
+        );
+    }
+
+    #[test]
+    fn colors_are_kept_until_the_last_one_is_there() {
+        let mut parser = Parser::default();
+        let first = b"\x1b]11;rgb:ff/ff/ff\x1b\\a\x1b]4;1;rgb:d0/40/40\x07b\x1b]4;5;rgb:b0/6";
+
+        let typed = inputs(&mut parser, first);
+        assert_eq!(typed.len(), 2);
+        assert!(!parser.colors.contains(LAST_COLOR));
+
+        assert_eq!(inputs(&mut parser, b"0/d0\x1b"), []);
+        assert_eq!(inputs(&mut parser, b"\\"), []);
+        assert_eq!(
+            parser.colors,
+            "]11;rgb:ff/ff/ff\x1b\\]4;1;rgb:d0/40/40\x07]4;5;rgb:b0/60/d0\x1b\\"
         );
     }
 

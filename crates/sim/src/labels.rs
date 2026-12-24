@@ -49,7 +49,7 @@ pub fn header(columns: usize, title: &str, system: &str, is_live: bool) -> Vec<L
 
     let title = Label {
         is_bold: true,
-        ..Label::new(EDGE, fitted(title, room(columns)), colors.text)
+        ..Label::new(EDGE, fitted(title, room(columns)), Color::Reset)
     };
     let system = Label::new(title.end() + 1, system, colors.muted);
 
@@ -82,7 +82,7 @@ pub fn footer(columns: usize, note: Option<Note>, toolbar: Option<usize>) -> Opt
     if let Some(note) = note {
         let color = match note.is_error {
             true => colors.conflict_band.0,
-            false => colors.text,
+            false => Color::Reset,
         };
 
         return Some(centered(columns, note.text, color));

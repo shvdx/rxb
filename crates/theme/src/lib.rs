@@ -39,6 +39,11 @@ impl Tints {
     }
 }
 
+pub const ASK_COLORS: &str = "\x1b]10;?\x1b\\\x1b]11;?\x1b\\\
+    \x1b]4;1;?\x1b\\\x1b]4;2;?\x1b\\\x1b]4;4;?\x1b\\\x1b]4;3;?\x1b\\\
+    \x1b]4;5;?\x1b\\";
+const ASK_END: &str = "\x1b[c";
+
 const FALLBACK: Tints = Tints {
     add: Color::Rgb(0x17, 0x33, 0x24),
     del: Color::Rgb(0x3d, 0x1a, 0x1e),
@@ -82,10 +87,14 @@ pub fn reload() -> bool {
         return false;
     }
 
-    let Some(fresh) = query() else {
-        return false;
-    };
+    query().is_some_and(replace)
+}
 
+pub fn update(reply: &str) -> bool {
+    read(reply).is_some_and(replace)
+}
+
+fn replace(fresh: Tints) -> bool {
     let mut tints = TINTS.write().expect("tints lock");
     let changed = *tints != fresh;
 
@@ -107,22 +116,22 @@ pub fn rule() -> Style {
 }
 
 fn query() -> Option<Tints> {
-    let reply = tty::ask(
-        b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\\
-          \x1b]4;1;?\x1b\\\x1b]4;2;?\x1b\\\x1b]4;4;?\x1b\\\x1b]4;3;?\x1b\\\
-          \x1b]4;5;?\x1b\\\x1b[c",
-    )?;
+    let reply = tty::ask(format!("{ASK_COLORS}{ASK_END}").as_bytes())?;
 
-    let fg = rgb(&reply, "]10;")?;
-    let bg = rgb(&reply, "]11;")?;
+    read(&reply)
+}
+
+fn read(reply: &str) -> Option<Tints> {
+    let fg = rgb(reply, "]10;")?;
+    let bg = rgb(reply, "]11;")?;
     let is_light = luminance(bg) > luminance(fg);
     let pick = if is_light { 1 } else { 2 };
 
-    let red = rgb(&reply, "]4;1;")?;
-    let green = rgb(&reply, "]4;2;")?;
-    let blue = rgb(&reply, "]4;4;")?;
-    let yellow = rgb(&reply, "]4;3;")?;
-    let magenta = rgb(&reply, "]4;5;").unwrap_or(blue);
+    let red = rgb(reply, "]4;1;")?;
+    let green = rgb(reply, "]4;2;")?;
+    let blue = rgb(reply, "]4;4;")?;
+    let yellow = rgb(reply, "]4;3;")?;
+    let magenta = rgb(reply, "]4;5;").unwrap_or(blue);
 
     Some(Tints {
         add: mix(bg, green, 1, 5),

@@ -33,6 +33,7 @@ use crate::{
 
 const CHECK_WAIT_MAX: Duration = Duration::from_secs(1);
 const CELL_WAIT_MAX: Duration = Duration::from_millis(200);
+const THEME_CHECK: Duration = Duration::from_secs(1);
 const READ_WAIT_MAX: Duration = Duration::from_secs(5);
 const READ_CHECK: Duration = Duration::from_millis(5);
 const DONE_NOTE: Duration = Duration::from_secs(2);
@@ -97,6 +98,7 @@ pub struct Pane {
 
     grid: Grid,
     asked_at: Instant,
+    colors_asked_at: Instant,
     turn: Turn,
 
     pressed: Option<Usage>,
@@ -134,6 +136,7 @@ impl Pane {
 
             grid,
             asked_at: Instant::now(),
+            colors_asked_at: Instant::now(),
             turn: Turn::Upright,
 
             pressed: None,
@@ -194,6 +197,23 @@ impl Pane {
         write_out(ASK_CELL)
     }
 
+    fn follow_theme(&mut self) -> io::Result<()> {
+        if let Some(reply) = self.reader.colors()
+            && theme::update(&reply)
+        {
+            self.is_body_old = true;
+        }
+
+        if self.colors_asked_at.elapsed() < THEME_CHECK {
+            return Ok(());
+        }
+
+        self.colors_asked_at = Instant::now();
+        self.reader.forget_colors();
+
+        write_out(theme::ASK_COLORS)
+    }
+
     fn share(&mut self, pixels: &[u8]) -> io::Result<SharedImage> {
         self.sent_count += 1;
 
@@ -209,6 +229,7 @@ impl Pane {
     pub fn refresh(&mut self) -> io::Result<bool> {
         self.sent.retain(|image| !image.is_read());
         self.end_note(Instant::now());
+        self.follow_theme()?;
 
         let grid = Grid::read()?;
 
