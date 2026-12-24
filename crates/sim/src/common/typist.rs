@@ -9,10 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{
-    common::keys::{self, Kind, Stroke},
-    ios::simctl,
-};
+use crate::common::keys::{self, Kind, Stroke};
 
 const COPY_WAIT_MAX: Duration = Duration::from_secs(5);
 const PASTE_WAIT: Duration = Duration::from_millis(150);
@@ -127,14 +124,6 @@ impl Typist {
             _ => false,
         }
     }
-}
-
-pub fn simulator_clipboard(udid: &str) -> Clipboard {
-    assert!(!udid.is_empty());
-
-    let udid = udid.to_owned();
-
-    Arc::new(move |text| simctl::set_clipboard(&udid, text))
 }
 
 fn copy(clipboard: &Clipboard, text: String, now: Instant) -> Copying {

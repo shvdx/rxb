@@ -8,9 +8,9 @@ use crate::{
         keys::{Keys, Stroke},
         skin::{Skin, Usage},
         turn::Turn,
-        typist::{self, Clipboard},
+        typist::Clipboard,
     },
-    ios::{hid::Hid, screen::Screen},
+    ios::{hid::Hid, screen::Screen, simctl},
 };
 
 pub enum Phone {
@@ -51,7 +51,7 @@ impl Phone {
 
     pub fn clipboard(&self, device: &Device) -> Clipboard {
         match self {
-            Phone::Ios { .. } => typist::simulator_clipboard(&device.udid),
+            Phone::Ios { .. } => simctl::clipboard(&device.udid),
             Phone::Android { droid, .. } => droid.clipboard(),
         }
     }

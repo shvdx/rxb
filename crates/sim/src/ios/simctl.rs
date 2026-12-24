@@ -1,13 +1,15 @@
-#[cfg(target_os = "macos")]
-use std::path::Path;
 use std::{
     io,
     process::{Command, ExitStatus, Stdio},
 };
+#[cfg(target_os = "macos")]
+use std::{path::Path, sync::Arc};
 
 use serde_json::Value;
 
 use crate::common::device::{Device, Platform, State};
+#[cfg(target_os = "macos")]
+use crate::common::typist::Clipboard;
 
 const IOS_FAMILIES: [&str; 2] = ["iPhone", "iPad"];
 const NO_VERSION_MAX: u32 = 65535;
@@ -113,21 +115,17 @@ pub fn developer_folder() -> io::Result<String> {
     }
 }
 
-pub fn free_bytes() -> io::Result<u64> {
-    let output = Command::new("df").args(["-k", "-P", "/Library"]).output()?;
-    let text = String::from_utf8_lossy(&output.stdout);
+#[cfg(target_os = "macos")]
+pub fn clipboard(udid: &str) -> Clipboard {
+    assert!(!udid.is_empty());
 
-    let row = text.lines().nth(1).unwrap_or_default();
-    let free_kb = row.split_whitespace().nth(3).map(str::parse::<u64>);
+    let udid = udid.to_owned();
 
-    match free_kb {
-        Some(Ok(free_kb)) => Ok(free_kb * 1024),
-        _ => Err(io::Error::other("could not read the free disk space")),
-    }
+    Arc::new(move |text| set_clipboard(&udid, text))
 }
 
 #[cfg(target_os = "macos")]
-pub fn set_clipboard(udid: &str, text: &str) -> io::Result<()> {
+fn set_clipboard(udid: &str, text: &str) -> io::Result<()> {
     let mut child = Command::new("xcrun")
         .args(["simctl", "pbcopy", udid])
         .env("LC_CTYPE", "UTF-8")

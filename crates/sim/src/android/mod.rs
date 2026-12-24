@@ -11,3 +11,4 @@ pub mod pixel;
 #[cfg(target_os = "macos")]
 pub mod protobuf;
 pub mod sdk;
+pub mod setup;

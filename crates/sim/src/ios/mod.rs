@@ -10,4 +10,5 @@ pub mod hid;
 pub mod objc;
 #[cfg(target_os = "macos")]
 pub mod screen;
+pub mod setup;
 pub mod simctl;
