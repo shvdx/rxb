@@ -23,6 +23,7 @@ pub enum Platform {
     Android,
 }
 
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
     Shutdown,

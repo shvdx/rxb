@@ -1,5 +1,9 @@
 mod android;
 mod common;
+#[cfg(target_os = "macos")]
+mod ios;
+#[cfg(not(target_os = "macos"))]
+#[path = "no_ios.rs"]
 mod ios;
 
 use std::io::{self, IsTerminal, Write};
