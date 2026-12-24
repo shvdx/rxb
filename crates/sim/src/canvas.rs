@@ -43,6 +43,15 @@ impl Rect {
 
         is_across && is_down
     }
+
+    pub fn grown(self, by: f64) -> Rect {
+        Rect {
+            x: self.x - by,
+            y: self.y - by,
+            width: self.width + 2.0 * by,
+            height: self.height + 2.0 * by,
+        }
+    }
 }
 
 #[repr(C)]

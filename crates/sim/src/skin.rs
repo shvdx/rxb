@@ -18,6 +18,7 @@ const BUTTON_REACH: f64 = 8.0;
 const PLAIN_BORDER: f64 = 0.04;
 const PLAIN_RIM: f64 = 0.2;
 const PLAIN_CORNER: f64 = 0.055;
+const GLASS_EDGE: f64 = 1.0;
 const RIM_COLOR: Color = (72, 72, 76);
 
 const TILES: [&str; 8] = [
@@ -311,9 +312,23 @@ impl Skin {
     fn draw_body(&self, canvas: &mut Canvas, position: Position) {
         match &self.shell {
             Shell::Tiles(tiles) => self.draw_tiles(tiles, canvas, position),
-            Shell::Whole(artwork) => canvas.artwork(artwork, position.place(self.body)),
+            Shell::Whole(artwork) => {
+                self.draw_glass(canvas, position);
+                canvas.artwork(artwork, position.place(self.body));
+            }
             Shell::Plain => self.draw_plain(canvas, position),
         }
+    }
+
+    fn draw_glass(&self, canvas: &mut Canvas, position: Position) {
+        let Hole::Rounded { corner, .. } = self.hole else {
+            return;
+        };
+
+        let glass = position.place(self.screen).grown(GLASS_EDGE);
+        let corner = corner * position.scale + GLASS_EDGE;
+
+        canvas.rounded(glass, corner, (0, 0, 0), 1.0);
     }
 
     fn draw_plain(&self, canvas: &mut Canvas, position: Position) {
