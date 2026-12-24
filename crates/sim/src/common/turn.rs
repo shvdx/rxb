@@ -1,4 +1,4 @@
-use crate::common::{canvas::Rect, finger::Point};
+use crate::common::shape::{Point, Rect};
 
 const HOME_EDGE: f64 = 0.035;
 

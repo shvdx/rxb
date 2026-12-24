@@ -1,10 +1,13 @@
 use std::io;
 
 use crate::common::{
-    canvas::{Canvas, Color, Rect},
+    button::{BACK, HOME, POWER, Usage},
     device::Platform,
-    errands::Errand,
-    skin::{BACK, HOME, POWER, Usage},
+    screen::{
+        canvas::{Canvas, Color},
+        errands::Errand,
+    },
+    shape::Rect,
 };
 
 const BAR_HEIGHT: f64 = 2.0;

@@ -102,7 +102,41 @@ pub fn to_rgb(pixels: &[u8], colors: &mut [u8], (width, height): (usize, usize))
     }
 }
 
-pub fn to_whole(
+#[derive(Default)]
+pub struct Scaler {
+    pixels: Vec<u8>,
+    colors: Vec<u8>,
+}
+
+impl Scaler {
+    pub fn scale(
+        &mut self,
+        source: &[u8],
+        source_size: (usize, usize),
+        size: (usize, usize),
+    ) -> io::Result<()> {
+        assert!(size.0 > 0);
+        assert!(size.1 > 0);
+
+        self.colors.resize(size.0 * size.1 * 3, 0);
+
+        if to_whole(source, source_size, &mut self.colors, size) {
+            return Ok(());
+        }
+
+        scale_rgb(
+            (source, source_size),
+            &mut self.pixels,
+            (&mut self.colors, size),
+        )
+    }
+
+    pub fn colors(&self) -> &[u8] {
+        &self.colors
+    }
+}
+
+fn to_whole(
     source: &[u8],
     (source_width, source_height): (usize, usize),
     target: &mut [u8],
@@ -130,7 +164,7 @@ pub fn to_whole(
     true
 }
 
-pub fn scale_rgb(
+fn scale_rgb(
     (colors, (source_width, source_height)): (&[u8], (usize, usize)),
     pixels: &mut Vec<u8>,
     (target, (width, height)): (&mut [u8], (usize, usize)),

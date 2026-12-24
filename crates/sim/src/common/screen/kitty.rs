@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::common::zlib;
+use crate::common::screen::zlib;
 
 const READ_WAIT_MAX: Duration = Duration::from_secs(5);
 

@@ -1,3 +1,5 @@
+#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+
 mod android;
 mod common;
 #[cfg(target_os = "macos")]
@@ -6,25 +8,24 @@ mod ios;
 #[path = "no_ios.rs"]
 mod ios;
 
-use std::io::{self, IsTerminal, Write};
-#[cfg(any(target_os = "macos", test))]
-use std::path::Path;
+use std::{
+    io::{self, IsTerminal, Write},
+    path::Path,
+};
 
 use clap::{Args, Subcommand, ValueEnum};
 
-#[cfg(any(target_os = "macos", test))]
 use android::sdk::Sdk;
-#[cfg(target_os = "macos")]
-use common::{choose::running, open, split};
 use common::{
     choose::{
         BOOT_FIRST, devices_or_hint, find_or_ask, is_booted, is_shut_down, is_started, list_text,
+        running,
     },
     device::{self, Device, Platform, State},
     prompt::print,
-    setup,
+    screen::open,
+    setup, split,
 };
-#[cfg(target_os = "macos")]
 use ios::act;
 
 const ALL_RUNNING: &str = "every simulator is running already";
@@ -130,7 +131,6 @@ pub fn run(cmd: Cmd) -> io::Result<()> {
     }
 }
 
-#[cfg(target_os = "macos")]
 fn run_act(act: Act) -> io::Result<()> {
     let devices = devices_or_hint()?;
 
@@ -143,17 +143,10 @@ fn run_act(act: Act) -> io::Result<()> {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
-fn run_act(_: Act) -> io::Result<()> {
-    Err(io::Error::other("this needs a Mac with Xcode"))
-}
-
-#[cfg(target_os = "macos")]
 fn chosen(devices: &[Device], on: On) -> io::Result<&Device> {
     only_ios(running(devices, on.device)?)
 }
 
-#[cfg(any(target_os = "macos", test))]
 fn only_ios(device: &Device) -> io::Result<&Device> {
     match device.platform {
         Platform::Ios => Ok(device),
@@ -165,7 +158,6 @@ fn only_ios(device: &Device) -> io::Result<&Device> {
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
 fn android_hint(device: &Device, tool: Option<&Path>) -> String {
     let Device { name, udid, .. } = device;
 
@@ -205,10 +197,8 @@ fn boot_and_show(device: &Device, place: &Place) -> io::Result<()> {
     }
 }
 
-#[cfg(target_os = "macos")]
 struct Place(Option<split::Split>);
 
-#[cfg(target_os = "macos")]
 impl Place {
     fn new(side: Option<Side>) -> io::Result<Place> {
         side.map(split::Split::new).transpose().map(Place)
@@ -223,24 +213,6 @@ impl Place {
             Some(split) => split.show(device),
             None => open::run(device),
         }
-    }
-}
-
-#[cfg(not(target_os = "macos"))]
-struct Place;
-
-#[cfg(not(target_os = "macos"))]
-impl Place {
-    fn new(_: Option<Side>) -> io::Result<Place> {
-        Ok(Place)
-    }
-
-    fn is_elsewhere(&self) -> bool {
-        false
-    }
-
-    fn show(&self, _: &Device) -> io::Result<()> {
-        Err(io::Error::other("this needs a Mac with Xcode"))
     }
 }
 

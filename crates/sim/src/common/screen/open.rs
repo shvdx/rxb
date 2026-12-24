@@ -4,15 +4,17 @@ use std::{
 };
 
 use crate::common::{
+    button::Usage,
     device::Device,
-    errands::{Done, Errand, Errands},
     finger::Finger,
-    input::{Action, Event, Input},
     keys::Keys,
-    pane::Pane,
-    phone::Phone,
-    skin::Usage,
-    toolbar::Tool,
+    screen::{
+        errands::{Done, Errand, Errands},
+        input::{Action, Event, Input},
+        pane::Pane,
+        phone::Phone,
+        toolbar::Tool,
+    },
     typist::Typist,
 };
 

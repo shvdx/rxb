@@ -1,12 +1,14 @@
 use std::{io, time::Duration};
 
 use crate::{
-    android::{self, droid::Droid, live::Emulator},
+    android::{droid::Droid, live::Emulator},
     common::{
+        button::Usage,
         device::{Device, Platform},
-        finger::{Point, Touch},
+        finger::Touch,
         keys::{Keys, Stroke},
-        skin::{Skin, Usage},
+        screen::{picture::Scaler, pixel, skin::Skin},
+        shape::Point,
         turn::Turn,
         typist::Clipboard,
     },
@@ -14,8 +16,15 @@ use crate::{
 };
 
 pub enum Phone {
-    Ios { screen: Screen, hid: Option<Hid> },
-    Android { droid: Droid, emulator: Emulator },
+    Ios {
+        screen: Screen,
+        hid: Option<Hid>,
+    },
+    Android {
+        droid: Droid,
+        emulator: Emulator,
+        scaler: Scaler,
+    },
 }
 
 impl Phone {
@@ -28,7 +37,11 @@ impl Phone {
             Platform::Android => {
                 let (droid, emulator) = Droid::connect(device)?;
 
-                Ok(Phone::Android { droid, emulator })
+                Ok(Phone::Android {
+                    droid,
+                    emulator,
+                    scaler: Scaler::default(),
+                })
             }
         }
     }
@@ -36,9 +49,7 @@ impl Phone {
     pub fn skin(&self) -> io::Result<Skin> {
         match self {
             Phone::Ios { screen, .. } => ios::frame::skin(&screen.model()?),
-            Phone::Android { emulator, .. } => {
-                android::frame::skin(emulator.display, emulator.frame.as_deref())
-            }
+            Phone::Android { emulator, .. } => pixel::skin(emulator),
         }
     }
 
@@ -115,7 +126,11 @@ impl Phone {
     pub fn copy_scaled(&mut self, size: (usize, usize), turn: Turn) -> io::Result<&[u8]> {
         match self {
             Phone::Ios { screen, .. } => screen.copy_scaled(size, turn),
-            Phone::Android { droid, .. } => droid.copy_scaled(size),
+            Phone::Android { droid, scaler, .. } => {
+                droid.show(|colors, shown| scaler.scale(colors, shown, size))?;
+
+                Ok(scaler.colors())
+            }
         }
     }
 

@@ -15,7 +15,10 @@ use objc2::{
 use objc2_foundation::{NSPoint, NSRect, NSString, NSUUID};
 
 use crate::{
-    common::{canvas::Rect, finger::Point, turn::Turn},
+    common::{
+        shape::{Point, Rect},
+        turn::Turn,
+    },
     ios::{
         elements::{Element, Reading},
         objc::{Object, caught, description, items, load, new_queue},

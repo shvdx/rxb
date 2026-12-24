@@ -1,7 +1,9 @@
 use std::io;
 
 use crate::common::{
-    canvas::{Artwork, Canvas, Color, Rect},
+    button::Usage,
+    screen::canvas::{Artwork, Canvas, Color},
+    shape::Rect,
     turn::Turn,
 };
 
@@ -13,29 +15,6 @@ const PLAIN_RIM: f64 = 0.2;
 const PLAIN_CORNER: f64 = 0.055;
 const GLASS_EDGE: f64 = 1.0;
 const RIM_COLOR: Color = (72, 72, 76);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Usage {
-    pub page: u32,
-    pub code: u32,
-    pub is_switch: bool,
-}
-
-pub const BACK: Usage = Usage {
-    page: 12,
-    code: 0x224,
-    is_switch: false,
-};
-pub const HOME: Usage = Usage {
-    page: 12,
-    code: 64,
-    is_switch: false,
-};
-pub const POWER: Usage = Usage {
-    page: 12,
-    code: 48,
-    is_switch: false,
-};
 
 pub struct Button {
     pub usage: Usage,

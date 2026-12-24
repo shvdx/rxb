@@ -13,7 +13,7 @@ use objc2::{
 };
 use objc2_foundation::{NSSize, NSString};
 
-use crate::common::turn::Turn;
+use crate::common::{shape::Rect, turn::Turn};
 
 const RGBA_PREMULTIPLIED: u32 = 1;
 const MEDIA_BOX: i32 = 0;
@@ -26,33 +26,6 @@ const SMOOTH: i32 = 3;
 const SYMBOL_WEIGHT: f64 = 0.23;
 
 pub type Color = (u8, u8, u8);
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Rect {
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
-}
-
-impl Rect {
-    pub fn has(&self, x: f64, y: f64) -> bool {
-        let is_across = x >= self.x && x < self.x + self.width;
-        let is_down = y >= self.y && y < self.y + self.height;
-
-        is_across && is_down
-    }
-
-    pub fn grown(self, by: f64) -> Rect {
-        Rect {
-            x: self.x - by,
-            y: self.y - by,
-            width: self.width + 2.0 * by,
-            height: self.height + 2.0 * by,
-        }
-    }
-}
 
 #[repr(C)]
 #[derive(Clone, Copy)]

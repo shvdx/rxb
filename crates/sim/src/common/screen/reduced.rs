@@ -1,4 +1,4 @@
-use crate::common::canvas::Rect;
+use crate::common::shape::Rect;
 
 const SHARE_MIN: f64 = 0.62;
 const SHARE_MAX: f64 = 0.66;

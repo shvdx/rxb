@@ -14,19 +14,22 @@ use ratatui::{
 };
 
 use crate::common::{
-    canvas::{Canvas, Color, Rect},
+    button::Usage,
     device::{Device, Platform},
-    errands::Errand,
-    finger::Point,
-    grid::Grid,
-    input::{ASK_CELL, Event, Input, KEYS_OFF, KEYS_ON, MOUSE_OFF, MOUSE_ON, Reader},
-    kitty::{CLEAR_IMAGES, Format, SharedImage},
-    labels,
-    phone::Phone,
     prompt::print,
-    reduced::Reduced,
-    skin::{Position, Skin, Usage},
-    toolbar::{Tool, Toolbar},
+    screen::{
+        canvas::{Canvas, Color},
+        errands::Errand,
+        grid::Grid,
+        input::{ASK_CELL, Event, Input, KEYS_OFF, KEYS_ON, MOUSE_OFF, MOUSE_ON, Reader},
+        kitty::{CLEAR_IMAGES, Format, SharedImage},
+        labels,
+        phone::Phone,
+        reduced::Reduced,
+        skin::{Position, Skin},
+        toolbar::{Tool, Toolbar},
+    },
+    shape::{Point, Rect},
     turn::Turn,
 };
 

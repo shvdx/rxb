@@ -7,10 +7,11 @@ use std::{
 
 use crate::{
     common::{
+        button::{HOME, POWER, Usage},
         device::Device,
-        finger::{Finger, Point},
+        finger::Finger,
         keys::{self, Keys},
-        skin::{HOME, POWER, Usage},
+        shape::Point,
         turn::Turn,
         typist::Typist,
     },

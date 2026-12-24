@@ -3,7 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::common::turn::Turn;
+use crate::common::{shape::Point, turn::Turn};
 
 const SCROLL_MARGIN: f64 = 0.08;
 
@@ -17,12 +17,6 @@ const SAME_ROUND: Duration = Duration::from_millis(2);
 const REST: Duration = Duration::from_millis(50);
 const REST_STEP: Duration = Duration::from_millis(12);
 const REST_MOVES: [f64; 3] = [0.0006, -0.0006, 0.0];
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Point {
-    pub x: f64,
-    pub y: f64,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Phase {

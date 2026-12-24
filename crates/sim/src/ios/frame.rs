@@ -6,8 +6,12 @@ use std::{
 use serde_json::Value;
 
 use crate::common::{
-    canvas::{Artwork, Rect},
-    skin::{Button, Hole, Shell, Skin, Usage},
+    button::Usage,
+    screen::{
+        canvas::Artwork,
+        skin::{Button, Hole, Shell, Skin},
+    },
+    shape::Rect,
 };
 
 const FRAMES: &str = "/Library/Developer/DeviceKit/Chrome";

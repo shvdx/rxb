@@ -16,9 +16,9 @@ use objc2::{
 
 use crate::{
     common::{
+        button::Usage,
         finger::{Phase, Touch},
         keys::Stroke,
-        skin::Usage,
         turn::Turn,
     },
     ios::objc::{Object, caught, description, developer_folder, load, new_queue},

@@ -96,7 +96,6 @@ pub fn find_or_ask<'a>(
     }
 }
 
-#[cfg(any(target_os = "macos", test))]
 pub fn running(devices: &[Device], name: Option<String>) -> io::Result<&Device> {
     if let Some(name) = name {
         let device = find(devices, &name)?;

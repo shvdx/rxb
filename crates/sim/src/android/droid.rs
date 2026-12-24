@@ -17,11 +17,10 @@ use crate::{
         protobuf::{Message, Value, fields},
     },
     common::{
+        button::{BACK, HOME, POWER, Usage},
         device::Device,
         finger::{Phase, Touch},
         keys::Stroke,
-        picture::{scale_rgb, to_whole},
-        skin::{BACK, HOME, POWER, Usage},
         turn::Turn,
         typist::Clipboard,
     },
@@ -62,8 +61,6 @@ pub struct Droid {
 
     asked: (usize, usize),
     copied: u64,
-    pixels: Vec<u8>,
-    colors: Vec<u8>,
 }
 
 struct Frame<'a> {
@@ -95,8 +92,6 @@ impl Droid {
 
             asked: (0, 0),
             copied: 0,
-            pixels: Vec::new(),
-            colors: Vec::new(),
         };
         droid.ask(FIRST_SIZE)?;
 
@@ -151,26 +146,20 @@ impl Droid {
         lock(&self.picture).turn
     }
 
-    pub fn copy_scaled(&mut self, size: (usize, usize)) -> io::Result<&[u8]> {
-        assert!(size.0 > 0);
-        assert!(size.1 > 0);
-
+    pub fn show(
+        &mut self,
+        draw: impl FnOnce(&[u8], (usize, usize)) -> io::Result<()>,
+    ) -> io::Result<()> {
         let picture = lock(&self.picture);
 
         if picture.colors.is_empty() {
             return Err(io::Error::other("the emulator has no screen yet"));
         }
 
-        self.colors.resize(size.0 * size.1 * 3, 0);
-
-        if !to_whole(&picture.colors, picture.size, &mut self.colors, size) {
-            let source = (picture.colors.as_slice(), picture.size);
-            scale_rgb(source, &mut self.pixels, (&mut self.colors, size))?;
-        }
-
+        draw(&picture.colors, picture.size)?;
         self.copied = picture.count;
 
-        Ok(&self.colors)
+        Ok(())
     }
 
     pub fn touch(&mut self, touch: Touch) -> io::Result<()> {

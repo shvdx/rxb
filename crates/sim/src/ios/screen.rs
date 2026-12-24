@@ -22,8 +22,8 @@ use objc2_foundation::{NSSize, NSString, NSUUID};
 
 use crate::{
     common::{
-        finger::Point,
-        picture::{ImageBuffer, rotate, to_rgb, vImageScale_ARGB8888},
+        screen::picture::{ImageBuffer, rotate, to_rgb, vImageScale_ARGB8888},
+        shape::Point,
         turn::Turn,
     },
     ios::{

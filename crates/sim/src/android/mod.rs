@@ -1,17 +1,11 @@
 pub mod avd;
 pub mod boot;
-#[cfg(target_os = "macos")]
 pub mod droid;
 pub mod emulator;
-#[cfg(target_os = "macos")]
 pub mod frame;
-#[cfg(target_os = "macos")]
 pub mod grpc;
-#[cfg(target_os = "macos")]
 pub mod keyboard;
-#[cfg(target_os = "macos")]
 pub mod live;
-#[cfg(target_os = "macos")]
 pub mod protobuf;
 pub mod sdk;
 pub mod setup;
