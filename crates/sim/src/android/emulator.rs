@@ -107,11 +107,7 @@ pub fn parse_running(pid: &str, text: &str) -> Option<Running> {
 
 fn read_device(pointer: &Path, sdk: &Sdk, running: &[Running]) -> io::Result<Device> {
     let avd = pointer.file_stem().unwrap_or_default().to_string_lossy();
-    let text = fs::read_to_string(pointer).map_err(|err| unreadable(pointer, &err))?;
-    let folder = match property(&text, "path") {
-        Some(folder) => PathBuf::from(folder),
-        None => pointer.with_extension("avd"),
-    };
+    let folder = avd::folder_of(pointer)?;
 
     let config = match fs::read_to_string(folder.join("config.ini")) {
         Ok(config) => config,
@@ -137,6 +133,7 @@ fn read_device(pointer: &Path, sdk: &Sdk, running: &[Running]) -> io::Result<Dev
 
         state,
         is_available: !image.is_empty() && sdk.has_image(image),
+        size: avd::size_of(&folder).ok(),
     })
 }
 

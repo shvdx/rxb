@@ -11,6 +11,7 @@ use std::{
 
 use crate::{
     android::{
+        avd,
         emulator::{
             ANSWER_WAIT_MAX, Running, adb, is_booted, is_emulator, running, sdk, unreadable,
         },
@@ -128,18 +129,18 @@ fn start(sdk: &Sdk, avd: &str, more: &[&str]) -> io::Result<Started> {
 fn wait_until_gone(avd: &str) -> io::Result<()> {
     let started_at = Instant::now();
 
-    while started_at.elapsed() < SHUTDOWN_WAIT_MAX {
-        let mut command = Command::new("ps");
-        let output = output_within(command.args(["-Axww", "-o", "args="]), ANSWER_WAIT_MAX)?;
-
-        if !runs(&String::from_utf8_lossy(&output.stdout), avd) {
-            break;
-        }
-
+    while started_at.elapsed() < SHUTDOWN_WAIT_MAX && !is_gone(avd)? {
         thread::sleep(NEXT_CHECK);
     }
 
     Ok(())
+}
+
+fn is_gone(avd: &str) -> io::Result<bool> {
+    let mut command = Command::new("ps");
+    let output = output_within(command.args(["-Axww", "-o", "args="]), ANSWER_WAIT_MAX)?;
+
+    Ok(!runs(&String::from_utf8_lossy(&output.stdout), avd))
 }
 
 fn runs(processes: &str, avd: &str) -> bool {
@@ -289,6 +290,22 @@ pub fn shut_down(device: &Device) -> io::Result<()> {
         device.name,
         answer.trim()
     )))
+}
+
+pub fn delete(device: &Device) -> io::Result<()> {
+    assert!(device.platform == Platform::Android);
+
+    let avd = &device.udid;
+    wait_until_gone(avd)?;
+
+    if !is_gone(avd)? {
+        return Err(io::Error::other(format!(
+            "{} is still running",
+            device.name
+        )));
+    }
+
+    avd::delete(avd)
 }
 
 #[cfg(test)]

@@ -3,7 +3,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crate::android::sdk::{Image, Sdk, folder_in};
+use crate::android::{
+    emulator::unreadable,
+    sdk::{Image, Sdk, folder_in, property},
+};
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Phone {
@@ -69,6 +72,57 @@ pub fn create(phone: &Phone, image: &Image, sdk: &Sdk) -> io::Result<()> {
     fs::write(folder.join("config.ini"), config(phone, image, sdk))?;
 
     fs::write(pointer, pointer_text(&folder, image))
+}
+
+pub fn folder_of(pointer: &Path) -> io::Result<PathBuf> {
+    let text = fs::read_to_string(pointer).map_err(|err| unreadable(pointer, &err))?;
+
+    Ok(match property(&text, "path") {
+        Some(folder) => PathBuf::from(folder),
+        None => pointer.with_extension("avd"),
+    })
+}
+
+pub fn size_of(folder: &Path) -> io::Result<u64> {
+    let mut folders = vec![folder.to_owned()];
+    let mut size = 0;
+
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder)? {
+            let entry = entry?;
+            let found = entry.metadata()?;
+
+            if found.is_dir() {
+                folders.push(entry.path());
+            } else {
+                size += found.len();
+            }
+        }
+    }
+
+    Ok(size)
+}
+
+pub fn delete(id: &str) -> io::Result<()> {
+    let pointer = home()?.join(format!("{id}.ini"));
+    let folder = folder_of(&pointer)?;
+
+    if folder.exists() {
+        if !is_phone(&folder) {
+            return Err(io::Error::other(format!(
+                "{} doesn't look like a phone's folder, nothing was deleted",
+                folder.display()
+            )));
+        }
+
+        fs::remove_dir_all(&folder)?;
+    }
+
+    fs::remove_file(pointer)
+}
+
+fn is_phone(folder: &Path) -> bool {
+    folder.extension().is_some_and(|end| end == "avd") && folder.join("config.ini").is_file()
 }
 
 fn pointer_text(folder: &Path, image: &Image) -> String {
@@ -149,7 +203,7 @@ target={target}
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
+    use std::{collections::HashSet, process};
 
     use super::*;
 
@@ -159,5 +213,23 @@ mod tests {
         let names: HashSet<&str> = names.collect();
 
         assert_eq!(names.len(), 2 * PHONES.len());
+    }
+
+    #[test]
+    fn only_a_phones_folder_is_deleted() {
+        let home = env::temp_dir().join(format!("rxb-avd-{}", process::id()));
+        let phone = home.join("pixel_9.avd");
+        fs::create_dir_all(phone.join("snapshots")).unwrap();
+
+        assert!(!is_phone(&home));
+        assert!(!is_phone(&phone));
+
+        fs::write(phone.join("config.ini"), "12345").unwrap();
+        fs::write(phone.join("snapshots/ram.bin"), "1234567").unwrap();
+
+        assert!(is_phone(&phone));
+        assert_eq!(size_of(&phone).unwrap(), 12);
+
+        fs::remove_dir_all(home).unwrap();
     }
 }

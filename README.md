@@ -318,13 +318,17 @@ shows kitty graphics from shared memory, like [Rex](https://www.superlogical.com
 rxb sim setup ios                # downloads iOS if it's missing and adds a simulator
 rxb sim setup ios "iPhone 17"    # the same, for a given model
 rxb sim setup android            # the same for Android, with a choice of Pixels
-rxb sim ls                       # lists the simulators, with an id for the running ones
+rxb sim ls                       # lists the simulators and their size, the running ones with an id
 rxb sim open "iPhone 17"         # shows its live screen, and boots it first if needed
 rxb sim open                     # asks which of the running ones
 rxb sim boot "iPhone 17"         # boots it and shows it, in a script it only boots
 rxb sim boot --split right       # shows it in a new pane: up, down, left or right, also with open
 rxb sim shutdown "iPhone 17"     # without a name it asks which one
+rxb sim delete "iPhone 17"       # deletes it with its apps and data, asks first
 ```
+
+Without a name, `delete` also offers simulators whose iOS or Android isn't installed any more. `ls`
+leaves those out.
 
 `--split` works in Rex and Ghostty. Android's setup also fetches the phone's own frame from Google,
 without it the phone gets a plain one.
