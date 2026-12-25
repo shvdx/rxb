@@ -381,7 +381,7 @@ fn conflict_text(path: &str) -> io::Result<String> {
 }
 
 fn conflict_lines(path: &str, text: &str) -> Vec<Line> {
-    let rows: Vec<&str> = text.lines().collect();
+    let rows: Vec<&str> = text.split_terminator('\n').collect();
     let number = |k: usize| k as u32 + 1;
     let same = |k: usize| Line::Same {
         old: number(k),
