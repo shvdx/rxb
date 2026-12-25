@@ -50,7 +50,7 @@ impl Events {
         self.answers.clear();
 
         let mut out = io::stdout();
-        out.write_all(theme::ASK_COLORS.as_bytes())?;
+        out.write_all(crate::ASK_COLORS.as_bytes())?;
         out.flush()
     }
 
@@ -74,7 +74,7 @@ impl Events {
             }
 
             if let Some(reply) = self.reply.take()
-                && theme::update(&reply)
+                && crate::update(&reply)
             {
                 return Ok(None);
             }

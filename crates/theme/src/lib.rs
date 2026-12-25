@@ -1,3 +1,7 @@
+mod events;
+
+pub use events::Events;
+
 use std::sync::{
     RwLock,
     atomic::{AtomicBool, Ordering},
