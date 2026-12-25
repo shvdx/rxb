@@ -1,43 +1,15 @@
 # `rxb`
 
-A terminal toolbox: a task list, live iOS and Android simulators over kitty graphics (Rex, Ghostty),
-and a git and pull request view. It's opinionated, built from first principles, and grows whenever I
+A terminal toolbox: a git and pull request view, live iOS and Android simulators over kitty graphics
+(Rex, Ghostty), and a task list. It's opinionated, built from first principles, and grows whenever I
 need something. Use it if it fits, patch it if it doesn't.
 
 The colors come from your terminal's theme, light or dark.
 
-[task](#task) · [sim](#sim) · [diff](#diff)
+[diff](#diff) · [sim](#sim) · [task](#task)
 
 <table>
   <tr>
-    <td valign="top">
-      <picture>
-        <source media="(prefers-color-scheme: light)" srcset="assets/task-list-light.png">
-        <img width="760" alt="rxb task: the list" src="assets/task-list-dark.png">
-      </picture>
-      <br><sub>rxb&nbsp;task:&nbsp;the&nbsp;list&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</sub>
-    </td>
-    <td valign="top">
-      <picture>
-        <source media="(prefers-color-scheme: light)" srcset="assets/task-page-light.png">
-        <img width="760" alt="rxb task: a task's page" src="assets/task-page-dark.png">
-      </picture>
-      <br><sub>rxb&nbsp;task:&nbsp;a&nbsp;task's&nbsp;page&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</sub>
-    </td>
-    <td valign="top">
-      <picture>
-        <source media="(prefers-color-scheme: light)" srcset="assets/sim-ios-light.png">
-        <img width="333" alt="rxb sim: an iPhone" src="assets/sim-ios-dark.png">
-      </picture>
-      <br><sub>rxb&nbsp;sim:&nbsp;iOS&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</sub>
-    </td>
-    <td valign="top">
-      <picture>
-        <source media="(prefers-color-scheme: light)" srcset="assets/sim-android-light.png">
-        <img width="333" alt="rxb sim: an Android phone" src="assets/sim-android-dark.png">
-      </picture>
-      <br><sub>rxb&nbsp;sim:&nbsp;Android&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</sub>
-    </td>
     <td valign="top">
       <picture>
         <source media="(prefers-color-scheme: light)" srcset="assets/diff-changes-light.png">
@@ -58,6 +30,34 @@ The colors come from your terminal's theme, light or dark.
         <img width="760" alt="rxb diff: a pull request" src="assets/diff-pr-dark.png">
       </picture>
       <br><sub>rxb&nbsp;diff:&nbsp;a&nbsp;pull&nbsp;request&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</sub>
+    </td>
+    <td valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: light)" srcset="assets/sim-ios-light.png">
+        <img width="333" alt="rxb sim: an iPhone" src="assets/sim-ios-dark.png">
+      </picture>
+      <br><sub>rxb&nbsp;sim:&nbsp;iOS&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</sub>
+    </td>
+    <td valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: light)" srcset="assets/sim-android-light.png">
+        <img width="333" alt="rxb sim: an Android phone" src="assets/sim-android-dark.png">
+      </picture>
+      <br><sub>rxb&nbsp;sim:&nbsp;Android&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</sub>
+    </td>
+    <td valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: light)" srcset="assets/task-list-light.png">
+        <img width="760" alt="rxb task: the list" src="assets/task-list-dark.png">
+      </picture>
+      <br><sub>rxb&nbsp;task:&nbsp;the&nbsp;list&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</sub>
+    </td>
+    <td valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: light)" srcset="assets/task-page-light.png">
+        <img width="760" alt="rxb task: a task's page" src="assets/task-page-dark.png">
+      </picture>
+      <br><sub>rxb&nbsp;task:&nbsp;a&nbsp;task's&nbsp;page&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</sub>
     </td>
   </tr>
 </table>
@@ -203,101 +203,6 @@ rxb asks the terminal for its colors and builds its tints from them, so it follo
 themes. On Windows it uses built-in colors. Copying uses OSC 52, so the terminal has to allow
 clipboard writes.
 
-## task
-
-A task list for all your projects, kept in one SQLite database on your machine.
-
-<p>
-  <img width="49%" alt="The task list: tasks of three projects grouped by state, with sub-issues under their task, dark theme" src="assets/task-list-dark.png">
-  <img width="49%" alt="The same in a light theme" src="assets/task-list-light.png">
-</p>
-
-Register each project once, in its top folder:
-
-```sh
-cd ~/code/app
-rxb task init APP                # tasks here get ids like APP-1
-rxb task init APP "My app"       # or give it a name; without one it's the folder's name
-```
-
-A project can be any folder, it doesn't have to be a git repository. Then:
-
-```sh
-rxb task                         # opens the task list
-rxb task add "Fix the login"     # adds to the project you're in, from any folder below it
-rxb task add "Fix the login" --notes "Fails after a restart"
-rxb task add "Test it" --under APP-1   # adds a sub-issue
-rxb task ls                      # prints the open tasks
-rxb task mv APP-1 progress       # moves it to another state
-rxb task mv APP-2 --under APP-1  # makes it a sub-issue; `--under none` takes it out
-rxb task show APP-1              # prints one task with its notes and activity
-rxb task comment APP-1 "text"    # adds a comment; without text it reads what you pipe in
-rxb task replies --by "claude"   # what others wrote or moved since claude's last entry
-```
-
-The states are the ones Linear uses: `backlog`, `todo`, `progress` and `review`, then `done`,
-`canceled` and `duplicate`, which close a task. Tasks can't be deleted, only closed.
-
-A task can have sub-issues, one level deep. They're listed right under it, each with its own state,
-and the task shows how many are closed, like `2/5`. A sub-issue whose task isn't in the same tab
-stands alone with that task's id. Closing a task leaves its sub-issues open and says how many. On a
-task's page, `enter` opens the sub-issue under the cursor, and the other keys act on it too.
-
-**Open** shows the open tasks of every project, and **Closed** the rest, newest first. `/`
-filters both. In a tall enough window, a pane under the list shows the picked task with the start of
-its notes.
-
-`enter` opens a task on its own page. `e` there opens it in `$VISUAL` or `$EDITOR`: the first line
-is the title, everything after it the notes. `m` adds a comment the same way. Below the notes, the
-page lists who added the task, comments and every change of state, with who did it and when. That
-name is your login, or whatever `--by "someone"` says on `add`, `mv` and `comment`, up to 32
-characters.
-
-<p>
-  <img width="49%" alt="A task's page: notes, sub-issues, and a conversation with an agent, dark theme" src="assets/task-page-dark.png">
-  <img width="49%" alt="The same in a light theme" src="assets/task-page-light.png">
-</p>
-
-A `●` marks a task that someone else added, commented on or moved since you last opened it, and the
-tabs count them. Opening the task clears it.
-
-`--by` is meant for agents. With a name that isn't yours, `mv` only moves a task from backlog to
-`todo`, or to `review` when it's finished. You decide if it's done. In a shell that an agent runs,
-known by `$AI_AGENT` or `$CLAUDECODE`, a name other than yours is required.
-
-`replies` is how an agent finds your answers, on every task it added, moved or commented on. An
-answer stays in the list until the agent writes on that task again. Moves on closed tasks are left
-out, they need no answer.
-
-New tasks go to the backlog. A task that changes state goes to the bottom of its new group.
-
-### Keys
-
-| Key                   | Does                                       |
-| --------------------- | ------------------------------------------ |
-| `tab` / `S-tab`       | switch between Open and Closed             |
-| `j` / `k`, `gg` / `G` | move, top, bottom                          |
-| `J` / `K`             | move the task down or up in its group      |
-| `^d` / `^u`           | half a page down or up                     |
-| `space`               | done; again to reopen                      |
-| `c`                   | close as done, canceled or duplicate       |
-| `b` / `t` / `s` / `r` | to backlog, todo, in progress, in review   |
-| `a`                   | add a task                                 |
-| `A`                   | add a sub-issue to the task                |
-| `enter` / `esc`       | open the task, go back                     |
-| `e`                   | edit the title; on a page, the whole task  |
-| `m`                   | on a page: comment                         |
-| `d` `d`               | on a page: delete the comment              |
-| `/`                   | search ids, titles and notes; `esc` clears |
-| `p`                   | show one project, or all                   |
-| `?`                   | every key                                  |
-| `q`                   | quit                                       |
-
-### Where it's stored
-
-`~/.local/share/rxb/tasks.db`, or `$XDG_DATA_HOME/rxb/tasks.db` when that is set. On Windows it's
-`%LOCALAPPDATA%\rxb\tasks.db`.
-
 ## sim
 
 iOS simulators and Android emulators in a terminal pane: the live screen in the device's own frame,
@@ -365,6 +270,8 @@ sharp again as soon as it stops.
 
 ### For agents
 
+`rxb skills install` teaches agents how to use all of this.
+
 On iOS these work without the live screen, and it shows what they do when it's open:
 
 ```sh
@@ -381,7 +288,106 @@ With several simulators running, add `--device "iPhone 17"`. For the rest, like 
 screenshots, use Apple's `xcrun simctl`.
 
 On Android agents use Google's `android` tool and `adb`. `rxb sim setup android` downloads both, and
-`rxb sim ui` prints where the tool is. `rxb skills install` teaches agents all of this.
+`rxb sim ui` prints where the tool is.
+
+## task
+
+A task list for all your projects, kept in one SQLite database on your machine.
+
+<p>
+  <img width="49%" alt="The task list: tasks of three projects grouped by state, with sub-issues under their task, dark theme" src="assets/task-list-dark.png">
+  <img width="49%" alt="The same in a light theme" src="assets/task-list-light.png">
+</p>
+
+Register each project once, in its top folder:
+
+```sh
+cd ~/code/app
+rxb task init APP                # tasks here get ids like APP-1
+rxb task init APP "My app"       # or give it a name; without one it's the folder's name
+```
+
+A project can be any folder, it doesn't have to be a git repository. Then:
+
+```sh
+rxb task                         # opens the task list
+rxb task add "Fix the login"     # adds to the project you're in, from any folder below it
+rxb task add "Fix the login" --notes "Fails after a restart"
+rxb task add "Test it" --under APP-1   # adds a sub-issue
+rxb task ls                      # prints the open tasks
+rxb task mv APP-1 progress       # moves it to another state
+rxb task mv APP-2 --under APP-1  # makes it a sub-issue; `--under none` takes it out
+rxb task show APP-1              # prints one task with its notes and activity
+rxb task comment APP-1 "text"    # adds a comment; without text it reads what you pipe in
+rxb task replies --by "claude"   # what others wrote or moved since claude's last entry
+```
+
+The states are the ones Linear uses: `backlog`, `todo`, `progress` and `review`, then `done`,
+`canceled` and `duplicate`, which close a task. Tasks can't be deleted, only closed.
+
+A task can have sub-issues, one level deep. They're listed right under it, each with its own state,
+and the task shows how many are closed, like `2/5`. A sub-issue whose task isn't in the same tab
+stands alone with that task's id. Closing a task leaves its sub-issues open and says how many. On a
+task's page, `enter` opens the sub-issue under the cursor, and the other keys act on it too.
+
+**Open** shows the open tasks of every project, and **Closed** the rest, newest first. `/`
+filters both. In a tall enough window, a pane under the list shows the picked task with the start of
+its notes.
+
+`enter` opens a task on its own page. `e` there opens it in `$VISUAL` or `$EDITOR`: the first line
+is the title, everything after it the notes. `m` adds a comment the same way. Below the notes, the
+page lists who added the task, comments and every change of state, with who did it and when. That
+name is your login, or whatever `--by "someone"` says on `add`, `mv` and `comment`, up to 32
+characters.
+
+<p>
+  <img width="49%" alt="A task's page: notes, sub-issues, and a conversation with an agent, dark theme" src="assets/task-page-dark.png">
+  <img width="49%" alt="The same in a light theme" src="assets/task-page-light.png">
+</p>
+
+A `●` marks a task that someone else added, commented on or moved since you last opened it, and the
+tabs count them. Opening the task clears it.
+
+New tasks go to the backlog. A task that changes state goes to the bottom of its new group.
+
+### Keys
+
+| Key                   | Does                                       |
+| --------------------- | ------------------------------------------ |
+| `tab` / `S-tab`       | switch between Open and Closed             |
+| `j` / `k`, `gg` / `G` | move, top, bottom                          |
+| `J` / `K`             | move the task down or up in its group      |
+| `^d` / `^u`           | half a page down or up                     |
+| `space`               | done; again to reopen                      |
+| `c`                   | close as done, canceled or duplicate       |
+| `b` / `t` / `s` / `r` | to backlog, todo, in progress, in review   |
+| `a`                   | add a task                                 |
+| `A`                   | add a sub-issue to the task                |
+| `enter` / `esc`       | open the task, go back                     |
+| `e`                   | edit the title; on a page, the whole task  |
+| `m`                   | on a page: comment                         |
+| `d` `d`               | on a page: delete the comment              |
+| `/`                   | search ids, titles and notes; `esc` clears |
+| `p`                   | show one project, or all                   |
+| `?`                   | every key                                  |
+| `q`                   | quit                                       |
+
+### For agents
+
+`rxb skills install` teaches agents to pick up tasks, comment on them and hand them over to you.
+
+`--by` is meant for agents. With a name that isn't yours, `mv` only moves a task from backlog to
+`todo`, or to `review` when it's finished. You decide if it's done. In a shell that an agent runs,
+known by `$AI_AGENT` or `$CLAUDECODE`, a name other than yours is required.
+
+`replies` is how an agent finds your answers, on every task it added, moved or commented on. An
+answer stays in the list until the agent writes on that task again. Moves on closed tasks are left
+out, they need no answer.
+
+### Where it's stored
+
+`~/.local/share/rxb/tasks.db`, or `$XDG_DATA_HOME/rxb/tasks.db` when that is set. On Windows it's
+`%LOCALAPPDATA%\rxb\tasks.db`.
 
 ## License
 
