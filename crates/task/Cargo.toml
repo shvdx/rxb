@@ -11,3 +11,6 @@ rusqlite = { version = "0.44.0", features = ["bundled"] }
 tempfile.workspace = true
 theme = { path = "../theme" }
 unicode-width = "0.2.3"
+
+[target."cfg(unix)".dependencies]
+libc.workspace = true

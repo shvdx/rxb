@@ -1,4 +1,5 @@
 mod draw;
+mod events;
 mod keys;
 
 use std::{
@@ -12,9 +13,12 @@ use ratatui::{
     backend::CrosstermBackend,
     crossterm::{
         cursor::Show,
-        event::{self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind},
+        event::{DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind},
         execute,
-        terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
+        terminal::{
+            Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode,
+            enable_raw_mode,
+        },
     },
 };
 use rusqlite::Connection;
@@ -27,12 +31,13 @@ use crate::{
     input::Input,
     move_task,
     page::Page,
-    rename_task, save_text,
+    rename_task, save_text, signals,
     tree::{Branch, branches, subs_of, tree_order},
 };
 
 pub use draw::{UNREAD_COLOR, color_of};
 use draw::{draw, named_state};
+use events::Events;
 
 const REFRESH: Duration = Duration::from_secs(1);
 
@@ -171,10 +176,10 @@ pub fn run(conn: &Connection) -> io::Result<()> {
     let mut view = View::new(login_name());
     view.load(conn)?;
 
+    signals::watch_end();
     let mut terminal = ratatui::try_init()?;
-    theme::load();
 
-    let result = execute!(io::stdout(), EnableBracketedPaste)
+    let result = execute!(io::stdout(), Clear(ClearType::All), EnableBracketedPaste)
         .and_then(|()| event_loop(&mut terminal, conn, &mut view));
 
     let pasting = execute!(io::stdout(), DisableBracketedPaste);
@@ -188,16 +193,22 @@ fn event_loop(
     conn: &Connection,
     view: &mut View,
 ) -> io::Result<()> {
-    loop {
+    let mut events = Events::default();
+    let mut first = events.first()?;
+
+    while !signals::is_asked_to_end() {
         terminal.draw(|frame| draw(frame, view))?;
 
-        if !event::poll(REFRESH)? {
-            theme::reload();
+        let next = match first.take() {
+            Some(event) => Some(event),
+            None => events.next(REFRESH)?,
+        };
+
+        let Some(event) = next else {
+            events.ask_again()?;
             view.refresh(conn);
             continue;
-        }
-
-        let event = event::read()?;
+        };
 
         if let Event::Paste(text) = &event {
             view.paste(conn, text);
@@ -211,13 +222,21 @@ fn event_loop(
             continue;
         }
 
-        match view.on_key(conn, key) {
+        let after = view.on_key(conn, key);
+
+        if !matches!(after, After::Nothing) {
+            events.settle()?;
+        }
+
+        match after {
             After::Nothing => {}
             After::EditPage => edit_page(terminal, conn, view)?,
             After::Comment => write_comment(terminal, conn, view)?,
             After::Quit => return Ok(()),
         }
     }
+
+    events.settle()
 }
 
 fn edit_page(terminal: &mut DefaultTerminal, conn: &Connection, view: &mut View) -> io::Result<()> {
@@ -276,7 +295,12 @@ fn outside<T>(terminal: &mut DefaultTerminal, run: impl FnOnce() -> T) -> io::Re
     let result = run();
 
     enable_raw_mode()?;
-    execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste)?;
+    execute!(
+        io::stdout(),
+        EnterAlternateScreen,
+        Clear(ClearType::All),
+        EnableBracketedPaste
+    )?;
     *terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
 
     Ok(result)
@@ -631,6 +655,25 @@ mod tests {
 
         view.on_key(&conn, KeyCode::Enter.into());
         assert_eq!(view.tasks[0].title, "Fix login");
+    }
+
+    #[test]
+    fn a_title_can_be_typed_on_any_keyboard() {
+        let conn = conn_with(&["a"]);
+        let mut view = View::new("me".to_owned());
+        view.load(&conn).unwrap();
+
+        let alt_gr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        press(&mut view, &conn, "abc");
+        view.on_key(
+            &conn,
+            KeyEvent::new(KeyCode::Char('h'), KeyModifiers::CONTROL),
+        );
+        view.on_key(&conn, KeyEvent::new(KeyCode::Char('@'), alt_gr));
+        view.on_key(&conn, KeyEvent::new(KeyCode::Char('b'), alt_gr));
+        view.on_key(&conn, KeyCode::Enter.into());
+
+        assert_eq!(titles(&view), ["a", "b@"]);
     }
 
     #[test]

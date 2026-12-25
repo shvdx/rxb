@@ -5,6 +5,7 @@ mod editor;
 mod frame;
 mod input;
 mod page;
+mod signals;
 mod text;
 mod tree;
 mod view;
@@ -12,9 +13,12 @@ mod view;
 use std::{
     cmp::Reverse,
     env, fs,
-    io::{self, IsTerminal, Read, Write},
+    io::{self, ErrorKind, IsTerminal, Read, Write},
     path::{Path, PathBuf},
 };
+
+#[cfg(unix)]
+use std::{fs::Permissions, os::unix::fs::PermissionsExt};
 
 use clap::Subcommand;
 use rusqlite::Connection;
@@ -27,6 +31,11 @@ use tree::{sub_cells, subs_heading, subs_of, task_list};
 const NO_PROJECT: &str = "no project here, run `rxb task init <KEY>` in its top folder";
 const NO_PARENT: &str = "none";
 const COMMENT_BYTES_MAX: u64 = 16 * 1024;
+
+#[cfg(unix)]
+const OTHERS: u32 = 0o077;
+#[cfg(unix)]
+const NOT_OURS: [ErrorKind; 2] = [ErrorKind::PermissionDenied, ErrorKind::ReadOnlyFilesystem];
 
 #[derive(Debug, Subcommand)]
 pub enum Cmd {
@@ -69,7 +78,7 @@ pub enum Cmd {
 }
 
 pub fn run(cmd: Option<Cmd>) -> io::Result<()> {
-    let conn = db::open(&db_path()?).map_err(io::Error::other)?;
+    let conn = db::open(&db_path()?)?;
 
     let Some(cmd) = cmd else {
         return view::run(&conn);
@@ -91,7 +100,7 @@ pub fn run(cmd: Option<Cmd>) -> io::Result<()> {
                 None => add_task(&conn, &current_project(&conn)?, &title, &notes, &author)?,
             };
 
-            println!("{id}");
+            print(&format!("{id}\n"))?;
         }
         Cmd::Ls => ls(&conn)?,
         Cmd::Show { id } => show(&conn, &id)?,
@@ -99,12 +108,12 @@ pub fn run(cmd: Option<Cmd>) -> io::Result<()> {
             let author = author_from(by)?;
             let text = text.map_or_else(piped_text, Ok)?;
 
-            println!("commented on {}", add_comment(&conn, &id, &author, &text)?);
+            let id = add_comment(&conn, &id, &author, &text)?;
+
+            print(&format!("commented on {id}\n"))?;
         }
         Cmd::Replies { by } => {
-            let text = replies(&conn, &author_from(by)?)?;
-
-            io::stdout().write_all(text.as_bytes())?;
+            print(&replies(&conn, &author_from(by)?)?)?;
         }
         Cmd::Mv {
             id,
@@ -115,11 +124,15 @@ pub fn run(cmd: Option<Cmd>) -> io::Result<()> {
             let author = author_from(by)?;
 
             if let Some(parent) = under {
-                println!("{}", put_under(&conn, &id, &parent, &author)?);
+                let text = put_under(&conn, &id, &parent, &author)?;
+
+                print(&format!("{text}\n"))?;
             }
 
             if let Some(state) = state {
-                println!("{}", moved_text(&conn, &id, state, &author, &login_name())?);
+                let text = moved_text(&conn, &id, state, &author, &login_name())?;
+
+                print(&format!("{text}\n"))?;
             }
         }
     }
@@ -133,6 +146,10 @@ fn db_path() -> io::Result<PathBuf> {
     let dir = data.join("rxb");
     fs::create_dir_all(&dir)
         .map_err(|err| io::Error::other(format!("could not create {}: {err}", dir.display())))?;
+
+    make_private(&dir).map_err(|err| {
+        io::Error::other(format!("could not make {} private: {err}", dir.display()))
+    })?;
 
     Ok(dir.join("tasks.db"))
 }
@@ -155,6 +172,25 @@ fn env_dir(name: &str) -> Option<PathBuf> {
         .filter(|path| path.is_absolute())
 }
 
+#[cfg(unix)]
+fn make_private(dir: &Path) -> io::Result<()> {
+    let mode = fs::metadata(dir)?.permissions().mode();
+
+    if mode & OTHERS == 0 {
+        return Ok(());
+    }
+
+    match fs::set_permissions(dir, Permissions::from_mode(mode & !OTHERS)) {
+        Err(err) if NOT_OURS.contains(&err.kind()) => Ok(()),
+        result => result,
+    }
+}
+
+#[cfg(not(unix))]
+fn make_private(_: &Path) -> io::Result<()> {
+    Ok(())
+}
+
 fn init(conn: &Connection, key: &str, name: Option<String>) -> io::Result<()> {
     if key.is_empty() || !key.chars().all(|c| c.is_ascii_alphanumeric()) {
         return Err(io::Error::other("the key can only have letters and digits"));
@@ -173,9 +209,17 @@ fn init(conn: &Connection, key: &str, name: Option<String>) -> io::Result<()> {
     let name = name.unwrap_or_else(|| folder_name(&root));
     db::register(conn, &key, &name, &root).map_err(io::Error::other)?;
 
-    println!("{key} => {root}");
+    print(&format!("{key} => {root}\n"))
+}
 
-    Ok(())
+fn print(text: &str) -> io::Result<()> {
+    let mut out = io::stdout();
+    let printed = out.write_all(text.as_bytes()).and_then(|()| out.flush());
+
+    match printed {
+        Err(err) if err.kind() == ErrorKind::BrokenPipe => Ok(()),
+        printed => printed,
+    }
 }
 
 fn current_folder() -> io::Result<String> {
@@ -297,7 +341,7 @@ fn ls(conn: &Connection) -> io::Result<()> {
         task_list(tasks)
     };
 
-    io::stdout().write_all(text.as_bytes())
+    print(&text)
 }
 
 fn show(conn: &Connection, id: &str) -> io::Result<()> {
@@ -305,9 +349,7 @@ fn show(conn: &Connection, id: &str) -> io::Result<()> {
     let tasks = db::all_tasks(conn, &login_name()).map_err(io::Error::other)?;
     let activity = db::activity(conn, task.row_id, &login_name()).map_err(io::Error::other)?;
 
-    let text = task_text(&task, &subs_of(&tasks, &task.id), &activity);
-
-    io::stdout().write_all(text.as_bytes())
+    print(&task_text(&task, &subs_of(&tasks, &task.id), &activity))
 }
 
 fn task_text(task: &Task, subs: &[Task], activity: &[Activity]) -> String {
@@ -601,6 +643,20 @@ mod tests {
         assert_eq!(put("APP-2", "none").unwrap(), "APP-2 stands alone");
         assert_eq!(parent("APP-2"), None);
         assert!(put("APP-1", "APP-3").is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_folder_is_closed_to_other_users() {
+        let folder = tempfile::tempdir().unwrap();
+        let mode = || folder.path().metadata().unwrap().permissions().mode() & 0o777;
+
+        for (before, after) in [(0o755, 0o700), (0o500, 0o500)] {
+            fs::set_permissions(folder.path(), Permissions::from_mode(before)).unwrap();
+            make_private(folder.path()).unwrap();
+
+            assert_eq!(mode(), after);
+        }
     }
 
     #[test]

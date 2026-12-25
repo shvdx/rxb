@@ -13,6 +13,8 @@ use crate::{
 
 impl View {
     pub fn on_key(&mut self, conn: &Connection, key: KeyEvent) -> After {
+        let key = as_typed(key);
+
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             return self.ctrl_key(key.code);
         }
@@ -381,5 +383,19 @@ impl View {
             }
             _ => {}
         }
+    }
+}
+
+fn as_typed(key: KeyEvent) -> KeyEvent {
+    let is_alt_gr = key
+        .modifiers
+        .contains(KeyModifiers::CONTROL | KeyModifiers::ALT);
+
+    match key.code {
+        KeyCode::Char('h') if key.modifiers == KeyModifiers::CONTROL => KeyCode::Backspace.into(),
+        KeyCode::Char(letter) if is_alt_gr && !letter.is_ascii_alphanumeric() && letter != ' ' => {
+            key.code.into()
+        }
+        _ => key,
     }
 }
