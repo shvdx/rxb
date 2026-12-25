@@ -34,41 +34,58 @@ const ALL_RUNNING: &str = "every simulator is running already";
 const NONE_EDITABLE: &str = "no Android phone is shut down";
 const NONE_RUNNING: &str = "no simulator is running";
 
+const NAME_OR_ASK: &str = "Name or id, asks which one if you leave it out";
+const SPLIT: &str = "Open it in a new pane, in Rex and Ghostty";
+
 #[derive(Debug, Subcommand)]
 pub enum Cmd {
-    Setup {
-        platform: Platform,
-    },
+    #[command(about = "Check the tools for ios, or download those for android")]
+    Setup { platform: Platform },
+    #[command(about = "Create a simulator, asks for what you leave out")]
     Create {
         platform: Platform,
+        #[arg(help = "Like \"iPhone 17\" or \"Pixel 9\", takes the usual size and newest system")]
         model: Option<String>,
         #[command(flatten)]
         with: With,
     },
+    #[command(about = "Show the live screen, boots the simulator if needed")]
     Open {
+        #[arg(help = NAME_OR_ASK)]
         name: Option<String>,
-        #[arg(long, value_name = "SIDE")]
+        #[arg(long, value_name = "SIDE", help = SPLIT)]
         split: Option<Side>,
     },
+    #[command(about = "Like open, but in a script it only boots")]
     Boot {
+        #[arg(help = NAME_OR_ASK)]
         name: Option<String>,
-        #[arg(long, value_name = "SIDE")]
+        #[arg(long, value_name = "SIDE", help = SPLIT)]
         split: Option<Side>,
     },
+    #[command(about = "Shut a running simulator down")]
     Shutdown {
+        #[arg(help = NAME_OR_ASK)]
         name: Option<String>,
     },
+    #[command(about = "Open an Android phone's settings in git's editor")]
     Edit {
+        #[arg(help = NAME_OR_ASK)]
         name: Option<String>,
     },
+    #[command(about = "Delete a simulator with its apps and data, asks first")]
     Delete {
+        #[arg(help = NAME_OR_ASK)]
         name: Option<String>,
-        #[arg(long)]
+        #[arg(long, help = "Delete without asking")]
         yes: bool,
     },
-    #[command(visible_alias = "ls")]
+    #[command(
+        visible_alias = "ls",
+        about = "List the simulators with state, size, storage, RAM and id"
+    )]
     List {
-        #[arg(long)]
+        #[arg(long, help = "Print JSON, sizes in bytes")]
         json: bool,
     },
     #[command(flatten)]
@@ -77,16 +94,28 @@ pub enum Cmd {
 
 #[derive(Debug, Args)]
 pub struct With {
-    #[arg(long, value_name = "VERSION")]
+    #[arg(
+        long,
+        value_name = "VERSION",
+        help = "iOS or Android version, like 26.1 or 16"
+    )]
     os: Option<String>,
-    #[arg(long, value_name = "GB", value_parser = storage_in)]
+    #[arg(long, value_name = "GB", value_parser = storage_in, help = "Storage, Android only")]
     storage: Option<u32>,
-    #[arg(long, value_name = "GB", value_parser = ram_in)]
+    #[arg(long, value_name = "GB", value_parser = ram_in, help = "RAM, Android only")]
     ram: Option<u32>,
 
-    #[arg(long, conflicts_with_all = ["model", "storage", "ram"])]
+    #[arg(
+        long,
+        conflicts_with_all = ["model", "storage", "ram"],
+        help = "Print what you can choose from as JSON, creates nothing"
+    )]
     choices: bool,
-    #[arg(long, requires = "choices")]
+    #[arg(
+        long,
+        requires = "choices",
+        help = "With --choices, also the Android versions you would have to download"
+    )]
     all: bool,
 }
 
@@ -100,32 +129,50 @@ pub enum Side {
 
 #[derive(Debug, Subcommand)]
 pub enum Act {
+    #[command(about = "Print what's on the screen, with names and positions (iOS)")]
     Ui {
-        #[arg(long, value_name = "TEXT")]
+        #[arg(
+            long,
+            value_name = "TEXT",
+            help = "Wait up to 15 s for an app or a text first"
+        )]
         wait: Option<String>,
         #[command(flatten)]
         on: On,
     },
+    #[command(about = "Tap a name, an #id or a position from ui (iOS)")]
     Tap {
-        #[arg(required = true, num_args = 1..=2)]
+        #[arg(
+            required = true,
+            num_args = 1..=2,
+            help = "Like Settings, '#save' or 201 406"
+        )]
         target: Vec<String>,
-        #[arg(long, value_name = "SECONDS")]
+        #[arg(long, value_name = "SECONDS", help = "Press longer, 0.1 to 10")]
         hold: Option<f64>,
         #[command(flatten)]
         on: On,
     },
+    #[command(about = "Type into the field that has the focus (iOS)")]
     Type {
         text: String,
         #[command(flatten)]
         on: On,
     },
+    #[command(about = "Swipe in a direction or between two points (iOS)")]
     Swipe {
-        #[arg(required = true, num_args = 1..=4)]
+        #[arg(
+            required = true,
+            num_args = 1..=4,
+            help = "up, down, left, right, or from and to like 300 400 100 400"
+        )]
         path: Vec<String>,
         #[command(flatten)]
         on: On,
     },
+    #[command(about = "Press a button or a key (iOS)")]
     Press {
+        #[arg(help = "home, lock, volume-up, volume-down, action, or a key like enter or cmd+a")]
         name: String,
         #[command(flatten)]
         on: On,
@@ -134,7 +181,12 @@ pub enum Act {
 
 #[derive(Debug, Args)]
 pub struct On {
-    #[arg(long, short, value_name = "NAME")]
+    #[arg(
+        long,
+        short,
+        value_name = "NAME",
+        help = "Name or id, needed when several are running"
+    )]
     device: Option<String>,
 }
 
@@ -361,7 +413,23 @@ fn delete(device: &Device, is_agreed: bool) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use clap::Command;
+
     use super::*;
+
+    #[test]
+    fn every_command_and_option_says_what_it_does() {
+        let sim = Cmd::augment_subcommands(Command::new("sim"));
+
+        for command in sim.get_subcommands() {
+            let name = command.get_name();
+            assert!(command.get_about().is_some(), "{name}");
+
+            for option in command.get_opts() {
+                assert!(option.get_help().is_some(), "{name} {}", option.get_id());
+            }
+        }
+    }
 
     #[test]
     fn an_android_phone_is_left_to_googles_tool() {
