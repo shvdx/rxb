@@ -40,7 +40,7 @@ pub fn systems(is_all: bool) -> io::Result<Vec<System>> {
 
     if systems.is_empty() {
         Err(io::Error::other(
-            "Google's list has no Android for this Mac",
+            "Google's list has no Android for this computer",
         ))
     } else {
         Ok(systems)
@@ -65,12 +65,14 @@ pub fn add(system: &System, model: &str, name: &str, memory: Memory) -> io::Resu
     let phone = find_phone(model)?;
 
     if !system.is_installed {
-        agrees_to_download(&format!(
+        let question = format!(
             "{} is not installed. Downloading it from Google accepts its terms,\n\
              {TERMS_URL}\n\
              Download it?",
             system.name
-        ))?;
+        );
+
+        agrees_to_download(&question, sdk.root())?;
 
         sdk.download_image(&system.id)?;
     }

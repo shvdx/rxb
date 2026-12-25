@@ -13,7 +13,11 @@ use objc2::{
 };
 use objc2_foundation::{NSSize, NSString};
 
-use crate::common::{shape::Rect, turn::Turn};
+use crate::common::{
+    screen::picture::{ImageBuffer, check},
+    shape::Rect,
+    turn::Turn,
+};
 
 const RGBA_PREMULTIPLIED: u32 = 1;
 const MEDIA_BOX: i32 = 0;
@@ -36,14 +40,6 @@ struct Size {
 
 #[repr(C)]
 struct Transform([f64; 6]);
-
-#[repr(C)]
-struct Buffer {
-    data: *mut c_void,
-    height: usize,
-    width: usize,
-    row_bytes: usize,
-}
 
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
@@ -128,8 +124,8 @@ unsafe extern "C" {
 #[link(name = "Accelerate", kind = "framework")]
 unsafe extern "C" {
     fn vImageUnpremultiplyData_RGBA8888(
-        source: *const Buffer,
-        target: *const Buffer,
+        source: *const ImageBuffer,
+        target: *const ImageBuffer,
         flags: u32,
     ) -> isize;
 }
@@ -490,20 +486,11 @@ impl Canvas {
     }
 
     pub fn into_pixels(mut self) -> io::Result<Vec<u8>> {
-        let buffer = Buffer {
-            data: self.pixels.as_mut_ptr().cast(),
-            height: self.height,
-            width: self.width,
-            row_bytes: self.width * 4,
-        };
-
+        let size = (self.width, self.height);
+        let buffer = ImageBuffer::new(self.pixels.as_mut_ptr(), size, 4);
         let status = unsafe { vImageUnpremultiplyData_RGBA8888(&buffer, &buffer, 0) };
 
-        if status == 0 {
-            Ok(mem::take(&mut self.pixels))
-        } else {
-            Err(io::Error::other(format!("vImage error {status}")))
-        }
+        check(status, "convert").map(|()| mem::take(&mut self.pixels))
     }
 }
 

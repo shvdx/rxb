@@ -1,5 +1,5 @@
 use std::{
-    env, fs, io,
+    fs, io,
     path::{Path, PathBuf},
     process::Command,
     time::Duration,
@@ -7,11 +7,12 @@ use std::{
 
 use crate::{
     android::{
-        avd,
+        avd, places,
         sdk::{Sdk, property},
     },
     common::{
-        device::{Device, Platform, State, output_within},
+        device::{Device, Platform, State},
+        program::{answer_within, failure, output_within},
         units::MEBIBYTE,
     },
 };
@@ -34,7 +35,7 @@ pub fn devices() -> io::Result<Vec<Device>> {
     let running = running()?;
     let mut devices = Vec::new();
 
-    for path in files_in(&avd::home()?, "ini")? {
+    for path in files_in(&places::phones()?, "ini")? {
         devices.push(read_device(&path, &sdk, &running)?);
     }
 
@@ -51,11 +52,10 @@ pub fn running() -> io::Result<Vec<Running>> {
 }
 
 pub fn running_texts() -> io::Result<Vec<(String, String)>> {
-    let Some(home) = env::home_dir() else {
+    let Some(folder) = places::running() else {
         return Ok(Vec::new());
     };
 
-    let folder = home.join("Library/Caches/TemporaryItems/avd/running");
     let mut texts = Vec::new();
 
     for path in files_in(&folder, "ini")? {
@@ -95,7 +95,11 @@ pub fn is_emulator(pid: &str) -> io::Result<bool> {
     let mut command = Command::new("ps");
     let output = output_within(command.args(["-o", "comm=", "-p", pid]), ANSWER_WAIT_MAX)?;
 
-    Ok(String::from_utf8_lossy(&output.stdout).contains("qemu-system"))
+    if output.stderr.is_empty() {
+        Ok(String::from_utf8_lossy(&output.stdout).contains("qemu-system"))
+    } else {
+        Err(failure("ps", output.status, &output.stderr))
+    }
 }
 
 pub fn parse_running(pid: &str, text: &str) -> Option<Running> {
@@ -138,6 +142,7 @@ fn read_device(pointer: &Path, sdk: &Sdk, running: &[Running]) -> io::Result<Dev
     Ok(Device {
         platform: Platform::Android,
         udid: udid.to_owned(),
+        alias: Some(avd.clone().into_owned()),
         name: name.unwrap_or(&avd).to_owned(),
         runtime: sdk.runtime(image),
 
@@ -150,27 +155,24 @@ fn read_device(pointer: &Path, sdk: &Sdk, running: &[Running]) -> io::Result<Dev
 }
 
 pub fn is_booted(sdk: &Sdk, serial: &str) -> io::Result<bool> {
-    let question = ["shell", "getprop", "sys.boot_completed"];
+    let mut command = adb_command(sdk, serial, &["shell", "getprop", "sys.boot_completed"]);
 
-    match adb_within(sdk, serial, &question, STATE_WAIT_MAX) {
-        Ok(answer) => Ok(answer.trim() == "1"),
+    match output_within(&mut command, STATE_WAIT_MAX) {
+        Ok(output) => Ok(output.stdout.trim_ascii() == b"1"),
         Err(err) if err.kind() == io::ErrorKind::TimedOut => Ok(false),
         Err(err) => Err(err),
     }
 }
 
 pub fn adb(sdk: &Sdk, serial: &str, args: &[&str]) -> io::Result<String> {
-    adb_within(sdk, serial, args, ANSWER_WAIT_MAX)
+    answer_within(&mut adb_command(sdk, serial, args), ANSWER_WAIT_MAX)
 }
 
-fn adb_within(sdk: &Sdk, serial: &str, args: &[&str], wait_max: Duration) -> io::Result<String> {
+pub fn adb_command(sdk: &Sdk, serial: &str, args: &[&str]) -> Command {
     let mut command = Command::new(sdk.adb());
     command.args(["-s", serial]).args(args);
 
-    let output = output_within(&mut command, wait_max)
-        .map_err(|err| io::Error::new(err.kind(), format!("adb: {err}")))?;
-
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    command
 }
 
 pub fn unreadable(path: &Path, err: &io::Error) -> io::Error {
@@ -178,11 +180,15 @@ pub fn unreadable(path: &Path, err: &io::Error) -> io::Error {
 }
 
 pub fn sdk() -> io::Result<Sdk> {
-    Sdk::find().ok_or_else(|| {
-        io::Error::other(
-            "the Android emulator is not installed, get it with: rxb sim setup android",
-        )
-    })
+    if let Some(sdk) = Sdk::find() {
+        return Ok(sdk);
+    }
+
+    Sdk::find_or_new()?.check_can_install()?;
+
+    Err(io::Error::other(
+        "the Android emulator is not installed, get it with: rxb sim setup android",
+    ))
 }
 
 #[cfg(test)]

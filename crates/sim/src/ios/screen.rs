@@ -22,7 +22,7 @@ use objc2_foundation::{NSSize, NSString, NSUUID};
 
 use crate::{
     common::{
-        screen::picture::{ImageBuffer, rotate, to_rgb, vImageScale_ARGB8888},
+        screen::picture::{ImageBuffer, check, rotate, to_rgb, vImageScale_ARGB8888},
         shape::Point,
         turn::Turn,
     },
@@ -31,7 +31,7 @@ use crate::{
         hid::Hid,
         objc::{
             Object, caught, description, developer_folder, items, load, missing, new_queue,
-            responds, text_of, value_of,
+            reason_of, responds, text_of, value_of,
         },
     },
 };
@@ -297,15 +297,16 @@ fn find_device(udid: &str) -> io::Result<Object> {
     };
 
     let folder = NSString::from_str(&developer_folder()?);
-    let no_error = ptr::null_mut::<*mut AnyObject>();
+    let mut error: *mut AnyObject = ptr::null_mut();
 
     let context: Option<Object> = unsafe {
-        msg_send![contexts, sharedServiceContextForDeveloperDir: &*folder, error: no_error]
+        msg_send![contexts, sharedServiceContextForDeveloperDir: &*folder, error: &mut error]
     };
-    let context = context.ok_or_else(|| missing("a service context"))?;
+    let context = context.ok_or_else(|| reason_of(error, "service context"))?;
 
-    let set: Option<Object> = unsafe { msg_send![&*context, defaultDeviceSetWithError: no_error] };
-    let set = set.ok_or_else(|| missing("a device set"))?;
+    let set: Option<Object> =
+        unsafe { msg_send![&*context, defaultDeviceSetWithError: &mut error] };
+    let set = set.ok_or_else(|| reason_of(error, "device set"))?;
 
     let devices = value_of(&set, "devices")?;
 
@@ -358,7 +359,7 @@ fn displays_of(device: &AnyObject) -> io::Result<Vec<Object>> {
     );
 
     if displays.is_empty() {
-        Err(missing("a display"))
+        Err(missing("display"))
     } else if displays.iter().all(|display| responds(display, register)) {
         Ok(displays)
     } else {
@@ -399,7 +400,16 @@ fn turn_of(display: &AnyObject) -> Option<(usize, Turn)> {
     let properties = properties.filter(|object| responds(object, sel!(uiOrientation)))?;
     let orientation: u32 = unsafe { msg_send![&*properties, uiOrientation] };
 
-    Some((area_of(&*surface?), Turn::of_picture(orientation)))
+    Some((area_of(&*surface?), turn_in_picture(orientation)))
+}
+
+fn turn_in_picture(orientation: u32) -> Turn {
+    match orientation {
+        2 => Turn::Down,
+        3 => Turn::Right,
+        4 => Turn::Left,
+        _ => Turn::Upright,
+    }
 }
 
 fn scale(
@@ -417,12 +427,7 @@ fn scale(
         )));
     }
 
-    let target = ImageBuffer {
-        data: pixels.as_mut_ptr().cast(),
-        height,
-        width,
-        row_bytes: width * 4,
-    };
+    let target = ImageBuffer::new(pixels.as_mut_ptr(), (width, height), 4);
 
     if unsafe { IOSurfaceLock(surface, READ_ONLY, ptr::null_mut()) } != 0 {
         return Err(io::Error::other("could not lock the simulator's screen"));
@@ -439,13 +444,7 @@ fn scale(
     let status = unsafe { vImageScale_ARGB8888(&source, &target, ptr::null_mut(), 0) };
     unsafe { IOSurfaceUnlock(surface, READ_ONLY, ptr::null_mut()) };
 
-    if status == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::other(format!(
-            "could not scale the screen, vImage error {status}"
-        )))
-    }
+    check(status, "scale")
 }
 
 fn callback(run: impl Fn() + 'static) -> Callback {

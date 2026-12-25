@@ -1,12 +1,16 @@
 use std::{
     cmp::Reverse,
-    env, fs, io,
+    fs, io,
     path::{Path, PathBuf},
     process::{self, Command},
     time::Duration,
 };
 
-use crate::{common::device::output_within, ios::NO_DOWNLOAD};
+use crate::{
+    android::places,
+    common::program::{answer_within, run},
+    ios::NO_DOWNLOAD,
+};
 
 const ABI: &str = if cfg!(target_arch = "aarch64") {
     "arm64-v8a"
@@ -26,6 +30,7 @@ const OFFERED_LEVEL_MIN: u32 = 33;
 const VERSION_OFFSET: u32 = 20;
 
 const LIST_WAIT_MAX: Duration = Duration::from_secs(15);
+const SUM_WAIT_MAX: Duration = Duration::from_secs(60);
 
 const TOOLS_VERSION: &str = "24.0";
 const TOOLS_URL: &str = "https://dl.google.com/android/repository/\
@@ -92,7 +97,7 @@ impl Tool {
 
 impl Sdk {
     pub fn find() -> Option<Sdk> {
-        let mut sdks = roots().into_iter().map(|root| Sdk { root });
+        let mut sdks = places::sdks().into_iter().map(|root| Sdk { root });
 
         sdks.find(|sdk| sdk.emulator().is_file())
     }
@@ -102,10 +107,14 @@ impl Sdk {
             return Ok(sdk);
         }
 
-        match roots().into_iter().next() {
+        match places::sdks().into_iter().next() {
             Some(root) => Ok(Sdk { root }),
             None => Err(io::Error::other("there is no home folder for the SDK")),
         }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
     }
 
     pub fn emulator(&self) -> PathBuf {
@@ -189,16 +198,12 @@ impl Sdk {
         let mut command = self.google(&tool);
         command.args(["sdk", "list", "--all", "system-images/*"]);
 
-        let output = output_within(&mut command, LIST_WAIT_MAX).map_err(|err| {
-            io::Error::other(format!("{err}, it also waits while something downloads"))
-        })?;
-
-        if output.status.success() {
-            Ok(images_in_list(&String::from_utf8_lossy(&output.stdout)))
-        } else {
-            let reason = String::from_utf8_lossy(&output.stderr);
-
-            Err(io::Error::other(reason.trim().to_owned()))
+        match answer_within(&mut command, LIST_WAIT_MAX) {
+            Ok(list) => Ok(images_in_list(&list)),
+            Err(err) if err.kind() == io::ErrorKind::TimedOut => Err(io::Error::other(format!(
+                "{err}, it also waits while something downloads"
+            ))),
+            Err(err) => Err(err),
         }
     }
 
@@ -289,25 +294,10 @@ impl Sdk {
 
         fs::create_dir_all(&unpacking)?;
         let fetched = fetch_tools(&unpacking, &target);
-        fs::remove_dir_all(&unpacking)?;
+        let removed = fs::remove_dir_all(&unpacking);
 
-        fetched.map(|()| target.join("bin/android"))
+        fetched.and(removed).map(|()| target.join("bin/android"))
     }
-}
-
-fn roots() -> Vec<PathBuf> {
-    let named = ["ANDROID_HOME", "ANDROID_SDK_ROOT"].map(folder_in);
-    let own = env::home_dir().map(|home| home.join("Library/Android/sdk"));
-    let brewed = PathBuf::from("/opt/homebrew/share/android-commandlinetools");
-
-    let roots = named.into_iter().chain([own, Some(brewed)]);
-    roots.flatten().collect()
-}
-
-pub fn folder_in(variable: &str) -> Option<PathBuf> {
-    let folder = env::var_os(variable)?;
-
-    (!folder.is_empty()).then(|| PathBuf::from(folder))
 }
 
 pub fn property<'a>(text: &'a str, name: &str) -> Option<&'a str> {
@@ -366,11 +356,9 @@ fn fetch_tools(unpacking: &Path, target: &Path) -> io::Result<()> {
         .arg(&archive)
         .arg(TOOLS_URL))?;
 
-    let output = Command::new("shasum")
-        .args(["-a", "256"])
-        .arg(&archive)
-        .output()?;
-    let sum = String::from_utf8_lossy(&output.stdout);
+    let mut command = Command::new("shasum");
+    command.args(["-a", "256"]).arg(&archive);
+    let sum = answer_within(&mut command, SUM_WAIT_MAX)?;
 
     if sum.split_whitespace().next() != Some(TOOLS_SHA256) {
         return Err(io::Error::other(
@@ -411,21 +399,10 @@ fn unpack_skin(id: &str, folder: &Path) -> io::Result<()> {
     }
 }
 
-fn run(command: &mut Command) -> io::Result<()> {
-    let program = command.get_program().to_string_lossy().into_owned();
-    let status = command
-        .status()
-        .map_err(|err| io::Error::other(format!("could not run {program}: {err}")))?;
-
-    if status.success() {
-        Ok(())
-    } else {
-        Err(io::Error::other(format!("{program} failed, {status}")))
-    }
-}
-
 #[cfg(test)]
 mod tests {
+    use std::env;
+
     use super::*;
 
     #[test]

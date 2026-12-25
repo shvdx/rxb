@@ -1,9 +1,11 @@
-use std::io;
+use std::{io, path::Path};
 
 use crate::{
     common::{create::System, setup::agrees_to_download},
     ios::simctl::{self, Model, Runtime},
 };
+
+const DOWNLOADS: &str = "/Library/Developer/CoreSimulator";
 
 pub fn systems(os: Option<&str>) -> io::Result<Vec<System>> {
     let models = simctl::models()?;
@@ -38,7 +40,7 @@ fn installed(runtime: &Runtime, models: &[Model]) -> System {
     let version = numbers.join(".");
 
     System {
-        name: format!("iOS {version}"),
+        name: simctl::runtime_name(&runtime.id),
         version,
         id: runtime.id.clone(),
 
@@ -100,7 +102,8 @@ pub fn add(system: &System, model: &str, name: &str) -> io::Result<String> {
 }
 
 fn download(system: &System) -> io::Result<String> {
-    agrees_to_download(&format!("{} is not installed. Download it?", system.name))?;
+    let question = format!("{} is not installed. Download it?", system.name);
+    agrees_to_download(&question, Path::new(DOWNLOADS))?;
 
     let version = Some(system.version.as_str()).filter(|version| !version.is_empty());
     simctl::download_ios(version)?;
@@ -130,9 +133,9 @@ mod tests {
         }
     }
 
-    fn runtime(id: &str, version: &[u32], model_ids: &[&str]) -> Runtime {
+    fn runtime(name: &str, version: &[u32], model_ids: &[&str]) -> Runtime {
         Runtime {
-            id: id.to_owned(),
+            id: format!("com.apple.CoreSimulator.SimRuntime.{name}"),
             version: version.to_vec(),
             model_ids: model_ids.iter().map(|id| id.to_string()).collect(),
         }
@@ -149,21 +152,22 @@ mod tests {
     #[test]
     fn every_installed_ios_has_the_models_it_runs() {
         let runtimes = [
-            runtime("new", &[27, 2], &["18", "16"]),
-            runtime("tv", &[27, 1], &["tv"]),
-            runtime("old", &[16, 4], &["X"]),
+            runtime("iOS-27-2", &[27, 2, 1], &["18", "16"]),
+            runtime("tvOS-27-1", &[27, 1], &["tv"]),
+            runtime("iOS-16-4", &[16, 4], &["X"]),
         ];
         let systems = systems_from(&models(), &runtimes, Some("16")).unwrap();
 
         assert_eq!(systems.len(), 2);
         assert_eq!(systems[0].name, "iOS 27.2");
+        assert!(systems[0].has_version("27.2.1"));
         assert_eq!(systems[0].models, ["iPhone 18 Pro", "iPhone 16"]);
         assert_eq!(systems[1].models, ["iPhone X"]);
     }
 
     #[test]
     fn a_missing_ios_offers_only_the_models_it_can_run() {
-        let runtimes = [runtime("new", &[27, 2], &["18", "16"])];
+        let runtimes = [runtime("iOS-27-2", &[27, 2], &["18", "16"])];
         let last = |runtimes: &[Runtime], os| {
             let systems = systems_from(&models(), runtimes, os).unwrap();
 

@@ -20,7 +20,6 @@ use crate::{
 const WAIT_MAX: Duration = Duration::from_secs(10);
 const WAITING_MAX: usize = 4;
 const SAME_SECOND_MAX: u32 = 9;
-const SIMCTL_ERROR: &str = "An error was encountered processing the command";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Errand {
@@ -156,9 +155,7 @@ impl Errand {
         Ok(match self {
             Errand::Screenshot => Done::Saved,
             Errand::Appearance => Done::Switched,
-            Errand::Rotation | Errand::Direction => {
-                Done::Turned(Turn::of_device(ios::live::orientation(udid)?))
-            }
+            Errand::Rotation | Errand::Direction => Done::Turned(ios::live::turn(udid)?),
         })
     }
 
@@ -184,7 +181,10 @@ impl Errand {
             Errand::Appearance => "dark mode",
         };
 
-        io::Error::other(format!("no {what}: {}", reason(&err.to_string())))
+        let reason = err.to_string();
+        let reason = reason.lines().next().unwrap_or_default();
+
+        io::Error::other(format!("no {what}: {reason}"))
     }
 }
 
@@ -217,20 +217,6 @@ fn screenshot_title(program: &str, name: &str, taken_at: &str) -> String {
     let name = name.replace(['/', ':'], "-");
 
     format!("{program} Screenshot - {name} - {taken_at}")
-}
-
-fn reason(text: &str) -> &str {
-    let mut lines = text.lines();
-    let found = lines.find(|line| line.starts_with(SIMCTL_ERROR));
-
-    let line = match found {
-        Some(_) => lines.next(),
-        None => text.lines().next(),
-    };
-
-    let line = line.unwrap_or(text).trim();
-
-    line.strip_prefix("ERROR: ").unwrap_or(line)
 }
 
 #[cfg(test)]
@@ -296,18 +282,6 @@ mod tests {
             screenshot_title("Emulator", "../a:b", "now"),
             "Emulator Screenshot - ..-a-b - now"
         );
-    }
-
-    #[test]
-    fn a_reason_is_one_line() {
-        let text = "Detected file type from extension: PNG\n\
-                    An error was encountered processing the command (domain=X, code=4):\n\
-                    The disk is full.\nUnderlying error (domain=Y, code=2):";
-
-        assert_eq!(reason(text), "The disk is full.");
-        assert_eq!(reason("Invalid device: x\nmore"), "Invalid device: x");
-        assert_eq!(reason("ERROR: Not found.\n  Name = x"), "Not found.");
-        assert_eq!(reason(""), "");
     }
 
     #[test]

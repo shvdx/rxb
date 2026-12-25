@@ -1,10 +1,10 @@
-use std::{io, process::Command};
+use std::io;
 
 use serde_json::{Value, json};
 
 use crate::common::{
+    machine::ram_bytes,
     prompt::{ask, print},
-    setup::free_bytes,
     units::{GIBIBYTE, GIGABYTE},
 };
 
@@ -14,7 +14,6 @@ const STORAGE_OFFERED_GB: u32 = 64;
 
 const RAM_MIN_MB: u32 = 1024;
 const RAM_MAX_GB: u32 = 128;
-const MAC_RAM_USUAL: u64 = 16 * GIBIBYTE;
 
 const MB_PER_GB: u32 = 1024;
 
@@ -95,15 +94,15 @@ fn gigabytes(megabytes: u32) -> f64 {
     f64::from(megabytes) / f64::from(MB_PER_GB)
 }
 
-pub fn print_warnings(memory: Memory, download: u64) -> io::Result<()> {
-    let free = free_bytes()?;
-
+pub fn print_warnings(memory: Memory, download: u64, free: u64) -> io::Result<()> {
     if first_start_bytes(memory.storage_gb) + download > free {
         print(&format!("Warning: {}\n", storage_warning(free)))?;
     }
 
-    if memory.ram_mb > ram_offered_gb() * MB_PER_GB {
-        print(&format!("Warning: {}\n", ram_warning()))?;
+    let ram = ram_bytes()?;
+
+    if memory.ram_mb > ram_offered_gb(ram) * MB_PER_GB {
+        print(&format!("Warning: {}\n", ram_warning(ram)))?;
     }
 
     Ok(())
@@ -114,42 +113,30 @@ fn first_start_bytes(storage_gb: u32) -> u64 {
 }
 
 fn storage_warning(free: u64) -> String {
-    format!("it may not start, your Mac has {} GB free", free / GIGABYTE)
+    format!("it may not start, only {} GB are free", free / GIGABYTE)
 }
 
-fn ram_offered_gb() -> u32 {
-    let half = mac_ram() / GIBIBYTE / 2;
+fn ram_offered_gb(ram: u64) -> u32 {
+    let half = ram / GIBIBYTE / 2;
     let half = u32::try_from(half).unwrap_or(RAM_MAX_GB);
 
     half.max(USUAL.ram_mb / MB_PER_GB)
 }
 
-fn mac_ram() -> u64 {
-    let output = Command::new("sysctl").args(["-n", "hw.memsize"]).output();
-    let text = output.map(|output| output.stdout).unwrap_or_default();
-
-    String::from_utf8_lossy(&text)
-        .trim()
-        .parse()
-        .unwrap_or(MAC_RAM_USUAL)
-}
-
-fn ram_warning() -> String {
+fn ram_warning(ram: u64) -> String {
     format!(
-        "it may be slow or not start, your Mac has {} GB",
-        mac_ram() / GIBIBYTE
+        "it may be slow or not start, this computer has {} GB",
+        ram / GIBIBYTE
     )
 }
 
-pub fn storage_choices() -> io::Result<Value> {
-    let free = free_bytes()?;
-
-    Ok(json!({
+pub fn storage_choices(free: u64) -> Value {
+    json!({
         "least": STORAGE_MIN_GB,
         "most": storage_that_fits(free),
         "usual": USUAL.storage_gb,
         "warning": storage_warning(free),
-    }))
+    })
 }
 
 fn storage_that_fits(free: u64) -> u32 {
@@ -158,13 +145,15 @@ fn storage_that_fits(free: u64) -> u32 {
     (0..=STORAGE_OFFERED_GB).rev().find(fits).unwrap_or(0)
 }
 
-pub fn ram_choices() -> Value {
-    json!({
+pub fn ram_choices() -> io::Result<Value> {
+    let ram = ram_bytes()?;
+
+    Ok(json!({
         "least": gigabytes(RAM_MIN_MB),
-        "most": ram_offered_gb(),
+        "most": ram_offered_gb(ram),
         "usual": gigabytes(USUAL.ram_mb),
-        "warning": ram_warning(),
-    })
+        "warning": ram_warning(ram),
+    }))
 }
 
 #[cfg(test)]

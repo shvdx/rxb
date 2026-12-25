@@ -1,6 +1,6 @@
 use std::io;
 
-pub const NO_DEVICES: &str = "there is no simulator yet, create one with: rxb sim create android";
+pub const NO_DEVICES: &str = "there is no simulator here, rxb can only show them on a Mac";
 pub const NO_DOWNLOAD: &str = "simulators need a Mac, here rxb can't show a phone \
     or download Android's tools";
 
@@ -63,6 +63,10 @@ pub mod simctl {
 
     pub fn devices() -> io::Result<Vec<Device>> {
         Ok(Vec::new())
+    }
+
+    pub fn problem() -> Option<String> {
+        None
     }
 
     pub fn boot(_: &Device) -> io::Result<()> {

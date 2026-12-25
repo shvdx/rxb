@@ -3,7 +3,7 @@ use std::os::unix::process::CommandExt;
 use std::{
     env, fs, io,
     net::{Ipv4Addr, TcpListener},
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     thread,
     time::{Duration, Instant},
@@ -12,12 +12,14 @@ use std::{
 use crate::{
     android::{
         avd,
-        emulator::{
-            ANSWER_WAIT_MAX, Running, adb, is_booted, is_emulator, running, sdk, unreadable,
-        },
+        emulator::{ANSWER_WAIT_MAX, Running, adb, is_booted, is_emulator, running, sdk},
+        places,
         sdk::Sdk,
     },
-    common::device::{Device, Platform, Say, State, output_within},
+    common::{
+        device::{Device, Platform, Say, State},
+        program::answer_within,
+    },
 };
 
 const WAKE_WAIT_MAX: Duration = Duration::from_secs(10);
@@ -96,7 +98,7 @@ fn start(sdk: &Sdk, avd: &str, more: &[&str]) -> io::Result<Started> {
     let (port, claim) = claim_port()?;
 
     let log_path = log_path(avd);
-    let log = fs::File::create(&log_path).map_err(|err| unreadable(&log_path, &err))?;
+    let log = create_file(&log_path)?;
 
     let low_ram = avd::needs_low_ram(&avd::read_config(avd)?).then_some("-lowram");
 
@@ -108,6 +110,7 @@ fn start(sdk: &Sdk, avd: &str, more: &[&str]) -> io::Result<Started> {
         .arg("-grpc-use-token")
         .args(low_ram)
         .args(more)
+        .env("ANDROID_AVD_HOME", places::phones()?)
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);
@@ -138,9 +141,9 @@ fn wait_until_gone(avd: &str) -> io::Result<()> {
 
 fn is_gone(avd: &str) -> io::Result<bool> {
     let mut command = Command::new("ps");
-    let output = output_within(command.args(["-Axww", "-o", "args="]), ANSWER_WAIT_MAX)?;
+    let processes = answer_within(command.args(["-A", "-ww", "-o", "args="]), ANSWER_WAIT_MAX)?;
 
-    Ok(!runs(&String::from_utf8_lossy(&output.stdout), avd))
+    Ok(!runs(&processes, avd))
 }
 
 fn runs(processes: &str, avd: &str) -> bool {
@@ -149,9 +152,10 @@ fn runs(processes: &str, avd: &str) -> bool {
         .filter(|line| line.contains("qemu-system"));
 
     emulators.any(|line| {
-        let mut words = line.split_whitespace();
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let is_named = |pair: &[&str]| pair == ["-avd", avd];
 
-        words.any(|word| word == "-avd") && words.next() == Some(avd)
+        words.windows(2).any(is_named) || words.contains(&&*format!("@{avd}"))
     })
 }
 
@@ -160,7 +164,7 @@ fn claim_port() -> io::Result<(u16, fs::File)> {
 
     for port in (PORT_MIN..=PORT_MAX).step_by(2) {
         let path = env::temp_dir().join(format!("rxb-emulator-{port}.lock"));
-        let claim = fs::File::create(&path).map_err(|err| unreadable(&path, &err))?;
+        let claim = create_file(&path)?;
 
         if claim.try_lock().is_ok()
             && is_free(port)
@@ -172,6 +176,11 @@ fn claim_port() -> io::Result<(u16, fs::File)> {
     }
 
     Err(io::Error::other("too many emulators are running"))
+}
+
+fn create_file(path: &Path) -> io::Result<fs::File> {
+    fs::File::create(path)
+        .map_err(|err| io::Error::other(format!("could not write {}: {err}", path.display())))
 }
 
 fn log_path(avd: &str) -> PathBuf {
@@ -273,7 +282,7 @@ pub fn shut_down(device: &Device) -> io::Result<()> {
     assert!(device.state != State::Shutdown);
 
     let running = running_as(device)?;
-    let answer = adb(&sdk()?, &running.serial, &["emu", "kill"])?;
+    let answer = adb(&sdk()?, &running.serial, &["emu", "kill"]);
     let started_at = Instant::now();
 
     while started_at.elapsed() < SHUTDOWN_WAIT_MAX {
@@ -284,10 +293,12 @@ pub fn shut_down(device: &Device) -> io::Result<()> {
         thread::sleep(NEXT_CHECK);
     }
 
+    let reason = answer.unwrap_or_else(|err| err.to_string());
+
     Err(io::Error::other(format!(
         "{} doesn't shut down: {}",
         device.name,
-        answer.trim()
+        reason.trim()
     )))
 }
 
@@ -329,6 +340,10 @@ mod tests {
         assert!(runs(processes, "pixel_9_pro"));
         assert!(!runs(processes, "pixel_9"));
         assert!(!runs(processes, "pixel_8"));
+
+        let by_hand = "/sdk/qemu-system-aarch64 @pixel_8 -no-audio\n";
+        assert!(runs(by_hand, "pixel_8"));
+        assert!(!runs(by_hand, "pixel"));
     }
 
     #[test]

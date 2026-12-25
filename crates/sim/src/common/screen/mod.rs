@@ -1,6 +1,7 @@
 pub mod canvas;
 pub mod errands;
 pub mod grid;
+pub mod hangup;
 pub mod input;
 pub mod kitty;
 pub mod labels;

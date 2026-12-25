@@ -4,11 +4,11 @@ use serde_json::{Value, json};
 
 use crate::{
     common::{
-        device::{self, Device, State},
+        device::{self, Device, Platform, State},
         prompt::{ask, index_in, print},
         units::{GIBIBYTE, GIGABYTE, MEGABYTE},
     },
-    ios::NO_DEVICES,
+    ios::{NO_DEVICES, simctl},
 };
 
 const BOOT_FIRST: &str = "no simulator is running, start one with: rxb sim boot";
@@ -18,6 +18,13 @@ const SIZE_WIDTH: usize = 8;
 
 pub fn devices_or_hint() -> io::Result<Vec<Device>> {
     let devices = device::devices()?;
+    let has_ios = devices
+        .iter()
+        .any(|device| device.platform == Platform::Ios);
+
+    if !has_ios && let Some(problem) = simctl::problem() {
+        eprintln!("{problem}");
+    }
 
     if devices.iter().any(|device| device.is_available) {
         Ok(devices)
@@ -226,7 +233,16 @@ fn find_any<'a>(devices: &'a [Device], name: &str) -> io::Result<&'a Device> {
 }
 
 fn is_called(device: &Device, name: &str) -> bool {
-    device.name.eq_ignore_ascii_case(name) || device.udid.eq_ignore_ascii_case(name)
+    let names = [
+        Some(&device.name),
+        Some(&device.udid),
+        device.alias.as_ref(),
+    ];
+
+    names
+        .into_iter()
+        .flatten()
+        .any(|known| known.eq_ignore_ascii_case(name))
 }
 
 pub fn running(devices: &[Device], name: Option<String>) -> io::Result<&Device> {

@@ -3,9 +3,10 @@ use std::io;
 use serde_json::{Value, json};
 
 use crate::{
-    android,
+    android::{self, places},
     common::{
         device::{self, Device, Platform},
+        machine::free_bytes,
         memory::{self, Memory, USUAL, ask_ram, ask_storage, print_warnings},
         prompt::{ask, index_in, print},
         units::GIGABYTE,
@@ -92,7 +93,7 @@ pub fn run(platform: Platform, wish: &Wish) -> io::Result<()> {
                 false => DOWNLOAD_BYTES,
             };
 
-            print_warnings(memory, download)?;
+            print_warnings(memory, download, free_bytes(&places::phones()?)?)?;
 
             android::create::add(system, model, &name, memory)?
         }
@@ -280,7 +281,11 @@ pub fn print_choices(platform: Platform, os: Option<&str>, is_all: bool) -> io::
     let systems: Vec<Value> = systems.iter().map(System::json).collect();
     let (storage, ram) = match platform {
         Platform::Ios => (Value::Null, Value::Null),
-        Platform::Android => (memory::storage_choices()?, memory::ram_choices()),
+        Platform::Android => {
+            let free = free_bytes(&places::phones()?)?;
+
+            (memory::storage_choices(free), memory::ram_choices()?)
+        }
     };
 
     print(&format!(

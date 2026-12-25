@@ -12,7 +12,7 @@ use std::{
 use crate::common::keys::{self, Kind, Stroke};
 
 const COPY_WAIT_MAX: Duration = Duration::from_secs(5);
-const PASTE_WAIT: Duration = Duration::from_millis(150);
+const PASTE_WAIT: Duration = Duration::from_millis(500);
 const SWITCH_WAIT: Duration = Duration::from_millis(50);
 
 pub type Clipboard = Arc<dyn Fn(&str) -> io::Result<()> + Send + Sync>;

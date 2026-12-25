@@ -1,17 +1,22 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
 };
 
 use crate::{
     android::{
         avd::{self, CONFIG},
         boot::running_as,
-        emulator::{adb, parse_running, running_texts, sdk, unreadable},
+        emulator::{
+            ANSWER_WAIT_MAX, adb, adb_command, parse_running, running_texts, sdk, unreadable,
+        },
         sdk::{Sdk, property},
     },
-    common::device::{Device, Platform, State},
+    common::{
+        device::{Device, Platform, State},
+        program::{failure, output_within},
+    },
 };
 
 const PNG: &[u8] = b"\x89PNG";
@@ -128,26 +133,19 @@ fn switched_off<'a>(overlays: &'a str, id: &str) -> Vec<&'a str> {
 }
 
 pub fn shell(serial: &str) -> io::Result<Command> {
-    let mut command = Command::new(sdk()?.adb());
-    command.args(["-s", serial, "shell", "-T"]);
-
-    Ok(command)
+    Ok(adb_command(&sdk()?, serial, &["shell", "-T"]))
 }
 
 pub fn save_screenshot(serial: &str, path: &Path) -> io::Result<()> {
-    let sdk = sdk()?;
-    let mut command = Command::new(sdk.adb());
-    command.args(["-s", serial, "exec-out", "screencap", "-p"]);
+    let mut command = adb_command(&sdk()?, serial, &["exec-out", "screencap", "-p"]);
+    let output = output_within(&mut command, ANSWER_WAIT_MAX)?;
 
-    let output = command.stdin(Stdio::null()).output()?;
+    if !output.status.success() {
+        return Err(failure("adb", output.status, &output.stderr));
+    }
 
     if !output.stdout.starts_with(PNG) {
-        let reason = String::from_utf8_lossy(&output.stderr);
-
-        return Err(io::Error::other(match reason.trim() {
-            "" => "Android sent no picture".to_owned(),
-            reason => reason.to_owned(),
-        }));
+        return Err(io::Error::other("Android sent no picture"));
     }
 
     fs::write(path, output.stdout)
@@ -159,7 +157,7 @@ pub fn switch_appearance(serial: &str) -> io::Result<()> {
 
     let next = match mode.trim() {
         "Night mode: yes" => "no",
-        "Night mode: no" | "Night mode: auto" => "yes",
+        other if other.starts_with("Night mode: ") => "yes",
         other => return Err(io::Error::other(format!("Android says {other}"))),
     };
 

@@ -198,18 +198,20 @@ fn show(device: &Device, pane: &mut Pane) -> io::Result<()> {
         return Ok(());
     };
 
-    let end = match pane.status() {
-        Status::ShuttingDown => End::ShutDown,
+    let (end, finished) = match pane.status() {
+        Status::ShuttingDown => (End::ShutDown, Ok(())),
         _ => show_live(&device, &mut Phone::connect(&device)?, pane)?,
     };
 
     let shut_down = match end {
-        End::Left => return Ok(()),
+        End::Left => return finished,
         End::ShutDown => device::shut_down,
         End::ShutDownElsewhere => device::wait_until_shut_down,
     };
 
-    wait_for(pane, Status::ShuttingDown, move |_| shut_down(&device)).map(drop)
+    let shut = wait_for(pane, Status::ShuttingDown, move |_| shut_down(&device));
+
+    finished.and(shut.map(drop))
 }
 
 fn boot(device: &Device, pane: &mut Pane) -> io::Result<Option<Device>> {
@@ -279,7 +281,11 @@ fn has_left(pane: &mut Pane) -> io::Result<bool> {
     Ok(false)
 }
 
-fn show_live(device: &Device, phone: &mut Phone, pane: &mut Pane) -> io::Result<End> {
+fn show_live(
+    device: &Device,
+    phone: &mut Phone,
+    pane: &mut Pane,
+) -> io::Result<(End, io::Result<()>)> {
     let opened_at = Instant::now();
     let mut checked_at = Instant::now();
     let mut changed_at = Instant::now();
@@ -291,9 +297,7 @@ fn show_live(device: &Device, phone: &mut Phone, pane: &mut Pane) -> io::Result<
 
     loop {
         if let Some(end) = take_inputs(&mut hand, phone, pane)? {
-            hand.finish(phone, pane)?;
-
-            return Ok(end);
+            return Ok((end, hand.finish(phone, pane)));
         }
 
         hand.act(phone, pane);
@@ -302,7 +306,7 @@ fn show_live(device: &Device, phone: &mut Phone, pane: &mut Pane) -> io::Result<
             checked_at = Instant::now();
 
             if !phone.is_booted()? {
-                return Ok(End::ShutDownElsewhere);
+                return Ok((End::ShutDownElsewhere, Ok(())));
             }
         }
 

@@ -48,7 +48,13 @@ pub fn skin(model: &Model) -> io::Result<Skin> {
 
     let name = model.frame_id.rsplit('.').next().unwrap_or_default();
     let folder = Path::new(FRAMES).join(format!("{name}.devicechrome/Contents/Resources"));
-    let frame = read_frame(&folder.join("chrome.json"))?;
+    let path = folder.join("chrome.json");
+
+    if !path.exists() {
+        return Ok(Skin::plain((model.width, model.height)));
+    }
+
+    let frame = read_frame(&path)?;
 
     let images = &frame["images"];
     let sizing = &images["sizing"];

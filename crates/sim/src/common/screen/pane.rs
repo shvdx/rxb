@@ -21,6 +21,7 @@ use crate::common::{
         canvas::{Canvas, Color},
         errands::Errand,
         grid::Grid,
+        hangup,
         input::{ASK_CELL, Event, Input, KEYS_OFF, KEYS_ON, MOUSE_OFF, MOUSE_ON, Reader},
         kitty::{CLEAR_IMAGES, Format, SharedImage},
         labels::{self, FOOTER_ROWS, Status},
@@ -211,6 +212,10 @@ impl Pane {
     }
 
     pub fn inputs(&mut self) -> io::Result<Vec<Input>> {
+        if hangup::is_asked_to_end() {
+            return Ok(vec![Input::Leave]);
+        }
+
         let cell = self.layout.as_ref().map(|layout| layout.cell);
 
         self.reader.inputs(cell.unwrap_or((1.0, 1.0)))
@@ -640,6 +645,7 @@ fn enter() -> io::Result<()> {
         previous(info);
     }));
 
+    hangup::watch();
     enable_raw_mode()?;
     execute!(io::stdout(), EnterAlternateScreen, Hide)
 }

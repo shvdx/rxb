@@ -8,6 +8,7 @@ pub mod frame;
 pub mod grpc;
 pub mod keyboard;
 pub mod live;
+pub mod places;
 pub mod protobuf;
 pub mod sdk;
 pub mod setup;

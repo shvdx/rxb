@@ -417,6 +417,13 @@ mod tests {
     }
 
     #[test]
+    fn the_last_color_asked_for_ends_the_answer() {
+        let asked = theme::ASK_COLORS.rsplit('\x1b').nth(1);
+
+        assert!(asked.is_some_and(|asked| asked.starts_with(LAST_COLOR)));
+    }
+
+    #[test]
     fn a_mouse_reports_pixels_once_the_terminal_says_so() {
         let mut parser = Parser::default();
 
