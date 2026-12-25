@@ -1,4 +1,5 @@
 mod draw;
+mod events;
 mod keys;
 
 use std::{
@@ -12,9 +13,12 @@ use ratatui::{
     backend::CrosstermBackend,
     crossterm::{
         cursor::Show,
-        event::{self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind},
+        event::{DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind},
         execute,
-        terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
+        terminal::{
+            Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode,
+            enable_raw_mode,
+        },
     },
 };
 use rusqlite::Connection;
@@ -23,16 +27,17 @@ use crate::{
     add_comment, add_sub, add_task,
     author::login_name,
     db::{self, Project, State, Task},
-    detail, editor,
+    editor,
     input::Input,
     move_task,
     page::Page,
-    rename_task, save_text,
+    rename_task, save_text, signals,
+    style::state_name,
     tree::{Branch, branches, subs_of, tree_order},
 };
 
-pub use draw::{UNREAD_COLOR, color_of};
 use draw::{draw, named_state};
+use events::Events;
 
 const REFRESH: Duration = Duration::from_secs(1);
 
@@ -121,7 +126,7 @@ impl Choice {
         match self {
             Choice::ShowAll => ("all", "every project"),
             Choice::Show(project) | Choice::AddTo(project) => (&project.key, &project.name),
-            Choice::CloseAs(state) => (detail::state_name(*state), ""),
+            Choice::CloseAs(state) => (state_name(*state), ""),
         }
     }
 }
@@ -171,10 +176,10 @@ pub fn run(conn: &Connection) -> io::Result<()> {
     let mut view = View::new(login_name());
     view.load(conn)?;
 
+    signals::watch_end();
     let mut terminal = ratatui::try_init()?;
-    theme::load();
 
-    let result = execute!(io::stdout(), EnableBracketedPaste)
+    let result = execute!(io::stdout(), Clear(ClearType::All), EnableBracketedPaste)
         .and_then(|()| event_loop(&mut terminal, conn, &mut view));
 
     let pasting = execute!(io::stdout(), DisableBracketedPaste);
@@ -188,16 +193,16 @@ fn event_loop(
     conn: &Connection,
     view: &mut View,
 ) -> io::Result<()> {
-    loop {
+    let mut events = Events::start()?;
+
+    while !signals::is_asked_to_end() {
         terminal.draw(|frame| draw(frame, view))?;
 
-        if !event::poll(REFRESH)? {
-            theme::reload();
+        let Some(event) = events.next(REFRESH)? else {
+            events.ask_again()?;
             view.refresh(conn);
             continue;
-        }
-
-        let event = event::read()?;
+        };
 
         if let Event::Paste(text) = &event {
             view.paste(conn, text);
@@ -213,11 +218,19 @@ fn event_loop(
 
         match view.on_key(conn, key) {
             After::Nothing => {}
-            After::EditPage => edit_page(terminal, conn, view)?,
-            After::Comment => write_comment(terminal, conn, view)?,
-            After::Quit => return Ok(()),
+            After::EditPage => {
+                events.settle()?;
+                edit_page(terminal, conn, view)?;
+            }
+            After::Comment => {
+                events.settle()?;
+                write_comment(terminal, conn, view)?;
+            }
+            After::Quit => break,
         }
     }
+
+    events.settle()
 }
 
 fn edit_page(terminal: &mut DefaultTerminal, conn: &Connection, view: &mut View) -> io::Result<()> {
@@ -276,7 +289,12 @@ fn outside<T>(terminal: &mut DefaultTerminal, run: impl FnOnce() -> T) -> io::Re
     let result = run();
 
     enable_raw_mode()?;
-    execute!(io::stdout(), EnterAlternateScreen, EnableBracketedPaste)?;
+    execute!(
+        io::stdout(),
+        EnterAlternateScreen,
+        Clear(ClearType::All),
+        EnableBracketedPaste
+    )?;
     *terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
 
     Ok(result)
@@ -547,6 +565,12 @@ mod tests {
             .collect()
     }
 
+    fn titles(view: &View) -> Vec<&str> {
+        let titles = view.tasks.iter().map(|task| task.title.as_str());
+
+        titles.collect()
+    }
+
     #[test]
     fn the_cursor_follows_a_moved_task() {
         let conn = conn_with(&["Login", "A title that is too long"]);
@@ -631,6 +655,29 @@ mod tests {
 
         view.on_key(&conn, KeyCode::Enter.into());
         assert_eq!(view.tasks[0].title, "Fix login");
+    }
+
+    #[test]
+    fn a_title_can_be_typed_on_any_keyboard() {
+        let conn = conn_with(&["a"]);
+        let mut view = View::new("me".to_owned());
+        view.load(&conn).unwrap();
+
+        let alt_gr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        let keys = [
+            KeyEvent::new(KeyCode::Char('h'), KeyModifiers::CONTROL),
+            KeyEvent::new(KeyCode::Char('@'), alt_gr),
+            KeyEvent::new(KeyCode::Char('b'), alt_gr),
+            KeyCode::Enter.into(),
+        ];
+
+        press(&mut view, &conn, "abc");
+
+        for key in keys {
+            view.on_key(&conn, key);
+        }
+
+        assert_eq!(titles(&view), ["a", "b@"]);
     }
 
     #[test]
@@ -877,12 +924,6 @@ mod tests {
 
         press(&mut view, &conn, "J");
         assert_eq!(titles(&view), ["b", "a", "c"]);
-    }
-
-    fn titles(view: &View) -> Vec<&str> {
-        let titles = view.tasks.iter().map(|task| task.title.as_str());
-
-        titles.collect()
     }
 
     #[test]

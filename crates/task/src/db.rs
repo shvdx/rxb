@@ -1,4 +1,4 @@
-use std::{collections::HashMap, path::Path};
+use std::{collections::HashMap, io, path::Path};
 
 use clap::ValueEnum;
 use rusqlite::{
@@ -113,15 +113,16 @@ impl FromSql for State {
     }
 }
 
-pub fn open(path: &Path) -> Result<Connection> {
-    let conn = Connection::open(path)?;
+pub fn open(path: &Path) -> io::Result<Connection> {
+    let conn = Connection::open(path).map_err(io::Error::other)?;
     init(&conn)?;
 
     Ok(conn)
 }
 
-fn init(conn: &Connection) -> Result<()> {
-    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+fn init(conn: &Connection) -> io::Result<()> {
+    conn.execute_batch("PRAGMA foreign_keys = ON;")
+        .map_err(io::Error::other)?;
 
     migrations::run(conn)
 }
@@ -131,6 +132,8 @@ fn begin(conn: &Connection) -> Result<Transaction<'_>> {
 }
 
 mod migrations {
+    use std::io;
+
     use rusqlite::{Connection, Result};
 
     use super::begin;
@@ -147,11 +150,23 @@ mod migrations {
         include_str!("../migrations/9_parent.sql"),
     ];
 
-    pub fn run(conn: &Connection) -> Result<()> {
-        if version(conn)? >= MIGRATIONS.len() {
+    pub fn run(conn: &Connection) -> io::Result<()> {
+        let version = version(conn).map_err(io::Error::other)?;
+
+        if version > MIGRATIONS.len() {
+            return Err(io::Error::other(
+                "a newer rxb wrote your tasks, run `rxb upgrade`",
+            ));
+        }
+
+        if version == MIGRATIONS.len() {
             return Ok(());
         }
 
+        upgrade(conn).map_err(io::Error::other)
+    }
+
+    fn upgrade(conn: &Connection) -> Result<()> {
         let change = begin(conn)?;
         let current = version(&change)?;
 
@@ -172,6 +187,19 @@ mod migrations {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn a_newer_database_is_left_alone() {
+            let conn = Connection::open_in_memory().unwrap();
+            run(&conn).unwrap();
+
+            let newer = MIGRATIONS.len() + 1;
+            conn.pragma_update(None, "user_version", newer as i64)
+                .unwrap();
+
+            assert!(run(&conn).unwrap_err().to_string().contains("rxb upgrade"));
+            assert_eq!(version(&conn).unwrap(), newer);
+        }
 
         #[test]
         fn a_version_1_database_keeps_its_tasks() {

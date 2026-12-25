@@ -4,7 +4,8 @@ use ratatui::{
 };
 
 use crate::{
-    db::{State, Task},
+    db::Task,
+    style::state_name,
     text::{ago, shorten, wrap},
 };
 
@@ -50,18 +51,6 @@ pub fn about(task: &Task) -> String {
         task.created,
         ago(task.updated),
     )
-}
-
-pub fn state_name(state: State) -> &'static str {
-    match state {
-        State::Backlog => "backlog",
-        State::Todo => "todo",
-        State::Progress => "in progress",
-        State::Review => "in review",
-        State::Done => "done",
-        State::Canceled => "canceled",
-        State::Duplicate => "duplicate",
-    }
 }
 
 fn note_rows(notes: &str, width: usize) -> Vec<String> {

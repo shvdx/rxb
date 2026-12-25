@@ -5,6 +5,10 @@ use std::{
 
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+const MINUTE: i64 = 60;
+const HOUR: i64 = 60 * MINUTE;
+const DAY: i64 = 24 * HOUR;
+
 pub fn wrap(line: &str, width: usize) -> Vec<String> {
     let line = line.replace('\t', "    ").replace(char::is_control, " ");
     let indent = indent_of(&line);
@@ -106,10 +110,6 @@ pub fn ago(updated: i64) -> String {
 }
 
 fn age_text(seconds: i64) -> String {
-    const MINUTE: i64 = 60;
-    const HOUR: i64 = 60 * MINUTE;
-    const DAY: i64 = 24 * HOUR;
-
     match seconds {
         ..MINUTE => "just now".to_owned(),
         MINUTE..HOUR => format!("{}m ago", seconds / MINUTE),

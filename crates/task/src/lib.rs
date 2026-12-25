@@ -2,18 +2,21 @@ mod author;
 mod db;
 mod detail;
 mod editor;
+mod folder;
 mod frame;
 mod input;
 mod page;
+mod signals;
+mod style;
 mod text;
 mod tree;
 mod view;
 
 use std::{
     cmp::Reverse,
-    env, fs,
-    io::{self, IsTerminal, Read, Write},
-    path::{Path, PathBuf},
+    env,
+    io::{self, ErrorKind, IsTerminal, Read, Write},
+    path::Path,
 };
 
 use clap::Subcommand;
@@ -21,6 +24,8 @@ use rusqlite::Connection;
 
 use author::{author_from, login_name, may_move, valid_name};
 use db::{Activity, Entry, Project, State, Task};
+use folder::db_path;
+use style::state_name;
 use text::{ago, printable};
 use tree::{sub_cells, subs_heading, subs_of, task_list};
 
@@ -69,7 +74,7 @@ pub enum Cmd {
 }
 
 pub fn run(cmd: Option<Cmd>) -> io::Result<()> {
-    let conn = db::open(&db_path()?).map_err(io::Error::other)?;
+    let conn = db::open(&db_path()?)?;
 
     let Some(cmd) = cmd else {
         return view::run(&conn);
@@ -91,20 +96,19 @@ pub fn run(cmd: Option<Cmd>) -> io::Result<()> {
                 None => add_task(&conn, &current_project(&conn)?, &title, &notes, &author)?,
             };
 
-            println!("{id}");
+            print_line(&id)?;
         }
         Cmd::Ls => ls(&conn)?,
         Cmd::Show { id } => show(&conn, &id)?,
         Cmd::Comment { id, text, by } => {
             let author = author_from(by)?;
             let text = text.map_or_else(piped_text, Ok)?;
+            let id = add_comment(&conn, &id, &author, &text)?;
 
-            println!("commented on {}", add_comment(&conn, &id, &author, &text)?);
+            print_line(&format!("commented on {id}"))?;
         }
         Cmd::Replies { by } => {
-            let text = replies(&conn, &author_from(by)?)?;
-
-            io::stdout().write_all(text.as_bytes())?;
+            print(&replies(&conn, &author_from(by)?)?)?;
         }
         Cmd::Mv {
             id,
@@ -115,44 +119,16 @@ pub fn run(cmd: Option<Cmd>) -> io::Result<()> {
             let author = author_from(by)?;
 
             if let Some(parent) = under {
-                println!("{}", put_under(&conn, &id, &parent, &author)?);
+                print_line(&put_under(&conn, &id, &parent, &author)?)?;
             }
 
             if let Some(state) = state {
-                println!("{}", moved_text(&conn, &id, state, &author, &login_name())?);
+                print_line(&moved_text(&conn, &id, state, &author, &login_name())?)?;
             }
         }
     }
 
     Ok(())
-}
-
-fn db_path() -> io::Result<PathBuf> {
-    let data = data_dir().ok_or_else(|| io::Error::other("no data directory for tasks.db"))?;
-
-    let dir = data.join("rxb");
-    fs::create_dir_all(&dir)
-        .map_err(|err| io::Error::other(format!("could not create {}: {err}", dir.display())))?;
-
-    Ok(dir.join("tasks.db"))
-}
-
-fn data_dir() -> Option<PathBuf> {
-    if let Some(data) = env_dir("XDG_DATA_HOME") {
-        return Some(data);
-    }
-
-    if cfg!(windows) {
-        return env_dir("LOCALAPPDATA");
-    }
-
-    Some(env_dir("HOME")?.join(".local/share"))
-}
-
-fn env_dir(name: &str) -> Option<PathBuf> {
-    env::var_os(name)
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
 }
 
 fn init(conn: &Connection, key: &str, name: Option<String>) -> io::Result<()> {
@@ -173,9 +149,21 @@ fn init(conn: &Connection, key: &str, name: Option<String>) -> io::Result<()> {
     let name = name.unwrap_or_else(|| folder_name(&root));
     db::register(conn, &key, &name, &root).map_err(io::Error::other)?;
 
-    println!("{key} => {root}");
+    print_line(&format!("{key} => {root}"))
+}
 
-    Ok(())
+fn print_line(line: &str) -> io::Result<()> {
+    print(&format!("{line}\n"))
+}
+
+fn print(text: &str) -> io::Result<()> {
+    let mut out = io::stdout();
+    let printed = out.write_all(text.as_bytes()).and_then(|()| out.flush());
+
+    match printed {
+        Err(err) if err.kind() == ErrorKind::BrokenPipe => Ok(()),
+        printed => printed,
+    }
 }
 
 fn current_folder() -> io::Result<String> {
@@ -297,7 +285,7 @@ fn ls(conn: &Connection) -> io::Result<()> {
         task_list(tasks)
     };
 
-    io::stdout().write_all(text.as_bytes())
+    print(&text)
 }
 
 fn show(conn: &Connection, id: &str) -> io::Result<()> {
@@ -305,9 +293,7 @@ fn show(conn: &Connection, id: &str) -> io::Result<()> {
     let tasks = db::all_tasks(conn, &login_name()).map_err(io::Error::other)?;
     let activity = db::activity(conn, task.row_id, &login_name()).map_err(io::Error::other)?;
 
-    let text = task_text(&task, &subs_of(&tasks, &task.id), &activity);
-
-    io::stdout().write_all(text.as_bytes())
+    print(&task_text(&task, &subs_of(&tasks, &task.id), &activity))
 }
 
 fn task_text(task: &Task, subs: &[Task], activity: &[Activity]) -> String {
@@ -340,7 +326,7 @@ fn activity_text(activity: &Activity) -> String {
     match &activity.entry {
         Entry::Added => format!("{author} added it · {age}\n"),
         Entry::State(state) => {
-            let state = detail::state_name(*state);
+            let state = state_name(*state);
             format!("{author} moved it to {state} · {age}\n")
         }
         Entry::Comment(comment) => {
@@ -404,7 +390,7 @@ fn replies(conn: &Connection, me: &str) -> io::Result<String> {
         let new: Vec<&Activity> = new.filter(|entry| is_open || entry.is_comment()).collect();
 
         if let Some(newest) = new.last() {
-            let state = detail::state_name(task.state);
+            let state = state_name(task.state);
             let entries: String = new.iter().map(|entry| activity_text(entry)).collect();
 
             found.push((

@@ -4,7 +4,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::{
     db::{State, Task},
-    detail::state_name,
+    style::state_name,
     text::{ago, pad},
 };
 
