@@ -213,8 +213,7 @@ pub fn seek(
 }
 
 fn is_hit(lines: &[diff::Line], split_rows: Option<&[Row]>, at: usize, query: &str) -> bool {
-    let hit =
-        |i: usize| code(&lines[i]).is_some_and(|text| !diff::find::matches(text, query).is_empty());
+    let hit = |i: usize| code(&lines[i]).is_some_and(|text| !text::matches(text, query).is_empty());
 
     match split_rows {
         Some(rows) => match rows[at] {
@@ -262,13 +261,13 @@ pub fn step(count: usize, at: usize, forward: bool, hit: impl Fn(usize) -> bool)
 }
 
 pub fn name_hit(entry: &Entry, query: &str) -> bool {
-    !diff::find::matches(&entry.name, query).is_empty()
+    !text::matches(&entry.name, query).is_empty()
 }
 
 pub fn commit_hit(commit: &Commit, query: &str) -> bool {
     [&commit.sha, &commit.author, &commit.refs, &commit.subject]
         .iter()
-        .any(|text| !diff::find::matches(text, query).is_empty())
+        .any(|text| !text::matches(text, query).is_empty())
 }
 
 pub fn target_of(in_log: bool, in_branches: bool, pane: Pane, focus: Focus) -> Target {
@@ -359,7 +358,7 @@ pub fn find_title(query: &str, is_typing: bool, count: &str) -> Line<'static> {
 }
 
 pub fn lit(text: &str, style: Style, find: &str) -> Vec<Span<'static>> {
-    let found = diff::find::matches(text, find);
+    let found = text::matches(text, find);
     let hit = Style {
         bg: Some(palette::tints().found),
         ..style

@@ -367,7 +367,7 @@ fn split<'a>(code: Code<'a, '_>, window: Range<usize>, style: Style) -> Vec<Span
         colors,
         find,
     } = code;
-    let found = diff::find::matches(text, find);
+    let found = text::matches(text, find);
     let mut cuts: Vec<usize> = colors
         .iter()
         .map(|(span, _)| span.start)

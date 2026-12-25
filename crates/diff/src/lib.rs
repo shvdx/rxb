@@ -12,7 +12,6 @@ use std::{
 use theme as palette;
 
 mod emphasis;
-mod find;
 mod gh;
 mod git;
 mod names;

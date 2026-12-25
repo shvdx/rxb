@@ -868,7 +868,7 @@ fn pull_hit(pr: &Pr, query: &str) -> bool {
 
     [number.as_str(), &pr.title, &pr.author, &pr.branch]
         .iter()
-        .any(|text| !diff::find::matches(text, query).is_empty())
+        .any(|text| !text::matches(text, query).is_empty())
 }
 
 pub fn pulls_mouse(state: &mut State, height: usize, event: MouseEvent) -> bool {

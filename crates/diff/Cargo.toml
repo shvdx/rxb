@@ -7,6 +7,7 @@ publish = false
 [dependencies]
 clap.workspace = true
 ratatui.workspace = true
+text = { path = "../text" }
 theme = { path = "../theme" }
 
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
@@ -17,8 +18,8 @@ syntect = { version = "5.3.0", default-features = false, features = ["parsing", 
 two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
 
 tempfile = "3.27.0"
-unicode-segmentation = "1.13.3"
-unicode-width = "0.2.3"
+unicode-segmentation.workspace = true
+unicode-width.workspace = true
 
 [target."cfg(unix)".dependencies]
 libc.workspace = true

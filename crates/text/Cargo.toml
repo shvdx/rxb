@@ -1,0 +1,10 @@
+[package]
+name = "text"
+edition = "2024"
+license-file = "../../LICENSE"
+publish = false
+
+[dependencies]
+ratatui.workspace = true
+unicode-segmentation.workspace = true
+unicode-width.workspace = true

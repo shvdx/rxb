@@ -14,7 +14,6 @@ mod pull_threads;
 mod render;
 mod screen;
 mod search;
-mod text;
 
 use std::{
     borrow::Cow,
@@ -30,7 +29,6 @@ use std::{
 use ratatui::{
     DefaultTerminal, Frame,
     backend::CrosstermBackend,
-    buffer::CellWidth,
     crossterm::{
         event::{
             DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
@@ -46,6 +44,9 @@ use ratatui::{
     style::{Color, Modifier, Style, Stylize},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders},
+};
+use text::{
+    RETURN_MARK, breaks, clip, code_cols, line_cols, printable, symbol_cols, text_cols, word_wrap,
 };
 use theme::Events;
 use unicode_segmentation::UnicodeSegmentation;
@@ -72,7 +73,6 @@ use pull_threads::*;
 use render::*;
 use screen::*;
 use search::*;
-use text::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum Tab {
