@@ -43,6 +43,10 @@ impl Syntax {
             .map(Syntax)
     }
 
+    pub fn named(language: &str) -> Option<Syntax> {
+        syntaxes().find_syntax_by_token(language).map(Syntax)
+    }
+
     pub fn painter(self) -> Painter {
         let theme = THEME.get_or_init(palette_theme);
 
@@ -105,5 +109,22 @@ fn palette_theme() -> Theme {
     Theme {
         scopes,
         ..Theme::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn languages_are_found_by_name_or_ending() {
+        for language in [
+            "rust", "rs", "Rust", "sh", "bash", "python", "json", "kotlin",
+        ] {
+            assert!(Syntax::named(language).is_some(), "{language} is not known");
+        }
+
+        assert!(Syntax::named("mermaid").is_none());
+        assert!(Syntax::named("").is_none());
     }
 }

@@ -1,13 +1,17 @@
 use std::iter::Peekable;
 
 use pulldown_cmark::{
-    BlockQuoteKind, Event, HeadingLevel, OffsetIter, Options, Parser, Tag, TagEnd,
+    BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, OffsetIter, Options, Parser, Tag, TagEnd,
 };
 use ratatui::{
     style::{Style, Stylize},
     text::Span,
 };
 
+use crate::code;
+
+const CODE_INDENT: usize = 2;
+const CODE_COLORED_MAX: usize = 256 * 1024;
 const LEADS_MAX: usize = 32;
 const BULLET: &str = "• ";
 
@@ -34,6 +38,10 @@ pub enum Content {
         text: Vec<Span<'static>>,
     },
     Paragraph(Vec<Span<'static>>),
+    Code {
+        language: String,
+        lines: Vec<Vec<Span<'static>>>,
+    },
     Rule,
     Source(String),
 }
@@ -43,6 +51,7 @@ struct Page {
     blocks: Vec<Block>,
     lead: Vec<Lead>,
     lists: Vec<List>,
+    code_size: usize,
 }
 
 struct List {
@@ -81,6 +90,9 @@ pub fn blocks(source: &str) -> Vec<Block> {
             }),
             Event::Start(Tag::Item) => page.start_item(),
             Event::Start(Tag::BlockQuote(kind)) => page.start_quote(kind),
+            Event::Start(Tag::CodeBlock(kind)) => {
+                page.add_code(&kind, &inner_text(&mut events));
+            }
             Event::Start(Tag::HtmlBlock) => {
                 let html = inner_text(&mut events);
                 page.add(Content::Source(html.trim_end().to_owned()));
@@ -116,6 +128,31 @@ impl Page {
 
     fn add_tight(&mut self, text: Vec<Span<'static>>) {
         self.push(Content::Paragraph(text), None);
+    }
+
+    fn add_code(&mut self, kind: &CodeBlockKind, source: &str) {
+        let info = match kind {
+            CodeBlockKind::Fenced(info) => info.as_ref(),
+            CodeBlockKind::Indented => "",
+        };
+        let language = info.split([' ', '\t', ',', '{']).next().unwrap_or_default();
+
+        self.code_size += source.len();
+        let painted_as = if self.code_size <= CODE_COLORED_MAX {
+            language
+        } else {
+            ""
+        };
+
+        let content = Content::Code {
+            language: clean(language),
+            lines: code::painted(painted_as, source),
+        };
+        let gap = Some(self.depth());
+
+        self.lead.push(Lead::Space(CODE_INDENT));
+        self.push(content, gap);
+        self.lead.pop();
     }
 
     fn push(&mut self, content: Content, gap: Option<usize>) {
@@ -320,7 +357,7 @@ mod tests {
     #[test]
     fn a_file_becomes_blocks_and_nothing_is_lost() {
         let source = "# `rxb`\n\nOne **two\nthree** [four](u)  \nfive\n\n---\n\n\
-                      ```sh\nls\n```\n\n<p>\n  <br>\n</p>\n\n| a |\n|---|\n| b |\n";
+                      <p>\n  <br>\n</p>\n\n| a |\n|---|\n| b |\n";
 
         let expected = [
             Content::Heading {
@@ -338,7 +375,6 @@ mod tests {
                 "five".into(),
             ]),
             Content::Rule,
-            Content::Source("```sh\nls\n```".into()),
             Content::Source("<p>\n  <br>\n</p>".into()),
             Content::Source("| a |\n|---|\n| b |".into()),
         ];
@@ -361,6 +397,44 @@ mod tests {
 
         let shown: String = text.iter().map(|span| span.content.as_ref()).collect();
         assert_eq!(shown, "a[31mbc d");
+    }
+
+    #[test]
+    fn code_has_its_language_and_an_indent() {
+        let language_of = |source: &str| {
+            let blocks = blocks(source);
+            let [block] = blocks.as_slice() else {
+                panic!("one block, not {blocks:?}");
+            };
+            let Content::Code { language, lines } = &block.content else {
+                panic!("code, not {block:?}");
+            };
+
+            assert_eq!(block.lead, [Lead::Space(CODE_INDENT)]);
+            assert_eq!(lines.len(), 2);
+
+            language.clone()
+        };
+
+        assert_eq!(language_of("```rust,ignore\na\nb\n```"), "rust");
+        assert_eq!(language_of("~~~ js {1}\na\nb"), "js");
+        assert_eq!(language_of("```\na\n\n```"), "");
+        assert_eq!(language_of("    a\n    b"), "");
+    }
+
+    #[test]
+    fn only_so_much_code_is_colored() {
+        let small = "```rs\nlet a = 1;\n```";
+        let large = "a\n".repeat(CODE_COLORED_MAX / 2);
+        let blocks = blocks(&format!("{small}\n```none\n{large}```\n{small}"));
+
+        let spans_in = |block: &Block| match &block.content {
+            Content::Code { lines, .. } => lines[0].len(),
+            _ => panic!("code, not {block:?}"),
+        };
+
+        assert!(spans_in(&blocks[0]) > 1);
+        assert_eq!(spans_in(&blocks[2]), 1);
     }
 
     #[test]

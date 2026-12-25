@@ -4,6 +4,7 @@ use std::{
     path::Path,
 };
 
+mod code;
 mod markdown;
 mod rows;
 mod view;

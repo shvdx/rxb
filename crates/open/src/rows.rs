@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use pulldown_cmark::HeadingLevel;
 use ratatui::{
-    style::Style,
+    style::{Color, Style},
     text::{Line, Span},
 };
 
@@ -98,6 +98,7 @@ fn content_lines(content: &Content, cols: usize) -> Vec<Line<'static>> {
     match content {
         Content::Heading { level, text } => heading(*level, text, cols),
         Content::Paragraph(text) => wrap(text, cols),
+        Content::Code { language, lines } => code(language, lines, cols),
         Content::Rule => vec![rule(cols)],
         Content::Source(source) => source_lines(source, cols),
     }
@@ -128,6 +129,34 @@ fn heading(level: HeadingLevel, text: &[Span<'static>], cols: usize) -> Vec<Line
     }
 
     lines
+}
+
+fn code(language: &str, lines: &[Vec<Span<'static>>], cols: usize) -> Vec<Line<'static>> {
+    let mut out = Vec::new();
+
+    if !language.is_empty() {
+        out.extend(wrap(
+            &[Span::styled(language.to_owned(), theme::muted())],
+            cols,
+        ));
+    }
+
+    let comment = Some(Color::Indexed(text::COMMENT));
+
+    for line in lines {
+        let source: String = line.iter().map(|span| span.content.as_ref()).collect();
+        let mut rows = cut(line, &text::breaks(&source, cols));
+
+        for span in rows.iter_mut().flat_map(|row| &mut row.spans) {
+            if span.style.fg == comment {
+                span.style = theme::muted();
+            }
+        }
+
+        out.extend(rows);
+    }
+
+    out
 }
 
 fn rule(cols: usize) -> Line<'static> {
@@ -342,6 +371,24 @@ mod tests {
         ];
 
         assert_eq!(shown(source, 8), expected);
+    }
+
+    #[test]
+    fn code_wraps_under_its_language() {
+        assert_eq!(
+            shown("- a\n\n  ```sh\n  ls -la b\n\n  c\n  ```\n\nend", 10),
+            [
+                "• a",
+                "  ",
+                "    sh",
+                "    ls -la",
+                "     b",
+                "    ",
+                "    c",
+                "",
+                "end"
+            ]
+        );
     }
 
     #[test]
