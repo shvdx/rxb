@@ -46,33 +46,39 @@ pub fn boot(device: &Device, say: Say) -> io::Result<String> {
     let sdk = sdk()?;
     let name = &device.name;
 
-    let avd = if device.state == State::Shutdown {
-        let avd = device.udid.clone();
-        let mut started = start(&sdk, &avd, &[])?;
+    let running = match device.state {
+        State::Shutdown => started_by_others(&device.udid)?,
+        _ => Some(running_as(device)?),
+    };
 
-        if wakes_up(
-            name,
-            &sdk,
-            (&avd, &started.serial),
-            Some(&mut started.child),
-        )? {
-            return Ok(started.serial);
+    let avd = match running {
+        None => {
+            let avd = device.udid.clone();
+            let mut started = start(&sdk, &avd, &[])?;
+
+            if wakes_up(
+                name,
+                &sdk,
+                (&avd, &started.serial),
+                Some(&mut started.child),
+            )? {
+                return Ok(started.serial);
+            }
+
+            started.child.kill()?;
+            started.child.wait()?;
+
+            avd
         }
+        Some(running) => {
+            if wakes_up(name, &sdk, (&running.avd, &running.serial), None)? {
+                return Ok(running.serial);
+            }
 
-        started.child.kill()?;
-        started.child.wait()?;
+            stop(&running)?;
 
-        avd
-    } else {
-        let running = running_as(device)?;
-
-        if wakes_up(name, &sdk, (&running.avd, &running.serial), None)? {
-            return Ok(running.serial);
+            running.avd
         }
-
-        stop(&running)?;
-
-        running.avd
     };
 
     say(&format!(
@@ -92,9 +98,50 @@ pub fn boot(device: &Device, say: Say) -> io::Result<String> {
     }
 }
 
-fn start(sdk: &Sdk, avd: &str, more: &[&str]) -> io::Result<Started> {
-    wait_until_gone(avd)?;
+fn started_by_others(avd: &str) -> io::Result<Option<Running>> {
+    let started_at = Instant::now();
 
+    while started_at.elapsed() < SHUTDOWN_WAIT_MAX && !is_gone(avd)? {
+        let mut all = running()?.into_iter();
+
+        if let Some(running) = all.find(|running| running.avd == avd) {
+            return Ok(Some(running));
+        }
+
+        thread::sleep(NEXT_CHECK);
+    }
+
+    Ok(None)
+}
+
+fn is_gone(avd: &str) -> io::Result<bool> {
+    let mut command = Command::new("ps");
+    let processes = answer_within(command.args(["-A", "-ww", "-o", "args="]), ANSWER_WAIT_MAX)?;
+
+    Ok(!runs(&processes, avd))
+}
+
+fn runs(processes: &str, avd: &str) -> bool {
+    let short_name = format!("@{avd}");
+    let mut emulators = processes
+        .lines()
+        .filter(|line| line.contains("qemu-system"));
+
+    emulators.any(|line| {
+        let words: Vec<&str> = line.split_whitespace().collect();
+
+        words.contains(&short_name.as_str()) || words.windows(2).any(|pair| pair == ["-avd", avd])
+    })
+}
+
+pub fn running_as(device: &Device) -> io::Result<Running> {
+    let mut all = running()?.into_iter();
+
+    all.find(|running| running.serial == device.udid)
+        .ok_or_else(|| io::Error::other(format!("{} shut down", device.name)))
+}
+
+fn start(sdk: &Sdk, avd: &str, more: &[&str]) -> io::Result<Started> {
     let (port, claim) = claim_port()?;
 
     let log_path = log_path(avd);
@@ -126,36 +173,6 @@ fn start(sdk: &Sdk, avd: &str, more: &[&str]) -> io::Result<Started> {
         child,
         serial: format!("emulator-{port}"),
         _claim: claim,
-    })
-}
-
-fn wait_until_gone(avd: &str) -> io::Result<()> {
-    let started_at = Instant::now();
-
-    while started_at.elapsed() < SHUTDOWN_WAIT_MAX && !is_gone(avd)? {
-        thread::sleep(NEXT_CHECK);
-    }
-
-    Ok(())
-}
-
-fn is_gone(avd: &str) -> io::Result<bool> {
-    let mut command = Command::new("ps");
-    let processes = answer_within(command.args(["-A", "-ww", "-o", "args="]), ANSWER_WAIT_MAX)?;
-
-    Ok(!runs(&processes, avd))
-}
-
-fn runs(processes: &str, avd: &str) -> bool {
-    let short_name = format!("@{avd}");
-    let mut emulators = processes
-        .lines()
-        .filter(|line| line.contains("qemu-system"));
-
-    emulators.any(|line| {
-        let words: Vec<&str> = line.split_whitespace().collect();
-
-        words.contains(&short_name.as_str()) || words.windows(2).any(|pair| pair == ["-avd", avd])
     })
 }
 
@@ -251,13 +268,6 @@ fn has_loaded(log: &str, pid: &str) -> bool {
     log.contains(&format!("pid_{pid}.ini")) && log.contains(SAVED_STATE)
 }
 
-pub fn running_as(device: &Device) -> io::Result<Running> {
-    let mut all = running()?.into_iter();
-
-    all.find(|running| running.serial == device.udid)
-        .ok_or_else(|| io::Error::other(format!("{} shut down", device.name)))
-}
-
 fn stop(frozen: &Running) -> io::Result<()> {
     if !is_emulator(&frozen.pid)? {
         return Ok(());
@@ -316,6 +326,16 @@ pub fn delete(device: &Device) -> io::Result<()> {
     }
 
     avd::delete(avd)
+}
+
+fn wait_until_gone(avd: &str) -> io::Result<()> {
+    let started_at = Instant::now();
+
+    while started_at.elapsed() < SHUTDOWN_WAIT_MAX && !is_gone(avd)? {
+        thread::sleep(NEXT_CHECK);
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]
