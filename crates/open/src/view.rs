@@ -19,16 +19,18 @@ use theme::{Events, Tints};
 
 use crate::{
     find::Find,
+    help::draw_help,
     page::Block,
     rows::{Place, Row, rows},
 };
 
 const REFRESH: Duration = Duration::from_secs(1);
 const TEXT_COLS_MAX: u16 = 100;
-const HINTS_KEPT: usize = 1;
+const HINTS_KEPT: usize = 2;
 
-const HINTS: &[&str] = &["j/k", "^d/^u", "gg/G", "/ find", "q quit"];
-const FOUND_HINTS: &[&str] = &["j/k", "n/N match", "esc clear", "q quit"];
+const HINTS: &[&str] = &["j/k", "^d/^u", "gg/G", "/ find", "? help", "q quit"];
+const FOUND_HINTS: &[&str] = &["j/k", "n/N match", "esc clear", "? help", "q quit"];
+const HELP_HINTS: &[&str] = &["j/k", "esc close"];
 const TYPING_HINTS: &[&str] = &["enter keep", "esc cancel"];
 
 enum After {
@@ -50,6 +52,7 @@ struct View<'a> {
 
     find: Find,
     before: Option<Before>,
+    help: Option<usize>,
 }
 
 struct Before {
@@ -120,6 +123,7 @@ impl<'a> View<'a> {
 
             find: Find::default(),
             before: None,
+            help: None,
         }
     }
 
@@ -147,6 +151,10 @@ impl<'a> View<'a> {
             frame.render_widget(note, column);
         } else {
             frame.render_widget(Paragraph::new(lines), column);
+        }
+
+        if let Some(top) = &mut self.help {
+            draw_help(frame, top);
         }
     }
 
@@ -193,7 +201,9 @@ impl<'a> View<'a> {
     }
 
     fn hints(&self) -> &'static [&'static str] {
-        if self.find.is_typing {
+        if self.help.is_some() {
+            HELP_HINTS
+        } else if self.find.is_typing {
             TYPING_HINTS
         } else if self.find.query.is_empty() {
             HINTS
@@ -218,6 +228,10 @@ impl<'a> View<'a> {
             return self.typing_key(key);
         }
 
+        if let Some(top) = self.help {
+            return self.help_key(key, top);
+        }
+
         let after_g = mem::take(&mut self.pending_g);
         let half = (self.height / 2).max(1);
 
@@ -240,6 +254,7 @@ impl<'a> View<'a> {
             KeyCode::Char('g') | KeyCode::Home => self.scroll_to(0),
             KeyCode::Char('G') | KeyCode::End => self.scroll_to(self.last_top()),
             KeyCode::Char('/') => self.start_find(),
+            KeyCode::Char('?') => self.help = Some(0),
             KeyCode::Char('n') => {
                 self.find.go_next(&(self.top..self.top + self.height));
                 self.show_match();
@@ -249,6 +264,20 @@ impl<'a> View<'a> {
                 self.show_match();
             }
             KeyCode::Esc => self.find = Find::default(),
+            _ => {}
+        }
+
+        After::Nothing
+    }
+
+    fn help_key(&mut self, key: KeyEvent, top: usize) -> After {
+        let is_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+
+        match key.code {
+            KeyCode::Char('c') if is_ctrl => return After::Quit,
+            KeyCode::Char('j') | KeyCode::Down => self.help = Some(top + 1),
+            KeyCode::Char('k') | KeyCode::Up => self.help = Some(top.saturating_sub(1)),
+            KeyCode::Char('?' | 'q') | KeyCode::Esc => self.help = None,
             _ => {}
         }
 
@@ -442,6 +471,24 @@ mod tests {
     }
 
     #[test]
+    fn help_opens_scrolls_and_closes_without_quitting() {
+        let blocks = blocks("text");
+        let mut view = View::new("a.md", &blocks);
+
+        press(&mut view, "?");
+        let screen = draw(&mut view, 60, 24);
+        assert!(screen.contains(" keys "));
+        assert!(screen.contains("next / previous match"));
+
+        draw(&mut view, 60, 8);
+        press(&mut view, "jjjjjjjjjjjjjjjj");
+        assert!(draw(&mut view, 60, 8).contains("quit"));
+
+        press(&mut view, "q");
+        assert!(!draw(&mut view, 60, 24).contains(" keys "));
+    }
+
+    #[test]
     fn the_text_is_in_the_middle_of_a_wide_pane() {
         let blocks = blocks("***");
         let line_in = |cols| {
@@ -486,6 +533,8 @@ mod tests {
             let mut view = View::new("a.md", &blocks);
             draw(&mut view, cols, rows);
             press(&mut view, "jG");
+            draw(&mut view, cols, rows);
+            press(&mut view, "?jjj");
             draw(&mut view, cols, rows);
         }
 

@@ -1,0 +1,71 @@
+use ratatui::{
+    Frame,
+    layout::{Constraint, Margin},
+    style::Stylize,
+    text::{Line, Span},
+    widgets::{Block as Border, BorderType, Clear, Paragraph},
+};
+
+const KEYS: [(&str, &[(&str, &str)]); 3] = [
+    (
+        "move",
+        &[
+            ("j / k", "one row down / up; the arrows too"),
+            ("^d / ^u", "half a page down / up"),
+            ("gg / G", "top / bottom"),
+        ],
+    ),
+    (
+        "find",
+        &[
+            ("/", "find; a capital letter makes it exact"),
+            ("enter", "keep the search"),
+            ("n / N", "next / previous match"),
+            ("esc", "clear the search"),
+        ],
+    ),
+    ("other", &[("?", "this help"), ("q", "quit")]),
+];
+
+pub fn draw_help(frame: &mut Frame, top: &mut usize) {
+    let lines = lines();
+    let widest = lines.iter().map(Line::width).max().unwrap_or(0);
+
+    let popup = frame.area().inner(Margin::new(2, 1)).centered(
+        Constraint::Max(u16::try_from(widest + 3).unwrap_or(u16::MAX)),
+        Constraint::Max(u16::try_from(lines.len() + 2).unwrap_or(u16::MAX)),
+    );
+
+    let border = Border::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(theme::rule())
+        .title(Span::raw(" keys ").reset());
+    let inner = border.inner(popup);
+
+    *top = (*top).min(lines.len().saturating_sub(inner.height.into()));
+    let shown: Vec<Line> = lines.into_iter().skip(*top).collect();
+
+    frame.render_widget(Clear, popup);
+    frame.render_widget(border, popup);
+    frame.render_widget(Paragraph::new(shown), inner);
+}
+
+fn lines() -> Vec<Line<'static>> {
+    let mut out = Vec::new();
+
+    for (section, keys) in KEYS {
+        if !out.is_empty() {
+            out.push(Line::default());
+        }
+
+        out.push(Line::from(format!(" {section}")).bold());
+        out.extend(keys.iter().map(|(key, what)| {
+            Line::from(vec![
+                Span::from(format!("   {key:<7}")).blue(),
+                Span::from(format!("  {what}")),
+            ])
+        }));
+    }
+
+    out
+}
