@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use crate::common::device::output_within;
+use crate::{common::device::output_within, ios::NO_DOWNLOAD};
 
 const ABI: &str = if cfg!(target_arch = "aarch64") {
     "arm64-v8a"
@@ -220,6 +220,14 @@ impl Sdk {
         missing
     }
 
+    pub fn check_can_install(&self) -> io::Result<()> {
+        if CAN_DOWNLOAD || self.google_tool().is_some() {
+            Ok(())
+        } else {
+            Err(io::Error::other(NO_DOWNLOAD))
+        }
+    }
+
     pub fn download_tools(&self, tools: &[Tool]) -> io::Result<()> {
         let installer = self.installer()?;
         let packages: Vec<&str> = tools.iter().filter_map(|tool| tool.package()).collect();
@@ -273,11 +281,7 @@ impl Sdk {
             return Ok(tool);
         }
 
-        if !CAN_DOWNLOAD {
-            return Err(io::Error::other(
-                "rxb can download it only on a Mac with Apple silicon, install Android Studio",
-            ));
-        }
+        self.check_can_install()?;
 
         let folder = self.root.join("cmdline-tools");
         let target = folder.join(TOOLS_VERSION);
@@ -459,6 +463,16 @@ mod tests {
         assert_eq!(images[0].version(), 17);
 
         assert!(images_in_list("no list").is_empty());
+    }
+
+    #[test]
+    fn only_a_mac_with_apple_silicon_can_download_the_tools() {
+        let sdk = Sdk {
+            root: PathBuf::from("/no-sdk"),
+        };
+
+        assert_eq!(sdk.missing_tools().len(), 3);
+        assert_eq!(sdk.check_can_install().is_ok(), CAN_DOWNLOAD);
     }
 
     #[test]

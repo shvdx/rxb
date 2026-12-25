@@ -29,6 +29,8 @@ fn ensure(sdk: &Sdk, missing: &[Tool]) -> io::Result<()> {
         return Ok(());
     }
 
+    sdk.check_can_install()?;
+
     let names: Vec<&str> = missing.iter().map(|tool| tool.name()).collect();
 
     agrees_to_download(&format!(

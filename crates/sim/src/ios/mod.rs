@@ -12,3 +12,5 @@ pub mod simctl;
 
 pub const NO_DEVICES: &str = "there is no simulator yet, create one with: \
     rxb sim create ios, or: rxb sim create android";
+pub const NO_DOWNLOAD: &str = "rxb can download Android's tools only on a Mac with Apple silicon, \
+    install Android Studio";

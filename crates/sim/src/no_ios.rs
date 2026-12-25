@@ -1,6 +1,8 @@
 use std::io;
 
 pub const NO_DEVICES: &str = "there is no simulator yet, create one with: rxb sim create android";
+pub const NO_DOWNLOAD: &str = "simulators need a Mac, here rxb can't show a phone \
+    or download Android's tools";
 
 fn needs_mac() -> io::Error {
     io::Error::other("iOS simulators need a Mac")
