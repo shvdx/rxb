@@ -1,6 +1,6 @@
 use std::{fs, io, path::Path, process::Command, time::Duration};
 
-use crate::common::program::answer_within;
+use crate::common::{program::answer_within, units::KIBIBYTE};
 
 const ANSWER_WAIT_MAX: Duration = Duration::from_secs(10);
 const LINUX_MEMORY: &str = "/proc/meminfo";
@@ -12,11 +12,12 @@ pub fn free_bytes(folder: &Path) -> io::Result<u64> {
     let mut command = Command::new("df");
     command.args(["-k", "-P"]).arg(existing);
 
-    let text = answer_within(&mut command, ANSWER_WAIT_MAX)
-        .map_err(|err| io::Error::other(format!("could not read the free disk space: {err}")))?;
+    let unreadable =
+        |reason: &str| io::Error::other(format!("could not read the free disk space: {reason}"));
+    let text =
+        answer_within(&mut command, ANSWER_WAIT_MAX).map_err(|err| unreadable(&err.to_string()))?;
 
-    free_in(&text)
-        .ok_or_else(|| io::Error::other(format!("could not read the free disk space in: {text}")))
+    free_in(&text).ok_or_else(|| unreadable(&text))
 }
 
 fn free_in(text: &str) -> Option<u64> {
@@ -24,7 +25,7 @@ fn free_in(text: &str) -> Option<u64> {
     let used_part = words.iter().position(|word| is_percentage(word))?;
     let free_kb: u64 = words.get(used_part.checked_sub(1)?)?.parse().ok()?;
 
-    free_kb.checked_mul(1024)
+    free_kb.checked_mul(KIBIBYTE)
 }
 
 fn is_percentage(word: &str) -> bool {
@@ -51,7 +52,7 @@ fn linux_ram_in(text: &str) -> Option<u64> {
         .find_map(|line| line.strip_prefix("MemTotal:"))?;
     let ram_kb: u64 = total.trim().strip_suffix("kB")?.trim().parse().ok()?;
 
-    ram_kb.checked_mul(1024)
+    ram_kb.checked_mul(KIBIBYTE)
 }
 
 #[cfg(test)]
@@ -86,9 +87,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_folder_that_is_not_there_yet_has_the_space_of_its_parent() {
-        let folder = std::env::temp_dir().join("rxb-no/such/folder");
-
-        assert!(free_bytes(&folder).unwrap() > 0);
+        assert!(free_bytes(Path::new("/rxb-no/such/folder")).unwrap() > 0);
         assert!(ram_bytes().unwrap() > 0);
     }
 }

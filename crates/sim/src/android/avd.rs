@@ -11,7 +11,7 @@ use crate::{
     },
     common::{
         memory::Memory,
-        units::{GIBIBYTE, MEBIBYTE},
+        units::{GIBIBYTE, KIBIBYTE, MEBIBYTE},
     },
 };
 
@@ -217,7 +217,7 @@ pub fn bytes_in(size: &str, plain_unit: u64) -> Option<u64> {
 
     let unit = match size[digits.len()..].to_ascii_lowercase().as_str() {
         "" => plain_unit,
-        "k" | "kb" => 1 << 10,
+        "k" | "kb" => KIBIBYTE,
         "m" | "mb" => MEBIBYTE,
         "g" | "gb" => GIBIBYTE,
         _ => return None,

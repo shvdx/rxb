@@ -147,15 +147,15 @@ fn is_gone(avd: &str) -> io::Result<bool> {
 }
 
 fn runs(processes: &str, avd: &str) -> bool {
+    let short_name = format!("@{avd}");
     let mut emulators = processes
         .lines()
         .filter(|line| line.contains("qemu-system"));
 
     emulators.any(|line| {
         let words: Vec<&str> = line.split_whitespace().collect();
-        let is_named = |pair: &[&str]| pair == ["-avd", avd];
 
-        words.windows(2).any(is_named) || words.contains(&&*format!("@{avd}"))
+        words.contains(&short_name.as_str()) || words.windows(2).any(|pair| pair == ["-avd", avd])
     })
 }
 
@@ -178,13 +178,13 @@ fn claim_port() -> io::Result<(u16, fs::File)> {
     Err(io::Error::other("too many emulators are running"))
 }
 
+fn log_path(avd: &str) -> PathBuf {
+    env::temp_dir().join(format!("rxb-emulator-{avd}.log"))
+}
+
 fn create_file(path: &Path) -> io::Result<fs::File> {
     fs::File::create(path)
         .map_err(|err| io::Error::other(format!("could not write {}: {err}", path.display())))
-}
-
-fn log_path(avd: &str) -> PathBuf {
-    env::temp_dir().join(format!("rxb-emulator-{avd}.log"))
 }
 
 fn wakes_up(

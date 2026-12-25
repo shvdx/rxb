@@ -11,13 +11,34 @@ const OUTPUT_CHECK: Duration = Duration::from_millis(10);
 type Reading = JoinHandle<io::Result<Vec<u8>>>;
 
 pub fn answer_within(command: &mut Command, wait_max: Duration) -> io::Result<String> {
+    let bytes = bytes_within(command, wait_max)?;
+
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+pub fn bytes_within(command: &mut Command, wait_max: Duration) -> io::Result<Vec<u8>> {
     let output = output_within(command, wait_max)?;
 
     if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        Ok(output.stdout)
     } else {
         Err(failure(&name(command), output.status, &output.stderr))
     }
+}
+
+fn name(command: &Command) -> String {
+    let program = Path::new(command.get_program()).file_name();
+
+    program.unwrap_or_default().to_string_lossy().into_owned()
+}
+
+pub fn failure(program: &str, status: ExitStatus, stderr: &[u8]) -> io::Error {
+    let reason = String::from_utf8_lossy(stderr);
+
+    io::Error::other(match reason.trim() {
+        "" => format!("{program} failed, {status}"),
+        reason => reason.to_owned(),
+    })
 }
 
 pub fn output_within(command: &mut Command, wait_max: Duration) -> io::Result<Output> {
@@ -63,6 +84,10 @@ pub fn output_within(command: &mut Command, wait_max: Duration) -> io::Result<Ou
     })
 }
 
+fn start_error(program: &str, err: &io::Error) -> io::Error {
+    io::Error::new(err.kind(), format!("could not run {program}: {err}"))
+}
+
 fn read_all(mut pipe: impl Read + Send + 'static) -> Reading {
     thread::spawn(move || {
         let mut bytes = Vec::new();
@@ -81,25 +106,6 @@ pub fn run(command: &mut Command) -> io::Result<()> {
     } else {
         Err(failure(&name(command), status, b""))
     }
-}
-
-fn name(command: &Command) -> String {
-    let program = Path::new(command.get_program()).file_name();
-
-    program.unwrap_or_default().to_string_lossy().into_owned()
-}
-
-fn start_error(program: &str, err: &io::Error) -> io::Error {
-    io::Error::new(err.kind(), format!("could not run {program}: {err}"))
-}
-
-pub fn failure(program: &str, status: ExitStatus, stderr: &[u8]) -> io::Error {
-    let reason = String::from_utf8_lossy(stderr);
-
-    io::Error::other(match reason.trim() {
-        "" => format!("{program} failed, {status}"),
-        reason => reason.to_owned(),
-    })
 }
 
 #[cfg(all(test, unix))]

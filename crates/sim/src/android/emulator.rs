@@ -164,15 +164,15 @@ pub fn is_booted(sdk: &Sdk, serial: &str) -> io::Result<bool> {
     }
 }
 
-pub fn adb(sdk: &Sdk, serial: &str, args: &[&str]) -> io::Result<String> {
-    answer_within(&mut adb_command(sdk, serial, args), ANSWER_WAIT_MAX)
-}
-
 pub fn adb_command(sdk: &Sdk, serial: &str, args: &[&str]) -> Command {
     let mut command = Command::new(sdk.adb());
     command.args(["-s", serial]).args(args);
 
     command
+}
+
+pub fn adb(sdk: &Sdk, serial: &str, args: &[&str]) -> io::Result<String> {
+    answer_within(&mut adb_command(sdk, serial, args), ANSWER_WAIT_MAX)
 }
 
 pub fn unreadable(path: &Path, err: &io::Error) -> io::Error {

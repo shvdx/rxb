@@ -7,7 +7,7 @@ use crate::{
     common::{
         device::{self, Device, Platform},
         machine::free_bytes,
-        memory::{self, Memory, USUAL, ask_ram, ask_storage, print_warnings},
+        memory::{self, Disk, Memory, USUAL, ask_ram, ask_storage, print_warnings},
         prompt::{ask, index_in, print},
         units::GIGABYTE,
     },
@@ -88,12 +88,15 @@ pub fn run(platform: Platform, wish: &Wish) -> io::Result<()> {
         Platform::Ios => ios::create::add(system, model, &name)?,
         Platform::Android => {
             let memory = memory(wish)?;
-            let download = match system.is_installed {
-                true => 0,
-                false => DOWNLOAD_BYTES,
+            let disk = Disk {
+                free: free_bytes(&places::phones()?)?,
+                download: match system.is_installed {
+                    true => 0,
+                    false => DOWNLOAD_BYTES,
+                },
             };
 
-            print_warnings(memory, download, free_bytes(&places::phones()?)?)?;
+            print_warnings(memory, &disk)?;
 
             android::create::add(system, model, &name, memory)?
         }

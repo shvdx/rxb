@@ -29,9 +29,9 @@ impl SharedImage {
         assert!(!pixels.is_empty());
 
         let name = CString::new(format!("/rxb-{}-{count}", process::id()))?;
-        let flags = libc::O_CREAT | libc::O_EXCL | libc::O_RDWR;
         unsafe { libc::shm_unlink(name.as_ptr()) };
 
+        let flags = libc::O_CREAT | libc::O_EXCL | libc::O_RDWR;
         let file = unsafe { libc::shm_open(name.as_ptr(), flags, 0o600 as libc::c_uint) };
 
         if file < 0 {

@@ -130,7 +130,7 @@ fn act(command: &str, device: &Device) -> io::Result<()> {
 
     let mut simctl = simctl_command(&[command, &device.udid]);
 
-    match output_of(simctl.process_group(0)) {
+    match output_of("simctl", simctl.process_group(0)) {
         Ok(_) => Ok(()),
         Err(err) => Err(io::Error::other(format!("{}: {err}", device.name))),
     }
@@ -163,23 +163,23 @@ pub fn download_ios(version: Option<&str>) -> io::Result<()> {
 }
 
 pub fn simctl(args: &[&str]) -> io::Result<Vec<u8>> {
-    output_of(&mut simctl_command(args))
+    output_of("simctl", &mut simctl_command(args))
 }
 
-fn simctl_command(args: &[&str]) -> Command {
+pub fn simctl_command(args: &[&str]) -> Command {
     let mut command = Command::new("xcrun");
     command.arg("simctl").args(args).stdin(Stdio::null());
 
     command
 }
 
-fn output_of(command: &mut Command) -> io::Result<Vec<u8>> {
+pub fn output_of(program: &str, command: &mut Command) -> io::Result<Vec<u8>> {
     let output = command.output().map_err(start_error)?;
 
     if output.status.success() {
         Ok(output.stdout)
     } else {
-        Err(simctl_error("simctl", &output))
+        Err(xcrun_error(program, &output))
     }
 }
 
@@ -190,7 +190,7 @@ pub fn start_error(err: io::Error) -> io::Error {
     }
 }
 
-pub fn simctl_error(program: &str, output: &Output) -> io::Error {
+pub fn xcrun_error(program: &str, output: &Output) -> io::Error {
     let err = failure(program, output.status, &output.stderr);
 
     io::Error::other(reason(&err.to_string()).to_owned())

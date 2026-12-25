@@ -28,6 +28,11 @@ pub struct Memory {
     pub ram_mb: u32,
 }
 
+pub struct Disk {
+    pub free: u64,
+    pub download: u64,
+}
+
 pub fn ask_storage() -> io::Result<u32> {
     let usual = USUAL.storage_gb;
     let question = format!("Storage in GB, from {STORAGE_MIN_GB} [{usual}]: ");
@@ -94,9 +99,9 @@ fn gigabytes(megabytes: u32) -> f64 {
     f64::from(megabytes) / f64::from(MB_PER_GB)
 }
 
-pub fn print_warnings(memory: Memory, download: u64, free: u64) -> io::Result<()> {
-    if first_start_bytes(memory.storage_gb) + download > free {
-        print(&format!("Warning: {}\n", storage_warning(free)))?;
+pub fn print_warnings(memory: Memory, disk: &Disk) -> io::Result<()> {
+    if first_start_bytes(memory.storage_gb) + disk.download > disk.free {
+        print(&format!("Warning: {}\n", storage_warning(disk.free)))?;
     }
 
     let ram = ram_bytes()?;

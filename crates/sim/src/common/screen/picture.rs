@@ -55,15 +55,6 @@ impl ImageBuffer {
     }
 }
 
-pub fn check(status: isize, action: &str) -> io::Result<()> {
-    match status {
-        0 => Ok(()),
-        status => Err(io::Error::other(format!(
-            "could not {action} the picture, vImage error {status}"
-        ))),
-    }
-}
-
 pub fn rotate(
     pixels: &[u8],
     turned: &mut [u8],
@@ -87,6 +78,15 @@ pub fn rotate(
     let status = unsafe { vImageRotate90_ARGB8888(&source, &target, quarters, black.as_ptr(), 0) };
 
     check(status, "turn")
+}
+
+pub fn check(status: isize, action: &str) -> io::Result<()> {
+    match status {
+        0 => Ok(()),
+        status => Err(io::Error::other(format!(
+            "could not {action} the picture, vImage error {status}"
+        ))),
+    }
 }
 
 pub fn to_rgb(pixels: &[u8], colors: &mut [u8], (width, height): (usize, usize)) -> io::Result<()> {

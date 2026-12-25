@@ -15,7 +15,7 @@ use crate::{
     },
     common::{
         device::{Device, Platform, State},
-        program::{failure, output_within},
+        program::bytes_within,
     },
 };
 
@@ -138,17 +138,13 @@ pub fn shell(serial: &str) -> io::Result<Command> {
 
 pub fn save_screenshot(serial: &str, path: &Path) -> io::Result<()> {
     let mut command = adb_command(&sdk()?, serial, &["exec-out", "screencap", "-p"]);
-    let output = output_within(&mut command, ANSWER_WAIT_MAX)?;
+    let picture = bytes_within(&mut command, ANSWER_WAIT_MAX)?;
 
-    if !output.status.success() {
-        return Err(failure("adb", output.status, &output.stderr));
+    if picture.starts_with(PNG) {
+        fs::write(path, picture)
+    } else {
+        Err(io::Error::other("Android sent no picture"))
     }
-
-    if !output.stdout.starts_with(PNG) {
-        return Err(io::Error::other("Android sent no picture"));
-    }
-
-    fs::write(path, output.stdout)
 }
 
 pub fn switch_appearance(serial: &str) -> io::Result<()> {

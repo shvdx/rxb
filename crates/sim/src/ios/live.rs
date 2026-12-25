@@ -7,7 +7,7 @@ use std::{
 
 use crate::{
     common::{turn::Turn, typist::Clipboard},
-    ios::simctl::{simctl, simctl_error, start_error},
+    ios::simctl::{output_of, simctl, simctl_command, start_error, xcrun_error},
 };
 
 const US_LANGUAGES: [&str; 6] = ["en", "en_US", "en_AU", "en_CA", "en_IN", "en_NZ"];
@@ -24,8 +24,7 @@ pub fn clipboard(udid: &str) -> Clipboard {
 }
 
 fn set_clipboard(udid: &str, text: &str) -> io::Result<()> {
-    let mut child = Command::new("xcrun")
-        .args(["simctl", "pbcopy", udid])
+    let mut child = simctl_command(&["pbcopy", udid])
         .env_remove("LC_ALL")
         .env("LC_CTYPE", "UTF-8")
         .stdin(Stdio::piped())
@@ -43,7 +42,7 @@ fn set_clipboard(udid: &str, text: &str) -> io::Result<()> {
     if output.status.success() {
         written
     } else {
-        Err(simctl_error("simctl", &output))
+        Err(xcrun_error("simctl", &output))
     }
 }
 
@@ -109,18 +108,13 @@ fn parse_turn(text: &str) -> io::Result<Turn> {
 }
 
 pub fn rotate_right(udid: &str) -> io::Result<()> {
-    let output = Command::new("xcrun")
+    let mut command = Command::new("xcrun");
+    command
         .args(["devicectl", "device", "orientation", "rotate", "right"])
         .args(["--quiet", "--timeout", "5", "--device", udid])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(start_error)?;
+        .stdin(Stdio::null());
 
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(simctl_error("devicectl", &output))
-    }
+    output_of("devicectl", &mut command).map(drop)
 }
 
 #[cfg(test)]
