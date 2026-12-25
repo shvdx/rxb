@@ -1,7 +1,8 @@
-use std::sync::{
-    RwLock,
-    atomic::{AtomicBool, Ordering},
-};
+mod events;
+
+pub use events::Events;
+
+use std::sync::RwLock;
 
 use ratatui::style::{Color, Style};
 
@@ -73,21 +74,11 @@ const FALLBACK: Tints = Tints {
 };
 
 static TINTS: RwLock<Tints> = RwLock::new(FALLBACK);
-static ANSWERS: AtomicBool = AtomicBool::new(false);
 
 pub fn load() {
     if let Some(fresh) = query() {
         *TINTS.write().expect("tints lock") = fresh;
-        ANSWERS.store(true, Ordering::Relaxed);
     }
-}
-
-pub fn reload() -> bool {
-    if !ANSWERS.load(Ordering::Relaxed) {
-        return false;
-    }
-
-    query().is_some_and(replace)
 }
 
 pub fn update(reply: &str) -> bool {

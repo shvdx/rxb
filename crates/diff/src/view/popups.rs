@@ -162,7 +162,9 @@ fn run_command(terminal: &mut DefaultTerminal, state: &mut State) -> io::Result<
             Some(format!("command history not saved: {err}"))
         }
     };
-    let ended = suspend(terminal, Some(&line), || diff::shell(&line))?;
+    let ended = suspend(terminal, &mut state.events, Some(&line), || {
+        diff::shell(&line)
+    })?;
     let note = ending(&ended);
 
     state.notice = Some(match unsaved {

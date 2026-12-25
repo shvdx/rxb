@@ -32,7 +32,7 @@ use ratatui::{
     buffer::CellWidth,
     crossterm::{
         event::{
-            self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
+            DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
             KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
         },
         execute,
@@ -46,6 +46,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, BorderType, Borders},
 };
+use theme::Events;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
@@ -436,6 +437,8 @@ enum Spot {
 }
 
 struct State {
+    events: Events,
+
     work: Screen,
     opened: Option<Screen>,
     tab: Tab,
@@ -480,6 +483,8 @@ impl State {
         };
 
         State {
+            events: Events::default(),
+
             work: Screen::new(patch),
             opened: None,
             tab,
@@ -545,9 +550,6 @@ pub fn run(
     release_mouse_on_panic();
 
     let mut terminal = ratatui::init();
-
-    palette::load();
-
     let patch = Patch::work(work);
     let result = event_loop(&mut terminal, tab, patch, commits, branches, job, opening);
     let released = mouse(false);
@@ -576,6 +578,10 @@ fn event_loop(
     opening: Opening,
 ) -> io::Result<()> {
     let mut state = State::new(tab, patch, commits, branches, job);
+
+    execute!(io::stdout(), Clear(ClearType::All))?;
+    state.events = Events::start()?;
+
     let mut stamp = None;
     let mut input_at = Instant::now();
     let mut checked_at = Instant::now();
@@ -607,15 +613,15 @@ fn event_loop(
             continue;
         }
 
-        if !event::poll(tick_of(&state))? {
-            on_idle(&mut state, &mut stamp, input_at, &mut checked_at);
+        let Some(event) = state.events.next(tick_of(&state))? else {
+            on_idle(&mut state, &mut stamp, input_at, &mut checked_at)?;
             continue;
-        }
+        };
 
         input_at = Instant::now();
 
-        let key = match event::read()? {
-            Event::Key(key) => key,
+        let key = match event {
+            Event::Key(key) if key.kind == KeyEventKind::Press => key,
             Event::Mouse(event) => {
                 on_mouse(&mut state, &layout, event)?;
                 continue;
@@ -623,16 +629,12 @@ fn event_loop(
             _ => continue,
         };
 
-        if key.kind != KeyEventKind::Press {
-            continue;
-        }
-
         if let Flow::Quit = on_key(terminal, &mut state, &layout, key)? {
-            return Ok(());
+            break;
         }
     }
 
-    Ok(())
+    state.events.settle()
 }
 
 fn finish_job(state: &mut State) -> io::Result<()> {
@@ -712,9 +714,9 @@ fn on_idle(
     stamp: &mut Option<u64>,
     input_at: Instant,
     checked_at: &mut Instant,
-) {
-    if state.job.is_none() {
-        palette::reload();
+) -> io::Result<()> {
+    if !is_waiting(state) {
+        state.events.ask_again()?;
     }
 
     if !state.prs_only
@@ -725,6 +727,8 @@ fn on_idle(
         *checked_at = Instant::now();
         reload_if_changed(state, stamp);
     }
+
+    Ok(())
 }
 
 fn drain_job(running: &mut Job, mut popup: Option<&mut Output>) -> Option<io::Result<ExitStatus>> {
@@ -1238,11 +1242,15 @@ fn row_id(entry: &Entry, branches: &[Branch]) -> (usize, String, Option<String>)
 }
 
 fn tick_of(state: &State) -> Duration {
-    if state.job.is_some() || state.pulls.is_loading() {
+    if is_waiting(state) {
         Duration::from_millis(100)
     } else {
         IDLE_TICK
     }
+}
+
+fn is_waiting(state: &State) -> bool {
+    state.job.is_some() || state.pulls.is_loading()
 }
 
 fn reload_if_changed(state: &mut State, stamp: &mut Option<u64>) {
@@ -1335,6 +1343,7 @@ fn mouse(capture: bool) -> io::Result<()> {
 
 fn suspend<F>(
     terminal: &mut DefaultTerminal,
+    events: &mut Events,
     title: Option<&str>,
     run: F,
 ) -> io::Result<io::Result<ExitStatus>>
@@ -1343,6 +1352,7 @@ where
 {
     let mut out = io::stdout();
 
+    events.settle()?;
     execute!(out, DisableMouseCapture, LeaveAlternateScreen)?;
     disable_raw_mode()?;
 
@@ -1357,7 +1367,7 @@ where
     if title.is_some() {
         write!(out, "\n[{}] press any key to return", ending(&ended))?;
         out.flush()?;
-        wait_key()?;
+        wait_key(events)?;
         write!(out, "\r\n")?;
     }
 
@@ -1375,10 +1385,9 @@ fn ending(ended: &io::Result<ExitStatus>) -> String {
     }
 }
 
-fn wait_key() -> io::Result<()> {
+fn wait_key(events: &mut Events) -> io::Result<()> {
     while !signals::is_asked_to_end() {
-        if event::poll(IDLE_TICK)?
-            && let Event::Key(key) = event::read()?
+        if let Some(Event::Key(key)) = events.next(IDLE_TICK)?
             && key.kind == KeyEventKind::Press
         {
             return Ok(());

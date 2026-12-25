@@ -1,5 +1,4 @@
 mod draw;
-mod events;
 mod keys;
 
 use std::{
@@ -37,7 +36,7 @@ use crate::{
 };
 
 use draw::{draw, named_state};
-use events::Events;
+use theme::Events;
 
 const REFRESH: Duration = Duration::from_secs(1);
 

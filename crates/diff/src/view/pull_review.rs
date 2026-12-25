@@ -140,7 +140,11 @@ pub fn span_label(span: &LineSpan) -> String {
     }
 }
 
-pub fn write_text(terminal: &mut DefaultTerminal, template: &str) -> io::Result<Written> {
+pub fn write_text(
+    terminal: &mut DefaultTerminal,
+    events: &mut Events,
+    template: &str,
+) -> io::Result<Written> {
     let stopped = |why: String| Written::Stopped(Synced::Notice(format!("nothing sent, {why}")));
 
     let file = match template_file(template) {
@@ -149,7 +153,7 @@ pub fn write_text(terminal: &mut DefaultTerminal, template: &str) -> io::Result<
     };
 
     let path = file.path().to_string_lossy();
-    let ended = suspend(terminal, None, || diff::edit(&path, Some(1)))?;
+    let ended = suspend(terminal, events, None, || diff::edit(&path, Some(1)))?;
 
     mouse(true)?;
 

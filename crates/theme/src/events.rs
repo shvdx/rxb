@@ -1,4 +1,5 @@
 use std::{
+    collections::VecDeque,
     io::{self, Write},
     mem,
     time::{Duration, Instant},
@@ -8,6 +9,8 @@ use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
 
 const FIRST_WAIT_MAX: Duration = Duration::from_millis(200);
 const ANSWER_WAIT_MAX: Duration = Duration::from_secs(1);
+const LATE_ANSWER_MAX: Duration = Duration::from_secs(10);
+const HOLD_MAX: Duration = Duration::from_millis(100);
 
 const ANSWER_LENGTH_MAX: usize = 64;
 const ANSWER_LETTERS: &str = "0123456789abcdefABCDEF;rgb:/";
@@ -18,7 +21,8 @@ pub struct Events {
     asked_at: Option<Instant>,
     has_answers: bool,
     is_after_esc: bool,
-    early: Option<Event>,
+    early: VecDeque<Event>,
+    held: Option<(KeyEvent, Instant)>,
 
     answer: Option<String>,
     answers: String,
@@ -31,7 +35,10 @@ impl Events {
 
         if cfg!(unix) {
             events.ask()?;
-            events.early = events.next(FIRST_WAIT_MAX)?;
+
+            if let Some(event) = events.next(FIRST_WAIT_MAX)? {
+                events.early.push_front(event);
+            }
         }
 
         Ok(events)
@@ -50,37 +57,56 @@ impl Events {
         self.answers.clear();
 
         let mut out = io::stdout();
-        out.write_all(theme::ASK_COLORS.as_bytes())?;
+        out.write_all(crate::ASK_COLORS.as_bytes())?;
         out.flush()
     }
 
     pub fn next(&mut self, wait: Duration) -> io::Result<Option<Event>> {
-        if let Some(event) = self.early.take() {
+        if let Some(event) = self.early.pop_front() {
             return Ok(Some(event));
         }
 
         let started_at = Instant::now();
 
-        while event::poll(wait.saturating_sub(started_at.elapsed()))? {
+        while event::poll(self.wait_left(wait, started_at))? {
             let event = event::read()?;
 
-            let is_answer = match &event {
-                Event::Key(key) => self.take(*key),
-                _ => false,
+            let Event::Key(key) = event else {
+                return Ok(Some(event));
             };
 
-            if !is_answer {
-                return Ok(Some(event));
+            if !self.take(key) {
+                let Some(held) = self.release() else {
+                    return Ok(Some(event));
+                };
+
+                self.early.push_back(event);
+                return Ok(Some(held));
             }
 
             if let Some(reply) = self.reply.take()
-                && theme::update(&reply)
+                && crate::update(&reply)
             {
                 return Ok(None);
             }
         }
 
-        Ok(None)
+        Ok(self.release())
+    }
+
+    fn wait_left(&self, wait: Duration, started_at: Instant) -> Duration {
+        match self.held {
+            Some((_, held_at)) => HOLD_MAX.saturating_sub(held_at.elapsed()),
+            None => wait.saturating_sub(started_at.elapsed()),
+        }
+    }
+
+    fn release(&mut self) -> Option<Event> {
+        let (key, _) = self.held.take()?;
+
+        self.answer = None;
+
+        Some(Event::Key(key))
     }
 
     pub fn settle(&mut self) -> io::Result<()> {
@@ -96,6 +122,8 @@ impl Events {
             }
         }
 
+        self.release();
+
         Ok(())
     }
 
@@ -105,22 +133,30 @@ impl Events {
 
         let Some(answer) = &mut self.answer else {
             let has_esc = is_after_esc || key.modifiers.contains(KeyModifiers::ALT);
-            let is_start = has_esc && key.code == KeyCode::Char(']') && self.asked_at.is_some();
+            let is_due = self
+                .asked_at
+                .is_some_and(|asked_at| asked_at.elapsed() < LATE_ANSWER_MAX);
+            let is_start = has_esc && key.code == KeyCode::Char(']') && is_due;
 
             if is_start {
                 self.answer = Some(String::new());
+                self.held = Some((key, Instant::now()));
             }
 
             return is_start;
         };
 
         let is_bell = key == KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL);
+        let has_begun = !answer.is_empty();
 
         match key.code {
-            KeyCode::Esc => {}
-            KeyCode::Char('\\') => self.end_answer(),
-            _ if is_bell => self.end_answer(),
-            KeyCode::Char(letter) if continues(answer, letter) => answer.push(letter),
+            KeyCode::Esc if has_begun => {}
+            KeyCode::Char('\\') if has_begun => self.end_answer(),
+            _ if is_bell && has_begun => self.end_answer(),
+            KeyCode::Char(letter) if continues(answer, letter) => {
+                answer.push(letter);
+                self.held = None;
+            }
             _ => {
                 self.answer = None;
                 return false;
@@ -214,16 +250,31 @@ mod tests {
     }
 
     #[test]
-    fn typed_keys_are_kept() {
-        let mut events = asked();
-        let keys = [alt(']')].into_iter().chain(letters("r1"));
-        assert_eq!(
-            untaken(&mut events, keys),
-            ['r', '1'].map(KeyCode::Char),
-            "only `]` is lost when no answer follows"
-        );
+    fn a_bracket_typed_by_hand_comes_back() {
+        for key in [KeyCode::Char('r'), KeyCode::Char(']'), KeyCode::Esc] {
+            let mut events = asked();
+            let bracket = KeyEvent::from(KeyCode::Char(']'));
 
-        let keys = [alt(']')].into_iter().chain(letters("4;5"));
-        assert_eq!(untaken(&mut Events::default(), keys).len(), 4);
+            assert!(!events.take(KeyCode::Esc.into()));
+            assert!(events.take(bracket));
+            assert!(!events.take(key.into()));
+
+            assert_eq!(events.release(), Some(Event::Key(bracket)));
+            assert!(events.answer.is_none());
+        }
+    }
+
+    #[test]
+    fn a_bracket_is_only_held_while_an_answer_is_due() {
+        let keys = || [alt(']')].into_iter().chain(letters("4;5"));
+        let late = Instant::now().checked_sub(LATE_ANSWER_MAX);
+        let mut events = Events {
+            asked_at: Some(late.expect("the clock runs long enough")),
+            ..Events::default()
+        };
+
+        assert_eq!(untaken(&mut events, keys()).len(), 4);
+        assert_eq!(untaken(&mut Events::default(), keys()).len(), 4);
+        assert_eq!(untaken(&mut asked(), keys()).len(), 0);
     }
 }
