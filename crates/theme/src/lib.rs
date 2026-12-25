@@ -3,8 +3,10 @@ use std::sync::RwLock;
 use ratatui::style::{Color, Style};
 
 mod events;
+mod signals;
 
 pub use events::Events;
+pub use signals::{is_asked_to_end, watch_end};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tints {

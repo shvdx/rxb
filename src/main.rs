@@ -1,4 +1,4 @@
-use std::process;
+use std::{path::PathBuf, process};
 
 use clap::{Parser, Subcommand};
 
@@ -22,6 +22,9 @@ enum Commands {
         tab: diff::Tab,
         #[command(subcommand)]
         open: Option<DiffOpen>,
+    },
+    Open {
+        file: PathBuf,
     },
     Sim {
         #[command(subcommand)]
@@ -72,6 +75,7 @@ fn main() {
 
             diff::diff(tab, pr)
         }
+        Commands::Open { file } => open::run(&file),
         Commands::Sim { cmd } => sim::run(cmd),
         Commands::Task { cmd } => task::run(cmd),
         Commands::Rex {

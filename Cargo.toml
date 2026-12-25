@@ -5,7 +5,7 @@ edition = "2024"
 license-file = "LICENSE"
 
 [workspace]
-members = ["crates/diff", "crates/sim", "crates/task", "crates/text", "crates/theme"]
+members = ["crates/diff", "crates/open", "crates/sim", "crates/task", "crates/text", "crates/theme"]
 exclude = [".stream"]
 
 [workspace.dependencies]
@@ -19,6 +19,7 @@ unicode-width = "0.2.3"
 [dependencies]
 clap.workspace = true
 diff = { path = "crates/diff" }
+open = { path = "crates/open" }
 sim = { path = "crates/sim" }
 task = { path = "crates/task" }
 

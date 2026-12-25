@@ -1,0 +1,14 @@
+[package]
+name = "open"
+edition = "2024"
+license-file = "../../LICENSE"
+publish = false
+
+[dependencies]
+pulldown-cmark = { version = "0.13.6", default-features = false }
+ratatui.workspace = true
+text = { path = "../text" }
+theme = { path = "../theme" }
+
+[dev-dependencies]
+tempfile.workspace = true

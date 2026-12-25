@@ -1,0 +1,274 @@
+use std::ops::Range;
+
+use pulldown_cmark::HeadingLevel;
+use ratatui::{
+    style::Style,
+    text::{Line, Span},
+};
+
+use crate::markdown::Block;
+
+const TEXT_COLS_MAX: usize = 100;
+
+#[derive(Debug)]
+pub struct Row {
+    pub block: usize,
+    pub line: Line<'static>,
+}
+
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Place {
+    block: usize,
+    offset: usize,
+    count: usize,
+}
+
+pub fn rows(blocks: &[Block], cols: usize) -> Vec<Row> {
+    assert!(cols > 0);
+
+    let cols = cols.min(TEXT_COLS_MAX);
+    let mut out = Vec::new();
+
+    for (block, content) in blocks.iter().enumerate() {
+        let lines = match content {
+            Block::Heading { level, text } => heading(*level, text, cols),
+            Block::Paragraph(text) => wrap(text, cols),
+            Block::Rule => vec![rule(cols)],
+            Block::Source(source) => source_lines(source, cols),
+        };
+
+        assert!(!lines.is_empty());
+
+        out.extend(lines.into_iter().map(|line| Row { block, line }));
+
+        if block + 1 < blocks.len() {
+            out.push(Row {
+                block,
+                line: Line::default(),
+            });
+        }
+    }
+
+    out
+}
+
+fn heading(level: HeadingLevel, text: &[Span<'static>], cols: usize) -> Vec<Line<'static>> {
+    let style = match level {
+        HeadingLevel::H1 | HeadingLevel::H2 => Style::new().bold().magenta(),
+        _ => Style::new().bold(),
+    };
+
+    let text: Vec<Span> = text
+        .iter()
+        .map(|span| {
+            let own = Style {
+                fg: None,
+                ..span.style
+            };
+
+            Span::styled(span.content.clone(), style.patch(own))
+        })
+        .collect();
+
+    let mut lines = wrap(&text, cols);
+
+    if level == HeadingLevel::H1 {
+        lines.push(rule(cols));
+    }
+
+    lines
+}
+
+fn rule(cols: usize) -> Line<'static> {
+    Line::styled("─".repeat(cols), theme::rule())
+}
+
+fn source_lines(source: &str, cols: usize) -> Vec<Line<'static>> {
+    source
+        .split('\n')
+        .flat_map(|line| {
+            let line = text::printable(line, 0);
+
+            text::breaks(&line, cols)
+                .into_iter()
+                .map(|range| Line::from(line[range].to_owned()))
+                .collect::<Vec<Line>>()
+        })
+        .collect()
+}
+
+fn wrap(spans: &[Span<'static>], cols: usize) -> Vec<Line<'static>> {
+    let text: String = spans.iter().map(|span| span.content.as_ref()).collect();
+
+    cut(spans, &word_rows(&text, cols))
+}
+
+fn word_rows(text: &str, cols: usize) -> Vec<Range<usize>> {
+    assert!(cols > 0);
+
+    let mut out = Vec::new();
+    let mut line_start = 0;
+
+    for line in text.split('\n') {
+        let mut row = line_start..line_start;
+        let mut used = 0;
+        let mut word_start = line_start;
+
+        for word in line.split(' ') {
+            let word_end = word_start + word.len();
+            let more = text::text_cols(&text[row.end..word_end]);
+
+            if used + more <= cols {
+                row.end = word_end;
+                used += more;
+            } else {
+                if !row.is_empty() {
+                    out.push(row);
+                }
+
+                let mut parts = text::breaks(word, cols);
+                let last = parts.pop().expect("a word has at least one part");
+
+                out.extend(
+                    parts
+                        .into_iter()
+                        .map(|part| word_start + part.start..word_start + part.end),
+                );
+
+                used = text::text_cols(&word[last.clone()]);
+                row = word_start + last.start..word_end;
+            }
+
+            word_start = word_end + 1;
+        }
+
+        out.push(row);
+        line_start += line.len() + 1;
+    }
+
+    out
+}
+
+fn cut(spans: &[Span<'static>], rows: &[Range<usize>]) -> Vec<Line<'static>> {
+    let mut spans = spans.iter().peekable();
+    let mut span_start = 0;
+    let mut out = Vec::with_capacity(rows.len());
+
+    for row in rows {
+        let mut line = Vec::new();
+
+        while let Some(span) = spans.peek() {
+            let span_end = span_start + span.content.len();
+            let shown = row.start.max(span_start)..row.end.min(span_end);
+
+            if !shown.is_empty() {
+                let part = &span.content[shown.start - span_start..shown.end - span_start];
+                line.push(Span::styled(part.to_owned(), span.style));
+            }
+
+            if span_end > row.end {
+                break;
+            }
+
+            span_start = span_end;
+            spans.next();
+        }
+
+        out.push(Line::from(line));
+    }
+
+    out
+}
+
+impl Place {
+    pub fn at(top: usize, rows: &[Row]) -> Place {
+        let Some(row) = rows.get(top) else {
+            return Place::default();
+        };
+
+        let range = rows_of(rows, row.block);
+
+        Place {
+            block: row.block,
+            offset: top - range.start,
+            count: range.len(),
+        }
+    }
+
+    pub fn top(self, rows: &[Row]) -> usize {
+        let range = rows_of(rows, self.block);
+        let offset = self.offset * range.len();
+
+        range.start + offset.checked_div(self.count).unwrap_or(0)
+    }
+}
+
+fn rows_of(rows: &[Row], block: usize) -> Range<usize> {
+    let start = rows.partition_point(|row| row.block < block);
+    let end = rows.partition_point(|row| row.block <= block);
+
+    start..end
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::style::Stylize;
+
+    use super::*;
+    use crate::markdown::blocks;
+
+    fn shown(source: &str, cols: usize) -> Vec<String> {
+        rows(&blocks(source), cols)
+            .iter()
+            .map(|row| row.line.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn words_wrap_and_long_ones_are_split() {
+        assert_eq!(shown("one two three", 7), ["one two", "three"]);
+        assert_eq!(shown("a abcdefghij b", 4), ["a", "abcd", "efgh", "ij b"]);
+        assert_eq!(shown("one  \ntwo", 9), ["one", "two"]);
+        assert_eq!(shown("❤️❤️❤️ 漢字", 4), ["❤️❤️", "❤️", "漢字"]);
+        assert_eq!(shown("漢字", 1), ["漢", "字"]);
+    }
+
+    #[test]
+    fn styles_stay_on_their_words() {
+        let rows = rows(&blocks("one **two three** `four`"), 7);
+        let lines: Vec<Line> = rows.into_iter().map(|row| row.line).collect();
+
+        let expected = [
+            Line::from(vec!["one ".into(), "two".bold()]),
+            Line::from("three".bold()),
+            Line::from("four".yellow()),
+        ];
+
+        assert_eq!(lines, expected);
+    }
+
+    #[test]
+    fn blocks_are_apart_and_source_keeps_its_lines() {
+        assert_eq!(
+            shown("# a\n\n- b\n\n  c\n\n***", 3),
+            ["a", "───", "", "- b", "", "  c", "", "───"]
+        );
+    }
+
+    #[test]
+    fn a_new_width_keeps_the_place() {
+        let blocks = blocks("one two three four\n\nfive six seven eight\n\nnine");
+        let (wide, narrow) = (rows(&blocks, 40), rows(&blocks, 5));
+
+        let five = Place::at(2, &wide);
+        assert_eq!(narrow[five.top(&narrow)].line, "five".into());
+        assert_eq!(Place::at(0, &[]).top(&narrow), 0);
+
+        for top in 0..narrow.len() {
+            let place = Place::at(top, &narrow);
+
+            assert_eq!(wide[place.top(&wide)].block, narrow[top].block);
+            assert_eq!(place.top(&narrow), top);
+        }
+    }
+}
