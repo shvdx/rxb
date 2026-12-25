@@ -1,9 +1,6 @@
 use super::*;
 
-use std::{
-    ops::Range,
-    sync::mpsc::{Receiver, TryRecvError},
-};
+use std::{ops::Range, sync::mpsc::Receiver};
 
 use crate::gh::{self, Posted, Thread, ThreadAct};
 
@@ -20,7 +17,7 @@ pub struct Acting {
     pub started: &'static str,
     done: &'static str,
     failed: &'static str,
-    text: Option<String>,
+    body: String,
     receiver: Receiver<Posted<Vec<Thread>>>,
 }
 
@@ -53,9 +50,9 @@ pub fn acting(number: u32, thread: &Thread, act: ThreadAct) -> Acting {
             "thread not unresolved",
         ),
     };
-    let text = match &act {
-        ThreadAct::Reply(body) => Some(body.clone()),
-        ThreadAct::Resolve | ThreadAct::Unresolve => None,
+    let body = match &act {
+        ThreadAct::Reply(body) => body.clone(),
+        ThreadAct::Resolve | ThreadAct::Unresolve => String::new(),
     };
     let receiver = gh::act_on_thread(diff::root(), number, thread.id.clone(), act);
 
@@ -64,20 +61,15 @@ pub fn acting(number: u32, thread: &Thread, act: ThreadAct) -> Acting {
         started,
         done,
         failed,
-        text,
+        body,
         receiver,
     }
 }
 
 pub fn sync_acting(acting: &mut Option<Acting>, threads: &mut Vec<Thread>) -> Option<Synced> {
-    let running = acting.as_ref()?;
-    let acted = match running.receiver.try_recv() {
-        Ok(acted) => acted,
-        Err(TryRecvError::Empty) => return None,
-        Err(TryRecvError::Disconnected) => Err(io::Error::other("gh stopped")),
-    };
+    let acted = gh::answer(&acting.as_ref()?.receiver)?;
     let Acting {
-        done, failed, text, ..
+        done, failed, body, ..
     } = acting.take().expect("acting is running");
 
     Some(match acted {
@@ -86,7 +78,7 @@ pub fn sync_acting(acting: &mut Option<Acting>, threads: &mut Vec<Thread>) -> Op
             Synced::Notice(done.to_owned())
         }
         Ok(Err(err)) => Synced::Notice(stale(done, &err)),
-        Err(err) => not_sent(failed, &err, text.as_deref().unwrap_or_default()),
+        Err(err) => not_sent(failed, &err, &body),
     })
 }
 
@@ -387,7 +379,7 @@ mod tests {
             started: "resolving the thread",
             done: "thread resolved",
             failed: "thread not resolved",
-            text: None,
+            body: String::new(),
             receiver,
         });
 
@@ -409,7 +401,7 @@ mod tests {
             started: "sending the reply",
             done: "reply sent",
             failed: "reply not sent",
-            text: None,
+            body: String::new(),
             receiver,
         });
         sender

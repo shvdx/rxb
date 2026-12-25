@@ -5,7 +5,7 @@ use std::{
     process::{Command, Stdio},
     sync::{
         OnceLock,
-        mpsc::{self, Receiver},
+        mpsc::{self, Receiver, TryRecvError},
     },
     thread,
     time::{SystemTime, UNIX_EPOCH},
@@ -369,6 +369,14 @@ fn background<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> R
     thread::spawn(move || _ = sender.send(work()));
 
     receiver
+}
+
+pub fn answer<T>(receiver: &Receiver<io::Result<T>>) -> Option<io::Result<T>> {
+    match receiver.try_recv() {
+        Ok(answer) => Some(answer),
+        Err(TryRecvError::Empty) => None,
+        Err(TryRecvError::Disconnected) => Some(Err(io::Error::other("gh stopped"))),
+    }
 }
 
 fn page_of(root: &Path, state: PrState, after: Option<String>) -> io::Result<PrPage> {

@@ -1,6 +1,6 @@
 use super::*;
 
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::Receiver;
 
 use crate::gh::{self, Checks, PRS_MAX, PRS_PAGE, Pr, PrPage, PrState, ThreadAct};
 
@@ -223,13 +223,11 @@ pub fn sync_pulls(pulls: &mut Pulls, tab: Tab) -> Option<Synced> {
 
             pulls.load = Load::Running(gh::load(diff::root(), wanted));
         }
-        Load::Running(receiver) => match receiver.try_recv() {
-            Ok(loaded) => listed = land_pulls(pulls, loaded),
-            Err(TryRecvError::Empty) => {}
-            Err(TryRecvError::Disconnected) => {
-                listed = land_pulls(pulls, Err(io::Error::other("gh stopped")));
+        Load::Running(receiver) => {
+            if let Some(loaded) = gh::answer(receiver) {
+                listed = land_pulls(pulls, loaded);
             }
-        },
+        }
         Load::Idle | Load::Done => {}
     }
 
@@ -656,45 +654,47 @@ pub fn prs_key(
     key: KeyEvent,
     height: usize,
 ) -> io::Result<bool> {
-    let code = key.code;
-
-    if let Some(opened) = state.pulls.opened.as_mut() {
-        if key.modifiers.contains(KeyModifiers::CONTROL) {
-            return Ok(!opened.in_files());
-        }
-
-        if code == KeyCode::Esc && !state.find.is_empty() && opened.in_files() {
-            return Ok(false);
-        }
-
-        return match pull_key(opened, code) {
-            PullFlow::Close => {
-                match opened.sending() {
-                    Some(_) => state.notice = Some("esc works once this is done".to_owned()),
-                    None => state.pulls.opened = None,
-                }
-
-                Ok(true)
-            }
-            PullFlow::Done => Ok(true),
-            PullFlow::Screen => Ok(false),
-            flow => {
-                match pull_effect(terminal, opened, flow)? {
-                    Synced::Notice(text) => state.notice = Some(text),
-                    Synced::Failed { title, text } => show_failure(state, title, text)?,
-                }
-
-                Ok(true)
-            }
-        };
+    if state.pulls.opened.is_some() {
+        return opened_key(terminal, state, key);
     }
 
-    if code == KeyCode::Char('/') && state.pulls.side == Side::List {
+    if key.code == KeyCode::Char('/') && state.pulls.side == Side::List {
         open_prompt(state, Target::Pulls, state.work.nav);
         return Ok(true);
     }
 
-    pulls_key(&mut state.pulls, code, height, &mut state.find);
+    pulls_key(&mut state.pulls, key.code, height, &mut state.find);
+
+    Ok(true)
+}
+
+fn opened_key(
+    terminal: &mut DefaultTerminal,
+    state: &mut State,
+    key: KeyEvent,
+) -> io::Result<bool> {
+    let opened = state.pulls.opened.as_mut().expect("a pull request is open");
+
+    if key.modifiers.contains(KeyModifiers::CONTROL) {
+        return Ok(!opened.in_files());
+    }
+
+    if key.code == KeyCode::Esc && !state.find.is_empty() && opened.in_files() {
+        return Ok(false);
+    }
+
+    match pull_key(opened, key.code) {
+        PullFlow::Screen => return Ok(false),
+        PullFlow::Done => {}
+        PullFlow::Close if opened.sending().is_some() => {
+            state.notice = Some("esc works once this is done".to_owned());
+        }
+        PullFlow::Close => state.pulls.opened = None,
+        flow => match pull_effect(terminal, opened, flow)? {
+            Synced::Notice(text) => state.notice = Some(text),
+            Synced::Failed { title, text } => show_failure(state, title, text)?,
+        },
+    }
 
     Ok(true)
 }
@@ -704,69 +704,60 @@ fn pull_effect(
     opened: &mut Opened,
     flow: PullFlow,
 ) -> io::Result<Synced> {
-    let template = match &flow {
+    let Some(template) = template_of(opened, &flow) else {
+        return Ok(effect_without_text(opened, flow));
+    };
+
+    Ok(match write_text(terminal, &template)? {
+        Written::Text(body) => effect_with_text(opened, flow, body),
+        Written::Stopped(why) => why,
+    })
+}
+
+fn template_of(opened: &Opened, flow: &PullFlow) -> Option<String> {
+    match flow {
         PullFlow::Comment(_, template)
         | PullFlow::Reply(_, template)
         | PullFlow::Converse(template) => Some(template.clone()),
-        PullFlow::Review(event) => opened
-            .asks_summary(*event)
-            .then(|| opened.review_template(*event)),
-        _ => None,
-    };
-    let written = match template {
-        Some(template) => write_text(terminal, &template)?,
-        None => Written::Text(String::new()),
-    };
-    let body = match written {
-        Written::Text(body) => body,
-        Written::Stopped(why) => return Ok(why),
-    };
-
-    Ok(Synced::Notice(match flow {
-        PullFlow::Notice(text) => text,
-        PullFlow::Copy(link) => match copy(&link) {
-            Ok(()) => "copied the link".to_owned(),
-            Err(err) => failure(&err),
-        },
-        PullFlow::Open(url) => opened_in_browser(&url),
-        PullFlow::Review(event) => return Ok(opened.send_review(event, &body)),
-        PullFlow::Comment(..) | PullFlow::Converse(_) if body.is_empty() => {
-            "comment discarded".to_owned()
+        PullFlow::Review(event) if opened.asks_summary(*event) => {
+            Some(opened.review_template(*event))
         }
-        PullFlow::Reply(..) if body.is_empty() => "reply discarded".to_owned(),
+        _ => None,
+    }
+}
+
+fn effect_with_text(opened: &mut Opened, flow: PullFlow, body: String) -> Synced {
+    match flow {
+        PullFlow::Review(event) => opened.send_review(event, &body),
+        PullFlow::Reply(..) if body.is_empty() => Synced::Notice("reply discarded".to_owned()),
+        _ if body.is_empty() => Synced::Notice("comment discarded".to_owned()),
+        PullFlow::Reply(index, _) => match opened.act(index, ThreadAct::Reply(body.clone())) {
+            Ok(notice) => Synced::Notice(notice),
+            Err(err) => not_sent("reply not sent", &err, &body),
+        },
+        PullFlow::Converse(_) => Synced::Notice(opened.converse(body)),
         PullFlow::Comment(span, _) => {
             let label = span_label(&span);
 
-            match opened.add_draft(span, body) {
+            Synced::Notice(match opened.add_draft(span, body) {
                 Ok(count) => format!("pending comment on {label} · {count} pending"),
                 Err(err) => failure(&err),
-            }
+            })
         }
-        PullFlow::Reply(index, _) => {
-            let started = opened.act(index, ThreadAct::Reply(body.clone()));
-
-            return Ok(started_or_kept(started, &body));
-        }
-        PullFlow::Converse(_) => {
-            let started = opened.converse(body.clone());
-
-            return Ok(started_or_kept(started, &body));
-        }
-        PullFlow::Close
-        | PullFlow::Done
-        | PullFlow::Screen
-        | PullFlow::Act(..)
-        | PullFlow::Jump(_)
-        | PullFlow::Delete(_) => {
-            unreachable!("prs_key and pull_key handle these themselves")
-        }
-    }))
+        _ => unreachable!("only these flows have a template"),
+    }
 }
 
-fn started_or_kept(started: io::Result<String>, body: &str) -> Synced {
-    match started {
-        Ok(notice) => Synced::Notice(notice),
-        Err(err) => not_sent("nothing sent", &err, body),
+fn effect_without_text(opened: &mut Opened, flow: PullFlow) -> Synced {
+    match flow {
+        PullFlow::Review(event) => opened.send_review(event, ""),
+        PullFlow::Open(url) => Synced::Notice(opened_in_browser(&url)),
+        PullFlow::Copy(link) => Synced::Notice(match copy(&link) {
+            Ok(()) => "copied the link".to_owned(),
+            Err(err) => failure(&err),
+        }),
+        PullFlow::Notice(text) => Synced::Notice(text),
+        _ => unreachable!("opened_key and pull_key handle the other flows"),
     }
 }
 

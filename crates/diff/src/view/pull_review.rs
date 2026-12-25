@@ -1,14 +1,15 @@
 use super::*;
 
-use std::{io::Write, sync::mpsc::Receiver};
+use std::io::Write;
 
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 
-use crate::review::{self, Draft, Side};
+use crate::review::{self, Side};
 
 pub const COMMENT_HEAD: &str =
     "# Lines starting with # are dropped; an empty comment is discarded.";
+
 const REVIEW_PICK: &str = " c comment · a approve · r request changes · esc cancel ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,12 +29,6 @@ pub enum ReviewAsk {
 pub enum Written {
     Text(String),
     Stopped(Synced),
-}
-
-pub struct Submitting {
-    pub receiver: Receiver<io::Result<()>>,
-    pub body: String,
-    pub sent: Vec<Draft>,
 }
 
 pub fn permalink(base: &str, screen: &Screen) -> Option<String> {
@@ -145,13 +140,11 @@ pub fn span_label(span: &LineSpan) -> String {
 }
 
 pub fn write_text(terminal: &mut DefaultTerminal, template: &str) -> io::Result<Written> {
+    let stopped = |why: String| Written::Stopped(Synced::Notice(format!("nothing sent, {why}")));
+
     let file = match template_file(template) {
         Ok(file) => file,
-        Err(err) => {
-            let text = format!("nothing sent, no file for the editor: {err}");
-
-            return Ok(Written::Stopped(Synced::Notice(text)));
-        }
+        Err(err) => return Ok(stopped(format!("no file for the editor: {err}"))),
     };
 
     let path = file.path().to_string_lossy();
@@ -160,18 +153,12 @@ pub fn write_text(terminal: &mut DefaultTerminal, template: &str) -> io::Result<
     mouse(true)?;
 
     if !ended.as_ref().is_ok_and(ExitStatus::success) {
-        let text = format!("nothing sent, the editor failed: {}", ending(&ended));
-
-        return Ok(Written::Stopped(Synced::Notice(text)));
+        return Ok(stopped(format!("the editor failed: {}", ending(&ended))));
     }
 
     Ok(match fs::read(file.path()) {
         Ok(bytes) => written(bytes),
-        Err(err) => {
-            let text = format!("nothing sent, the text is unreadable: {err}");
-
-            Written::Stopped(Synced::Notice(text))
-        }
+        Err(err) => stopped(format!("the text is unreadable: {err}")),
     })
 }
 

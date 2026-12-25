@@ -1,6 +1,6 @@
 use super::*;
 
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::Receiver;
 
 use crate::gh::{self, Finish};
 
@@ -56,12 +56,7 @@ pub fn finishing(number: u32, finish: Finish) -> Finishing {
 }
 
 pub fn sync_finishing(finishing: &mut Option<Finishing>) -> Option<Result<String, Synced>> {
-    let running = finishing.as_ref()?;
-    let sent = match running.receiver.try_recv() {
-        Ok(sent) => sent,
-        Err(TryRecvError::Empty) => return None,
-        Err(TryRecvError::Disconnected) => Err(io::Error::other("gh stopped")),
-    };
+    let sent = gh::answer(&finishing.as_ref()?.receiver)?;
     let Finishing { done, failed, .. } = finishing.take().expect("finishing is running");
 
     Some(match sent {
@@ -85,14 +80,6 @@ pub fn finish_question(ask: FinishAsk, number: u32, base: &str) -> String {
     };
 
     format!(" {question} enter confirms · esc cancels ")
-}
-
-pub fn draw_finish_ask(frame: &mut Frame, area: Rect, text: &str, number: u32) {
-    let width = (text.width() as u16 + 2).min(area.width);
-    let popup = centered(area, width, 3.min(area.height));
-    let inner = draw_popup(frame, popup, &format!("finish #{number}"));
-
-    frame.render_widget(Line::raw(text.to_owned()), inner);
 }
 
 #[cfg(test)]

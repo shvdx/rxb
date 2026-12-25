@@ -99,6 +99,14 @@ pub fn draw_popup(frame: &mut Frame, popup: Rect, title: &str) -> Rect {
     inner
 }
 
+pub fn draw_ask(frame: &mut Frame, area: Rect, title: &str, question: String) {
+    let width = (question.width() as u16 + 2).min(area.width);
+    let popup = centered(area, width, 3.min(area.height));
+    let inner = draw_popup(frame, popup, title);
+
+    frame.render_widget(Line::raw(question), inner);
+}
+
 pub fn command_key(
     terminal: &mut DefaultTerminal,
     state: &mut State,
