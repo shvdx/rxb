@@ -14,12 +14,12 @@ use crate::{
     input::Input,
     open_subs_note,
     page::Page,
+    style::{UNREAD_COLOR, color_of, state_name},
     text::{ago, pad, shorten, wrap},
     tree::{Branch, Columns, branches, group_name, root_count, title_note},
 };
 
 const TABS: [(Tab, &str); 2] = [(Tab::Open, "Open"), (Tab::Closed, "Closed")];
-pub const UNREAD_COLOR: Color = Color::Cyan;
 
 const LIST_ROWS_MIN: u16 = 8;
 const CHOICE_ROWS_MAX: usize = 8;
@@ -412,7 +412,7 @@ pub fn tab_line(view: &View) -> Line<'static> {
 pub fn summary(view: &View) -> String {
     if let Some(page) = &view.page {
         if let Some(sub) = page.picked_sub() {
-            let state = detail::state_name(sub.state);
+            let state = state_name(sub.state);
 
             return format!("{} › {} · {state}", page.task.id, sub.id);
         }
@@ -443,15 +443,5 @@ pub fn summary(view: &View) -> String {
 pub fn named_state(task: &Task, state: State) -> String {
     let note = open_subs_note(task, state).map_or(String::new(), |note| format!(", {note}"));
 
-    format!("{}{note}", detail::state_name(state))
-}
-
-pub fn color_of(state: State) -> Color {
-    match state {
-        State::Progress => Color::Yellow,
-        State::Todo => Color::Blue,
-        State::Backlog => Color::Magenta,
-        State::Review | State::Done => Color::Green,
-        State::Canceled | State::Duplicate => theme::tints().muted,
-    }
+    format!("{}{note}", state_name(state))
 }

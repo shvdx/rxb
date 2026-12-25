@@ -27,15 +27,15 @@ use crate::{
     add_comment, add_sub, add_task,
     author::login_name,
     db::{self, Project, State, Task},
-    detail, editor,
+    editor,
     input::Input,
     move_task,
     page::Page,
     rename_task, save_text, signals,
+    style::state_name,
     tree::{Branch, branches, subs_of, tree_order},
 };
 
-pub use draw::{UNREAD_COLOR, color_of};
 use draw::{draw, named_state};
 use events::Events;
 
@@ -126,7 +126,7 @@ impl Choice {
         match self {
             Choice::ShowAll => ("all", "every project"),
             Choice::Show(project) | Choice::AddTo(project) => (&project.key, &project.name),
-            Choice::CloseAs(state) => (detail::state_name(*state), ""),
+            Choice::CloseAs(state) => (state_name(*state), ""),
         }
     }
 }
@@ -193,18 +193,12 @@ fn event_loop(
     conn: &Connection,
     view: &mut View,
 ) -> io::Result<()> {
-    let mut events = Events::default();
-    let mut first = events.first()?;
+    let mut events = Events::start()?;
 
     while !signals::is_asked_to_end() {
         terminal.draw(|frame| draw(frame, view))?;
 
-        let next = match first.take() {
-            Some(event) => Some(event),
-            None => events.next(REFRESH)?,
-        };
-
-        let Some(event) = next else {
+        let Some(event) = events.next(REFRESH)? else {
             events.ask_again()?;
             view.refresh(conn);
             continue;
@@ -222,17 +216,17 @@ fn event_loop(
             continue;
         }
 
-        let after = view.on_key(conn, key);
-
-        if !matches!(after, After::Nothing) {
-            events.settle()?;
-        }
-
-        match after {
+        match view.on_key(conn, key) {
             After::Nothing => {}
-            After::EditPage => edit_page(terminal, conn, view)?,
-            After::Comment => write_comment(terminal, conn, view)?,
-            After::Quit => return Ok(()),
+            After::EditPage => {
+                events.settle()?;
+                edit_page(terminal, conn, view)?;
+            }
+            After::Comment => {
+                events.settle()?;
+                write_comment(terminal, conn, view)?;
+            }
+            After::Quit => break,
         }
     }
 
@@ -571,6 +565,12 @@ mod tests {
             .collect()
     }
 
+    fn titles(view: &View) -> Vec<&str> {
+        let titles = view.tasks.iter().map(|task| task.title.as_str());
+
+        titles.collect()
+    }
+
     #[test]
     fn the_cursor_follows_a_moved_task() {
         let conn = conn_with(&["Login", "A title that is too long"]);
@@ -664,14 +664,18 @@ mod tests {
         view.load(&conn).unwrap();
 
         let alt_gr = KeyModifiers::CONTROL | KeyModifiers::ALT;
-        press(&mut view, &conn, "abc");
-        view.on_key(
-            &conn,
+        let keys = [
             KeyEvent::new(KeyCode::Char('h'), KeyModifiers::CONTROL),
-        );
-        view.on_key(&conn, KeyEvent::new(KeyCode::Char('@'), alt_gr));
-        view.on_key(&conn, KeyEvent::new(KeyCode::Char('b'), alt_gr));
-        view.on_key(&conn, KeyCode::Enter.into());
+            KeyEvent::new(KeyCode::Char('@'), alt_gr),
+            KeyEvent::new(KeyCode::Char('b'), alt_gr),
+            KeyCode::Enter.into(),
+        ];
+
+        press(&mut view, &conn, "abc");
+
+        for key in keys {
+            view.on_key(&conn, key);
+        }
 
         assert_eq!(titles(&view), ["a", "b@"]);
     }
@@ -920,12 +924,6 @@ mod tests {
 
         press(&mut view, &conn, "J");
         assert_eq!(titles(&view), ["b", "a", "c"]);
-    }
-
-    fn titles(view: &View) -> Vec<&str> {
-        let titles = view.tasks.iter().map(|task| task.title.as_str());
-
-        titles.collect()
     }
 
     #[test]

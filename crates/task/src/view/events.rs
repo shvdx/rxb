@@ -18,6 +18,7 @@ pub struct Events {
     asked_at: Option<Instant>,
     has_answers: bool,
     is_after_esc: bool,
+    early: Option<Event>,
 
     answer: Option<String>,
     answers: String,
@@ -25,13 +26,15 @@ pub struct Events {
 }
 
 impl Events {
-    pub fn first(&mut self) -> io::Result<Option<Event>> {
-        if cfg!(not(unix)) {
-            return Ok(None);
+    pub fn start() -> io::Result<Events> {
+        let mut events = Events::default();
+
+        if cfg!(unix) {
+            events.ask()?;
+            events.early = events.next(FIRST_WAIT_MAX)?;
         }
 
-        self.ask()?;
-        self.next(FIRST_WAIT_MAX)
+        Ok(events)
     }
 
     pub fn ask_again(&mut self) -> io::Result<()> {
@@ -52,6 +55,10 @@ impl Events {
     }
 
     pub fn next(&mut self, wait: Duration) -> io::Result<Option<Event>> {
+        if let Some(event) = self.early.take() {
+            return Ok(Some(event));
+        }
+
         let started_at = Instant::now();
 
         while event::poll(wait.saturating_sub(started_at.elapsed()))? {

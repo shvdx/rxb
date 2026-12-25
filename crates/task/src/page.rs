@@ -8,10 +8,10 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::{
     db::{Activity, Entry, Task},
-    detail::{about_line, state_name},
+    detail::about_line,
+    style::{UNREAD_COLOR, color_of, state_name},
     text::{ago, shorten, wrap},
     tree::{sub_cells, subs_heading},
-    view::{UNREAD_COLOR, color_of},
 };
 
 const TEXT_WIDTH_MAX: usize = 100;

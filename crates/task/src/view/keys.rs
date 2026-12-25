@@ -213,26 +213,28 @@ impl View {
         match code {
             KeyCode::Esc => self.mode = Mode::List,
             KeyCode::Enter => match target.save(conn, input.text(), &self.author) {
-                Ok(id) => {
-                    self.mode = Mode::List;
-                    self.refresh(conn);
-
-                    if self.page.is_some() {
-                        return;
-                    }
-
-                    if !self.pick_id(&id) {
-                        self.search(conn, String::new());
-                    }
-
-                    if !self.pick_id(&id) {
-                        self.open_tab(conn, Tab::Open);
-                        self.pick_id(&id);
-                    }
-                }
+                Ok(id) => self.end_write(conn, &id),
                 Err(err) => self.fail(err),
             },
             _ => input.on_key(code),
+        }
+    }
+
+    fn end_write(&mut self, conn: &Connection, id: &str) {
+        self.mode = Mode::List;
+        self.refresh(conn);
+
+        if self.page.is_some() {
+            return;
+        }
+
+        if !self.pick_id(id) {
+            self.search(conn, String::new());
+        }
+
+        if !self.pick_id(id) {
+            self.open_tab(conn, Tab::Open);
+            self.pick_id(id);
         }
     }
 
