@@ -226,6 +226,12 @@ local function rows_of(phones)
   return running
 end
 
+local function booted_text(phones)
+  local running = only(phones, 'state', RUNNING)
+
+  return #running > 0 and #running .. ' booted' or nil
+end
+
 local function newest_id(phones, model)
   local newest
 
@@ -538,11 +544,16 @@ local function delete(ctx, system, stopped)
   end
 end
 
-local function pick_system()
-  return pick('Simulators', {
-    { id = 'android', title = SYSTEMS.android },
-    { id = 'ios', title = SYSTEMS.ios },
-  })
+local function pick_system(phones)
+  local items = {}
+
+  for _, id in ipairs { 'android', 'ios' } do
+    local detail = booted_text(only(phones, 'platform', { [id] = true }))
+
+    table.insert(items, { id = id, title = SYSTEMS[id], detail = detail })
+  end
+
+  return pick('Simulators', items)
 end
 
 local function pick_verb(system, phones, running, stopped)
@@ -552,11 +563,11 @@ local function pick_verb(system, phones, running, stopped)
   }
 
   if #phones > 0 then
-    table.insert(items, { id = 'open', title = 'Open' })
+    table.insert(items, { id = 'open', title = 'Open', detail = booted_text(phones) })
   end
 
   if #running > 0 then
-    local detail = #running == 1 and running[1].name or #running .. ' booted'
+    local detail = #running == 1 and running[1].name or booted_text(running)
 
     table.insert(items, { id = 'shutdown', title = 'Shut down', detail = detail })
   end
@@ -652,7 +663,7 @@ rex.action {
       return
     end
 
-    local system = args.system or pick_system()
+    local system = args.system or pick_system(loads.phones())
 
     while system ~= BACK do
       if act(ctx, system, loads, start) ~= BACK then
@@ -660,7 +671,7 @@ rex.action {
       end
 
       start = {}
-      system = pick_system()
+      system = pick_system(loads.phones())
     end
   end,
 }
