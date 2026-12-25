@@ -6,7 +6,7 @@ use ratatui::{
     text::{Line, Span},
 };
 
-use crate::markdown::{Block, Content, Lead};
+use crate::page::{Block, Content, Lead};
 
 const BAR: &str = "▎ ";
 

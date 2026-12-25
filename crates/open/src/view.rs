@@ -15,7 +15,7 @@ use ratatui::{
 use theme::{Events, Tints};
 
 use crate::{
-    markdown::Block,
+    page::Block,
     rows::{Place, Row, rows},
 };
 

@@ -1,67 +1,14 @@
 use std::iter::Peekable;
 
-use pulldown_cmark::{
-    BlockQuoteKind, CodeBlockKind, Event, HeadingLevel, OffsetIter, Options, Parser, Tag, TagEnd,
-};
-use ratatui::{
-    style::{Style, Stylize},
-    text::Span,
-};
+use pulldown_cmark::{Event, OffsetIter, Options, Parser, Tag, TagEnd};
+use ratatui::{style::Style, text::Span};
 
 use crate::{
-    code,
+    page::{Block, Content, Page},
     table::{Cell, Table},
 };
 
-const CODE_INDENT: usize = 2;
-const CODE_COLORED_MAX: usize = 256 * 1024;
-const LEADS_MAX: usize = 32;
-const BULLET: &str = "• ";
-
 type Events<'a> = Peekable<OffsetIter<'a>>;
-
-#[derive(Debug, PartialEq)]
-pub struct Block {
-    pub lead: Vec<Lead>,
-    pub content: Content,
-    pub gap: Option<usize>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum Lead {
-    Bar,
-    Mark(String),
-    Space(usize),
-}
-
-#[derive(Debug, PartialEq)]
-pub enum Content {
-    Heading {
-        level: HeadingLevel,
-        text: Vec<Span<'static>>,
-    },
-    Paragraph(Vec<Span<'static>>),
-    Code {
-        language: String,
-        lines: Vec<Vec<Span<'static>>>,
-    },
-    Table(Table),
-    Rule,
-    Source(String),
-}
-
-#[derive(Default)]
-struct Page {
-    blocks: Vec<Block>,
-    lead: Vec<Lead>,
-    lists: Vec<List>,
-    code_size: usize,
-}
-
-struct List {
-    number: Option<u64>,
-    is_loose: bool,
-}
 
 pub fn blocks(source: &str) -> Vec<Block> {
     let parser = Parser::new_ext(source, options());
@@ -85,13 +32,15 @@ pub fn blocks(source: &str) -> Vec<Block> {
                 page.add(Content::Heading { level, text });
             }
             Event::Start(Tag::Paragraph) => {
-                page.start_paragraph(&mut events);
+                page.loosen_list();
+
+                if let Some(is_done) = task_marker(&mut events) {
+                    page.mark_task(is_done);
+                }
+
                 page.add(Content::Paragraph(spans(&mut events)));
             }
-            Event::Start(Tag::List(number)) => page.lists.push(List {
-                number,
-                is_loose: false,
-            }),
+            Event::Start(Tag::List(number)) => page.start_list(number),
             Event::Start(Tag::Item) => page.start_item(),
             Event::Start(Tag::BlockQuote(kind)) => page.start_quote(kind),
             Event::Start(Tag::CodeBlock(kind)) => {
@@ -130,138 +79,12 @@ fn options() -> Options {
         | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
 }
 
-impl Page {
-    fn add(&mut self, content: Content) {
-        self.push(content, Some(self.depth()));
-    }
+fn task_marker(events: &mut Events) -> Option<bool> {
+    let marker = events.next_if(|(event, _)| matches!(event, Event::TaskListMarker(_)));
 
-    fn add_tight(&mut self, text: Vec<Span<'static>>) {
-        self.push(Content::Paragraph(text), None);
-    }
-
-    fn add_code(&mut self, kind: &CodeBlockKind, source: &str) {
-        let info = match kind {
-            CodeBlockKind::Fenced(info) => info.as_ref(),
-            CodeBlockKind::Indented => "",
-        };
-        let language = info.split([' ', '\t', ',', '{']).next().unwrap_or_default();
-
-        self.code_size += source.len();
-        let painted_as = if self.code_size <= CODE_COLORED_MAX {
-            language
-        } else {
-            ""
-        };
-
-        let content = Content::Code {
-            language: clean(language),
-            lines: code::painted(painted_as, source),
-        };
-        let gap = Some(self.depth());
-
-        self.lead.push(Lead::Space(CODE_INDENT));
-        self.push(content, gap);
-        self.lead.pop();
-    }
-
-    fn push(&mut self, content: Content, gap: Option<usize>) {
-        self.blocks.push(Block {
-            lead: self.lead[..self.depth()].to_vec(),
-            content,
-            gap,
-        });
-
-        for lead in &mut self.lead {
-            if let Lead::Mark(mark) = lead {
-                *lead = Lead::Space(text::text_cols(mark));
-            }
-        }
-    }
-
-    fn depth(&self) -> usize {
-        self.lead.len().min(LEADS_MAX)
-    }
-
-    fn start_paragraph(&mut self, events: &mut Events) {
-        if let Some(list) = self.lists.last_mut() {
-            list.is_loose = true;
-        }
-
-        let marker = events.next_if(|(event, _)| matches!(event, Event::TaskListMarker(_)));
-
-        if let Some((Event::TaskListMarker(is_done), _)) = marker {
-            self.mark_task(is_done);
-        }
-    }
-
-    fn start_item(&mut self) {
-        let list = self.lists.last_mut().expect("an item is in a list");
-
-        let mark = match &mut list.number {
-            Some(number) => {
-                let mark = format!("{number}. ");
-                *number = number.saturating_add(1);
-
-                mark
-            }
-            None => BULLET.to_owned(),
-        };
-
-        self.lead.push(Lead::Mark(mark));
-    }
-
-    fn mark_task(&mut self, is_done: bool) {
-        let Some(Lead::Mark(mark)) = self.lead.last_mut() else {
-            return;
-        };
-
-        if mark == BULLET {
-            mark.clear();
-        }
-
-        mark.push_str(if is_done { "☑ " } else { "☐ " });
-    }
-
-    fn start_quote(&mut self, kind: Option<BlockQuoteKind>) {
-        self.lead.push(Lead::Bar);
-
-        let label = match kind {
-            Some(BlockQuoteKind::Note) => "Note".blue(),
-            Some(BlockQuoteKind::Tip) => "Tip".green(),
-            Some(BlockQuoteKind::Important) => "Important".magenta(),
-            Some(BlockQuoteKind::Warning) => "Warning".yellow(),
-            Some(BlockQuoteKind::Caution) => "Caution".red(),
-            None => return,
-        };
-
-        self.add_tight(vec![label.bold()]);
-    }
-
-    fn leave(&mut self) {
-        if matches!(self.lead.last(), Some(Lead::Mark(_))) {
-            self.add_tight(Vec::new());
-        }
-
-        self.lead.pop();
-
-        let depth = self.depth();
-
-        if let Some(gap) = self.blocks.last_mut().and_then(|block| block.gap.as_mut()) {
-            *gap = depth.min(*gap);
-        }
-    }
-
-    fn end_list(&mut self) {
-        self.lists.pop();
-
-        let depth = self.depth();
-        let is_apart = self.lists.last().is_none_or(|list| list.is_loose);
-
-        if let Some(block) = self.blocks.last_mut()
-            && is_apart
-        {
-            block.gap.get_or_insert(depth);
-        }
+    match marker {
+        Some((Event::TaskListMarker(is_done), _)) => Some(is_done),
+        _ => None,
     }
 }
 
@@ -365,15 +188,17 @@ fn styled(tag: &Tag, style: Style) -> Style {
     }
 }
 
-fn clean(text: &str) -> String {
+pub fn clean(text: &str) -> String {
     text::printable(&text.replace('\n', " "), 0).into_owned()
 }
 
 #[cfg(test)]
 mod tests {
-    use pulldown_cmark::Alignment;
+    use pulldown_cmark::{Alignment, HeadingLevel};
+    use ratatui::style::Stylize;
 
     use super::*;
+    use crate::page::{CODE_COLORED_MAX, CODE_INDENT, LEADS_MAX, Lead};
 
     fn apart(content: Content) -> Block {
         Block {
