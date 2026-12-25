@@ -23,6 +23,15 @@ pub enum Platform {
     Android,
 }
 
+impl Platform {
+    pub fn label(self) -> &'static str {
+        match self {
+            Platform::Ios => "ios",
+            Platform::Android => "android",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum State {
     Shutdown,

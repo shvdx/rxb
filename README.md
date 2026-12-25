@@ -315,8 +315,8 @@ shows kitty graphics from shared memory, like [Rex](https://www.superlogical.com
 </p>
 
 ```sh
-rxb sim setup ios                # downloads iOS if it's missing and adds a simulator
-rxb sim setup ios "iPhone 17"    # the same, for a given model
+rxb sim setup ios                # downloads iOS if it's missing, asks for a model if there's none
+rxb sim setup ios "iPhone 17"    # adds this model
 rxb sim setup android            # the same for Android, with a choice of Pixels
 rxb sim ls                       # lists the simulators and their size, the running ones with an id
 rxb sim open "iPhone 17"         # shows its live screen, and boots it first if needed

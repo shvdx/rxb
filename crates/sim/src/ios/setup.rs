@@ -2,9 +2,9 @@ use std::io;
 
 use crate::{
     common::{
-        device::{self, Device},
+        device::{self, Device, Platform},
         prompt::{agrees, ask, index_in, print},
-        setup::{free_bytes, print_ready},
+        setup::{free_bytes, has_device, print_ready, print_set_up},
     },
     ios::simctl::{self, Model, Runtime},
 };
@@ -41,6 +41,10 @@ pub fn run(name: Option<&str>) -> io::Result<()> {
 
     if runtimes.is_empty() {
         return Err(io::Error::other("iOS is still missing after the download"));
+    }
+
+    if name.is_none() && has_device(Platform::Ios)? {
+        return print_set_up(Platform::Ios, "iPhone 17");
     }
 
     let choices = choices(&models, &runtimes);
