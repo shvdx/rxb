@@ -6,6 +6,7 @@ use crate::{
     common::{
         device::{self, Device, State},
         prompt::{ask, index_in, print},
+        units::{GIBIBYTE, GIGABYTE, MEGABYTE},
     },
     ios::NO_DEVICES,
 };
@@ -13,9 +14,6 @@ use crate::{
 const BOOT_FIRST: &str = "no simulator is running, start one with: rxb sim boot";
 pub const NOTHING_DELETED: &str = "nothing was deleted";
 
-const GIGABYTE: u64 = 1_000_000_000;
-const GIBIBYTE: u64 = 1 << 30;
-const MEGABYTE: u64 = 1_000_000;
 const SIZE_WIDTH: usize = 8;
 
 pub fn devices_or_hint() -> io::Result<Vec<Device>> {
@@ -29,38 +27,35 @@ pub fn devices_or_hint() -> io::Result<Vec<Device>> {
 }
 
 pub fn list_text(devices: &[Device]) -> String {
-    let usable: Vec<&Device> = devices
-        .iter()
-        .filter(|device| device.is_available)
-        .collect();
+    let usable = only(devices, |device| device.is_available);
 
     let name_width = name_width(&usable);
     let state_width = width(&usable, |device| device.state.label().to_owned());
 
-    grouped(usable.iter().copied(), |device| {
-        let same = usable
-            .iter()
-            .filter(|other| other.runtime == device.runtime);
-        let same: Vec<&Device> = same.copied().collect();
-        let memory_width = width(&same, memory_text);
-
+    grouped(&usable, |device| {
         let id = match device.state {
             State::Booted => &device.udid,
             _ => "",
         };
-        let memory = match memory_width {
-            0 => String::new(),
-            _ => format!("{:<memory_width$}   ", memory_text(device)),
-        };
+
         let line = format!(
-            "  {:<name_width$}   {:<state_width$}   {:>SIZE_WIDTH$}   {memory}{id}",
+            "  {:<name_width$}   {:<state_width$}   {:>SIZE_WIDTH$}   {}{id}",
             device.name,
             device.state.label(),
             size_text(device),
+            memory_column(device, &usable),
         );
 
         line.trim_end().to_owned()
     })
+}
+
+fn only(devices: &[Device], is_wanted: impl Fn(&Device) -> bool) -> Vec<&Device> {
+    devices.iter().filter(|device| is_wanted(device)).collect()
+}
+
+fn name_width(devices: &[&Device]) -> usize {
+    width(devices, |device| device.name.clone())
 }
 
 fn width(devices: &[&Device], text: impl Fn(&Device) -> String) -> usize {
@@ -69,52 +64,7 @@ fn width(devices: &[&Device], text: impl Fn(&Device) -> String) -> usize {
     widths.max().unwrap_or(0)
 }
 
-fn memory_text(device: &Device) -> String {
-    let gigabytes = |bytes: u64| bytes as f64 / GIBIBYTE as f64;
-    let storage = device
-        .storage
-        .map(|storage| format!("{} GB storage", gigabytes(storage)));
-    let ram = device.ram.map(|ram| format!("{} GB RAM", gigabytes(ram)));
-
-    let texts: Vec<String> = [storage, ram].into_iter().flatten().collect();
-    texts.join(", ")
-}
-
-pub fn json_text(devices: &[Device]) -> String {
-    let usable = devices.iter().filter(|device| device.is_available);
-
-    let phones = usable.map(|device| {
-        json!({
-            "platform": device.platform.label(),
-            "id": device.udid,
-            "name": device.name,
-            "runtime": device.runtime,
-            "state": device.state.label(),
-            "size": device.size,
-            "storage": device.storage,
-            "ram": device.ram,
-        })
-    });
-
-    Value::Array(phones.collect()).to_string()
-}
-
-fn name_width(devices: &[&Device]) -> usize {
-    width(devices, |device| device.name.clone())
-}
-
-pub fn size_text(device: &Device) -> String {
-    match device.size {
-        None => String::new(),
-        Some(size) if size >= GIGABYTE => format!("{:.1} GB", size as f64 / GIGABYTE as f64),
-        Some(size) => format!("{} MB", size.div_ceil(MEGABYTE)),
-    }
-}
-
-fn grouped<'a>(
-    devices: impl Iterator<Item = &'a Device>,
-    mut line: impl FnMut(&Device) -> String,
-) -> String {
+fn grouped(devices: &[&Device], mut line: impl FnMut(&Device) -> String) -> String {
     let mut text = String::new();
     let mut heading = None;
 
@@ -132,6 +82,59 @@ fn grouped<'a>(
     }
 
     text
+}
+
+pub fn size_text(device: &Device) -> String {
+    match device.size {
+        None => String::new(),
+        Some(size) if size >= GIGABYTE => format!("{:.1} GB", size as f64 / GIGABYTE as f64),
+        Some(size) => format!("{} MB", size.div_ceil(MEGABYTE)),
+    }
+}
+
+fn memory_column(device: &Device, devices: &[&Device]) -> String {
+    let same = devices
+        .iter()
+        .filter(|other| other.runtime == device.runtime);
+    let same: Vec<&Device> = same.copied().collect();
+
+    match width(&same, memory_text) {
+        0 => String::new(),
+        width => format!("{:<width$}   ", memory_text(device)),
+    }
+}
+
+fn memory_text(device: &Device) -> String {
+    let gigabytes = |bytes: u64| bytes as f64 / GIBIBYTE as f64;
+
+    let storage = device.storage.map(gigabytes);
+    let storage = storage.map(|storage| format!("{storage} GB storage"));
+
+    let ram = device.ram.map(gigabytes);
+    let ram = ram.map(|ram| format!("{ram} GB RAM"));
+
+    let texts: Vec<String> = [storage, ram].into_iter().flatten().collect();
+
+    texts.join(", ")
+}
+
+pub fn json_text(devices: &[Device]) -> String {
+    let phones = only(devices, |device| device.is_available)
+        .into_iter()
+        .map(|device| {
+            json!({
+                "platform": device.platform.label(),
+                "id": device.udid,
+                "name": device.name,
+                "runtime": device.runtime,
+                "state": device.state.label(),
+                "size": device.size,
+                "storage": device.storage,
+                "ram": device.ram,
+            })
+        });
+
+    Value::Array(phones.collect()).to_string()
 }
 
 pub fn is_shut_down(device: &Device) -> bool {
@@ -156,8 +159,7 @@ pub fn find_or_ask<'a>(
         return find(devices, &name);
     }
 
-    let usable = devices.iter().filter(|device| device.is_available);
-    let offered: Vec<&Device> = usable.filter(|device| is_offered(device)).collect();
+    let offered = only(devices, |device| device.is_available && is_offered(device));
 
     if offered.is_empty() {
         return Err(io::Error::other(none_offered));
@@ -184,10 +186,7 @@ pub fn find_to_delete(devices: &[Device], name: Option<String>) -> io::Result<&D
         return find_any(devices, &name);
     }
 
-    let offered: Vec<&Device> = devices
-        .iter()
-        .filter(|device| is_shut_down(device))
-        .collect();
+    let offered = only(devices, is_shut_down);
 
     if offered.is_empty() {
         return Err(io::Error::other("no simulator is shut down"));
@@ -219,12 +218,7 @@ fn loss_text(device: &Device) -> String {
 }
 
 fn find_any<'a>(devices: &'a [Device], name: &str) -> io::Result<&'a Device> {
-    let found: Vec<&Device> = devices
-        .iter()
-        .filter(|device| is_called(device, name))
-        .collect();
-
-    match found.as_slice() {
+    match only(devices, |device| is_called(device, name)).as_slice() {
         [device] => Ok(device),
         [] => Err(unknown_error(name)),
         several => Err(several_error(several)),
@@ -245,10 +239,7 @@ pub fn running(devices: &[Device], name: Option<String>) -> io::Result<&Device> 
         };
     }
 
-    let booted = devices.iter().filter(|device| is_booted(device));
-    let booted: Vec<&Device> = booted.collect();
-
-    match booted.as_slice() {
+    match only(devices, is_booted).as_slice() {
         [device] => Ok(device),
         [] => Err(io::Error::other(BOOT_FIRST)),
         several => {
@@ -268,7 +259,7 @@ fn menu(devices: &[&Device], detail: impl Fn(&Device) -> String) -> String {
     let name_width = name_width(devices);
     let mut number = 0;
 
-    grouped(devices.iter().copied(), |device| {
+    grouped(devices, |device| {
         number += 1;
 
         let detail = detail(device);
@@ -279,10 +270,9 @@ fn menu(devices: &[&Device], detail: impl Fn(&Device) -> String) -> String {
 }
 
 fn find<'a>(devices: &'a [Device], name: &str) -> io::Result<&'a Device> {
-    let (usable, unusable): (Vec<&Device>, Vec<&Device>) = devices
-        .iter()
-        .filter(|device| is_called(device, name))
-        .partition(|device| device.is_available);
+    let called = only(devices, |device| is_called(device, name));
+    let (usable, unusable): (Vec<&Device>, Vec<&Device>) =
+        called.into_iter().partition(|device| device.is_available);
 
     match (usable.as_slice(), unusable.first()) {
         ([device], _) => Ok(device),
@@ -320,15 +310,9 @@ mod tests {
 
     fn device(udid: &str, name: &str, runtime: &str, state: State) -> Device {
         Device {
-            platform: Platform::Ios,
-            udid: udid.to_owned(),
-            name: name.to_owned(),
-            runtime: runtime.to_owned(),
             state,
-            is_available: true,
             size: Some(18_337_792),
-            storage: None,
-            ram: None,
+            ..Device::sample(Platform::Ios, udid, name, runtime)
         }
     }
 

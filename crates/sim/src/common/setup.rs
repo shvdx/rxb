@@ -5,6 +5,7 @@ use crate::{
     common::{
         device::Platform,
         prompt::{agrees, print},
+        units::GIGABYTE,
     },
     ios,
 };
@@ -28,7 +29,7 @@ pub fn run(platform: Platform) -> io::Result<()> {
 }
 
 pub fn agrees_to_download(question: &str) -> io::Result<()> {
-    let free_gb = free_bytes()? / 1_000_000_000;
+    let free_gb = free_bytes()? / GIGABYTE;
 
     if agrees(&format!("{question} Several GB, {free_gb} GB free [y/N] "))? {
         Ok(())

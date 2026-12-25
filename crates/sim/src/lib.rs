@@ -9,7 +9,7 @@ mod ios;
 mod ios;
 
 use std::{
-    io::{self, IsTerminal, Write},
+    io::{self, IsTerminal},
     path::Path,
 };
 
@@ -21,8 +21,9 @@ use common::{
         NOTHING_DELETED, devices_or_hint, find_or_ask, find_to_delete, is_shut_down, is_started,
         json_text, list_text, running, size_text,
     },
-    create::{self, Wish, ram_in, storage_in},
+    create::{self, Wish},
     device::{self, Device, Platform, State},
+    memory::{ram_in, storage_in},
     prompt::{agrees, print},
     screen::open,
     setup, split,
@@ -152,14 +153,11 @@ impl With {
 pub fn run(cmd: Cmd) -> io::Result<()> {
     match cmd {
         Cmd::Setup { platform } => setup::run(platform),
-        Cmd::Create { platform, with, .. } if with.choices => {
-            create::print_choices(platform, with.os.as_deref(), with.all)
-        }
         Cmd::Create {
             platform,
             model,
             with,
-        } => create::run(platform, &with.wish(model)),
+        } => create(platform, model, with),
         Cmd::Open { name, split } => {
             let place = Place::new(split)?;
             let devices = devices_or_hint()?;
@@ -186,11 +184,17 @@ pub fn run(cmd: Cmd) -> io::Result<()> {
             edit(find_or_ask(&devices, name, is_editable, NONE_EDITABLE)?)
         }
         Cmd::Delete { name, yes } => delete(find_to_delete(&device::devices()?, name)?, yes),
-        Cmd::List { json: true } => {
-            writeln!(io::stdout(), "{}", json_text(&device::devices()?))
-        }
+        Cmd::List { json: true } => print(&format!("{}\n", json_text(&device::devices()?))),
         Cmd::List { json: false } => print(&list_text(&devices_or_hint()?)),
         Cmd::Act(act) => run_act(act),
+    }
+}
+
+fn create(platform: Platform, model: Option<String>, with: With) -> io::Result<()> {
+    if with.choices {
+        create::print_choices(platform, with.os.as_deref(), with.all)
+    } else {
+        create::run(platform, &with.wish(model))
     }
 }
 
@@ -281,12 +285,10 @@ impl Place {
 
 fn boot(device: &Device) -> io::Result<Device> {
     if device.state == State::Booted {
-        writeln!(
-            io::stdout(),
-            "{} is already booted, id {}",
-            device.name,
-            device.udid
-        )?;
+        print(&format!(
+            "{} is already booted, id {}\n",
+            device.name, device.udid
+        ))?;
 
         return Ok(device.clone());
     }
@@ -296,7 +298,7 @@ fn boot(device: &Device) -> io::Result<Device> {
     }
 
     let id = device::boot(device)?;
-    writeln!(io::stdout(), "{} is booted, id {id}", device.name)?;
+    print(&format!("{} is booted, id {id}\n", device.name))?;
 
     Ok(Device {
         udid: id,
@@ -307,7 +309,7 @@ fn boot(device: &Device) -> io::Result<Device> {
 
 fn shut_down(device: &Device) -> io::Result<()> {
     if device.state == State::Shutdown {
-        return writeln!(io::stdout(), "{} is already shut down", device.name);
+        return print(&format!("{} is already shut down\n", device.name));
     }
 
     device::shut_down(device)
@@ -342,9 +344,9 @@ fn check_shut_down(device: &Device) -> io::Result<()> {
 }
 
 fn delete(device: &Device, is_agreed: bool) -> io::Result<()> {
-    let name = &device.name;
     check_shut_down(device)?;
 
+    let name = &device.name;
     let question = match size_text(device).as_str() {
         "" => format!("Delete {name} with its apps and data? [y/N] "),
         size => format!("Delete {name} with its apps and data? Frees {size} [y/N] "),
@@ -356,7 +358,7 @@ fn delete(device: &Device, is_agreed: bool) -> io::Result<()> {
 
     device::delete(device)?;
 
-    writeln!(io::stdout(), "{name} is deleted")
+    print(&format!("{name} is deleted\n"))
 }
 
 #[cfg(test)]
@@ -366,15 +368,8 @@ mod tests {
     #[test]
     fn an_android_phone_is_left_to_googles_tool() {
         let pixel = Device {
-            platform: Platform::Android,
-            udid: "emulator-5554".to_owned(),
-            name: "Pixel 9".to_owned(),
-            runtime: "Android 16".to_owned(),
             state: State::Booted,
-            is_available: true,
-            size: None,
-            storage: None,
-            ram: None,
+            ..Device::sample(Platform::Android, "emulator-5554", "Pixel 9", "Android 16")
         };
 
         assert_eq!(

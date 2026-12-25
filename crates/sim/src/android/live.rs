@@ -6,6 +6,7 @@ use std::{
 
 use crate::{
     android::{
+        avd::CONFIG,
         emulator::{adb, parse_running, running_texts, sdk, unreadable},
         sdk::{Sdk, property},
     },
@@ -53,7 +54,7 @@ fn read_emulator(text: &str) -> io::Result<Emulator> {
     };
 
     let folder = Path::new(property(text, "avd.dir").unwrap_or_default());
-    let path = folder.join("config.ini");
+    let path = folder.join(CONFIG);
     let config = fs::read_to_string(&path).map_err(|err| unreadable(&path, &err))?;
 
     let side = |name: &str| property(&config, name).and_then(|side| side.parse::<u32>().ok());

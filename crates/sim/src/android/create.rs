@@ -5,12 +5,9 @@ use crate::{
         avd::{self, PHONES, Phone},
         emulator::sdk,
         sdk::{Image, Sdk, image_in},
+        setup::TERMS_URL,
     },
-    common::{
-        create::{Memory, System},
-        prompt::print,
-        setup::agrees_to_download,
-    },
+    common::{create::System, memory::Memory, prompt::print, setup::agrees_to_download},
 };
 
 pub fn systems(is_all: bool) -> io::Result<Vec<System>> {
@@ -22,7 +19,6 @@ pub fn systems(is_all: bool) -> io::Result<Vec<System>> {
         false => Vec::new(),
     };
 
-    let mut systems: Vec<System> = Vec::new();
     let own = installed.iter().map(|image| {
         let name = sdk.runtime(&image.folder);
 
@@ -34,17 +30,20 @@ pub fn systems(is_all: bool) -> io::Result<Vec<System>> {
         system(name, image, false)
     });
 
+    let mut systems: Vec<System> = Vec::new();
+
     for system in own.chain(others) {
         if systems.iter().all(|known| known.name != system.name) {
             systems.push(system);
         }
     }
 
-    match systems.is_empty() {
-        true => Err(io::Error::other(
+    if systems.is_empty() {
+        Err(io::Error::other(
             "Google's list has no Android for this Mac",
-        )),
-        false => Ok(systems),
+        ))
+    } else {
+        Ok(systems)
     }
 }
 
@@ -68,7 +67,7 @@ pub fn add(system: &System, model: &str, name: &str, memory: Memory) -> io::Resu
     if !system.is_installed {
         agrees_to_download(&format!(
             "{} is not installed. Downloading it from Google accepts its terms,\n\
-             https://developer.android.com/studio/terms\n\
+             {TERMS_URL}\n\
              Download it?",
             system.name
         ))?;
@@ -83,7 +82,7 @@ pub fn add(system: &System, model: &str, name: &str, memory: Memory) -> io::Resu
     let image = image_in(&system.id)
         .ok_or_else(|| io::Error::other(format!("{} is no Android rxb knows", system.id)))?;
 
-    avd::create(phone, &image, (name, memory), &sdk)
+    avd::create(phone, &image, &sdk, name, memory)
 }
 
 fn find_phone(name: &str) -> io::Result<&'static Phone> {

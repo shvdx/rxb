@@ -1,10 +1,7 @@
 use std::io;
 
 use crate::{
-    common::{
-        create::{System, has_version},
-        setup::agrees_to_download,
-    },
+    common::{create::System, setup::agrees_to_download},
     ios::simctl::{self, Model, Runtime},
 };
 
@@ -20,47 +17,34 @@ fn systems_from(
     runtimes: &[Runtime],
     os: Option<&str>,
 ) -> io::Result<Vec<System>> {
-    let mut systems: Vec<System> = runtimes
-        .iter()
-        .map(|runtime| System {
-            name: format!("iOS {}", dotted(&runtime.version)),
-            version: dotted(&runtime.version),
-            id: runtime.id.clone(),
-
-            is_installed: true,
-            models: names(models, |model| runtime.can_run(model)),
-        })
-        .collect();
+    let installed = runtimes.iter().map(|runtime| installed(runtime, models));
+    let mut systems: Vec<System> = installed.collect();
     systems.retain(|system| !system.models.is_empty());
 
-    match os {
-        Some(os) if !systems.iter().any(|system| has_version(system, os)) => {
-            let version = simctl::version_of(os)
-                .map_err(|_| io::Error::other(format!("{os} is not an iOS version, like 26.1")))?;
+    let is_enough = match os {
+        Some(os) => systems.iter().any(|system| system.has_version(os)),
+        None => !systems.is_empty(),
+    };
 
-            let able = names(models, |model| model.runs(&version));
-
-            if able.is_empty() {
-                return Err(io::Error::other(format!("Xcode has no model for iOS {os}")));
-            }
-
-            systems.push(missing(&format!("iOS {os}"), os, able));
-        }
-        None if systems.is_empty() => systems.push(missing(
-            "The newest iOS",
-            "",
-            names(models, |model| model.runs_newest_ios()),
-        )),
-        _ => {}
+    if !is_enough {
+        systems.push(missing(os, models)?);
     }
 
     Ok(systems)
 }
 
-fn dotted(version: &[u32]) -> String {
-    let numbers: Vec<String> = version.iter().map(u32::to_string).collect();
+fn installed(runtime: &Runtime, models: &[Model]) -> System {
+    let numbers: Vec<String> = runtime.version.iter().map(u32::to_string).collect();
+    let version = numbers.join(".");
 
-    numbers.join(".")
+    System {
+        name: format!("iOS {version}"),
+        version,
+        id: runtime.id.clone(),
+
+        is_installed: true,
+        models: names(models, |model| runtime.can_run(model)),
+    }
 }
 
 fn names(models: &[Model], is_able: impl Fn(&Model) -> bool) -> Vec<String> {
@@ -69,14 +53,34 @@ fn names(models: &[Model], is_able: impl Fn(&Model) -> bool) -> Vec<String> {
     able.map(|model| model.name.clone()).collect()
 }
 
-fn missing(name: &str, version: &str, models: Vec<String>) -> System {
-    System {
-        name: name.to_owned(),
-        version: version.to_owned(),
+fn missing(os: Option<&str>, models: &[Model]) -> io::Result<System> {
+    let (name, models) = match os {
+        Some(os) => (format!("iOS {os}"), names_for(os, models)?),
+        None => (
+            "The newest iOS".to_owned(),
+            names(models, Model::runs_newest_ios),
+        ),
+    };
+
+    Ok(System {
+        name,
+        version: os.unwrap_or_default().to_owned(),
         id: String::new(),
 
         is_installed: false,
         models,
+    })
+}
+
+fn names_for(os: &str, models: &[Model]) -> io::Result<Vec<String>> {
+    let version = simctl::version_of(os)
+        .map_err(|_| io::Error::other(format!("{os} is not an iOS version, like 26.1")))?;
+    let able = names(models, |model| model.runs(&version));
+
+    if able.is_empty() {
+        Err(io::Error::other(format!("Xcode has no model for iOS {os}")))
+    } else {
+        Ok(able)
     }
 }
 
@@ -87,8 +91,10 @@ pub fn add(system: &System, model: &str, name: &str) -> io::Result<String> {
     };
 
     let models = simctl::models()?;
-    let model = models.iter().find(|known| known.name == model);
-    let model = model.ok_or_else(|| io::Error::other("Xcode doesn't know the model any more"))?;
+    let model = models
+        .iter()
+        .find(|known| known.name == model)
+        .ok_or_else(|| io::Error::other("Xcode doesn't know the model any more"))?;
 
     simctl::create(name, &model.id, &runtime_id)
 }
@@ -102,7 +108,7 @@ fn download(system: &System) -> io::Result<String> {
     let systems = systems(None)?;
     let mut installed = systems.iter().filter(|system| system.is_installed);
 
-    match installed.find(|found| version.is_none_or(|version| has_version(found, version))) {
+    match installed.find(|found| version.is_none_or(|version| found.has_version(version))) {
         Some(found) => Ok(found.id.clone()),
         None => Err(io::Error::other(format!(
             "{} is still missing after the download",

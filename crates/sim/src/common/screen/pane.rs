@@ -23,7 +23,7 @@ use crate::common::{
         grid::Grid,
         input::{ASK_CELL, Event, Input, KEYS_OFF, KEYS_ON, MOUSE_OFF, MOUSE_ON, Reader},
         kitty::{CLEAR_IMAGES, Format, SharedImage},
-        labels,
+        labels::{self, FOOTER_ROWS},
         phone::Phone,
         reduced::Reduced,
         skin::{Position, Skin},
@@ -43,7 +43,6 @@ const LAST_KEYS: Duration = Duration::from_millis(40);
 const CLEAR_TEXT: &str = "\x1b[2J";
 
 const HEADER_ROWS: usize = 3;
-const FOOTER_ROWS: usize = labels::FOOTER_ROWS;
 const NO_THEME: Color = (128, 128, 128);
 
 const MOVING_ROWS: f64 = 0.25;
@@ -499,7 +498,7 @@ impl Pane {
         };
 
         let toolbar = Toolbar::fit(self.platform, place, cell.1)?;
-        let left = (toolbar.left() / cell.0) as usize;
+        let left = left_column(toolbar, cell);
 
         Some(match labels::hints(self.grid.cells().0, Some(left)) {
             Some([_, _]) => toolbar.lowered(cell.1 / 2.0),
@@ -520,16 +519,13 @@ impl Pane {
             text: &note.text,
             is_error: note.kind == NoteKind::Error,
         });
-        let toolbar = layout
-            .toolbar
-            .map(|toolbar| (toolbar.left() / layout.cell.0) as usize);
-        let footer = labels::footer(columns, note, toolbar);
-        let first_row = rows - FOOTER_ROWS;
+        let toolbar = layout.toolbar;
+        let left = toolbar.map(|toolbar| left_column(toolbar, layout.cell));
 
+        let footer = labels::footer(columns, note, left).into_iter();
         let lines = footer
-            .into_iter()
             .enumerate()
-            .map(|(row, label)| labels::command(first_row + row, label));
+            .map(|(row, label)| labels::command(rows - FOOTER_ROWS + row, label));
 
         header + &lines.collect::<String>()
     }
@@ -610,6 +606,10 @@ impl Pane {
 
         quieted.and(leave())
     }
+}
+
+fn left_column(toolbar: Toolbar, cell: (f64, f64)) -> usize {
+    (toolbar.left() / cell.0) as usize
 }
 
 fn enter() -> io::Result<()> {

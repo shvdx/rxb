@@ -15,13 +15,14 @@ pub fn install() -> io::Result<()> {
     fs::create_dir_all(&folder)?;
 
     let action = folder.join(format!("{MODULE}.lua"));
-    let what = write_own(&action, ACTION, MARK)
-        .map_err(|err| io::Error::other(format!("{}: {err}", action.display())))?;
+    let what = write_own(&action, ACTION, MARK).map_err(|err| error_at(&action, &err))?;
+
     println!("{MODULE}.lua {what} => {}", action.display());
 
     let init = folder.join("init.lua");
+    let is_new = add_line(&init).map_err(|err| error_at(&init, &err))?;
 
-    if add_line(&init).map_err(|err| io::Error::other(format!("{}: {err}", init.display())))? {
+    if is_new {
         println!("init.lua loads it now => {}", init.display());
         println!("for a key, add this to it: rex.bind('alt+s', '{MODULE}')");
     }
@@ -43,6 +44,10 @@ fn folder() -> io::Result<PathBuf> {
     let home = env::home_dir().ok_or_else(|| io::Error::other("no home folder"))?;
 
     Ok(home.join(".config").join("rex"))
+}
+
+fn error_at(path: &Path, err: &io::Error) -> io::Error {
+    io::Error::other(format!("{}: {err}", path.display()))
 }
 
 fn add_line(init: &Path) -> io::Result<bool> {

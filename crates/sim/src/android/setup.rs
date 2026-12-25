@@ -5,6 +5,8 @@ use crate::{
     common::setup::agrees_to_download,
 };
 
+pub const TERMS_URL: &str = "https://developer.android.com/studio/terms";
+
 pub fn ensure_all() -> io::Result<()> {
     let sdk = Sdk::find_or_new()?;
 
@@ -31,7 +33,7 @@ fn ensure(sdk: &Sdk, missing: &[Tool]) -> io::Result<()> {
 
     agrees_to_download(&format!(
         "Missing for Android: {}. Downloading from Google accepts its terms,\n\
-         https://developer.android.com/studio/terms\n\
+         {TERMS_URL}\n\
          Download?",
         names.join(", ")
     ))?;

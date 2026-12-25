@@ -8,16 +8,18 @@ use crate::{
         emulator::unreadable,
         sdk::{Image, Sdk, folder_in, property},
     },
-    common::create::Memory,
+    common::{
+        memory::Memory,
+        units::{GIBIBYTE, MEBIBYTE},
+    },
 };
 
 pub const STORAGE: &str = "disk.dataPartition.size";
 pub const RAM: &str = "hw.ramSize";
+pub const CONFIG: &str = "config.ini";
 pub const USED_CONFIG: &str = "hardware-qemu.ini";
-pub const MEBIBYTE: u64 = 1 << 20;
 
 const DATA: &str = "userdata-qemu.img";
-const CONFIG: &str = "config.ini";
 const EXACT_RAM: &str = "rxb.exact_ram";
 const RAISED_RAM: u64 = 4096 * MEBIBYTE;
 
@@ -71,183 +73,36 @@ pub fn home() -> io::Result<PathBuf> {
 pub fn create(
     phone: &Phone,
     image: &Image,
-    (name, memory): (&str, Memory),
     sdk: &Sdk,
+    name: &str,
+    memory: Memory,
 ) -> io::Result<String> {
     let home = home()?;
+    let path = |id: &str, end: &str| home.join(format!("{id}.{end}"));
+
     let id = free_id(phone.id, |id| {
-        let paths = ["avd", "ini"].map(|end| home.join(format!("{id}.{end}")));
-
-        paths.iter().any(|path| path.exists())
+        path(id, "avd").exists() || path(id, "ini").exists()
     });
-
-    let folder = home.join(format!("{id}.avd"));
-    let pointer = home.join(format!("{id}.ini"));
+    let folder = path(&id, "avd");
     let config = config(phone, image, sdk) + &own_config(&id, name, memory);
 
     fs::create_dir_all(&folder)?;
     fs::write(folder.join(CONFIG), config)?;
-    fs::write(pointer, pointer_text(&folder, image))?;
+    fs::write(path(&id, "ini"), pointer_text(&folder, image))?;
 
     Ok(id)
 }
 
 fn free_id(id: &str, is_taken: impl Fn(&str) -> bool) -> String {
-    let numbered = (2..).map(|number| format!("{id}_{number}"));
-    let mut ids = [id.to_owned()].into_iter().chain(numbered);
+    let mut free = id.to_owned();
+    let mut number = 1;
 
-    ids.find(|id| !is_taken(id))
-        .unwrap_or_else(|| id.to_owned())
-}
-
-fn own_config(id: &str, name: &str, memory: Memory) -> String {
-    let Memory { storage_gb, ram_mb } = memory;
-
-    format!(
-        "\
-AvdId={id}
-avd.ini.displayname={name}
-{STORAGE}={storage_gb}G
-{RAM}={ram_mb}
-{EXACT_RAM}=yes
-"
-    )
-}
-
-pub fn config_path(id: &str) -> io::Result<PathBuf> {
-    let folder = folder_of(&home()?.join(format!("{id}.ini")))?;
-
-    Ok(folder.join(CONFIG))
-}
-
-pub fn read_config(id: &str) -> io::Result<String> {
-    let path = config_path(id)?;
-
-    fs::read_to_string(&path).map_err(|err| unreadable(&path, &err))
-}
-
-pub fn needs_low_ram(config: &str) -> bool {
-    let ram = property(config, RAM).and_then(|ram| bytes_in(ram, MEBIBYTE));
-    let is_exact = property(config, EXACT_RAM) == Some("yes");
-
-    is_exact && ram.is_some_and(|ram| ram < RAISED_RAM)
-}
-
-pub fn has_data(id: &str) -> io::Result<bool> {
-    Ok(config_path(id)?.with_file_name(DATA).exists())
-}
-
-pub fn forget_used_config(id: &str) -> io::Result<()> {
-    match fs::remove_file(config_path(id)?.with_file_name(USED_CONFIG)) {
-        Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err),
-        _ => Ok(()),
-    }
-}
-
-pub fn wipe(id: &str) -> io::Result<()> {
-    let config = config_path(id)?;
-    let folder = config.parent().unwrap_or(&config);
-
-    if !is_phone(folder) {
-        return Err(not_a_phone(folder));
+    while is_taken(&free) {
+        number += 1;
+        free = format!("{id}_{number}");
     }
 
-    for entry in fs::read_dir(folder)? {
-        let path = entry?.path();
-
-        if path == config {
-            continue;
-        }
-
-        if path.is_dir() && !path.is_symlink() {
-            fs::remove_dir_all(path)?;
-        } else {
-            fs::remove_file(path)?;
-        }
-    }
-
-    Ok(())
-}
-
-fn not_a_phone(folder: &Path) -> io::Error {
-    io::Error::other(format!(
-        "{} doesn't look like a phone's folder, nothing was deleted",
-        folder.display()
-    ))
-}
-
-pub fn bytes_in(size: &str, plain_unit: u64) -> Option<u64> {
-    let digits = size.trim_end_matches(|letter: char| !letter.is_ascii_digit());
-    let number: u64 = digits.parse().ok()?;
-
-    let unit = match size[digits.len()..].to_ascii_lowercase().as_str() {
-        "" => plain_unit,
-        "k" | "kb" => 1 << 10,
-        "m" | "mb" => 1 << 20,
-        "g" | "gb" => 1 << 30,
-        _ => return None,
-    };
-
-    number.checked_mul(unit)
-}
-
-pub fn folder_of(pointer: &Path) -> io::Result<PathBuf> {
-    let text = fs::read_to_string(pointer).map_err(|err| unreadable(pointer, &err))?;
-
-    Ok(match property(&text, "path") {
-        Some(folder) => PathBuf::from(folder),
-        None => pointer.with_extension("avd"),
-    })
-}
-
-pub fn size_of(folder: &Path) -> io::Result<u64> {
-    let mut folders = vec![folder.to_owned()];
-    let mut size = 0;
-
-    while let Some(folder) = folders.pop() {
-        for entry in fs::read_dir(folder)? {
-            let entry = entry?;
-            let found = entry.metadata()?;
-
-            if found.is_dir() {
-                folders.push(entry.path());
-            } else {
-                size += found.len();
-            }
-        }
-    }
-
-    Ok(size)
-}
-
-pub fn delete(id: &str) -> io::Result<()> {
-    let pointer = home()?.join(format!("{id}.ini"));
-    let folder = folder_of(&pointer)?;
-
-    if folder.exists() {
-        if !is_phone(&folder) {
-            return Err(not_a_phone(&folder));
-        }
-
-        fs::remove_dir_all(&folder)?;
-    }
-
-    fs::remove_file(pointer)
-}
-
-fn is_phone(folder: &Path) -> bool {
-    folder.extension().is_some_and(|end| end == "avd") && folder.join(CONFIG).is_file()
-}
-
-fn pointer_text(folder: &Path, image: &Image) -> String {
-    let folder = folder.display();
-    let target = target(image);
-
-    format!("avd.ini.encoding=UTF-8\npath={folder}\ntarget={target}\n")
-}
-
-fn target(image: &Image) -> &str {
-    image.folder.split('/').nth(1).unwrap_or_default()
+    free
 }
 
 fn config(phone: &Phone, image: &Image, sdk: &Sdk) -> String {
@@ -308,6 +163,160 @@ target={target}
         density = phone.density,
         image_folder = image.folder,
     )
+}
+
+fn target(image: &Image) -> &str {
+    image.folder.split('/').nth(1).unwrap_or_default()
+}
+
+fn own_config(id: &str, name: &str, memory: Memory) -> String {
+    let Memory { storage_gb, ram_mb } = memory;
+
+    format!(
+        "\
+AvdId={id}
+avd.ini.displayname={name}
+{STORAGE}={storage_gb}G
+{RAM}={ram_mb}
+{EXACT_RAM}=yes
+"
+    )
+}
+
+fn pointer_text(folder: &Path, image: &Image) -> String {
+    let folder = folder.display();
+    let target = target(image);
+
+    format!("avd.ini.encoding=UTF-8\npath={folder}\ntarget={target}\n")
+}
+
+pub fn config_path(id: &str) -> io::Result<PathBuf> {
+    Ok(folder(id)?.join(CONFIG))
+}
+
+fn folder(id: &str) -> io::Result<PathBuf> {
+    folder_of(&pointer(id)?)
+}
+
+fn pointer(id: &str) -> io::Result<PathBuf> {
+    Ok(home()?.join(format!("{id}.ini")))
+}
+
+pub fn folder_of(pointer: &Path) -> io::Result<PathBuf> {
+    let text = fs::read_to_string(pointer).map_err(|err| unreadable(pointer, &err))?;
+
+    Ok(match property(&text, "path") {
+        Some(folder) => PathBuf::from(folder),
+        None => pointer.with_extension("avd"),
+    })
+}
+
+pub fn read_config(id: &str) -> io::Result<String> {
+    let path = config_path(id)?;
+
+    fs::read_to_string(&path).map_err(|err| unreadable(&path, &err))
+}
+
+pub fn needs_low_ram(config: &str) -> bool {
+    let ram = property(config, RAM).and_then(|ram| bytes_in(ram, MEBIBYTE));
+    let is_exact = property(config, EXACT_RAM) == Some("yes");
+
+    is_exact && ram.is_some_and(|ram| ram < RAISED_RAM)
+}
+
+pub fn bytes_in(size: &str, plain_unit: u64) -> Option<u64> {
+    let digits = size.trim_end_matches(|letter: char| !letter.is_ascii_digit());
+    let number: u64 = digits.parse().ok()?;
+
+    let unit = match size[digits.len()..].to_ascii_lowercase().as_str() {
+        "" => plain_unit,
+        "k" | "kb" => 1 << 10,
+        "m" | "mb" => MEBIBYTE,
+        "g" | "gb" => GIBIBYTE,
+        _ => return None,
+    };
+
+    number.checked_mul(unit)
+}
+
+pub fn size_of(folder: &Path) -> io::Result<u64> {
+    let mut folders = vec![folder.to_owned()];
+    let mut size = 0;
+
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder)? {
+            let entry = entry?;
+            let found = entry.metadata()?;
+
+            if found.is_dir() {
+                folders.push(entry.path());
+            } else {
+                size += found.len();
+            }
+        }
+    }
+
+    Ok(size)
+}
+
+pub fn has_data(id: &str) -> io::Result<bool> {
+    Ok(folder(id)?.join(DATA).exists())
+}
+
+pub fn forget_used_config(id: &str) -> io::Result<()> {
+    match fs::remove_file(folder(id)?.join(USED_CONFIG)) {
+        Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err),
+        _ => Ok(()),
+    }
+}
+
+pub fn wipe(id: &str) -> io::Result<()> {
+    let folder = folder(id)?;
+    check_phone(&folder)?;
+
+    let config = folder.join(CONFIG);
+
+    for entry in fs::read_dir(folder)? {
+        let path = entry?.path();
+
+        if path == config {
+            continue;
+        }
+
+        if path.is_dir() && !path.is_symlink() {
+            fs::remove_dir_all(path)?;
+        } else {
+            fs::remove_file(path)?;
+        }
+    }
+
+    Ok(())
+}
+
+pub fn delete(id: &str) -> io::Result<()> {
+    let folder = folder(id)?;
+
+    if folder.exists() {
+        check_phone(&folder)?;
+        fs::remove_dir_all(folder)?;
+    }
+
+    fs::remove_file(pointer(id)?)
+}
+
+fn check_phone(folder: &Path) -> io::Result<()> {
+    if is_phone(folder) {
+        Ok(())
+    } else {
+        Err(io::Error::other(format!(
+            "{} doesn't look like a phone's folder, nothing was deleted",
+            folder.display()
+        )))
+    }
+}
+
+fn is_phone(folder: &Path) -> bool {
+    folder.extension().is_some_and(|end| end == "avd") && folder.join(CONFIG).is_file()
 }
 
 #[cfg(test)]

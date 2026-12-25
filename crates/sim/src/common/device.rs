@@ -71,6 +71,25 @@ pub struct Device {
     pub ram: Option<u64>,
 }
 
+#[cfg(test)]
+impl Device {
+    pub fn sample(platform: Platform, udid: &str, name: &str, runtime: &str) -> Device {
+        Device {
+            platform,
+            udid: udid.to_owned(),
+            name: name.to_owned(),
+            runtime: runtime.to_owned(),
+
+            state: State::Shutdown,
+            is_available: true,
+
+            size: None,
+            storage: None,
+            ram: None,
+        }
+    }
+}
+
 pub fn devices() -> io::Result<Vec<Device>> {
     let mut devices = emulator::devices()?;
     devices.extend(simctl::devices()?);
@@ -153,6 +172,7 @@ pub fn output_within(command: &mut Command, wait_max: Duration) -> io::Result<Ou
             let program = Path::new(command.get_program()).file_name();
             let program = program.unwrap_or_default().to_string_lossy();
             let seconds = wait_max.as_secs();
+
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 format!("{program} gave no answer in {seconds} s"),
