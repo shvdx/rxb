@@ -1,11 +1,8 @@
 use super::*;
 
-use std::{
-    ops::Range,
-    sync::mpsc::{Receiver, TryRecvError},
-};
+use std::{ops::Range, sync::mpsc::Receiver};
 
-use crate::gh::{self, Thread, ThreadAct};
+use crate::gh::{self, Posted, Thread, ThreadAct};
 
 const THREAD_COLS_MAX: u16 = 84;
 const THREAD_MARK_COLS: usize = 2;
@@ -20,7 +17,8 @@ pub struct Acting {
     pub started: &'static str,
     done: &'static str,
     failed: &'static str,
-    receiver: Receiver<io::Result<Vec<Thread>>>,
+    body: String,
+    receiver: Receiver<Posted<Vec<Thread>>>,
 }
 
 impl ThreadPick {
@@ -52,6 +50,10 @@ pub fn acting(number: u32, thread: &Thread, act: ThreadAct) -> Acting {
             "thread not unresolved",
         ),
     };
+    let body = match &act {
+        ThreadAct::Reply(body) => body.clone(),
+        ThreadAct::Resolve | ThreadAct::Unresolve => String::new(),
+    };
     let receiver = gh::act_on_thread(diff::root(), number, thread.id.clone(), act);
 
     Acting {
@@ -59,29 +61,25 @@ pub fn acting(number: u32, thread: &Thread, act: ThreadAct) -> Acting {
         started,
         done,
         failed,
+        body,
         receiver,
     }
 }
 
 pub fn sync_acting(acting: &mut Option<Acting>, threads: &mut Vec<Thread>) -> Option<Synced> {
-    let running = acting.as_ref()?;
-    let acted = match running.receiver.try_recv() {
-        Ok(acted) => acted,
-        Err(TryRecvError::Empty) => return None,
-        Err(TryRecvError::Disconnected) => Err(io::Error::other("gh stopped")),
-    };
-    let Acting { done, failed, .. } = acting.take().expect("acting is running");
+    let acted = gh::answer(&acting.as_ref()?.receiver)?;
+    let Acting {
+        done, failed, body, ..
+    } = acting.take().expect("acting is running");
 
-    match acted {
-        Ok(fresh) => {
+    Some(match acted {
+        Ok(Ok(fresh)) => {
             *threads = fresh;
-            Some(Synced::Notice(done.to_owned()))
+            Synced::Notice(done.to_owned())
         }
-        Err(err) => Some(Synced::Failed {
-            title: failed.to_owned(),
-            text: err.to_string(),
-        }),
-    }
+        Ok(Err(err)) => Synced::Notice(stale(done, &err)),
+        Err(err) => not_sent(failed, &err, &body),
+    })
 }
 
 pub fn threads_at_cursor(patch: &Patch, nav: Nav, threads: &[Thread]) -> Vec<usize> {
@@ -381,12 +379,13 @@ mod tests {
             started: "resolving the thread",
             done: "thread resolved",
             failed: "thread not resolved",
+            body: String::new(),
             receiver,
         });
 
         assert_eq!(sync_acting(&mut acting, &mut threads), None);
 
-        sender.send(Ok(Vec::new())).expect("send");
+        sender.send(Ok(Ok(Vec::new()))).expect("send");
 
         assert_eq!(
             sync_acting(&mut acting, &mut threads),
@@ -402,6 +401,7 @@ mod tests {
             started: "sending the reply",
             done: "reply sent",
             failed: "reply not sent",
+            body: String::new(),
             receiver,
         });
         sender

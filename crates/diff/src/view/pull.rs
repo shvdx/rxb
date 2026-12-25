@@ -1,11 +1,11 @@
 use super::*;
 
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::Receiver;
 
 use ratatui::widgets::Clear;
 
 use crate::{
-    gh::{self, Checks, PrCommit, PrDetail, PrState, ThreadAct, Verdict},
+    gh::{self, Checks, Posted, PrCommit, PrDetail, PrState, ThreadAct, Verdict},
     review::{self, Draft, ReviewEvent, Side},
 };
 
@@ -22,7 +22,8 @@ const HUNK_LINES_MAX: usize = 4;
 const COMMIT_ROWS_MAX: usize = 7;
 const MESSAGE_ROWS_MIN: usize = 3;
 
-const ASK_TEXT: &str = " c comment · a approve · r request changes · esc cancel ";
+const UNREADABLE: &str = "fix or remove the pending comments file first; Overview names it";
+const THREAD_BUSY: &str = "a thread change is already on its way";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PullTab {
@@ -41,14 +42,25 @@ pub struct Opened {
     scroll: usize,
     overview: OverviewNav,
 
-    asking: bool,
-    submitting: Option<Receiver<io::Result<()>>>,
-    commenting: Option<Receiver<io::Result<Vec<gh::Note>>>>,
+    asking: Option<ReviewAsk>,
+    submitting: Option<Submitting>,
+    commenting: Option<Commenting>,
     deleting: Option<usize>,
 
     finish: Option<FinishAsk>,
     finishing: Option<Finishing>,
     finished: bool,
+}
+
+struct Submitting {
+    receiver: Receiver<io::Result<()>>,
+    body: String,
+    sent: Vec<Draft>,
+}
+
+struct Commenting {
+    receiver: Receiver<Posted<Vec<gh::Note>>>,
+    body: String,
 }
 
 struct PullView {
@@ -97,17 +109,20 @@ pub enum Synced {
 
 impl Opened {
     pub fn is_loading(&self) -> bool {
-        let is_picking = self.view.as_ref().is_some_and(|view| {
-            view.commit_load.is_some() || view.checks.is_loading() || view.acting.is_some()
-        });
+        let is_picking = self
+            .view
+            .as_ref()
+            .is_some_and(|view| view.commit_load.is_some() || view.checks.is_loading());
 
-        let is_posting =
-            self.submitting.is_some() || self.commenting.is_some() || self.finishing.is_some();
-
-        self.load.is_some() || is_posting || is_picking
+        self.load.is_some() || self.sending().is_some() || is_picking
     }
 
     pub fn busy(&self) -> Option<&'static str> {
+        self.sending()
+            .or_else(|| self.is_loading().then_some("loading"))
+    }
+
+    pub fn sending(&self) -> Option<&'static str> {
         if self.submitting.is_some() {
             return Some("submitting the review");
         }
@@ -120,11 +135,9 @@ impl Opened {
             return Some(finishing.doing);
         }
 
-        if let Some(acting) = self.view.as_ref().and_then(|view| view.acting.as_ref()) {
-            return Some(acting.doing);
-        }
+        let acting = self.view.as_ref()?.acting.as_ref()?;
 
-        self.is_loading().then_some("loading")
+        Some(acting.doing)
     }
 
     pub fn is_asking(&self) -> bool {
@@ -133,23 +146,23 @@ impl Opened {
             .as_ref()
             .is_some_and(|view| view.thread_pick.is_some());
 
-        self.asking || self.finish.is_some() || is_picking
+        self.asking.is_some() || self.finish.is_some() || is_picking
     }
 
     pub fn take_finished(&mut self) -> bool {
         mem::take(&mut self.finished)
     }
 
-    pub fn converse(&mut self, body: String) -> io::Result<String> {
+    pub fn converse(&mut self, body: String) -> String {
         assert!(!body.trim().is_empty());
+        assert!(self.commenting.is_none());
 
-        if self.commenting.is_some() {
-            return Err(io::Error::other("a comment is already on its way"));
-        }
+        self.commenting = Some(Commenting {
+            receiver: gh::post_comment(diff::root(), self.number, body.clone()),
+            body,
+        });
 
-        self.commenting = Some(gh::post_comment(diff::root(), self.number, body));
-
-        Ok("posting the comment".to_owned())
+        "posting the comment".to_owned()
     }
 
     pub fn act(&mut self, index: usize, act: ThreadAct) -> io::Result<String> {
@@ -159,7 +172,7 @@ impl Opened {
             .ok_or_else(|| io::Error::other("the pull request is not loaded"))?;
 
         if view.acting.is_some() {
-            return Err(io::Error::other("a thread change is already on its way"));
+            return Err(io::Error::other(THREAD_BUSY));
         }
 
         let thread = &view.detail.threads[index];
@@ -208,7 +221,20 @@ impl Opened {
         )
     }
 
-    pub fn submit(&mut self, event: ReviewEvent, body: &str) -> io::Result<()> {
+    pub fn send_review(&mut self, event: ReviewEvent, body: &str) -> Synced {
+        if event == ReviewEvent::Approve && body.is_empty() {
+            self.asking = Some(ReviewAsk::ApproveBare);
+            return Synced::Notice("no comment written".to_owned());
+        }
+
+        match self.submit(event, body) {
+            Ok(notice) => Synced::Notice(notice),
+            Err(err) if body.is_empty() => Synced::Notice(err.to_string()),
+            Err(err) => not_sent("review not sent", &err, body),
+        }
+    }
+
+    fn submit(&mut self, event: ReviewEvent, body: &str) -> io::Result<String> {
         let view = self
             .view
             .as_ref()
@@ -222,9 +248,13 @@ impl Opened {
 
         let payload = review::review_payload(&view.detail.head, event, body, &view.drafts);
 
-        self.submitting = Some(gh::submit_review(diff::root(), self.number, payload));
+        self.submitting = Some(Submitting {
+            receiver: gh::submit_review(diff::root(), self.number, payload),
+            body: body.to_owned(),
+            sent: view.drafts.clone(),
+        });
 
-        Ok(())
+        Ok("sending the review".to_owned())
     }
 
     pub fn screen(&self) -> Option<&Screen> {
@@ -325,7 +355,7 @@ pub fn open_pull(number: u32) -> Opened {
         scroll: 0,
         overview: OverviewNav::default(),
 
-        asking: false,
+        asking: None,
         submitting: None,
         commenting: None,
         deleting: None,
@@ -358,51 +388,31 @@ pub fn sync_pull(opened: &mut Opened) -> Option<Synced> {
         return note;
     };
 
-    let loaded = match receiver.try_recv() {
-        Ok(loaded) => loaded,
-        Err(TryRecvError::Empty) => return note,
-        Err(TryRecvError::Disconnected) => Err(io::Error::other("gh stopped")),
-    };
-
-    land_pull(opened, loaded);
+    if let Some(loaded) = gh::answer(receiver) {
+        land_pull(opened, loaded);
+    }
 
     note
 }
 
 fn sync_submit(opened: &mut Opened) -> Option<Synced> {
-    let receiver = opened.submitting.as_ref()?;
-    let sent = match receiver.try_recv() {
-        Ok(sent) => sent,
-        Err(TryRecvError::Empty) => return None,
-        Err(TryRecvError::Disconnected) => Err(io::Error::other("gh stopped")),
-    };
+    let ended = gh::answer(&opened.submitting.as_ref()?.receiver)?;
+    let Submitting { body, sent, .. } = opened.submitting.take().expect("a review is sending");
 
-    opened.submitting = None;
+    if let Err(err) = ended {
+        let kept = match sent.len() {
+            0 => String::new(),
+            count => format!("\n\n{} kept", plural(count, "pending comment")),
+        };
+        let err = io::Error::other(format!("{err}{kept}"));
 
-    if let Err(err) = sent {
-        let kept = opened.view.as_ref().map_or(0, |view| view.drafts.len());
-        let mut text = err.to_string();
-
-        if kept > 0 {
-            text.push_str(&format!("\n\n{} kept", plural(kept, "pending comment")));
-        }
-
-        return Some(Synced::Failed {
-            title: "review not sent".to_owned(),
-            text,
-        });
+        return Some(not_sent("review not sent", &err, &body));
     }
 
-    let key = opened
+    let cleared = opened
         .view
-        .as_ref()
-        .and_then(|view| review::review_key(&view.detail.url));
-    let cleared = key.map_or(Ok(()), |key| review::save_drafts(&key, &[]));
-
-    if let Some(view) = opened.view.as_mut() {
-        view.drafts.clear();
-        place_notes(view);
-    }
+        .as_mut()
+        .map_or(Ok(()), |view| drop_sent(view, &sent));
 
     opened.reload();
 
@@ -412,10 +422,52 @@ fn sync_submit(opened: &mut Opened) -> Option<Synced> {
     }))
 }
 
-fn plural(count: usize, noun: &str) -> String {
+pub fn plural(count: usize, noun: &str) -> String {
     let suffix = if count == 1 { "" } else { "s" };
 
     format!("{count} {noun}{suffix}")
+}
+
+pub fn not_sent(title: &str, err: &io::Error, body: &str) -> Synced {
+    let text = if body.is_empty() {
+        err.to_string()
+    } else {
+        format!("{err}\n\n{}", unsent_note(body.as_bytes()))
+    };
+
+    Synced::Failed {
+        title: title.to_owned(),
+        text,
+    }
+}
+
+fn drop_sent(view: &mut PullView, sent: &[Draft]) -> io::Result<()> {
+    view.drafts.retain(|draft| !sent.contains(draft));
+    place_notes(view);
+
+    review::review_key(&view.detail.url)
+        .map_or(Ok(()), |key| review::save_drafts(&key, &view.drafts))
+}
+
+fn sync_comment(opened: &mut Opened) -> Option<Synced> {
+    let ended = gh::answer(&opened.commenting.as_ref()?.receiver)?;
+    let Commenting { body, .. } = opened.commenting.take().expect("a comment is sending");
+
+    let notes = match ended {
+        Ok(Ok(notes)) => notes,
+        Ok(Err(err)) => return Some(Synced::Notice(stale("comment sent", &err))),
+        Err(err) => return Some(not_sent("comment not sent", &err, &body)),
+    };
+
+    if let Some(view) = opened.view.as_mut() {
+        view.detail.notes = notes;
+    }
+
+    Some(Synced::Notice("comment sent".to_owned()))
+}
+
+pub fn stale(done: &str, err: &io::Error) -> String {
+    format!("{done}, but reloading it failed: {}", failure(err))
 }
 
 fn sync_finish(opened: &mut Opened) -> Option<Synced> {
@@ -426,31 +478,6 @@ fn sync_finish(opened: &mut Opened) -> Option<Synced> {
             Some(Synced::Notice(done))
         }
         Err(failed) => Some(failed),
-    }
-}
-
-fn sync_comment(opened: &mut Opened) -> Option<Synced> {
-    let receiver = opened.commenting.as_ref()?;
-    let sent = match receiver.try_recv() {
-        Ok(sent) => sent,
-        Err(TryRecvError::Empty) => return None,
-        Err(TryRecvError::Disconnected) => Err(io::Error::other("gh stopped")),
-    };
-
-    opened.commenting = None;
-
-    match sent {
-        Ok(notes) => {
-            if let Some(view) = opened.view.as_mut() {
-                view.detail.notes = notes;
-            }
-
-            Some(Synced::Notice("comment sent".to_owned()))
-        }
-        Err(err) => Some(Synced::Failed {
-            title: "comment not sent".to_owned(),
-            text: err.to_string(),
-        }),
     }
 }
 
@@ -593,10 +620,8 @@ fn sync_commit(view: &mut PullView) {
     };
 
     let pick = *pick;
-    let loaded = match receiver.try_recv() {
-        Ok(loaded) => loaded,
-        Err(TryRecvError::Empty) => return,
-        Err(TryRecvError::Disconnected) => Err(io::Error::other("gh stopped")),
+    let Some(loaded) = gh::answer(receiver) else {
+        return;
     };
 
     view.commit_load = None;
@@ -1142,10 +1167,10 @@ fn pending_lines(view: &PullView, width: usize) -> (Vec<Line<'static>>, Vec<Page
     let mut items = Vec::new();
 
     if let Some(error) = &view.drafts_error {
-        lines.push(Line::styled(
-            format!("pending comments unreadable: {error}"),
-            yellow,
-        ));
+        let text = format!("pending comments unreadable: {error}");
+        let rows = word_wrap(&text, width);
+
+        lines.extend(rows.into_iter().map(|row| Line::styled(row, yellow)));
         lines.push(Line::raw(""));
     }
 
@@ -1335,19 +1360,22 @@ pub fn draw_pick_message(frame: &mut Frame, area: Rect, head_rows: u16, message:
 }
 
 pub fn draw_pull_popup(frame: &mut Frame, area: Rect, opened: &Opened) {
-    if opened.asking {
-        draw_review_ask(frame, area);
-        return;
-    }
-
     let Some(view) = opened.view.as_ref() else {
         return;
     };
 
-    if let Some(ask) = opened.finish {
-        let text = finish_question(ask, opened.number, &view.detail.base);
+    if let Some(ask) = opened.asking {
+        let question = review_question(ask, opened.number, view.drafts.len());
 
-        draw_finish_ask(frame, area, &text, opened.number);
+        draw_ask(frame, area, "submit review", question);
+        return;
+    }
+
+    if let Some(ask) = opened.finish {
+        let title = format!("finish #{}", opened.number);
+        let question = finish_question(ask, opened.number, &view.detail.base);
+
+        draw_ask(frame, area, &title, question);
         return;
     }
 
@@ -1356,39 +1384,17 @@ pub fn draw_pull_popup(frame: &mut Frame, area: Rect, opened: &Opened) {
     }
 }
 
-fn draw_review_ask(frame: &mut Frame, area: Rect) {
-    let width = (ASK_TEXT.width() as u16 + 2).min(area.width);
-    let popup = centered(area, width, 3.min(area.height));
-    let inner = draw_popup(frame, popup, "submit review");
-
-    frame.render_widget(Line::raw(ASK_TEXT), inner);
-}
-
 pub fn pull_key(opened: &mut Opened, code: KeyCode) -> PullFlow {
-    if opened.asking {
-        opened.asking = false;
-        return review_ask_key(code);
+    if let Some(ask) = opened.asking.take() {
+        return review_ask_key(opened, ask, code);
     }
 
     if let Some(ask) = opened.finish.take() {
         return finish_ask_key(opened, ask, code);
     }
 
-    let picked = opened
-        .view
-        .as_mut()
-        .filter(|view| view.thread_pick.is_some())
-        .map(|view| thread_key(&mut view.thread_pick, &view.detail.threads, code));
-
-    if let Some(flow) = picked {
-        let PullFlow::Act(index, act) = flow else {
-            return flow;
-        };
-
-        return PullFlow::Notice(match opened.act(index, act) {
-            Ok(notice) => notice,
-            Err(err) => err.to_string(),
-        });
+    if let Some(flow) = thread_pick_key(opened, code) {
+        return flow;
     }
 
     let Some(view) = opened.view.as_mut() else {
@@ -1414,7 +1420,11 @@ pub fn pull_key(opened: &mut Opened, code: KeyCode) -> PullFlow {
             return PullFlow::Notice("a review is already on its way".to_owned());
         }
 
-        opened.asking = true;
+        if view.drafts_error.is_some() {
+            return PullFlow::Notice(UNREADABLE.to_owned());
+        }
+
+        opened.asking = Some(ReviewAsk::Pick);
         return PullFlow::Done;
     }
 
@@ -1429,12 +1439,18 @@ pub fn pull_key(opened: &mut Opened, code: KeyCode) -> PullFlow {
     }
 }
 
-fn review_ask_key(code: KeyCode) -> PullFlow {
-    match code {
-        KeyCode::Char('c') => PullFlow::Review(ReviewEvent::Comment),
-        KeyCode::Char('a') => PullFlow::Review(ReviewEvent::Approve),
-        KeyCode::Char('r') => PullFlow::Review(ReviewEvent::RequestChanges),
-        _ => PullFlow::Done,
+fn review_ask_key(opened: &mut Opened, ask: ReviewAsk, code: KeyCode) -> PullFlow {
+    match (ask, code) {
+        (ReviewAsk::Pick, KeyCode::Char('c')) => PullFlow::Review(ReviewEvent::Comment),
+        (ReviewAsk::Pick, KeyCode::Char('a')) => PullFlow::Review(ReviewEvent::Approve),
+        (ReviewAsk::Pick, KeyCode::Char('r')) => PullFlow::Review(ReviewEvent::RequestChanges),
+        (ReviewAsk::ApproveBare, KeyCode::Enter) => {
+            let started = opened.submit(ReviewEvent::Approve, "");
+
+            PullFlow::Notice(started.unwrap_or_else(|err| err.to_string()))
+        }
+        (ReviewAsk::ApproveBare, _) => PullFlow::Notice("not approved".to_owned()),
+        (ReviewAsk::Pick, _) => PullFlow::Done,
     }
 }
 
@@ -1453,6 +1469,25 @@ fn finish_ask_key(opened: &mut Opened, ask: FinishAsk, code: KeyCode) -> PullFlo
         }
         FinishStep::Cancel => PullFlow::Done,
     }
+}
+
+fn thread_pick_key(opened: &mut Opened, code: KeyCode) -> Option<PullFlow> {
+    let view = opened.view.as_mut()?;
+
+    view.thread_pick.as_ref()?;
+
+    let is_acting = view.acting.is_some();
+    let flow = thread_key(&mut view.thread_pick, &view.detail.threads, code);
+
+    Some(match flow {
+        PullFlow::Reply(..) if is_acting => PullFlow::Notice(THREAD_BUSY.to_owned()),
+        PullFlow::Act(index, act) => {
+            let started = opened.act(index, act);
+
+            PullFlow::Notice(started.unwrap_or_else(|err| err.to_string()))
+        }
+        flow => flow,
+    })
 }
 
 fn tab_for(tab: usize, code: KeyCode) -> Option<usize> {
@@ -1490,6 +1525,10 @@ fn changes_key(view: &mut PullView, code: KeyCode) -> PullFlow {
         if code == KeyCode::Esc && screen.nav.focus == Focus::List {
             view.in_commits = true;
             return PullFlow::Done;
+        }
+
+        if code == KeyCode::Char('c') && view.drafts_error.is_some() {
+            return PullFlow::Notice(UNREADABLE.to_owned());
         }
 
         if code == KeyCode::Char('c') {
@@ -1581,6 +1620,10 @@ fn pick_commit(view: &mut PullView, pick: usize) {
 }
 
 fn overview_tab_key(opened: &mut Opened, code: KeyCode) -> PullFlow {
+    if code == KeyCode::Char('c') && opened.commenting.is_some() {
+        return PullFlow::Notice("a comment is already on its way".to_owned());
+    }
+
     if code == KeyCode::Char('c') {
         return PullFlow::Converse(converse_template(opened.number));
     }
@@ -1850,7 +1893,7 @@ mod tests {
             scroll: 0,
             overview: OverviewNav::default(),
 
-            asking: false,
+            asking: None,
             submitting: None,
             commenting: None,
             deleting: None,
@@ -2074,7 +2117,11 @@ mod tests {
 
         view.detail.url = String::new();
         view.drafts = vec![draft("src/x.rs", 1..=1, "nit")];
-        opened.submitting = Some(receiver);
+        opened.submitting = Some(Submitting {
+            receiver,
+            body: String::new(),
+            sent: view.drafts.clone(),
+        });
 
         assert_eq!(opened.busy(), Some("submitting the review"));
 
@@ -2090,6 +2137,86 @@ mod tests {
             })
         );
         assert_eq!(opened.view.as_ref().map(|view| view.drafts.len()), Some(1));
+    }
+
+    #[test]
+    fn an_approval_without_a_comment_asks_first() {
+        let mut opened = landed(detail(12), "");
+
+        for code in [KeyCode::Esc, KeyCode::Char('a')] {
+            opened.send_review(ReviewEvent::Approve, "");
+
+            assert_eq!(opened.asking, Some(ReviewAsk::ApproveBare));
+            assert!(opened.submitting.is_none());
+            assert_eq!(
+                pull_key(&mut opened, code),
+                PullFlow::Notice("not approved".to_owned())
+            );
+            assert!(!opened.is_asking());
+            assert!(opened.submitting.is_none());
+        }
+        assert_eq!(
+            review_question(ReviewAsk::ApproveBare, 12, 2),
+            " approve #12 with 2 pending comments and no summary? enter confirms · esc cancels "
+        );
+    }
+
+    #[test]
+    fn a_sent_review_drops_only_the_comments_it_sent() {
+        let mut opened = landed(detail(12), "");
+        let view = opened.view.as_mut().expect("view");
+        let sent = vec![draft("src/x.rs", 1..=1, "nit")];
+        let later = draft("src/x.rs", 2..=2, "nit");
+
+        view.detail.url = String::new();
+        view.drafts = [&sent[..], std::slice::from_ref(&later)].concat();
+
+        drop_sent(view, &sent).expect("no file to write");
+
+        assert_eq!(view.drafts, [later]);
+    }
+
+    #[test]
+    fn an_unreadable_pending_file_stops_new_comments() {
+        let mut opened = landed(detail(12), PATCH_A_B);
+        let view = opened.view.as_mut().expect("view");
+
+        view.drafts_error = Some("reviews/12.json: expected a list".to_owned());
+        view.in_commits = false;
+        opened.tab = 2;
+
+        for code in [KeyCode::Char('c'), KeyCode::Char('R')] {
+            assert_eq!(
+                pull_key(&mut opened, code),
+                PullFlow::Notice(UNREADABLE.to_owned())
+            );
+        }
+        assert!(!opened.is_asking());
+    }
+
+    #[test]
+    fn a_posted_comment_counts_as_sent_when_only_the_reload_fails() {
+        let mut opened = landed(detail(12), "");
+        let (sender, receiver) = std::sync::mpsc::channel();
+
+        opened.commenting = Some(Commenting {
+            receiver,
+            body: "hello".to_owned(),
+        });
+
+        assert_eq!(opened.sending(), Some("sending the comment"));
+
+        sender
+            .send(Ok(Err(io::Error::other("error: offline"))))
+            .expect("send");
+
+        assert_eq!(
+            sync_comment(&mut opened),
+            Some(Synced::Notice(
+                "comment sent, but reloading it failed: error: offline".to_owned()
+            ))
+        );
+        assert_eq!(opened.sending(), None);
     }
 
     #[test]

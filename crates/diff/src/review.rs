@@ -1,5 +1,6 @@
 use std::{
-    fs, io,
+    fs,
+    io::{self, Write},
     path::{Path, PathBuf},
 };
 
@@ -46,11 +47,13 @@ pub fn load_drafts(key: &str) -> io::Result<Vec<Draft>> {
         return Ok(Vec::new());
     };
 
-    match fs::read_to_string(&path) {
+    let read = match fs::read_to_string(&path) {
         Ok(json) => parse_drafts(&json),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(err) => Err(err),
-    }
+    };
+
+    read.map_err(|err| io::Error::new(err.kind(), format!("{}: {err}", path.display())))
 }
 
 fn drafts_path(key: &str) -> Option<PathBuf> {
@@ -116,6 +119,25 @@ pub fn save_drafts(key: &str, drafts: &[Draft]) -> io::Result<()> {
 
     fs::write(&temp, json.to_string())?;
     fs::rename(&temp, &path)
+}
+
+pub fn keep_unsent(text: &[u8]) -> io::Result<PathBuf> {
+    let dir = state_dir()
+        .ok_or_else(|| io::Error::other("no state directory"))?
+        .join("unsent");
+
+    fs::create_dir_all(&dir)?;
+
+    let mut file = tempfile::Builder::new()
+        .prefix("comment-")
+        .suffix(".md")
+        .tempfile_in(&dir)?;
+
+    file.write_all(text)?;
+
+    let (_, path) = file.keep()?;
+
+    Ok(path)
 }
 
 fn remove_file(path: &Path) -> io::Result<()> {

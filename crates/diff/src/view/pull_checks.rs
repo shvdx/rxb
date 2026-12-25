@@ -1,6 +1,6 @@
 use super::*;
 
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::Receiver;
 
 use crate::gh::{self, Checks, Run, RunSteps};
 
@@ -63,10 +63,8 @@ pub fn sync_checklist(list: &mut Checklist) {
             continue;
         };
 
-        let loaded = match receiver.try_recv() {
-            Ok(loaded) => loaded,
-            Err(TryRecvError::Empty) => continue,
-            Err(TryRecvError::Disconnected) => Err(io::Error::other("gh stopped")),
+        let Some(loaded) = gh::answer(receiver) else {
+            continue;
         };
 
         *slot = Some(match loaded {
