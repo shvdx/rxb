@@ -69,8 +69,8 @@ pub struct Device {
 }
 
 pub fn devices() -> io::Result<Vec<Device>> {
-    let mut devices = simctl::devices()?;
-    devices.extend(emulator::devices()?);
+    let mut devices = emulator::devices()?;
+    devices.extend(simctl::devices()?);
 
     Ok(devices)
 }

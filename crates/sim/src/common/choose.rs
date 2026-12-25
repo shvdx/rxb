@@ -2,13 +2,14 @@ use std::io;
 
 use serde_json::{Value, json};
 
-use crate::common::{
-    device::{self, Device, State},
-    prompt::{ask, index_in, print},
+use crate::{
+    common::{
+        device::{self, Device, State},
+        prompt::{ask, index_in, print},
+    },
+    ios::NO_DEVICES,
 };
 
-const NO_DEVICES: &str = "no simulator can run yet, set one up with: \
-    rxb sim setup ios, or: rxb sim setup android";
 pub const BOOT_FIRST: &str = "no simulator is running, start one with: rxb sim boot";
 pub const NOTHING_DELETED: &str = "nothing was deleted";
 

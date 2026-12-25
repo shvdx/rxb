@@ -1,5 +1,7 @@
 use std::io;
 
+pub const NO_DEVICES: &str = "no simulator can run yet, set one up with: rxb sim setup android";
+
 fn needs_mac() -> io::Error {
     io::Error::other("iOS simulators need a Mac")
 }
