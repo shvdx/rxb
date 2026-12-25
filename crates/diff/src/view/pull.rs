@@ -986,7 +986,7 @@ pub fn word_wrap(text: &str, cols: usize) -> Vec<String> {
             let has_text = row.len() > indent.len();
             let gap = usize::from(has_text);
 
-            if has_text && row.width() + gap + word.width() > cols {
+            if has_text && text_cols(&row) + gap + text_cols(word) > cols {
                 rows.push(mem::replace(&mut row, indent.to_owned()));
             } else if has_text {
                 row.push(' ');
@@ -994,20 +994,27 @@ pub fn word_wrap(text: &str, cols: usize) -> Vec<String> {
 
             row.push_str(word);
 
-            while row.width() > cols {
-                let head = clip(&row, cols).to_owned();
+            while text_cols(&row) > cols {
+                let Some(cut) = cut_at(&row, cols) else {
+                    break;
+                };
+                let rest = row.split_off(cut);
 
-                row = row[head.len()..].to_owned();
-                rows.push(head);
+                rows.push(mem::replace(&mut row, rest));
             }
         }
 
         rows.push(row);
     }
 
-    assert!(rows.iter().all(|row| row.width() <= cols));
-
     rows
+}
+
+fn cut_at(row: &str, cols: usize) -> Option<usize> {
+    let first = row.graphemes(true).next()?.len();
+    let cut = clip(row, cols).len().max(first);
+
+    (cut < row.len()).then_some(cut)
 }
 
 pub fn draw_pull(frame: &mut Frame, area: Rect, opened: &mut Opened) {
@@ -2552,6 +2559,14 @@ mod tests {
         assert_eq!(line.width(), 80);
         assert!(line.starts_with(" #12  a very long"));
         assert!(line.ends_with("open · shvdx · diff/prs → main · 4 minutes ago "));
+    }
+
+    #[test]
+    fn wide_symbols_wrap_whole_and_never_loop() {
+        assert_eq!(word_wrap("❤️❤️❤️", 4), ["❤️❤️", "❤️"]);
+        assert_eq!(word_wrap("👨‍👩‍👧👨‍👩‍👧", 3), ["👨‍👩‍👧", "👨‍👩‍👧"]);
+        assert_eq!(word_wrap("漢字 a", 1), ["漢", "字", "a"]);
+        assert_eq!(word_wrap("  漢", 1), [" ", " ", "漢"]);
     }
 
     #[test]

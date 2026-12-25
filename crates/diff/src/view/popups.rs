@@ -286,7 +286,7 @@ fn widest(output: &Output) -> usize {
     let longest = output
         .text
         .lines()
-        .map(|line| printable(latest(line), 0).width())
+        .map(|line| text_cols(&printable(latest(line), 0)))
         .max()
         .unwrap_or(0);
 
@@ -307,15 +307,15 @@ fn wrap_text(text: &str, cols: usize) -> Vec<String> {
         let mut row = String::new();
         let mut used = 0;
 
-        for c in printable(line, 0).chars() {
-            let width = c.width().unwrap_or(0);
+        for symbol in printable(line, 0).graphemes(true) {
+            let width = symbol_cols(symbol);
 
             if used + width > cols {
                 rows.push(mem::take(&mut row));
                 used = 0;
             }
 
-            row.push(c);
+            row.push_str(symbol);
             used += width;
         }
 
