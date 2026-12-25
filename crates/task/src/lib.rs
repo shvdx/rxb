@@ -33,42 +33,79 @@ const NO_PROJECT: &str = "no project here, run `rxb task init <KEY>` in its top 
 const NO_PARENT: &str = "none";
 const COMMENT_BYTES_MAX: u64 = 16 * 1024;
 
+const TASK: &str = "A task's id, like APP-1";
+const BY: &str = "Who does it, you if left out; agents have to say who they are";
+
 #[derive(Debug, Subcommand)]
 pub enum Cmd {
+    #[command(about = "Make this folder a project, or change its key and name")]
     Init {
+        #[arg(help = "Letters and digits, APP gives ids like APP-1")]
         key: String,
+        #[arg(help = "The folder's name if left out")]
         name: Option<String>,
     },
+    #[command(about = "Add a task to the backlog of the project you're in")]
     Add {
         title: String,
-        #[arg(long, allow_hyphen_values = true)]
+        #[arg(
+            long,
+            value_name = "TEXT",
+            allow_hyphen_values = true,
+            help = "What the task is about"
+        )]
         notes: Option<String>,
-        #[arg(long)]
+        #[arg(
+            long,
+            value_name = "ID",
+            help = "Add it as a sub-issue of this task, from any folder"
+        )]
         under: Option<String>,
-        #[arg(long, value_parser = valid_name)]
+        #[arg(long, value_name = "NAME", value_parser = valid_name, help = BY)]
         by: Option<String>,
     },
+    #[command(about = "List the open tasks of every project")]
     Ls,
+    #[command(about = "Print a task with its notes, sub-issues and activity")]
     Show {
+        #[arg(help = TASK)]
         id: String,
     },
+    #[command(about = "Comment on a task")]
     Comment {
+        #[arg(help = TASK)]
         id: String,
+        #[arg(help = "Reads what you pipe in if left out, at most 16 KB")]
         text: Option<String>,
-        #[arg(long, value_parser = valid_name)]
+        #[arg(long, value_name = "NAME", value_parser = valid_name, help = BY)]
         by: Option<String>,
     },
+    #[command(about = "Show what others wrote or moved since your last entry")]
     Replies {
-        #[arg(long, value_parser = valid_name)]
+        #[arg(
+            long,
+            value_name = "NAME",
+            value_parser = valid_name,
+            help = "Whose replies, yours if left out; agents have to say who they are"
+        )]
         by: Option<String>,
     },
+    #[command(about = "Move a task to another state, or under another task")]
     Mv {
+        #[arg(help = TASK)]
         id: String,
-        #[arg(required_unless_present = "under")]
+        #[arg(
+            required_unless_present = "under",
+            help = "The last three close the task"
+        )]
         state: Option<State>,
-        #[arg(long)]
+        #[arg(
+            long,
+            value_name = "ID",
+            help = "Make it a sub-issue of this task, none takes it out"
+        )]
         under: Option<String>,
-        #[arg(long, value_parser = valid_name)]
+        #[arg(long, value_name = "NAME", value_parser = valid_name, help = BY)]
         by: Option<String>,
     },
 }
@@ -523,6 +560,8 @@ fn split_text(text: &str) -> (&str, &str) {
 
 #[cfg(test)]
 mod tests {
+    use clap::Command;
+
     use super::*;
 
     pub fn conn_with(titles: &[&str]) -> Connection {
@@ -559,6 +598,20 @@ mod tests {
             parent: None,
             subs_closed: 0,
             subs_total: 0,
+        }
+    }
+
+    #[test]
+    fn every_command_and_option_says_what_it_does() {
+        let task = Cmd::augment_subcommands(Command::new("task"));
+
+        for command in task.get_subcommands() {
+            let name = command.get_name();
+            assert!(command.get_about().is_some(), "{name}");
+
+            for option in command.get_opts() {
+                assert!(option.get_help().is_some(), "{name} {}", option.get_id());
+            }
         }
     }
 
