@@ -334,12 +334,12 @@ leaves those out.
 `--split` works in Rex and Ghostty. Android's setup also fetches the phone's own frame from Google,
 without it the phone gets a plain one.
 
-In Rex, the command palette can have a list that boots, opens and shuts down simulators. It also
-offers the setup for a system that has none. Copy [`rxb_sim.lua`](rex/rxb_sim.lua) to
-`~/.config/rex`, add this to your `init.lua` and run `rex config reload`:
+In Rex, `rxb rex install` adds Simulators to the command palette. On a Mac it asks for Android or
+iOS first. Then it asks what to do, setup, boot, open or shut down, and opens the phone in a split.
+Run it again after an upgrade. It writes `rxb_sim.lua` to `~/.config/rex` and loads it in your
+`init.lua`. For a key, add this there:
 
 ```lua
-require 'rxb_sim'
 rex.bind('alt+s', 'rxb_sim')
 ```
 

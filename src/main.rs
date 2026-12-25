@@ -1,5 +1,6 @@
 use clap::{Parser, Subcommand};
 
+mod rex;
 mod skills;
 mod upgrade;
 
@@ -28,6 +29,10 @@ enum Commands {
         #[command(subcommand)]
         cmd: Option<task::Cmd>,
     },
+    Rex {
+        #[command(subcommand)]
+        cmd: RexCmd,
+    },
     Skills {
         #[command(subcommand)]
         cmd: SkillsCmd,
@@ -38,6 +43,11 @@ enum Commands {
 #[derive(Debug, Subcommand)]
 enum DiffOpen {
     Pr { number: u32, repo: Option<String> },
+}
+
+#[derive(Debug, Subcommand)]
+enum RexCmd {
+    Install,
 }
 
 #[derive(Debug, Subcommand)]
@@ -67,6 +77,14 @@ fn main() {
         }
         Commands::Task { cmd } => {
             if let Err(err) = task::run(cmd) {
+                eprintln!("rxb: {err}");
+                std::process::exit(1);
+            }
+        }
+        Commands::Rex {
+            cmd: RexCmd::Install,
+        } => {
+            if let Err(err) = rex::install() {
                 eprintln!("rxb: {err}");
                 std::process::exit(1);
             }

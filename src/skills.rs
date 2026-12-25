@@ -9,6 +9,7 @@ const SKILLS: [(&str, &str); 2] = [
 ];
 
 const MARK: &str = "<!-- Installed by `rxb skills install`";
+const IS_LINK: &str = "it's a link, remove it first";
 
 pub fn install() -> io::Result<()> {
     let mut failed = 0;
@@ -45,11 +46,21 @@ fn folders() -> io::Result<[PathBuf; 2]> {
 fn install_one(folder: &Path, text: &str) -> io::Result<&'static str> {
     let file = folder.join("SKILL.md");
 
-    if folder.is_symlink() || file.is_symlink() {
-        return Err(io::Error::other("it's a link, remove it first"));
+    if folder.is_symlink() {
+        return Err(io::Error::other(IS_LINK));
     }
 
-    let before = match fs::read_to_string(&file) {
+    fs::create_dir_all(folder)?;
+
+    write_own(&file, text, MARK)
+}
+
+pub fn write_own(file: &Path, text: &str, mark: &str) -> io::Result<&'static str> {
+    if file.is_symlink() {
+        return Err(io::Error::other(IS_LINK));
+    }
+
+    let before = match fs::read_to_string(file) {
         Ok(before) => Some(before),
         Err(err) if err.kind() == io::ErrorKind::NotFound => None,
         Err(err) => return Err(err),
@@ -57,17 +68,16 @@ fn install_one(folder: &Path, text: &str) -> io::Result<&'static str> {
 
     let what = match before {
         Some(before) if before == text => return Ok("is up to date"),
-        Some(before) if !before.contains(MARK) => {
+        Some(before) if !before.contains(mark) => {
             return Err(io::Error::other(
-                "rxb didn't install this skill, move it away first",
+                "rxb didn't install this file, move it away first",
             ));
         }
         Some(_) => "updated",
         None => "installed",
     };
 
-    fs::create_dir_all(folder)?;
-    fs::write(&file, text)?;
+    fs::write(file, text)?;
 
     Ok(what)
 }
