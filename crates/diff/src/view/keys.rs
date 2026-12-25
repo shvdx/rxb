@@ -74,10 +74,15 @@ fn global_key(
     key: KeyEvent,
 ) -> io::Result<Flow> {
     let after_g = mem::take(&mut state.pending_g);
+    let after_quit = mem::take(&mut state.pending_quit);
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
 
     match key.code {
-        KeyCode::Char('q') => return Ok(Flow::Quit),
+        KeyCode::Char('q') if after_quit || !is_sending(state) => return Ok(Flow::Quit),
+        KeyCode::Char('q') => {
+            state.pending_quit = true;
+            state.notice = Some("q again quits without waiting for it".to_owned());
+        }
         KeyCode::Char('?') => state.help = Some(0),
         KeyCode::Char(':') => {
             state.command = Some(CommandLine {
@@ -108,6 +113,12 @@ fn global_key(
     }
 
     Ok(Flow::Done)
+}
+
+fn is_sending(state: &State) -> bool {
+    let is_job = state.job.as_ref().is_some_and(|job| job.title.is_some());
+
+    is_job || state.pulls.sending().is_some()
 }
 
 fn commit_staged(terminal: &mut DefaultTerminal, state: &mut State) -> io::Result<()> {

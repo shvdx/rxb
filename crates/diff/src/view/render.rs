@@ -111,7 +111,12 @@ fn hint_threads(frame: &mut Frame, view: Rect, patch: &Patch, nav: Nav, drawn: &
             .iter()
             .any(|note| note.kind != NoteKind::Pending)
     });
-    let used = x + 2 + code(&patch.lines[last]).map_or(0, code_cols);
+    let used = x
+        + 2
+        + code(&patch.lines[last]).map_or(0, |text| {
+            text.graphemes(true)
+                .fold(0, |used, symbol| used + code_cols(symbol, used))
+        });
     let hint_cols = THREAD_HINT.width();
 
     if !has_thread || used + hint_cols + 1 > view.width as usize {
@@ -359,13 +364,13 @@ fn breaks(text: &str, cols: usize) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let (mut start, mut used) = (0, 0);
 
-    for (i, c) in text.char_indices() {
-        if used + char_cols(c, used) > cols && used > 0 {
+    for (i, symbol) in text.grapheme_indices(true) {
+        if used + code_cols(symbol, used) > cols && used > 0 {
             out.push(start..i);
             (start, used) = (i, 0);
         }
 
-        used += char_cols(c, used);
+        used += code_cols(symbol, used);
     }
 
     out.push(start..text.len());
@@ -381,13 +386,13 @@ pub fn printable(text: &str, column: usize) -> Cow<'_, str> {
     let mut out = String::with_capacity(text.len());
     let mut used = column;
 
-    for c in text.chars() {
-        let cols = char_cols(c, used);
+    for symbol in text.graphemes(true) {
+        let cols = code_cols(symbol, used);
 
-        match c {
-            '\t' => out.extend(iter::repeat_n(' ', cols)),
-            _ if c.is_control() => continue,
-            _ => out.push(c),
+        match symbol {
+            "\t" => out.extend(iter::repeat_n(' ', cols)),
+            _ if symbol.contains(char::is_control) => continue,
+            _ => out.push_str(symbol),
         }
 
         used += cols;
@@ -396,16 +401,24 @@ pub fn printable(text: &str, column: usize) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-fn char_cols(c: char, column: usize) -> usize {
-    match c {
-        '\t' => TAB_COLS - column % TAB_COLS,
-        '\r' => RETURN_MARK.width(),
-        _ => c.width().unwrap_or(0),
+fn code_cols(symbol: &str, column: usize) -> usize {
+    match symbol {
+        "\t" => TAB_COLS - column % TAB_COLS,
+        "\r" => RETURN_MARK.width(),
+        _ => symbol_cols(symbol),
     }
 }
 
-fn code_cols(text: &str) -> usize {
-    text.chars().fold(0, |used, c| used + char_cols(c, used))
+pub fn symbol_cols(symbol: &str) -> usize {
+    if symbol.contains(char::is_control) {
+        return 0;
+    }
+
+    usize::from(symbol.cell_width())
+}
+
+pub fn text_cols(text: &str) -> usize {
+    text.graphemes(true).map(symbol_cols).sum()
 }
 
 fn tinted(line: Line<'_>, style: Style) -> Line<'_> {
@@ -448,7 +461,7 @@ fn split<'a>(code: Code<'a, '_>, window: Range<usize>, style: Style) -> Vec<Span
             let is_mark = mark.is_some();
             let piece = mark.map_or_else(|| printable(&text[start..end], column), Cow::Owned);
 
-            column += piece.width();
+            column += text_cols(&piece);
 
             let style = if found.iter().any(|hit| hit.contains(&start)) {
                 Style {
@@ -482,7 +495,7 @@ fn split<'a>(code: Code<'a, '_>, window: Range<usize>, style: Style) -> Vec<Span
 fn control_mark(piece: &str, column: usize) -> Option<String> {
     match piece {
         "\t" => {
-            let cols = char_cols('\t', column);
+            let cols = code_cols(piece, column);
 
             Some(format!("{TAB_MARK:<cols$}"))
         }
@@ -787,6 +800,14 @@ mod tests {
     }
 
     #[test]
+    fn emoji_are_as_wide_as_they_are_drawn() {
+        assert_eq!(text_cols("❤️"), 2);
+        assert_eq!(text_cols("👨‍👩‍👧 🇮🇳"), 5);
+        assert_eq!(breaks("a❤️b", 3).len(), 2);
+        assert_eq!(breaks("👨‍👩‍👧b", 3).len(), 1);
+    }
+
+    #[test]
     fn a_carriage_return_is_marked_and_takes_a_column() {
         let code = Code {
             text: "ab\r",
@@ -799,7 +820,6 @@ mod tests {
             Line::from(split(code, 0..3, Style::new())).to_string(),
             "ab␍"
         );
-        assert_eq!(code_cols("\tab\r"), 7);
         assert_eq!(breaks("ab\r", 2), [0..2, 2..3]);
         assert_eq!(printable("ab\r", 0), "ab");
     }

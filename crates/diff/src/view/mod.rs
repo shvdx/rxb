@@ -21,6 +21,7 @@ use std::{
     io::{self, Write},
     iter, mem,
     ops::{Range, RangeInclusive},
+    panic,
     process::ExitStatus,
     time::{Duration, Instant},
 };
@@ -28,6 +29,7 @@ use std::{
 use ratatui::{
     DefaultTerminal, Frame,
     backend::CrosstermBackend,
+    buffer::CellWidth,
     crossterm::{
         event::{
             self, DisableMouseCapture, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind,
@@ -44,12 +46,13 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, BorderType, Borders},
 };
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 #[cfg(test)]
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
 
-use crate::{self as diff, Branch, Commit, Detail, Job, Stage, palette, tree::Entry};
+use crate::{self as diff, Branch, Commit, Detail, Job, Stage, palette, signals, tree::Entry};
 
 use branches::*;
 use commits::*;
@@ -83,6 +86,7 @@ const TAGS: [(Tab, &str); 4] = [
     (Tab::Stash, "Stash"),
 ];
 
+const IDLE_TICK: Duration = Duration::from_secs(1);
 const IDLE_RELOAD: Duration = Duration::from_secs(5);
 const WHEEL_ROWS: usize = 3;
 
@@ -455,6 +459,7 @@ struct State {
 
     help: Option<usize>,
     pending_g: bool,
+    pending_quit: bool,
 
     on_branches: bool,
     reloading: bool,
@@ -498,6 +503,7 @@ impl State {
 
             help: None,
             pending_g: false,
+            pending_quit: false,
 
             on_branches: false,
             reloading: false,
@@ -535,6 +541,9 @@ pub fn run(
         assert!(job.is_none());
     }
 
+    signals::watch_end();
+    release_mouse_on_panic();
+
     let mut terminal = ratatui::init();
 
     palette::load();
@@ -546,6 +555,15 @@ pub fn run(
     ratatui::restore();
 
     result.and(released)
+}
+
+fn release_mouse_on_panic() {
+    let hook = panic::take_hook();
+
+    panic::set_hook(Box::new(move |info| {
+        _ = mouse(false);
+        hook(info);
+    }));
 }
 
 fn event_loop(
@@ -576,7 +594,7 @@ fn event_loop(
 
     mouse(true)?;
 
-    loop {
+    while !signals::is_asked_to_end() {
         finish_job(&mut state)?;
         land_synced(&mut state)?;
 
@@ -613,6 +631,8 @@ fn event_loop(
             return Ok(());
         }
     }
+
+    Ok(())
 }
 
 fn finish_job(state: &mut State) -> io::Result<()> {
@@ -918,12 +938,14 @@ fn status_bar(state: &State, layout: &Layout) -> Line<'static> {
         Some("reloading…".to_owned())
     } else if let Some(running) = &state.job {
         Some(format!("{}…", running.doing))
-    } else if state.tab == Tab::Prs
-        && let Some(busy) = state.pulls.busy()
-    {
-        Some(format!("{busy}…"))
     } else {
-        None
+        let busy = if state.tab == Tab::Prs {
+            state.pulls.busy()
+        } else {
+            state.pulls.sending()
+        };
+
+        busy.map(|busy| format!("{busy}…"))
     };
     let note = match (busy, &state.notice) {
         (Some(busy), Some(notice)) => Some(format!("{busy} · {notice}")),
@@ -1219,7 +1241,7 @@ fn tick_of(state: &State) -> Duration {
     if state.job.is_some() || state.pulls.is_loading() {
         Duration::from_millis(100)
     } else {
-        Duration::from_secs(1)
+        IDLE_TICK
     }
 }
 
@@ -1354,13 +1376,16 @@ fn ending(ended: &io::Result<ExitStatus>) -> String {
 }
 
 fn wait_key() -> io::Result<()> {
-    loop {
-        if let Event::Key(key) = event::read()?
+    while !signals::is_asked_to_end() {
+        if event::poll(IDLE_TICK)?
+            && let Event::Key(key) = event::read()?
             && key.kind == KeyEventKind::Press
         {
             return Ok(());
         }
     }
+
+    Ok(())
 }
 
 #[cfg(test)]

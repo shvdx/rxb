@@ -135,6 +135,10 @@ impl Pulls {
         matches!(self.load, Load::Running(_)).then_some("loading")
     }
 
+    pub fn sending(&self) -> Option<&'static str> {
+        self.opened.as_ref()?.sending()
+    }
+
     pub fn is_asking(&self) -> bool {
         self.opened.as_ref().is_some_and(Opened::is_asking)
     }

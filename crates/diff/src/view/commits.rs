@@ -336,8 +336,8 @@ fn refs_label(refs: &str, cols: usize) -> String {
 pub fn clip(text: &str, cols: usize) -> &str {
     let mut used = 0;
 
-    for (i, c) in text.char_indices() {
-        used += c.width().unwrap_or(0);
+    for (i, symbol) in text.grapheme_indices(true) {
+        used += symbol_cols(symbol);
 
         if used > cols {
             return &text[..i];
