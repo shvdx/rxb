@@ -2,11 +2,14 @@ use std::ops::Range;
 
 use pulldown_cmark::HeadingLevel;
 use ratatui::{
-    style::{Color, Style},
+    style::Style,
     text::{Line, Span},
 };
 
-use crate::page::{Block, Content, Lead};
+use crate::{
+    inline::MUTED,
+    page::{Block, Content, Lead},
+};
 
 const BAR: &str = "▎ ";
 
@@ -144,19 +147,9 @@ fn code(language: &str, lines: &[Vec<Span<'static>>], cols: usize) -> Vec<Line<'
         ));
     }
 
-    let comment = Some(Color::Indexed(text::COMMENT));
-
     for line in lines {
         let source: String = line.iter().map(|span| span.content.as_ref()).collect();
-        let mut rows = cut(line, &text::breaks(&source, cols));
-
-        for span in rows.iter_mut().flat_map(|row| &mut row.spans) {
-            if span.style.fg == comment {
-                span.style = theme::muted();
-            }
-        }
-
-        out.extend(rows);
+        out.extend(cut(line, &text::breaks(&source, cols)));
     }
 
     out
@@ -246,7 +239,12 @@ fn cut(spans: &[Span<'static>], rows: &[Range<usize>]) -> Vec<Line<'static>> {
 
             if !shown.is_empty() {
                 let part = &span.content[shown.start - span_start..shown.end - span_start];
-                line.push(Span::styled(part.to_owned(), span.style));
+                let style = match span.style.fg {
+                    Some(MUTED) => theme::muted(),
+                    _ => span.style,
+                };
+
+                line.push(Span::styled(part.to_owned(), style));
             }
 
             if span_end > row.end {

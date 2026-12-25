@@ -4,6 +4,8 @@ use pulldown_cmark::{Event, OffsetIter, Options, Parser, Tag, TagEnd};
 use ratatui::{style::Style, text::Span};
 
 use crate::{
+    html::tokens,
+    inline::Inline,
     page::{Block, Content, Page},
     table::{Cell, Table},
 };
@@ -38,7 +40,11 @@ pub fn blocks(source: &str) -> Vec<Block> {
                     page.mark_task(is_done);
                 }
 
-                page.add(Content::Paragraph(spans(&mut events)));
+                let text = spans(&mut events);
+
+                if !text.is_empty() {
+                    page.add(Content::Paragraph(text));
+                }
             }
             Event::Start(Tag::List(number)) => page.start_list(number),
             Event::Start(Tag::Item) => page.start_item(),
@@ -100,7 +106,8 @@ fn inner_text(events: &mut Events) -> String {
         match event {
             Event::Start(_) => depth += 1,
             Event::End(_) => depth -= 1,
-            Event::Text(text) | Event::Html(text) => out.push_str(&text),
+            Event::Text(text) | Event::Code(text) | Event::Html(text) => out.push_str(&text),
+            Event::SoftBreak | Event::HardBreak => out.push(' '),
             _ => {}
         }
     }
@@ -127,33 +134,32 @@ fn table_rows(events: &mut Events) -> Vec<Vec<Cell>> {
 }
 
 fn spans(events: &mut Events) -> Vec<Span<'static>> {
-    let mut out = Vec::new();
-    let mut styles = vec![Style::new()];
+    let mut inline = Inline::default();
 
     while let Some((event, _)) = events.next_if(|(event, _)| is_inline(event)) {
-        let style = *styles.last().expect("inline tags are balanced");
-
         match event {
-            Event::Start(tag) => styles.push(styled(&tag, style)),
-            Event::End(_) => {
-                styles.pop();
+            Event::Start(Tag::Image { dest_url, .. }) => {
+                inline.image(&inner_text(events), &dest_url);
             }
-            Event::Text(text) | Event::InlineHtml(text) => {
-                out.push(Span::styled(clean(&text), style));
+            Event::Start(tag) => inline.open(styled(&tag, inline.style())),
+            Event::End(_) => inline.close(),
+            Event::Text(text) => inline.text(&text),
+            Event::InlineHtml(html) => {
+                for token in tokens(&html) {
+                    inline.token(&token);
+                }
             }
             Event::Code(text) | Event::InlineMath(text) | Event::DisplayMath(text) => {
-                out.push(Span::styled(clean(&text), style.yellow()));
+                inline.code(&text);
             }
-            Event::FootnoteReference(name) => {
-                out.push(Span::styled(clean(&format!("[^{name}]")), style));
-            }
-            Event::SoftBreak => out.push(Span::styled(" ", style)),
-            Event::HardBreak => out.push(Span::styled("\n", style)),
+            Event::FootnoteReference(name) => inline.text(&format!("[^{name}]")),
+            Event::SoftBreak => inline.text(" "),
+            Event::HardBreak => inline.break_line(),
             Event::Html(_) | Event::Rule | Event::TaskListMarker(_) => {}
         }
     }
 
-    out
+    inline.finish()
 }
 
 fn is_inline(event: &Event) -> bool {
@@ -186,10 +192,6 @@ fn styled(tag: &Tag, style: Style) -> Style {
         Tag::Link { .. } => style.blue(),
         _ => style,
     }
-}
-
-pub fn clean(text: &str) -> String {
-    text::printable(&text.replace('\n', " "), 0).into_owned()
 }
 
 #[cfg(test)]

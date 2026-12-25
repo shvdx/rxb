@@ -1,7 +1,7 @@
 use pulldown_cmark::{BlockQuoteKind, CodeBlockKind, HeadingLevel};
 use ratatui::{style::Stylize, text::Span};
 
-use crate::{code, markdown::clean, table::Table};
+use crate::{code, inline::clean, table::Table};
 
 pub const CODE_INDENT: usize = 2;
 pub const CODE_COLORED_MAX: usize = 256 * 1024;

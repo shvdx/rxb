@@ -5,6 +5,8 @@ use std::{
 };
 
 mod code;
+mod html;
+mod inline;
 mod markdown;
 mod page;
 mod rows;
