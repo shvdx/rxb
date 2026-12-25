@@ -15,21 +15,24 @@ pub type Cell = Vec<Span<'static>>;
 pub struct Table {
     pub aligns: Vec<Alignment>,
     pub rows: Vec<Vec<Cell>>,
+    pub has_head: bool,
     pub source: String,
 }
 
 impl Table {
     pub fn lines(&self, cols: usize) -> Option<Vec<Line<'static>>> {
         let widths = self.widths(cols)?;
-        let (head, body) = self.rows.split_first()?;
+        let (head, body) = self.rows.split_at(usize::from(self.has_head));
+        let mut out = Vec::new();
 
-        let head: Vec<Cell> = head
-            .iter()
-            .map(|cell| cell.iter().cloned().map(Stylize::bold).collect())
-            .collect();
+        for row in head {
+            let bold = |cell: &Cell| cell.iter().cloned().map(Stylize::bold).collect();
+            let row: Vec<Cell> = row.iter().map(bold).collect();
 
-        let mut out = self.row_lines(&head, &widths);
-        out.push(rule(&widths));
+            out.extend(self.row_lines(&row, &widths));
+            out.push(rule(&widths));
+        }
+
         out.extend(body.iter().flat_map(|row| self.row_lines(row, &widths)));
 
         Some(out)
@@ -43,7 +46,7 @@ impl Table {
 
         for row in &self.rows {
             for (width, cell) in widths.iter_mut().zip(row) {
-                *width = cols_of(cell).max(*width);
+                *width = cell_cols(cell).max(*width);
             }
         }
 
@@ -94,6 +97,12 @@ impl Table {
             })
             .collect()
     }
+}
+
+fn cell_cols(cell: &Cell) -> usize {
+    let text: String = cell.iter().map(|span| span.content.as_ref()).collect();
+
+    text.split('\n').map(text::text_cols).max().unwrap_or(0)
 }
 
 fn cols_of(spans: &[Span]) -> usize {

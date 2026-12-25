@@ -1,4 +1,4 @@
-use pulldown_cmark::{BlockQuoteKind, CodeBlockKind, HeadingLevel};
+use pulldown_cmark::{BlockQuoteKind, HeadingLevel};
 use ratatui::{style::Stylize, text::Span};
 
 use crate::{code, inline::clean, table::Table};
@@ -6,6 +6,7 @@ use crate::{code, inline::clean, table::Table};
 pub const CODE_INDENT: usize = 2;
 pub const CODE_COLORED_MAX: usize = 256 * 1024;
 pub const LEADS_MAX: usize = 32;
+const HTML_OPEN_MAX: usize = 256;
 const BULLET: &str = "• ";
 
 #[derive(Debug, PartialEq)]
@@ -40,10 +41,29 @@ pub enum Content {
 
 #[derive(Default)]
 pub struct Page {
-    pub blocks: Vec<Block>,
+    blocks: Vec<Block>,
     lead: Vec<Lead>,
     lists: Vec<List>,
+    open: Vec<Open>,
     code_size: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Element {
+    List,
+    Item,
+    Quote,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    Markdown,
+    Html,
+}
+
+struct Open {
+    element: Element,
+    origin: Origin,
 }
 
 struct List {
@@ -60,11 +80,7 @@ impl Page {
         self.push(Content::Paragraph(text), None);
     }
 
-    pub fn add_code(&mut self, kind: &CodeBlockKind, source: &str) {
-        let info = match kind {
-            CodeBlockKind::Fenced(info) => info.as_ref(),
-            CodeBlockKind::Indented => "",
-        };
+    pub fn add_code(&mut self, info: &str, source: &str) {
         let language = info.split([' ', '\t', ',', '{']).next().unwrap_or_default();
 
         self.code_size += source.len();
@@ -103,7 +119,21 @@ impl Page {
         self.lead.len().min(LEADS_MAX)
     }
 
-    pub fn start_list(&mut self, number: Option<u64>) {
+    fn opens(&mut self, element: Element, origin: Origin) -> bool {
+        if origin == Origin::Html && self.open.len() >= HTML_OPEN_MAX {
+            return false;
+        }
+
+        self.open.push(Open { element, origin });
+
+        true
+    }
+
+    pub fn start_list(&mut self, number: Option<u64>, origin: Origin) {
+        if !self.opens(Element::List, origin) {
+            return;
+        }
+
         self.lists.push(List {
             number,
             is_loose: false,
@@ -116,10 +146,14 @@ impl Page {
         }
     }
 
-    pub fn start_item(&mut self) {
-        let list = self.lists.last_mut().expect("an item is in a list");
+    pub fn start_item(&mut self, origin: Origin) {
+        if !self.opens(Element::Item, origin) {
+            return;
+        }
 
-        let mark = match &mut list.number {
+        let number = self.lists.last_mut().and_then(|list| list.number.as_mut());
+
+        let mark = match number {
             Some(number) => {
                 let mark = format!("{number}. ");
                 *number = number.saturating_add(1);
@@ -144,7 +178,11 @@ impl Page {
         mark.push_str(if is_done { "☑ " } else { "☐ " });
     }
 
-    pub fn start_quote(&mut self, kind: Option<BlockQuoteKind>) {
+    pub fn start_quote(&mut self, kind: Option<BlockQuoteKind>, origin: Origin) {
+        if !self.opens(Element::Quote, origin) {
+            return;
+        }
+
         self.lead.push(Lead::Bar);
 
         let label = match kind {
@@ -159,7 +197,55 @@ impl Page {
         self.add_tight(vec![label.bold()]);
     }
 
-    pub fn leave(&mut self) {
+    pub fn end(&mut self, element: Element, origin: Origin) {
+        let ended = self
+            .open
+            .iter()
+            .rev()
+            .take_while(|open| origin == Origin::Markdown || open.origin == Origin::Html)
+            .position(|open| open.element == element && open.origin == origin);
+
+        for _ in 0..ended.map_or(0, |above| above + 1) {
+            self.end_last();
+        }
+    }
+
+    pub fn end_open_item(&mut self) {
+        let is_open = self
+            .open
+            .iter()
+            .rev()
+            .take_while(|open| open.origin == Origin::Html && open.element != Element::List)
+            .any(|open| open.element == Element::Item);
+
+        if is_open {
+            self.end(Element::Item, Origin::Html);
+        }
+    }
+
+    pub fn is_in_html_item(&self) -> bool {
+        self.open
+            .last()
+            .is_some_and(|open| open.element == Element::Item && open.origin == Origin::Html)
+    }
+
+    pub fn finish(mut self) -> Vec<Block> {
+        while !self.open.is_empty() {
+            self.end_last();
+        }
+
+        self.blocks
+    }
+
+    fn end_last(&mut self) {
+        match self.open.pop().map(|open| open.element) {
+            Some(Element::List) => self.end_list(),
+            Some(Element::Item | Element::Quote) => self.leave(),
+            None => {}
+        }
+    }
+
+    fn leave(&mut self) {
         if matches!(self.lead.last(), Some(Lead::Mark(_))) {
             self.add_tight(Vec::new());
         }
@@ -173,7 +259,7 @@ impl Page {
         }
     }
 
-    pub fn end_list(&mut self) {
+    fn end_list(&mut self) {
         self.lists.pop();
 
         let depth = self.depth();

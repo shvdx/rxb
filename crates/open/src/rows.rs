@@ -197,7 +197,7 @@ fn word_rows(text: &str, cols: usize) -> Vec<Range<usize>> {
             if used + more <= cols {
                 row.end = word_end;
                 used += more;
-            } else {
+            } else if !word.is_empty() {
                 if !row.is_empty() {
                     out.push(row);
                 }
@@ -312,6 +312,7 @@ mod tests {
         assert_eq!(shown("one  \ntwo", 9), ["one", "two"]);
         assert_eq!(shown("❤️❤️❤️ 漢字", 4), ["❤️❤️", "❤️", "漢字"]);
         assert_eq!(shown("漢字", 1), ["漢", "字"]);
+        assert_eq!(shown("a&#32;&#32;&#32;&#32;&#32;b", 3), ["a  ", "b"]);
     }
 
     #[test]
@@ -331,8 +332,8 @@ mod tests {
     #[test]
     fn blocks_are_apart_and_source_keeps_its_lines() {
         assert_eq!(
-            shown("# a\n\n<p>\n  b\n</p>\n\n***", 4),
-            ["a", "────", "", "<p>", "  b", "</p>", "", "────"]
+            shown("---\na:\n  b\n---\n\n# c\n\n***", 4),
+            ["---", "a:", "  b", "---", "", "c", "────", "", "────"]
         );
     }
 

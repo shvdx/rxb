@@ -1,12 +1,13 @@
 use std::iter::Peekable;
 
-use pulldown_cmark::{Event, OffsetIter, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, OffsetIter, Options, Parser, Tag, TagEnd};
 use ratatui::{style::Style, text::Span};
 
 use crate::{
     html::tokens,
+    html_blocks::add_html,
     inline::Inline,
-    page::{Block, Content, Page},
+    page::{Block, Content, Element, Origin, Page},
     table::{Cell, Table},
 };
 
@@ -46,34 +47,38 @@ pub fn blocks(source: &str) -> Vec<Block> {
                     page.add(Content::Paragraph(text));
                 }
             }
-            Event::Start(Tag::List(number)) => page.start_list(number),
-            Event::Start(Tag::Item) => page.start_item(),
-            Event::Start(Tag::BlockQuote(kind)) => page.start_quote(kind),
+            Event::Start(Tag::List(number)) => page.start_list(number, Origin::Markdown),
+            Event::Start(Tag::Item) => page.start_item(Origin::Markdown),
+            Event::Start(Tag::BlockQuote(kind)) => page.start_quote(kind, Origin::Markdown),
             Event::Start(Tag::CodeBlock(kind)) => {
-                page.add_code(&kind, &inner_text(&mut events));
+                let info = match &kind {
+                    CodeBlockKind::Fenced(info) => info.as_ref(),
+                    CodeBlockKind::Indented => "",
+                };
+
+                page.add_code(info, &inner_text(&mut events));
             }
             Event::Start(Tag::Table(aligns)) => page.add(Content::Table(Table {
                 aligns,
                 rows: table_rows(&mut events),
+                has_head: true,
                 source: source[range].trim_end().to_owned(),
             })),
-            Event::Start(Tag::HtmlBlock) => {
-                let html = inner_text(&mut events);
-                page.add(Content::Source(html.trim_end().to_owned()));
-            }
+            Event::Start(Tag::HtmlBlock) => add_html(&mut page, &inner_text(&mut events)),
             Event::Start(_) => {
                 inner_text(&mut events);
                 page.add(Content::Source(source[range].trim_end().to_owned()));
             }
-            Event::End(TagEnd::List(_)) => page.end_list(),
-            Event::End(TagEnd::Item | TagEnd::BlockQuote(_)) => page.leave(),
+            Event::End(TagEnd::List(_)) => page.end(Element::List, Origin::Markdown),
+            Event::End(TagEnd::Item) => page.end(Element::Item, Origin::Markdown),
+            Event::End(TagEnd::BlockQuote(_)) => page.end(Element::Quote, Origin::Markdown),
             Event::TaskListMarker(is_done) => page.mark_task(is_done),
             Event::Rule => page.add(Content::Rule),
             _ => {}
         }
     }
 
-    page.blocks
+    page.finish()
 }
 
 fn options() -> Options {
@@ -159,7 +164,7 @@ fn spans(events: &mut Events) -> Vec<Span<'static>> {
         }
     }
 
-    inline.finish()
+    inline.take()
 }
 
 fn is_inline(event: &Event) -> bool {
@@ -213,7 +218,7 @@ mod tests {
     #[test]
     fn a_file_becomes_blocks_and_nothing_is_lost() {
         let source = "# `rxb`\n\nOne **two\nthree** [four](u)  \nfive\n\n---\n\n\
-                      <p>\n  <br>\n</p>\n\n| a |\n|:-:|\n| b |\n";
+                      | a |\n|:-:|\n| b |\n";
 
         let expected = [
             Content::Heading {
@@ -231,10 +236,10 @@ mod tests {
                 "five".into(),
             ]),
             Content::Rule,
-            Content::Source("<p>\n  <br>\n</p>".into()),
             Content::Table(Table {
                 aligns: vec![Alignment::Center],
                 rows: vec![vec![vec!["a".into()]], vec![vec!["b".into()]]],
+                has_head: true,
                 source: "| a |\n|:-:|\n| b |".into(),
             }),
         ];

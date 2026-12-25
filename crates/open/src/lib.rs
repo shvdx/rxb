@@ -6,6 +6,7 @@ use std::{
 
 mod code;
 mod html;
+mod html_blocks;
 mod inline;
 mod markdown;
 mod page;

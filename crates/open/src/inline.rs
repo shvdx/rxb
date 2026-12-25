@@ -1,18 +1,20 @@
+use std::mem;
+
 use ratatui::{
     style::{Color, Style},
     text::Span,
 };
 
-use crate::html::{Tag, Token};
+use crate::html::{Tag, Token, decoded};
 
 pub const MUTED: Color = Color::Indexed(text::COMMENT);
 
 const HTML_STYLES_MAX: usize = 64;
 
-const PLAIN_TAGS: &str = "abbr article aside audio bdi bdo blockquote body caption center col \
-    colgroup dd details div dl dt figcaption figure font footer h1 h2 h3 h4 h5 h6 head header \
-    hr html ins label li link main mark meta nav ol p picture pre q section small source span \
-    sub summary sup table tbody td tfoot th thead time tr u ul video wbr";
+const PLAIN_TAGS: &str = "abbr address article aside audio bdi bdo blockquote body caption \
+    center col colgroup dd details div dl dt fieldset figcaption figure font footer form h1 h2 \
+    h3 h4 h5 h6 head header hr html ins label li link main mark meta nav ol p picture pre q \
+    section small source span sub sup table tbody td tfoot th thead time tr u ul video wbr";
 
 #[derive(Default)]
 pub struct Inline {
@@ -46,6 +48,28 @@ impl Inline {
 
     pub fn text(&mut self, text: &str) {
         self.spans.push(Span::styled(clean(text), self.style()));
+    }
+
+    pub fn html_text(&mut self, text: &str) {
+        let is_after_space = self
+            .spans
+            .last()
+            .is_none_or(|span| span.content.ends_with([' ', '\n']));
+
+        let words: Vec<&str> = text.split_ascii_whitespace().collect();
+        let mut line = words.join(" ");
+
+        if text.starts_with(|letter: char| letter.is_ascii_whitespace()) && !is_after_space {
+            line.insert(0, ' ');
+        }
+
+        if text.ends_with(|letter: char| letter.is_ascii_whitespace()) && !words.is_empty() {
+            line.push(' ');
+        }
+
+        if !line.is_empty() {
+            self.text(&decoded(&line));
+        }
     }
 
     pub fn code(&mut self, text: &str) {
@@ -84,7 +108,7 @@ impl Inline {
                     style,
                 }),
                 Some(_) => {}
-                None => self.unless_plain(tag),
+                None => self.unless_known(tag),
             },
         }
     }
@@ -99,36 +123,46 @@ impl Inline {
 
         if let Some(above) = above {
             self.styles.truncate(self.styles.len() - above - 1);
-        } else if html_style(&tag.name, Style::new()).is_none() {
-            self.unless_plain(tag);
+        } else {
+            self.unless_known(tag);
         }
     }
 
-    fn unless_plain(&mut self, tag: &Tag) {
-        let is_plain = PLAIN_TAGS.split(' ').any(|name| name == tag.name);
-
-        if !is_plain && !matches!(tag.name.as_str(), "br" | "img") {
+    fn unless_known(&mut self, tag: &Tag) {
+        if !is_known(&tag.name) {
             self.text(tag.source);
         }
     }
 
-    pub fn finish(mut self) -> Vec<Span<'static>> {
+    pub fn take(&mut self) -> Vec<Span<'static>> {
+        let mut spans = mem::take(&mut self.spans);
         let is_blank = |span: &Span| span.content.trim().is_empty();
-        let shown = self.spans.iter().position(|span| !is_blank(span));
+        let shown = spans.iter().position(|span| !is_blank(span));
 
-        self.spans.drain(..shown.unwrap_or(self.spans.len()));
+        spans.drain(..shown.unwrap_or(spans.len()));
 
-        while self.spans.last().is_some_and(is_blank) {
-            self.spans.pop();
+        while spans.last().is_some_and(is_blank) {
+            spans.pop();
         }
 
-        self.spans
+        if let Some(last) = spans.last_mut() {
+            let size = last.content.trim_end().len();
+            last.content.to_mut().truncate(size);
+        }
+
+        spans
     }
+}
+
+pub fn is_known(name: &str) -> bool {
+    let is_plain = PLAIN_TAGS.split(' ').any(|plain| plain == name);
+
+    is_plain || matches!(name, "br" | "img") || html_style(name, Style::new()).is_some()
 }
 
 fn html_style(name: &str, style: Style) -> Option<Style> {
     match name {
-        "b" | "strong" => Some(style.bold()),
+        "b" | "strong" | "summary" => Some(style.bold()),
         "i" | "em" | "cite" | "dfn" | "var" => Some(style.italic()),
         "s" | "del" | "strike" => Some(style.crossed_out()),
         "code" | "kbd" | "samp" | "tt" => Some(style.yellow()),
