@@ -258,7 +258,6 @@ fn parse_log(log: &str) -> Vec<Commit> {
 fn work() -> io::Result<Vec<(Stage, Vec<Line>)>> {
     let root = root();
     let mut conflicts = Vec::new();
-    let mut untracked = Vec::new();
 
     for path in git::unmerged(root)? {
         match conflict_text(&path) {
@@ -267,9 +266,11 @@ fn work() -> io::Result<Vec<(Stage, Vec<Line>)>> {
         }
     }
 
-    for path in git::untracked(root)?.iter().take(UNTRACKED_MAX) {
-        untracked.extend(untracked_lines(path));
-    }
+    let untracked = git::untracked(root)?
+        .iter()
+        .take(UNTRACKED_MAX)
+        .flat_map(|path| untracked_lines(path))
+        .collect();
 
     let (patch, blocked) = unstaged()?;
     let mut changed = parse(&patch);
@@ -466,20 +467,8 @@ fn parse(patch: &str) -> Vec<Line> {
             continue;
         }
 
-        if !in_hunk && let Some(from) = text.strip_prefix("rename from ") {
-            out.push(Line::Rename(names::unquote(from).into()));
-            continue;
-        }
-
-        if !in_hunk
-            && let Some(to) = text.strip_prefix("rename to ")
-            && let Some(Line::File(path)) = out.iter_mut().rfind(|l| matches!(l, Line::File(_)))
-        {
-            *path = names::unquote(to).into();
-            continue;
-        }
-
         if !in_hunk {
+            parse_rename(text, &mut out);
             continue;
         }
 
@@ -514,6 +503,21 @@ fn parse(patch: &str) -> Vec<Line> {
     }
 
     out
+}
+
+fn parse_rename(text: &str, out: &mut Vec<Line>) {
+    if let Some(from) = text.strip_prefix("rename from ") {
+        out.push(Line::Rename(names::unquote(from).into()));
+        return;
+    }
+
+    let Some(to) = text.strip_prefix("rename to ") else {
+        return;
+    };
+
+    if let Some(Line::File(path)) = out.iter_mut().rfind(|line| matches!(line, Line::File(_))) {
+        *path = names::unquote(to).into();
+    }
 }
 
 /// parses: `@@ -9,7 +9,7 @@ description.workspace = true`
@@ -581,15 +585,21 @@ fn stamp() -> io::Result<u64> {
 }
 
 fn commit_lines(commit: &Commit) -> io::Result<Vec<Line>> {
-    let empty_tree = if commit.sha.len() == EMPTY_TREE_SHA256.len() {
-        EMPTY_TREE_SHA256
-    } else {
-        EMPTY_TREE_SHA1
-    };
-    let parent = commit.parents.first().map_or(empty_tree, String::as_str);
+    let parent = commit
+        .parents
+        .first()
+        .map_or_else(|| empty_tree(&commit.sha), String::as_str);
     let patch = git::diff(root(), [parent, commit.sha.as_str()])?;
 
     Ok(parse(&patch))
+}
+
+fn empty_tree(sha: &str) -> &'static str {
+    if sha.len() == EMPTY_TREE_SHA256.len() {
+        EMPTY_TREE_SHA256
+    } else {
+        EMPTY_TREE_SHA1
+    }
 }
 
 fn commit_detail(commit: &Commit) -> io::Result<Detail> {
@@ -872,10 +882,9 @@ fn partial_patch(
     let is_picked_change =
         |i: usize| picked.contains(&i) && matches!(lines[i], Line::Add { .. } | Line::Del { .. });
 
-    let (a, b) = (
-        names::quoted(&format!("a/{path}")),
-        names::quoted(&format!("b/{path}")),
-    );
+    let a = names::quoted(&format!("a/{path}"));
+    let b = names::quoted(&format!("b/{path}"));
+
     let mut out = format!("diff --git {a} {b}\n--- {a}\n+++ {b}\n");
     let mut delta: i64 = 0;
     let mut kept_any = false;
