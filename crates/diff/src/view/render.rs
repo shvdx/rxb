@@ -111,12 +111,7 @@ fn hint_threads(frame: &mut Frame, view: Rect, patch: &Patch, nav: Nav, drawn: &
             .iter()
             .any(|note| note.kind != NoteKind::Pending)
     });
-    let used = x
-        + 2
-        + code(&patch.lines[last]).map_or(0, |text| {
-            text.graphemes(true)
-                .fold(0, |used, symbol| used + code_cols(symbol, used))
-        });
+    let used = x + 2 + code(&patch.lines[last]).map_or(0, line_cols);
     let hint_cols = THREAD_HINT.width();
 
     if !has_thread || used + hint_cols + 1 > view.width as usize {
@@ -365,7 +360,9 @@ fn breaks(text: &str, cols: usize) -> Vec<Range<usize>> {
     let (mut start, mut used) = (0, 0);
 
     for (i, symbol) in text.grapheme_indices(true) {
-        if used + code_cols(symbol, used) > cols && used > 0 {
+        let is_full = used + code_cols(symbol, used) > cols;
+
+        if is_full && used > 0 {
             out.push(start..i);
             (start, used) = (i, 0);
         }
@@ -399,6 +396,11 @@ pub fn printable(text: &str, column: usize) -> Cow<'_, str> {
     }
 
     Cow::Owned(out)
+}
+
+fn line_cols(text: &str) -> usize {
+    text.graphemes(true)
+        .fold(0, |used, symbol| used + code_cols(symbol, used))
 }
 
 fn code_cols(symbol: &str, column: usize) -> usize {
@@ -820,6 +822,7 @@ mod tests {
             Line::from(split(code, 0..3, Style::new())).to_string(),
             "ab␍"
         );
+        assert_eq!(line_cols("\tab\r"), 7);
         assert_eq!(breaks("ab\r", 2), [0..2, 2..3]);
         assert_eq!(printable("ab\r", 0), "ab");
     }
