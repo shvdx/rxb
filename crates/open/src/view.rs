@@ -7,7 +7,7 @@ use ratatui::{
         execute,
         terminal::{Clear, ClearType},
     },
-    layout::Margin,
+    layout::{Constraint, Margin},
     style::{Color, Style, Stylize},
     text::Line,
     widgets::{Block as Border, BorderType, Paragraph},
@@ -20,6 +20,7 @@ use crate::{
 };
 
 const REFRESH: Duration = Duration::from_secs(1);
+const TEXT_COLS_MAX: u16 = 100;
 const HINTS: &str = " j/k  ^d/^u  gg/G  q quit ";
 
 enum After {
@@ -99,10 +100,12 @@ impl<'a> View<'a> {
 
     fn draw(&mut self, frame: &mut Frame) {
         let area = frame.area();
-        let inner = area.inner(Margin::new(2, 1));
+        let column = area
+            .inner(Margin::new(2, 1))
+            .centered_horizontally(Constraint::Max(TEXT_COLS_MAX));
 
-        self.lay_out(inner.width.max(1).into());
-        self.height = inner.height.into();
+        self.lay_out(column.width.max(1).into());
+        self.height = column.height.into();
         self.top = self.top.min(self.last_top());
 
         let shown = self.rows.iter().skip(self.top).take(self.height);
@@ -112,9 +115,9 @@ impl<'a> View<'a> {
 
         if self.rows.is_empty() {
             let note = Line::styled("this file has no text to show", theme::muted());
-            frame.render_widget(note, inner);
+            frame.render_widget(note, column);
         } else {
-            frame.render_widget(Paragraph::new(lines), inner);
+            frame.render_widget(Paragraph::new(lines), column);
         }
     }
 
@@ -248,6 +251,24 @@ mod tests {
 
         let after = view.on_key(KeyCode::Char('q').into());
         assert!(matches!(after, After::Quit));
+    }
+
+    #[test]
+    fn the_text_is_in_the_middle_of_a_wide_pane() {
+        let blocks = blocks("***");
+        let line_in = |cols| {
+            let screen = draw(&mut View::new("a.md", &blocks), cols, 3);
+            let row = screen.lines().nth(1).expect("a row").trim_matches('"');
+            let text = row.trim_matches('│');
+
+            let left = text.len() - text.trim_start().len();
+            let right = text.len() - text.trim_end().len();
+            (left, text.trim().chars().count(), right)
+        };
+
+        assert_eq!(line_in(60), (1, 56, 1));
+        assert_eq!(line_in(104), (1, 100, 1));
+        assert_eq!(line_in(144), (21, 100, 21));
     }
 
     #[test]

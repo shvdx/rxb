@@ -8,8 +8,6 @@ use ratatui::{
 
 use crate::markdown::Block;
 
-const TEXT_COLS_MAX: usize = 100;
-
 #[derive(Debug)]
 pub struct Row {
     pub block: usize,
@@ -26,7 +24,6 @@ pub struct Place {
 pub fn rows(blocks: &[Block], cols: usize) -> Vec<Row> {
     assert!(cols > 0);
 
-    let cols = cols.min(TEXT_COLS_MAX);
     let mut out = Vec::new();
 
     for (block, content) in blocks.iter().enumerate() {
