@@ -267,9 +267,8 @@ fn copy_lines(state: &mut State) -> io::Result<()> {
         &mut state.pulls,
         &mut state.work,
     );
-    let copied = copy_picked(&patch.lines, &patch.rows, *nav)?;
 
-    state.notice = copied.map(|count| format!("copied {count} lines"));
+    state.notice = copy_picked(&patch.lines, &patch.rows, *nav)?;
     nav.anchor = None;
 
     Ok(())
@@ -819,9 +818,7 @@ fn drag(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Result<()>
     );
 
     if mouse_drag(nav, &mut state.drag, event, &state.drawn) {
-        let copied = copy_picked(&patch.lines, &patch.rows, *nav)?;
-
-        state.notice = copied.map(|count| format!("copied {count} lines"));
+        state.notice = copy_picked(&patch.lines, &patch.rows, *nav)?;
     }
 
     Ok(())

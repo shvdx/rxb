@@ -559,10 +559,14 @@ fn more_line(pulls: &Pulls) -> Line<'static> {
 }
 
 pub fn draw_message(frame: &mut Frame, area: Rect, message: String) {
-    let middle = row_rect(area, area.y + area.height / 2);
-    let text = Line::styled(message, palette::muted());
+    let rows = word_wrap(&message, area.width.saturating_sub(2) as usize);
+    let top = area.y + (area.height / 2).saturating_sub(rows.len() as u16 / 2);
 
-    frame.render_widget(text.centered(), middle.intersection(area));
+    for (y, row) in (top..area.bottom()).zip(rows) {
+        let text = Line::styled(row, palette::muted());
+
+        frame.render_widget(text.centered(), row_rect(area, y));
+    }
 }
 
 fn pulls_message(pulls: &Pulls, is_empty: bool) -> Option<String> {
@@ -756,10 +760,9 @@ fn effect_without_text(opened: &mut Opened, flow: PullFlow) -> Synced {
     match flow {
         PullFlow::Review(event) => opened.send_review(event, ""),
         PullFlow::Open(url) => Synced::Notice(opened_in_browser(&url)),
-        PullFlow::Copy(link) => Synced::Notice(match copy(&link) {
-            Ok(()) => "copied the link".to_owned(),
-            Err(err) => failure(&err),
-        }),
+        PullFlow::Copy(link) => {
+            Synced::Notice(copy(&link, "the link").unwrap_or_else(|err| failure(&err)))
+        }
         PullFlow::Notice(text) => Synced::Notice(text),
         _ => unreachable!("opened_key and pull_key handle the other flows"),
     }

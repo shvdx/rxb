@@ -130,6 +130,10 @@ pub fn remotes(root: &Path) -> io::Result<String> {
     git(root, &[0], |cmd| cmd.arg("remote"))
 }
 
+pub fn remote_urls(root: &Path) -> io::Result<String> {
+    git(root, &[0], |cmd| cmd.args(["remote", "-v"]))
+}
+
 pub fn ahead_behind(root: &Path) -> io::Result<String> {
     git(root, &[0], |cmd| {
         cmd.args(["rev-list", "--left-right", "--count", "@{upstream}...HEAD"])
@@ -320,7 +324,10 @@ where
 fn git_in(root: &Path) -> Command {
     let mut cmd = Command::new("git");
 
-    cmd.arg("-C").arg(root).env("GIT_PAGER", "cat");
+    cmd.arg("-C")
+        .arg(root)
+        .env("GIT_PAGER", "cat")
+        .env("LANGUAGE", "en");
 
     cmd
 }
