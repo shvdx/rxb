@@ -520,7 +520,7 @@ fn commit_head(commit: &Commit, detail: &Detail, files: &[FileStat]) -> Vec<Line
         for (k, line) in body.iter().enumerate() {
             let style = if k >= trailers { muted } else { Style::new() };
 
-            out.push(Line::styled(format!(" {line}"), style));
+            out.push(Line::styled(format!(" {}", printable(line, 0)), style));
         }
     }
 

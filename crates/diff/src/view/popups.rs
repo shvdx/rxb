@@ -286,7 +286,7 @@ fn widest(output: &Output) -> usize {
     let longest = output
         .text
         .lines()
-        .map(|line| Line::raw(latest(line)).width())
+        .map(|line| printable(latest(line), 0).width())
         .max()
         .unwrap_or(0);
 
@@ -307,7 +307,7 @@ fn wrap_text(text: &str, cols: usize) -> Vec<String> {
         let mut row = String::new();
         let mut used = 0;
 
-        for c in line.chars().filter(|c| !c.is_control()) {
+        for c in printable(line, 0).chars() {
             let width = c.width().unwrap_or(0);
 
             if used + width > cols {
@@ -337,6 +337,7 @@ mod tests {
         );
         assert_eq!(latest("plain"), "plain");
         assert_eq!(wrap_text("a 1\ra 2\nb", 10), ["a 2", "b"]);
+        assert_eq!(wrap_text("\tnew file", 20), ["    new file"]);
     }
 
     #[test]

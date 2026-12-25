@@ -976,7 +976,7 @@ pub fn word_wrap(text: &str, cols: usize) -> Vec<String> {
     let mut rows = Vec::new();
 
     for line in text.lines() {
-        let line = line.trim_end_matches('\r').replace('\t', "    ");
+        let line = printable(line, 0);
         let words = line.trim_start();
         let indent = &line[..line.len() - words.len()];
 
