@@ -3,6 +3,7 @@ use super::*;
 const NOTE_GUTTER_COLS: usize = "1234 1234 ".len();
 const SIDE_GUTTER_COLS: usize = "1234 ".len();
 const TAB_COLS: usize = 4;
+const TAB_MARK: char = '⇥';
 const THREAD_HINT: &str = " enter reply · resolve ";
 
 #[derive(Clone, Copy)]
@@ -422,6 +423,7 @@ fn split<'a>(code: Code<'a, '_>, window: Range<usize>, style: Style) -> Vec<Span
         .map(|(span, _)| span.start)
         .chain(marks.iter().flat_map(|mark| [mark.start, mark.end]))
         .chain(found.iter().flat_map(|hit| [hit.start, hit.end]))
+        .chain(text.match_indices('\t').flat_map(|(at, _)| [at, at + 1]))
         .filter(|at| window.contains(at))
         .chain([window.start, window.end])
         .collect();
@@ -434,7 +436,14 @@ fn split<'a>(code: Code<'a, '_>, window: Range<usize>, style: Style) -> Vec<Span
     cuts.windows(2)
         .map(|pair| {
             let (start, end) = (pair[0], pair[1]);
-            let piece = printable(&text[start..end], column);
+            let is_tab = &text[start..end] == "\t";
+            let piece = if is_tab {
+                let cols = char_cols('\t', column);
+
+                Cow::Owned(format!("{TAB_MARK:<cols$}"))
+            } else {
+                printable(&text[start..end], column)
+            };
 
             column += piece.width();
 
@@ -451,6 +460,10 @@ fn split<'a>(code: Code<'a, '_>, window: Range<usize>, style: Style) -> Vec<Span
             } else {
                 style
             };
+
+            if is_tab {
+                return Span::styled(piece, style.fg(palette::tints().muted));
+            }
 
             match colors.iter().find(|(span, _)| span.contains(&start)) {
                 Some((_, Color::Indexed(diff::syntax::COMMENT))) => {
@@ -745,7 +758,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_keeps_its_width_when_colors_split_the_line() {
+    fn a_tab_is_marked_and_keeps_its_width_when_the_line_is_split() {
         let code = Code {
             text: "\tif\tx",
             marks: &[0..1, 3..4],
@@ -754,8 +767,8 @@ mod tests {
         };
         let shown = |window| Line::from(split(code, window, Style::new())).to_string();
 
-        assert_eq!(shown(0..5), "    if  x");
-        assert_eq!(shown(3..5), "    x");
+        assert_eq!(shown(0..5), "⇥   if⇥ x");
+        assert_eq!(shown(3..5), "⇥   x");
     }
 
     fn noted_patch() -> (Patch, [usize; 3]) {
