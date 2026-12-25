@@ -1310,7 +1310,11 @@ fn mouse(capture: bool) -> io::Result<()> {
     }
 }
 
-fn suspend<F>(terminal: &mut DefaultTerminal, title: Option<&str>, run: F) -> io::Result<String>
+fn suspend<F>(
+    terminal: &mut DefaultTerminal,
+    title: Option<&str>,
+    run: F,
+) -> io::Result<io::Result<ExitStatus>>
 where
     F: FnOnce() -> io::Result<ExitStatus>,
 {
@@ -1323,16 +1327,12 @@ where
         writeln!(out, "$ {title}")?;
     }
 
-    let note = match run() {
-        Ok(status) if status.success() => "done".to_owned(),
-        Ok(status) => status.to_string(),
-        Err(err) => err.to_string(),
-    };
+    let ended = run();
 
     enable_raw_mode()?;
 
     if title.is_some() {
-        write!(out, "\n[{note}] press any key to return")?;
+        write!(out, "\n[{}] press any key to return", ending(&ended))?;
         out.flush()?;
         wait_key()?;
         write!(out, "\r\n")?;
@@ -1341,7 +1341,15 @@ where
     execute!(out, EnterAlternateScreen, Clear(ClearType::All))?;
     *terminal = DefaultTerminal::new(CrosstermBackend::new(io::stdout()))?;
 
-    Ok(note)
+    Ok(ended)
+}
+
+fn ending(ended: &io::Result<ExitStatus>) -> String {
+    match ended {
+        Ok(status) if status.success() => "done".to_owned(),
+        Ok(status) => status.to_string(),
+        Err(err) => err.to_string(),
+    }
 }
 
 fn wait_key() -> io::Result<()> {

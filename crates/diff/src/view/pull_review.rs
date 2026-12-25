@@ -1,19 +1,39 @@
 use super::*;
 
-use std::io::Write;
+use std::{io::Write, sync::mpsc::Receiver};
 
 use sha2::{Digest, Sha256};
+use tempfile::NamedTempFile;
 
-use crate::review::Side;
+use crate::review::{self, Draft, Side};
 
 pub const COMMENT_HEAD: &str =
     "# Lines starting with # are dropped; an empty comment is discarded.";
+const REVIEW_PICK: &str = " c comment · a approve · r request changes · esc cancel ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LineSpan {
     pub path: String,
     pub start: (Side, u32),
     pub end: (Side, u32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReviewAsk {
+    Pick,
+    ApproveBare,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Written {
+    Text(String),
+    Stopped(Synced),
+}
+
+pub struct Submitting {
+    pub receiver: Receiver<io::Result<()>>,
+    pub body: String,
+    pub sent: Vec<Draft>,
 }
 
 pub fn permalink(base: &str, screen: &Screen) -> Option<String> {
@@ -124,13 +144,38 @@ pub fn span_label(span: &LineSpan) -> String {
     }
 }
 
-pub fn write_comment(terminal: &mut DefaultTerminal, template: &str) -> io::Result<Option<String>> {
-    let body = edit_text(terminal, template)?;
+pub fn write_text(terminal: &mut DefaultTerminal, template: &str) -> io::Result<Written> {
+    let file = match template_file(template) {
+        Ok(file) => file,
+        Err(err) => {
+            let text = format!("nothing sent, no file for the editor: {err}");
 
-    Ok((!body.is_empty()).then_some(body))
+            return Ok(Written::Stopped(Synced::Notice(text)));
+        }
+    };
+
+    let path = file.path().to_string_lossy();
+    let ended = suspend(terminal, None, || diff::edit(&path, Some(1)))?;
+
+    mouse(true)?;
+
+    if !ended.as_ref().is_ok_and(ExitStatus::success) {
+        let text = format!("nothing sent, the editor failed: {}", ending(&ended));
+
+        return Ok(Written::Stopped(Synced::Notice(text)));
+    }
+
+    Ok(match fs::read(file.path()) {
+        Ok(bytes) => written(bytes),
+        Err(err) => {
+            let text = format!("nothing sent, the text is unreadable: {err}");
+
+            Written::Stopped(Synced::Notice(text))
+        }
+    })
 }
 
-pub fn edit_text(terminal: &mut DefaultTerminal, template: &str) -> io::Result<String> {
+fn template_file(template: &str) -> io::Result<NamedTempFile> {
     let mut file = tempfile::Builder::new()
         .prefix("rxb-comment-")
         .suffix(".md")
@@ -139,16 +184,40 @@ pub fn edit_text(terminal: &mut DefaultTerminal, template: &str) -> io::Result<S
     file.write_all(template.as_bytes())?;
     file.flush()?;
 
-    let path = file
-        .path()
-        .to_str()
-        .ok_or_else(|| io::Error::other("temp file path is not UTF-8"))?
-        .to_owned();
+    Ok(file)
+}
 
-    suspend(terminal, None, || diff::edit(&path, Some(1)))?;
-    mouse(true)?;
+fn written(bytes: Vec<u8>) -> Written {
+    match String::from_utf8(bytes) {
+        Ok(text) => Written::Text(comment_body(&text)),
+        Err(err) => Written::Stopped(Synced::Failed {
+            title: "nothing sent".to_owned(),
+            text: format!("the text is not UTF-8\n\n{}", unsent_note(err.as_bytes())),
+        }),
+    }
+}
 
-    Ok(comment_body(&fs::read_to_string(&path)?))
+pub fn unsent_note(text: &[u8]) -> String {
+    match review::keep_unsent(text) {
+        Ok(path) => format!("your text is in {}", path.display()),
+        Err(err) => format!(
+            "your text could not be saved ({err}):\n\n{}",
+            String::from_utf8_lossy(text)
+        ),
+    }
+}
+
+pub fn review_question(ask: ReviewAsk, number: u32, drafts: usize) -> String {
+    match (ask, drafts) {
+        (ReviewAsk::Pick, _) => REVIEW_PICK.to_owned(),
+        (ReviewAsk::ApproveBare, 0) => {
+            format!(" approve #{number} without a comment? enter confirms · esc cancels ")
+        }
+        (ReviewAsk::ApproveBare, _) => format!(
+            " approve #{number} with {} and no summary? enter confirms · esc cancels ",
+            plural(drafts, "pending comment")
+        ),
+    }
 }
 
 pub fn comment_body(text: &str) -> String {

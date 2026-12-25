@@ -163,8 +163,10 @@ tabs:
 </p>
 
 A review stays on your machine until you send it: `c` on diff lines adds a pending comment, and `R`
-sends them all as a comment, an approval or a request for changes. `c` in Overview comments on the
-pull request right away. `M` merges (merge, squash or rebase) or closes it, and asks before it does.
+sends them all as a comment, an approval or a request for changes. An approval without any text asks
+first. `c` in Overview comments on the pull request right away. If something can't be sent, your
+text is kept in `~/.local/state/rxb/unsent`. `M` merges (merge, squash or rebase) or closes it, and
+asks before it does.
 
 **Stash** is not built yet.
 

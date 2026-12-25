@@ -653,23 +653,37 @@ pub fn pulls_status(pulls: &Pulls, notice: Option<&str>) -> Line<'static> {
 pub fn prs_key(
     terminal: &mut DefaultTerminal,
     state: &mut State,
-    code: KeyCode,
+    key: KeyEvent,
     height: usize,
 ) -> io::Result<bool> {
+    let code = key.code;
+
     if let Some(opened) = state.pulls.opened.as_mut() {
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            return Ok(!opened.in_files());
+        }
+
         if code == KeyCode::Esc && !state.find.is_empty() && opened.in_files() {
             return Ok(false);
         }
 
         return match pull_key(opened, code) {
             PullFlow::Close => {
-                state.pulls.opened = None;
+                match opened.sending() {
+                    Some(_) => state.notice = Some("esc works once this is done".to_owned()),
+                    None => state.pulls.opened = None,
+                }
+
                 Ok(true)
             }
             PullFlow::Done => Ok(true),
             PullFlow::Screen => Ok(false),
             flow => {
-                state.notice = Some(pull_effect(terminal, opened, flow)?);
+                match pull_effect(terminal, opened, flow)? {
+                    Synced::Notice(text) => state.notice = Some(text),
+                    Synced::Failed { title, text } => show_failure(state, title, text)?,
+                }
+
                 Ok(true)
             }
         };
@@ -689,51 +703,55 @@ fn pull_effect(
     terminal: &mut DefaultTerminal,
     opened: &mut Opened,
     flow: PullFlow,
-) -> io::Result<String> {
-    Ok(match flow {
+) -> io::Result<Synced> {
+    let template = match &flow {
+        PullFlow::Comment(_, template)
+        | PullFlow::Reply(_, template)
+        | PullFlow::Converse(template) => Some(template.clone()),
+        PullFlow::Review(event) => opened
+            .asks_summary(*event)
+            .then(|| opened.review_template(*event)),
+        _ => None,
+    };
+    let written = match template {
+        Some(template) => write_text(terminal, &template)?,
+        None => Written::Text(String::new()),
+    };
+    let body = match written {
+        Written::Text(body) => body,
+        Written::Stopped(why) => return Ok(why),
+    };
+
+    Ok(Synced::Notice(match flow {
         PullFlow::Notice(text) => text,
-        PullFlow::Comment(span, template) => {
-            let label = span_label(&span);
-
-            match write_comment(terminal, &template)? {
-                None => "comment discarded".to_owned(),
-                Some(body) => match opened.add_draft(span, body) {
-                    Ok(count) => format!("pending comment on {label} · {count} pending"),
-                    Err(err) => failure(&err),
-                },
-            }
-        }
-        PullFlow::Review(event) => {
-            let body = if opened.asks_summary(event) {
-                edit_text(terminal, &opened.review_template(event))?
-            } else {
-                String::new()
-            };
-
-            match opened.submit(event, &body) {
-                Ok(()) => "sending the review".to_owned(),
-                Err(err) => err.to_string(),
-            }
-        }
-        PullFlow::Reply(index, template) => match write_comment(terminal, &template)? {
-            None => "reply discarded".to_owned(),
-            Some(body) => match opened.act(index, ThreadAct::Reply(body)) {
-                Ok(notice) => notice,
-                Err(err) => err.to_string(),
-            },
-        },
-        PullFlow::Converse(template) => match write_comment(terminal, &template)? {
-            None => "comment discarded".to_owned(),
-            Some(body) => match opened.converse(body) {
-                Ok(notice) => notice,
-                Err(err) => err.to_string(),
-            },
-        },
         PullFlow::Copy(link) => match copy(&link) {
             Ok(()) => "copied the link".to_owned(),
             Err(err) => failure(&err),
         },
         PullFlow::Open(url) => opened_in_browser(&url),
+        PullFlow::Review(event) => return Ok(opened.send_review(event, &body)),
+        PullFlow::Comment(..) | PullFlow::Converse(_) if body.is_empty() => {
+            "comment discarded".to_owned()
+        }
+        PullFlow::Reply(..) if body.is_empty() => "reply discarded".to_owned(),
+        PullFlow::Comment(span, _) => {
+            let label = span_label(&span);
+
+            match opened.add_draft(span, body) {
+                Ok(count) => format!("pending comment on {label} · {count} pending"),
+                Err(err) => failure(&err),
+            }
+        }
+        PullFlow::Reply(index, _) => {
+            let started = opened.act(index, ThreadAct::Reply(body.clone()));
+
+            return Ok(started_or_kept(started, &body));
+        }
+        PullFlow::Converse(_) => {
+            let started = opened.converse(body.clone());
+
+            return Ok(started_or_kept(started, &body));
+        }
         PullFlow::Close
         | PullFlow::Done
         | PullFlow::Screen
@@ -742,7 +760,14 @@ fn pull_effect(
         | PullFlow::Delete(_) => {
             unreachable!("prs_key and pull_key handle these themselves")
         }
-    })
+    }))
+}
+
+fn started_or_kept(started: io::Result<String>, body: &str) -> Synced {
+    match started {
+        Ok(notice) => Synced::Notice(notice),
+        Err(err) => not_sent("nothing sent", &err, body),
+    }
 }
 
 fn opened_in_browser(url: &str) -> String {

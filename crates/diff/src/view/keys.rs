@@ -49,7 +49,7 @@ pub fn on_key(
     }
 
     if state.tab == Tab::Prs && state.pulls.is_asking() {
-        prs_key(terminal, state, key.code, layout.height)?;
+        prs_key(terminal, state, key, layout.height)?;
         return Ok(Flow::Done);
     }
 
@@ -60,7 +60,7 @@ pub fn on_key(
 
     if layout.in_log {
         log_key(state, key.code);
-    } else if state.tab != Tab::Prs || !prs_key(terminal, state, key.code, layout.height)? {
+    } else if state.tab != Tab::Prs || !prs_key(terminal, state, key, layout.height)? {
         screen_key(terminal, state, layout, key)?;
     }
 
@@ -118,7 +118,9 @@ fn commit_staged(terminal: &mut DefaultTerminal, state: &mut State) -> io::Resul
     } else if stages.contains(&Stage::Staged) || diff::is_merging() {
         let line = "git commit";
 
-        state.notice = Some(suspend(terminal, Some(line), || diff::shell(line))?);
+        let ended = suspend(terminal, Some(line), || diff::shell(line))?;
+
+        state.notice = Some(ending(&ended));
         mouse(true)?;
 
         if let Err(err) = reload_all(&mut state.work, &mut state.history, &mut state.branches) {
@@ -277,7 +279,7 @@ fn edit_file(terminal: &mut DefaultTerminal, state: &mut State) -> io::Result<St
     let jump = edit_line(patch, file, at);
     let path = file_path(&patch.lines, patch.files[file]).to_owned();
 
-    let note = suspend(terminal, None, || diff::edit(&path, jump))?;
+    let ended = suspend(terminal, None, || diff::edit(&path, jump))?;
 
     mouse(true)?;
 
@@ -285,10 +287,10 @@ fn edit_file(terminal: &mut DefaultTerminal, state: &mut State) -> io::Result<St
         return Ok(failure(&err));
     }
 
-    if note == "done" {
+    if ended.as_ref().is_ok_and(ExitStatus::success) {
         Ok(format!("edited {path}"))
     } else {
-        Ok(note)
+        Ok(ending(&ended))
     }
 }
 

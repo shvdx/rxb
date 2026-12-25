@@ -245,6 +245,8 @@ impl Thread {
     }
 }
 
+pub type Posted<T> = io::Result<io::Result<T>>;
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum ThreadAct {
     Reply(String),
@@ -1004,11 +1006,7 @@ pub fn submit_review(
     })
 }
 
-pub fn post_comment(
-    root: &'static Path,
-    number: u32,
-    body: String,
-) -> Receiver<io::Result<Vec<Note>>> {
+pub fn post_comment(root: &'static Path, number: u32, body: String) -> Receiver<Posted<Vec<Note>>> {
     assert!(number > 0);
     assert!(!body.trim().is_empty());
 
@@ -1016,13 +1014,15 @@ pub fn post_comment(
         let number = number.to_string();
         let args = ["pr", "comment", &number, "--body-file", "-"];
 
-        gh_with(root, &args, Some(&body)).and_then(|_| {
-            let json = gh(root, &["pr", "view", &number, "--json", "reviews,comments"])?;
-            let item: Value = serde_json::from_str(&json).map_err(io::Error::other)?;
-
-            notes_of(&item, now_seconds())
-        })
+        gh_with(root, &args, Some(&body)).map(|_| reload_notes(root, &number))
     })
+}
+
+fn reload_notes(root: &Path, number: &str) -> io::Result<Vec<Note>> {
+    let json = gh(root, &["pr", "view", number, "--json", "reviews,comments"])?;
+    let item: Value = serde_json::from_str(&json).map_err(io::Error::other)?;
+
+    notes_of(&item, now_seconds())
 }
 
 pub fn act_on_thread(
@@ -1030,7 +1030,7 @@ pub fn act_on_thread(
     number: u32,
     thread: String,
     act: ThreadAct,
-) -> Receiver<io::Result<Vec<Thread>>> {
+) -> Receiver<Posted<Vec<Thread>>> {
     assert!(number > 0);
     assert!(!thread.is_empty());
 
@@ -1049,7 +1049,7 @@ pub fn act_on_thread(
             args.extend(["-f", body]);
         }
 
-        gh(root, &args).and_then(|_| threads_of(root, &number.to_string()))
+        gh(root, &args).map(|_| threads_of(root, &number.to_string()))
     })
 }
 
