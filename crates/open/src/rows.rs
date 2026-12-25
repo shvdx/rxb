@@ -16,6 +16,22 @@ const BAR: &str = "▎ ";
 #[derive(Debug)]
 pub struct Row {
     pub block: usize,
+    pub joint: Joint,
+
+    pub lead: usize,
+    pub line: Line<'static>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Joint {
+    NewLine,
+    Space,
+    None,
+}
+
+#[derive(Debug)]
+pub struct Part {
+    pub joint: Joint,
     pub line: Line<'static>,
 }
 
@@ -36,13 +52,16 @@ pub fn rows(blocks: &[Block], cols: usize) -> Vec<Row> {
         let lead = &block.lead[hidden..];
 
         let lead_cols: usize = lead.iter().map(cols_of).sum();
-        let lines = content_lines(&block.content, cols - lead_cols);
+        let parts = content_parts(&block.content, cols - lead_cols);
 
-        assert!(!lines.is_empty());
+        assert!(!parts.is_empty());
 
-        out.extend(lines.into_iter().enumerate().map(|(nth, line)| Row {
+        out.extend(parts.into_iter().enumerate().map(|(nth, part)| Row {
             block: index,
-            line: with_lead(lead, nth == 0, line),
+            joint: part.joint,
+
+            lead: lead.len(),
+            line: with_lead(lead, nth == 0, part.line),
         }));
 
         if let Some(depth) = block.gap
@@ -52,12 +71,30 @@ pub fn rows(blocks: &[Block], cols: usize) -> Vec<Row> {
 
             out.push(Row {
                 block: index,
+                joint: Joint::NewLine,
+
+                lead: lead.len(),
                 line: with_lead(lead, false, Line::default()),
             });
         }
     }
 
     out
+}
+
+impl Row {
+    pub fn content(&self) -> &[Span<'static>] {
+        &self.line.spans[self.lead..]
+    }
+}
+
+impl Part {
+    fn new_line(line: Line<'static>) -> Part {
+        Part {
+            joint: Joint::NewLine,
+            line,
+        }
+    }
 }
 
 fn hidden_leads(leads: &[Lead], cols: usize) -> usize {
@@ -97,20 +134,21 @@ fn with_lead(leads: &[Lead], is_first: bool, line: Line<'static>) -> Line<'stati
     Line::from(spans)
 }
 
-fn content_lines(content: &Content, cols: usize) -> Vec<Line<'static>> {
+fn content_parts(content: &Content, cols: usize) -> Vec<Part> {
     match content {
         Content::Heading { level, text } => heading(*level, text, cols),
         Content::Paragraph(text) => wrap(text, cols),
         Content::Code { language, lines } => code(language, lines, cols),
-        Content::Table(table) => table
-            .lines(cols)
-            .unwrap_or_else(|| source_lines(&table.source, cols)),
+        Content::Table(table) => match table.lines(cols) {
+            Some(lines) => lines.into_iter().map(Part::new_line).collect(),
+            None => source_parts(&table.source, cols),
+        },
         Content::Rule => vec![rule(cols)],
-        Content::Source(source) => source_lines(source, cols),
+        Content::Source(source) => source_parts(source, cols),
     }
 }
 
-fn heading(level: HeadingLevel, text: &[Span<'static>], cols: usize) -> Vec<Line<'static>> {
+fn heading(level: HeadingLevel, text: &[Span<'static>], cols: usize) -> Vec<Part> {
     let style = match level {
         HeadingLevel::H1 | HeadingLevel::H2 => Style::new().bold().magenta(),
         _ => Style::new().bold(),
@@ -128,16 +166,16 @@ fn heading(level: HeadingLevel, text: &[Span<'static>], cols: usize) -> Vec<Line
         })
         .collect();
 
-    let mut lines = wrap(&text, cols);
+    let mut parts = wrap(&text, cols);
 
     if level == HeadingLevel::H1 {
-        lines.push(rule(cols));
+        parts.push(rule(cols));
     }
 
-    lines
+    parts
 }
 
-fn code(language: &str, lines: &[Vec<Span<'static>>], cols: usize) -> Vec<Line<'static>> {
+fn code(language: &str, lines: &[Vec<Span<'static>>], cols: usize) -> Vec<Part> {
     let mut out = Vec::new();
 
     if !language.is_empty() {
@@ -149,34 +187,34 @@ fn code(language: &str, lines: &[Vec<Span<'static>>], cols: usize) -> Vec<Line<'
 
     for line in lines {
         let source: String = line.iter().map(|span| span.content.as_ref()).collect();
-        out.extend(cut(line, &text::breaks(&source, cols)));
+        out.extend(cut(line, &source, &text::breaks(&source, cols)));
     }
 
     out
 }
 
-fn rule(cols: usize) -> Line<'static> {
-    Line::from(Span::styled("─".repeat(cols), theme::rule()))
+fn rule(cols: usize) -> Part {
+    let line = Span::styled("─".repeat(cols), theme::rule());
+
+    Part::new_line(Line::from(line))
 }
 
-fn source_lines(source: &str, cols: usize) -> Vec<Line<'static>> {
+fn source_parts(source: &str, cols: usize) -> Vec<Part> {
     source
         .split('\n')
         .flat_map(|line| {
-            let line = text::printable(line, 0);
+            let line = text::printable(line, 0).into_owned();
+            let breaks = text::breaks(&line, cols);
 
-            text::breaks(&line, cols)
-                .into_iter()
-                .map(|range| Line::from(line[range].to_owned()))
-                .collect::<Vec<Line>>()
+            cut(&[Span::raw(line.clone())], &line, &breaks)
         })
         .collect()
 }
 
-pub fn wrap(spans: &[Span<'static>], cols: usize) -> Vec<Line<'static>> {
+pub fn wrap(spans: &[Span<'static>], cols: usize) -> Vec<Part> {
     let text: String = spans.iter().map(|span| span.content.as_ref()).collect();
 
-    cut(spans, &word_rows(&text, cols))
+    cut(spans, &text, &word_rows(&text, cols))
 }
 
 fn word_rows(text: &str, cols: usize) -> Vec<Range<usize>> {
@@ -225,12 +263,13 @@ fn word_rows(text: &str, cols: usize) -> Vec<Range<usize>> {
     out
 }
 
-fn cut(spans: &[Span<'static>], rows: &[Range<usize>]) -> Vec<Line<'static>> {
+fn cut(spans: &[Span<'static>], text: &str, rows: &[Range<usize>]) -> Vec<Part> {
     let mut spans = spans.iter().peekable();
     let mut span_start = 0;
+    let mut joint = Joint::NewLine;
     let mut out = Vec::with_capacity(rows.len());
 
-    for row in rows {
+    for (nth, row) in rows.iter().enumerate() {
         let mut line = Vec::new();
 
         while let Some(span) = spans.peek() {
@@ -255,10 +294,27 @@ fn cut(spans: &[Span<'static>], rows: &[Range<usize>]) -> Vec<Line<'static>> {
             spans.next();
         }
 
-        out.push(Line::from(line));
+        out.push(Part {
+            joint,
+            line: Line::from(line),
+        });
+
+        if let Some(next) = rows.get(nth + 1) {
+            joint = joint_of(&text[row.end..next.start]);
+        }
     }
 
     out
+}
+
+fn joint_of(between: &str) -> Joint {
+    if between.contains('\n') {
+        Joint::NewLine
+    } else if between.is_empty() {
+        Joint::None
+    } else {
+        Joint::Space
+    }
 }
 
 impl Place {

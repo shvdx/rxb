@@ -9,6 +9,7 @@ pulldown-cmark = { version = "0.13.6", default-features = false }
 ratatui.workspace = true
 text = { path = "../text" }
 theme = { path = "../theme" }
+unicode-segmentation.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

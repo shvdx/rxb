@@ -5,6 +5,7 @@ use std::{
 };
 
 mod code;
+mod find;
 mod html;
 mod html_blocks;
 mod inline;

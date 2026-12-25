@@ -4,7 +4,7 @@ use ratatui::{
     text::{Line, Span},
 };
 
-use crate::rows::wrap;
+use crate::rows::{Part, wrap};
 
 const COLUMN_GAP: usize = 2;
 const COLUMN_COLS_MIN: usize = 4;
@@ -65,7 +65,7 @@ impl Table {
     }
 
     fn row_lines(&self, row: &[Cell], widths: &[usize]) -> Vec<Line<'static>> {
-        let cells: Vec<Vec<Line>> = row
+        let cells: Vec<Vec<Part>> = row
             .iter()
             .zip(widths)
             .map(|(cell, &width)| wrap(cell, width))
@@ -78,7 +78,7 @@ impl Table {
                 let mut blank = 0;
 
                 for ((lines, width), align) in cells.iter().zip(widths).zip(&self.aligns) {
-                    let line = lines.get(nth).map_or(&[][..], |line| &line.spans);
+                    let line = lines.get(nth).map_or(&[][..], |part| &part.line.spans);
                     let free = width.saturating_sub(cols_of(line));
 
                     let left = match align {

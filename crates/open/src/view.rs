@@ -3,7 +3,10 @@ use std::{io, mem, time::Duration};
 use ratatui::{
     DefaultTerminal, Frame,
     crossterm::{
-        event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
+        event::{
+            DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
+            KeyModifiers,
+        },
         execute,
         terminal::{Clear, ClearType},
     },
@@ -15,13 +18,18 @@ use ratatui::{
 use theme::{Events, Tints};
 
 use crate::{
+    find::Find,
     page::Block,
     rows::{Place, Row, rows},
 };
 
 const REFRESH: Duration = Duration::from_secs(1);
 const TEXT_COLS_MAX: u16 = 100;
-const HINTS: &str = " j/k  ^d/^u  gg/G  q quit ";
+const HINTS_KEPT: usize = 1;
+
+const HINTS: &[&str] = &["j/k", "^d/^u", "gg/G", "/ find", "q quit"];
+const FOUND_HINTS: &[&str] = &["j/k", "n/N match", "esc clear", "q quit"];
+const TYPING_HINTS: &[&str] = &["enter keep", "esc cancel"];
 
 enum After {
     Nothing,
@@ -39,6 +47,14 @@ struct View<'a> {
     place: Place,
     height: usize,
     pending_g: bool,
+
+    find: Find,
+    before: Option<Before>,
+}
+
+struct Before {
+    find: Find,
+    top: usize,
 }
 
 pub fn run(name: &str, blocks: &[Block]) -> io::Result<()> {
@@ -47,11 +63,13 @@ pub fn run(name: &str, blocks: &[Block]) -> io::Result<()> {
     theme::watch_end();
     let mut terminal = ratatui::try_init()?;
 
-    let result = execute!(io::stdout(), Clear(ClearType::All))
+    let result = execute!(io::stdout(), Clear(ClearType::All), EnableBracketedPaste)
         .and_then(|()| event_loop(&mut terminal, &mut view));
+
+    let pasting = execute!(io::stdout(), DisableBracketedPaste);
     let restored = ratatui::try_restore();
 
-    result.and(restored)
+    result.and(pasting).and(restored)
 }
 
 fn event_loop(terminal: &mut DefaultTerminal, view: &mut View) -> io::Result<()> {
@@ -64,6 +82,10 @@ fn event_loop(terminal: &mut DefaultTerminal, view: &mut View) -> io::Result<()>
             events.ask_again()?;
             continue;
         };
+
+        if let Event::Paste(text) = &event {
+            view.paste(text);
+        }
 
         let Event::Key(key) = event else {
             continue;
@@ -95,6 +117,9 @@ impl<'a> View<'a> {
             place: Place::default(),
             height: 0,
             pending_g: false,
+
+            find: Find::default(),
+            before: None,
         }
     }
 
@@ -108,8 +133,12 @@ impl<'a> View<'a> {
         self.height = column.height.into();
         self.top = self.top.min(self.last_top());
 
-        let shown = self.rows.iter().skip(self.top).take(self.height);
-        let lines: Vec<Line> = shown.map(|row| row.line.clone()).collect();
+        let shown = self.rows.iter().enumerate();
+        let lines: Vec<Line> = shown
+            .skip(self.top)
+            .take(self.height)
+            .map(|(index, row)| self.find.painted(index, row))
+            .collect();
 
         frame.render_widget(self.border(area.width.into()), area);
 
@@ -131,6 +160,7 @@ impl<'a> View<'a> {
         self.rows = rows(self.blocks, cols);
         self.rows_for = rows_for;
         self.top = self.place.top(&self.rows);
+        self.find.search(&self.rows);
     }
 
     fn border(&self, cols: usize) -> Border<'static> {
@@ -138,18 +168,38 @@ impl<'a> View<'a> {
         let progress = format!(" {}% ", self.percent_seen());
         let room = cols.saturating_sub(text::text_cols(&progress) + 3);
 
-        let border = Border::bordered()
+        let find = self.find.title(cols.saturating_sub(2));
+        let find_cols = find.as_ref().map_or(0, Line::width);
+        let has_room = text::text_cols(&name) + find_cols + 3 <= cols;
+
+        let mut border = Border::bordered()
             .border_type(BorderType::Rounded)
             .border_style(theme::rule())
             .title_style(Style::new().fg(Color::Reset))
-            .title(name.bold())
             .title_bottom(progress);
 
-        if text::text_cols(HINTS) > room {
-            return border;
+        if has_room || find.is_none() {
+            border = border.title(name.bold());
         }
 
-        border.title_bottom(Line::styled(HINTS, theme::muted()).right_aligned())
+        if let Some(find) = find {
+            border = border.title(find);
+        }
+
+        match hint_text(self.hints(), room) {
+            Some(text) => border.title_bottom(Line::styled(text, theme::muted()).right_aligned()),
+            None => border,
+        }
+    }
+
+    fn hints(&self) -> &'static [&'static str] {
+        if self.find.is_typing {
+            TYPING_HINTS
+        } else if self.find.query.is_empty() {
+            HINTS
+        } else {
+            FOUND_HINTS
+        }
     }
 
     fn percent_seen(&self) -> usize {
@@ -164,6 +214,10 @@ impl<'a> View<'a> {
     }
 
     fn on_key(&mut self, key: KeyEvent) -> After {
+        if self.find.is_typing {
+            return self.typing_key(key);
+        }
+
         let after_g = mem::take(&mut self.pending_g);
         let half = (self.height / 2).max(1);
 
@@ -185,10 +239,95 @@ impl<'a> View<'a> {
             KeyCode::Char('g') if !after_g => self.pending_g = true,
             KeyCode::Char('g') | KeyCode::Home => self.scroll_to(0),
             KeyCode::Char('G') | KeyCode::End => self.scroll_to(self.last_top()),
+            KeyCode::Char('/') => self.start_find(),
+            KeyCode::Char('n') => {
+                self.find.go_next(&(self.top..self.top + self.height));
+                self.show_match();
+            }
+            KeyCode::Char('N') => {
+                self.find.go_back(&(self.top..self.top + self.height));
+                self.show_match();
+            }
+            KeyCode::Esc => self.find = Find::default(),
             _ => {}
         }
 
         After::Nothing
+    }
+
+    fn typing_key(&mut self, key: KeyEvent) -> After {
+        let has = |modifier| key.modifiers.contains(modifier);
+        let is_ctrl = has(KeyModifiers::CONTROL) && !has(KeyModifiers::ALT);
+
+        match key.code {
+            KeyCode::Char('c') if is_ctrl => return After::Quit,
+            KeyCode::Enter => {
+                self.find.is_typing = false;
+                self.before = None;
+            }
+            KeyCode::Esc => self.cancel_find(),
+            KeyCode::Backspace => self.erase(),
+            KeyCode::Char('h') if is_ctrl => self.erase(),
+            KeyCode::Char(letter) if !is_ctrl => {
+                self.find.add(letter.encode_utf8(&mut [0; 4]));
+                self.find_typed();
+            }
+            _ => {}
+        }
+
+        After::Nothing
+    }
+
+    fn erase(&mut self) {
+        if self.find.query.pop().is_some() {
+            self.find_typed();
+        } else {
+            self.cancel_find();
+        }
+    }
+
+    fn paste(&mut self, text: &str) {
+        if self.find.is_typing {
+            self.find.add(text.trim());
+            self.find_typed();
+        }
+    }
+
+    fn start_find(&mut self) {
+        self.before = Some(Before {
+            find: mem::take(&mut self.find),
+            top: self.top,
+        });
+        self.find.is_typing = true;
+    }
+
+    fn find_typed(&mut self) {
+        let top = self.before.as_ref().map_or(self.top, |before| before.top);
+
+        self.scroll_to(top);
+        self.find.search(&self.rows);
+        self.find.go_down_from(self.top);
+        self.show_match();
+    }
+
+    fn cancel_find(&mut self) {
+        let Some(before) = self.before.take() else {
+            return;
+        };
+
+        self.scroll_to(before.top);
+        self.find = before.find;
+        self.find.search(&self.rows);
+    }
+
+    fn show_match(&mut self) {
+        let shown = self.top..self.top + self.height;
+
+        if let Some(row) = self.find.row()
+            && !shown.contains(&row)
+        {
+            self.scroll_to(row.saturating_sub(self.height / 3));
+        }
     }
 
     fn scroll_down(&mut self, count: usize) {
@@ -203,6 +342,17 @@ impl<'a> View<'a> {
         self.top = top.min(self.last_top());
         self.place = Place::at(self.top, &self.rows);
     }
+}
+
+fn hint_text(hints: &[&str], room: usize) -> Option<String> {
+    let (optional, kept) = hints.split_at(hints.len().saturating_sub(HINTS_KEPT));
+
+    (0..=optional.len()).rev().find_map(|count| {
+        let shown = [&optional[..count], kept].concat();
+        let text = format!(" {} ", shown.join("  "));
+
+        (text::text_cols(&text) <= room).then_some(text)
+    })
 }
 
 #[cfg(test)]
@@ -251,6 +401,44 @@ mod tests {
 
         let after = view.on_key(KeyCode::Char('q').into());
         assert!(matches!(after, After::Quit));
+    }
+
+    #[test]
+    fn find_jumps_while_typing_and_esc_goes_back() {
+        let blocks = blocks(&format!(
+            "top\n\n{}Needle one\n\nneedle two",
+            "x\n\n".repeat(40)
+        ));
+        let mut view = View::new("a.md", &blocks);
+        draw(&mut view, 60, 12);
+
+        press(&mut view, "jj/needleq");
+        assert!(draw(&mut view, 60, 12).contains(" /needleq▏  no match "));
+        assert_eq!(view.top, 2);
+
+        view.on_key(KeyCode::Backspace.into());
+        let screen = draw(&mut view, 60, 12);
+        assert!(screen.contains("Needle one"));
+        assert!(screen.contains(" /needle▏  1/2 "));
+
+        view.on_key(KeyCode::Esc.into());
+        assert_eq!(view.top, 2);
+        assert!(!draw(&mut view, 60, 12).contains("/needle"));
+
+        press(&mut view, "/Need");
+        view.on_key(KeyCode::Enter.into());
+        press(&mut view, "n");
+        assert!(draw(&mut view, 60, 12).contains(" /Need  1/1 "));
+
+        press(&mut view, "/");
+        view.paste("two\n");
+        assert!(draw(&mut view, 60, 12).contains(" /two▏  1/1 "));
+
+        view.on_key(KeyCode::Esc.into());
+        assert!(draw(&mut view, 60, 12).contains(" /Need  1/1 "));
+
+        view.on_key(KeyCode::Esc.into());
+        assert!(!draw(&mut view, 60, 12).contains("/Need"));
     }
 
     #[test]
