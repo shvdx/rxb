@@ -319,6 +319,7 @@ rxb sim setup ios                # downloads iOS if it's missing, asks for a mod
 rxb sim setup ios "iPhone 17"    # adds this model
 rxb sim setup android            # the same for Android, with a choice of Pixels
 rxb sim ls                       # lists the simulators and their size, the running ones with an id
+rxb sim ls --json                # the same for scripts, each one with its id
 rxb sim open "iPhone 17"         # shows its live screen, and boots it first if needed
 rxb sim open                     # asks which of the running ones
 rxb sim boot "iPhone 17"         # boots it and shows it, in a script it only boots
@@ -332,6 +333,15 @@ leaves those out.
 
 `--split` works in Rex and Ghostty. Android's setup also fetches the phone's own frame from Google,
 without it the phone gets a plain one.
+
+In Rex, the command palette can have a list that boots, opens and shuts down simulators. It also
+offers the setup for a system that has none. Copy [`rxb_sim.lua`](rex/rxb_sim.lua) to
+`~/.config/rex`, add this to your `init.lua` and run `rex config reload`:
+
+```lua
+require 'rxb_sim'
+rex.bind('alt+s', 'rxb_sim')
+```
 
 Click to tap, drag to swipe and scroll with the wheel. A swipe up from the bottom edge goes home.
 The buttons on an iPhone's frame work too.
