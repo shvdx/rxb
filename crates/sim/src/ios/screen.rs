@@ -157,31 +157,6 @@ impl Screen {
         Ok(())
     }
 
-    pub fn model(&self) -> io::Result<Model> {
-        caught(|| {
-            let kind = value_of(&self.device, "deviceType")?;
-            let size: NSSize = unsafe { msg_send![&*kind, mainScreenSize] };
-            let scale = value_of(&kind, "mainScreenScale")?;
-            let scale: f64 = unsafe { msg_send![&*scale, doubleValue] };
-
-            if size.width < 1.0 || size.height < 1.0 || scale <= 0.0 {
-                return Err(missing("screen size"));
-            }
-
-            let mask: Option<Object> = unsafe { msg_send![&*kind, framebufferMaskURL] };
-            let mask = mask.map(|url| text_of(&url, "path")).transpose()?;
-
-            Ok(Model {
-                frame_id: text_of(&kind, "chromeIdentifier")?,
-                mask: mask.map(PathBuf::from),
-
-                width: size.width,
-                height: size.height,
-                scale,
-            })
-        })
-    }
-
     pub fn device(&self) -> &Object {
         &self.device
     }
@@ -286,6 +261,34 @@ impl Screen {
 
         Ok(&self.colors)
     }
+}
+
+pub fn model(udid: &str) -> io::Result<Model> {
+    load(CORE_SIMULATOR)?;
+
+    caught(|| {
+        let device = find_device(udid)?;
+        let kind = value_of(&device, "deviceType")?;
+        let size: NSSize = unsafe { msg_send![&*kind, mainScreenSize] };
+        let scale = value_of(&kind, "mainScreenScale")?;
+        let scale: f64 = unsafe { msg_send![&*scale, doubleValue] };
+
+        if size.width < 1.0 || size.height < 1.0 || scale <= 0.0 {
+            return Err(missing("screen size"));
+        }
+
+        let mask: Option<Object> = unsafe { msg_send![&*kind, framebufferMaskURL] };
+        let mask = mask.map(|url| text_of(&url, "path")).transpose()?;
+
+        Ok(Model {
+            frame_id: text_of(&kind, "chromeIdentifier")?,
+            mask: mask.map(PathBuf::from),
+
+            width: size.width,
+            height: size.height,
+            scale,
+        })
+    })
 }
 
 fn find_device(udid: &str) -> io::Result<Object> {

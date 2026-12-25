@@ -10,13 +10,14 @@ use clap::ValueEnum;
 
 use crate::{
     android::{boot, emulator},
-    common::prompt::print,
     ios::simctl,
 };
 
 const SHUTDOWN_WAIT_MAX: Duration = Duration::from_secs(60);
 const SHUTDOWN_CHECK: Duration = Duration::from_millis(300);
 const OUTPUT_CHECK: Duration = Duration::from_millis(10);
+
+pub type Say<'a> = &'a dyn Fn(&str) -> io::Result<()>;
 
 type Reading = JoinHandle<io::Result<Vec<u8>>>;
 
@@ -71,6 +72,15 @@ pub struct Device {
     pub ram: Option<u64>,
 }
 
+impl Device {
+    pub fn is_ready(&self) -> bool {
+        match self.platform {
+            Platform::Ios => self.state != State::Shutdown,
+            Platform::Android => self.state == State::Booted,
+        }
+    }
+}
+
 #[cfg(test)]
 impl Device {
     pub fn sample(platform: Platform, udid: &str, name: &str, runtime: &str) -> Device {
@@ -97,26 +107,27 @@ pub fn devices() -> io::Result<Vec<Device>> {
     Ok(devices)
 }
 
-pub fn boot(device: &Device) -> io::Result<String> {
-    match device.platform {
-        Platform::Ios => simctl::boot(device).map(|()| device.udid.clone()),
-        Platform::Android => boot::boot(device),
-    }
+pub fn boot(device: &Device, say: Say) -> io::Result<Device> {
+    let udid = match device.platform {
+        Platform::Ios => simctl::boot(device).map(|()| device.udid.clone())?,
+        Platform::Android => boot::boot(device, say)?,
+    };
+
+    Ok(Device {
+        udid,
+        state: State::Booted,
+        ..device.clone()
+    })
 }
 
 pub fn shut_down(device: &Device) -> io::Result<()> {
-    print(&format!("{} is shutting down\n", device.name))?;
-
     match device.platform {
-        Platform::Ios => simctl::shut_down(device)?,
-        Platform::Android => boot::shut_down(device)?,
+        Platform::Ios => simctl::shut_down(device),
+        Platform::Android => boot::shut_down(device),
     }
-
-    print(&format!("{} is shut down\n", device.name))
 }
 
 pub fn wait_until_shut_down(device: &Device) -> io::Result<()> {
-    print(&format!("{} is shutting down\n", device.name))?;
     let started_at = Instant::now();
 
     while is_up(device)? {
@@ -130,7 +141,7 @@ pub fn wait_until_shut_down(device: &Device) -> io::Result<()> {
         thread::sleep(SHUTDOWN_CHECK);
     }
 
-    print(&format!("{} is shut down\n", device.name))
+    Ok(())
 }
 
 fn is_up(device: &Device) -> io::Result<bool> {

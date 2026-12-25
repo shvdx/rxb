@@ -1,7 +1,7 @@
 use std::{io, time::Duration};
 
 use crate::{
-    android::{droid::Droid, live::Emulator},
+    android::{droid::Droid, live},
     common::{
         button::Usage,
         device::{Device, Platform},
@@ -16,15 +16,8 @@ use crate::{
 };
 
 pub enum Phone {
-    Ios {
-        screen: Screen,
-        hid: Option<Hid>,
-    },
-    Android {
-        droid: Droid,
-        emulator: Emulator,
-        scaler: Scaler,
-    },
+    Ios { screen: Screen, hid: Option<Hid> },
+    Android { droid: Droid, scaler: Scaler },
 }
 
 impl Phone {
@@ -34,22 +27,10 @@ impl Phone {
                 screen: Screen::connect(&device.udid)?,
                 hid: None,
             }),
-            Platform::Android => {
-                let (droid, emulator) = Droid::connect(device)?;
-
-                Ok(Phone::Android {
-                    droid,
-                    emulator,
-                    scaler: Scaler::default(),
-                })
-            }
-        }
-    }
-
-    pub fn skin(&self) -> io::Result<Skin> {
-        match self {
-            Phone::Ios { screen, .. } => ios::frame::skin(&screen.model()?),
-            Phone::Android { emulator, .. } => pixel::skin(emulator),
+            Platform::Android => Ok(Phone::Android {
+                droid: Droid::connect(device)?,
+                scaler: Scaler::default(),
+            }),
         }
     }
 
@@ -178,6 +159,13 @@ impl Phone {
             }
             Phone::Android { droid, .. } => droid.input_error(),
         }
+    }
+}
+
+pub fn skin(device: &Device) -> io::Result<Skin> {
+    match device.platform {
+        Platform::Ios => ios::frame::skin(&ios::screen::model(&device.udid)?),
+        Platform::Android => pixel::skin(&live::look(device)?),
     }
 }
 

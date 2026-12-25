@@ -1,18 +1,21 @@
 use std::{
-    io, mem, thread,
+    io, mem,
+    sync::mpsc::{self, RecvTimeoutError},
+    thread,
     time::{Duration, Instant},
 };
 
 use crate::common::{
     button::Usage,
-    device::{self, Device},
+    device::{self, Device, Say},
     finger::Finger,
     keys::Keys,
     screen::{
         errands::{Done, Errand, Errands},
         input::{Action, Event, Input},
+        labels::Status,
         pane::Pane,
-        phone::Phone,
+        phone::{self, Phone},
         toolbar::Tool,
     },
     typist::Typist,
@@ -29,6 +32,11 @@ enum End {
     Left,
     ShutDown,
     ShutDownElsewhere,
+}
+
+enum News<T> {
+    Text(String),
+    End(io::Result<T>),
 }
 
 struct Hand {
@@ -177,23 +185,101 @@ impl Hand {
 }
 
 pub fn run(device: &Device) -> io::Result<()> {
-    let mut phone = Phone::connect(device)?;
-    let mut pane = Pane::open(device, phone.skin()?)?;
+    let mut pane = Pane::open(device, phone::skin(device)?)?;
 
-    let result = show(device, &mut phone, &mut pane);
+    let shown = show(device, &mut pane);
     let closed = pane.close();
 
-    let end = result?;
-    closed?;
+    shown.and(closed)
+}
 
-    match end {
-        End::Left => Ok(()),
-        End::ShutDown => device::shut_down(device),
-        End::ShutDownElsewhere => device::wait_until_shut_down(device),
+fn show(device: &Device, pane: &mut Pane) -> io::Result<()> {
+    let Some(device) = boot(device, pane)? else {
+        return Ok(());
+    };
+
+    let end = match pane.status() {
+        Status::ShuttingDown => End::ShutDown,
+        _ => show_live(&device, &mut Phone::connect(&device)?, pane)?,
+    };
+
+    let shut_down = match end {
+        End::Left => return Ok(()),
+        End::ShutDown => device::shut_down,
+        End::ShutDownElsewhere => device::wait_until_shut_down,
+    };
+
+    wait_for(pane, Status::ShuttingDown, move |_| shut_down(&device)).map(drop)
+}
+
+fn boot(device: &Device, pane: &mut Pane) -> io::Result<Option<Device>> {
+    let device = device.clone();
+
+    if device.is_ready() {
+        Ok(Some(device))
+    } else {
+        wait_for(pane, Status::Booting, move |say| device::boot(&device, say))
     }
 }
 
-fn show(device: &Device, phone: &mut Phone, pane: &mut Pane) -> io::Result<End> {
+fn wait_for<T: Send + 'static>(
+    pane: &mut Pane,
+    status: Status,
+    work: impl FnOnce(Say) -> io::Result<T> + Send + 'static,
+) -> io::Result<Option<T>> {
+    let (sender, news) = mpsc::channel();
+
+    thread::spawn(move || {
+        let end = work(&|text| {
+            let _ = sender.send(News::Text(text.to_owned()));
+
+            Ok(())
+        });
+        let _ = sender.send(News::End(end));
+    });
+
+    pane.clear_note();
+    pane.show_status(status);
+
+    loop {
+        match news.recv_timeout(TICK) {
+            Ok(News::Text(text)) => pane.show_done(&text),
+            Ok(News::End(end)) => return end.map(Some),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(io::Error::other("the simulator gave no answer"));
+            }
+        }
+
+        if has_left(pane)? {
+            return Ok(None);
+        }
+
+        pane.refresh()?;
+
+        if pane.is_ready() {
+            pane.draw(None, true)?;
+        }
+    }
+}
+
+fn has_left(pane: &mut Pane) -> io::Result<bool> {
+    for input in pane.inputs()? {
+        match input {
+            Input::Leave => return Ok(true),
+            Input::ShutDown if pane.is_asking() => {
+                pane.clear_note();
+                pane.show_status(Status::ShuttingDown);
+            }
+            Input::ShutDown if pane.status() == Status::Booting => pane.ask_to_shut_down(),
+            _ => {}
+        }
+    }
+
+    Ok(false)
+}
+
+fn show_live(device: &Device, phone: &mut Phone, pane: &mut Pane) -> io::Result<End> {
     let opened_at = Instant::now();
     let mut checked_at = Instant::now();
     let mut changed_at = Instant::now();
@@ -242,7 +328,7 @@ fn show(device: &Device, phone: &mut Phone, pane: &mut Pane) -> io::Result<End> 
         }
 
         if !is_drawn && pane.is_ready() {
-            is_drawn = pane.draw(phone, is_still)?;
+            is_drawn = pane.draw(Some(phone), is_still)?;
         }
 
         if is_drawn && phone.has_turned()? {

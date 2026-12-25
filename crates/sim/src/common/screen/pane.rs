@@ -23,7 +23,7 @@ use crate::common::{
         grid::Grid,
         input::{ASK_CELL, Event, Input, KEYS_OFF, KEYS_ON, MOUSE_OFF, MOUSE_ON, Reader},
         kitty::{CLEAR_IMAGES, Format, SharedImage},
-        labels::{self, FOOTER_ROWS},
+        labels::{self, FOOTER_ROWS, Status},
         phone::Phone,
         reduced::Reduced,
         skin::{Position, Skin},
@@ -90,6 +90,7 @@ pub struct Pane {
     asked_at: Instant,
     colors_asked_at: Instant,
     turn: Turn,
+    status: Status,
 
     pressed: Option<Usage>,
     errand: Option<Errand>,
@@ -130,6 +131,7 @@ impl Pane {
             asked_at: Instant::now(),
             colors_asked_at: Instant::now(),
             turn: Turn::Upright,
+            status: Status::Starting,
 
             pressed: None,
             errand: None,
@@ -243,13 +245,13 @@ impl Pane {
     }
 
     pub fn tool_at(&self, event: Event) -> Option<Tool> {
-        if self.note.is_some() {
+        let layout = self.layout.as_ref()?;
+
+        if self.note.is_some() || !layout.is_live {
             return None;
         }
 
-        let toolbar = self.layout.as_ref()?.toolbar.as_ref()?;
-
-        toolbar.tool_at(event.x, event.y)
+        layout.toolbar.as_ref()?.tool_at(event.x, event.y)
     }
 
     pub fn button_at(&self, event: Event) -> Option<Usage> {
@@ -299,6 +301,17 @@ impl Pane {
 
     pub fn is_body_old(&self) -> bool {
         self.is_body_old
+    }
+
+    pub fn status(&self) -> Status {
+        self.status
+    }
+
+    pub fn show_status(&mut self, status: Status) {
+        if self.status != status {
+            self.status = status;
+            self.is_body_old = true;
+        }
     }
 
     pub fn show_turn(&mut self, turn: Turn) {
@@ -388,10 +401,11 @@ impl Pane {
         self.is_soft
     }
 
-    pub fn draw(&mut self, phone: &mut Phone, is_still: bool) -> io::Result<bool> {
+    pub fn draw(&mut self, phone: Option<&mut Phone>, is_still: bool) -> io::Result<bool> {
         assert!(self.sent.is_empty());
 
-        let is_live = phone.size().is_some();
+        let phone = phone.filter(|phone| phone.size().is_some());
+        let is_live = phone.is_some();
         let mut output = String::new();
         let drawn_live = self.layout.as_ref().map(|layout| layout.is_live);
 
@@ -400,7 +414,7 @@ impl Pane {
             self.is_body_old = false;
         }
 
-        if is_live {
+        if let Some(phone) = phone {
             output += &self.screen_command(phone, is_still)?;
         }
 
@@ -441,6 +455,7 @@ impl Pane {
 
         if let Some(toolbar) = &layout.toolbar
             && self.note.is_none()
+            && is_live
         {
             let color = rgb(theme::tints().text);
 
@@ -508,7 +523,12 @@ impl Pane {
 
     fn texts_command(&self, layout: &Layout) -> String {
         let (columns, rows) = self.grid.cells();
-        let labels = labels::header(columns, &self.title, &self.system, layout.is_live);
+        let status = if layout.is_live {
+            Status::Live
+        } else {
+            self.status
+        };
+        let labels = labels::header(columns, &self.title, &self.system, status);
         let header = labels::command(HEADER_ROWS / 2, labels);
 
         if rows < HEADER_ROWS + FOOTER_ROWS {

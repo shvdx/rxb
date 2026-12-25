@@ -17,10 +17,7 @@ use crate::{
         },
         sdk::Sdk,
     },
-    common::{
-        device::{Device, Platform, State, output_within},
-        prompt::print,
-    },
+    common::device::{Device, Platform, Say, State, output_within},
 };
 
 const WAKE_WAIT_MAX: Duration = Duration::from_secs(10);
@@ -40,7 +37,7 @@ struct Started {
     _claim: fs::File,
 }
 
-pub fn boot(device: &Device) -> io::Result<String> {
+pub fn boot(device: &Device, say: Say) -> io::Result<String> {
     assert!(device.platform == Platform::Android);
     assert!(device.is_available);
 
@@ -76,8 +73,8 @@ pub fn boot(device: &Device) -> io::Result<String> {
         running.avd
     };
 
-    print(&format!(
-        "{name} doesn't wake up from its saved state, starting it fresh\n"
+    say(&format!(
+        "{name} doesn't wake up from its saved state, starting it fresh"
     ))?;
 
     let mut started = start(&sdk, &avd, &["-no-snapshot-load"])?;
@@ -245,7 +242,7 @@ fn has_loaded(log: &str, pid: &str) -> bool {
     log.contains(&format!("pid_{pid}.ini")) && log.contains(SAVED_STATE)
 }
 
-fn running_as(device: &Device) -> io::Result<Running> {
+pub fn running_as(device: &Device) -> io::Result<Running> {
     let mut all = running()?.into_iter();
 
     all.find(|running| running.serial == device.udid)

@@ -242,12 +242,7 @@ fn android_hint(device: &Device, tool: Option<&Path>) -> String {
 }
 
 fn open(device: &Device, place: &Place) -> io::Result<()> {
-    let is_ready = match device.platform {
-        Platform::Ios => device.state != State::Shutdown,
-        Platform::Android => device.state == State::Booted,
-    };
-
-    if is_ready {
+    if device.is_ready() || io::stdout().is_terminal() {
         place.show(device)
     } else {
         place.show(&boot(device)?)
@@ -255,9 +250,13 @@ fn open(device: &Device, place: &Place) -> io::Result<()> {
 }
 
 fn boot_and_show(device: &Device, place: &Place) -> io::Result<()> {
+    if io::stdout().is_terminal() {
+        return place.show(device);
+    }
+
     let device = boot(device)?;
 
-    if place.is_elsewhere() || io::stdout().is_terminal() {
+    if place.is_elsewhere() {
         place.show(&device)
     } else {
         Ok(())
@@ -297,14 +296,10 @@ fn boot(device: &Device) -> io::Result<Device> {
         print(&format!("{} is booting\n", device.name))?;
     }
 
-    let id = device::boot(device)?;
-    print(&format!("{} is booted, id {id}\n", device.name))?;
+    let device = device::boot(device, &|text| print(&format!("{text}\n")))?;
+    print(&format!("{} is booted, id {}\n", device.name, device.udid))?;
 
-    Ok(Device {
-        udid: id,
-        state: State::Booted,
-        ..device.clone()
-    })
+    Ok(device)
 }
 
 fn shut_down(device: &Device) -> io::Result<()> {
@@ -312,7 +307,10 @@ fn shut_down(device: &Device) -> io::Result<()> {
         return print(&format!("{} is already shut down\n", device.name));
     }
 
-    device::shut_down(device)
+    print(&format!("{} is shutting down\n", device.name))?;
+    device::shut_down(device)?;
+
+    print(&format!("{} is shut down\n", device.name))
 }
 
 fn is_editable(device: &Device) -> bool {

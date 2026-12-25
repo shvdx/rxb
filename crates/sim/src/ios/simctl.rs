@@ -1,5 +1,6 @@
 use std::{
     io,
+    os::unix::process::CommandExt,
     process::{Command, ExitStatus, Stdio},
 };
 
@@ -81,7 +82,9 @@ pub fn delete(device: &Device) -> io::Result<()> {
 fn act(command: &str, device: &Device) -> io::Result<()> {
     assert!(!device.udid.is_empty());
 
-    match simctl(&[command, &device.udid]) {
+    let mut simctl = simctl_command(&[command, &device.udid]);
+
+    match output_of(simctl.process_group(0)) {
         Ok(_) => Ok(()),
         Err(err) => Err(io::Error::other(format!("{}: {err}", device.name))),
     }
@@ -114,12 +117,18 @@ pub fn download_ios(version: Option<&str>) -> io::Result<()> {
 }
 
 pub fn simctl(args: &[&str]) -> io::Result<Vec<u8>> {
-    let output = Command::new("xcrun")
-        .arg("simctl")
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-        .map_err(start_error)?;
+    output_of(&mut simctl_command(args))
+}
+
+fn simctl_command(args: &[&str]) -> Command {
+    let mut command = Command::new("xcrun");
+    command.arg("simctl").args(args).stdin(Stdio::null());
+
+    command
+}
+
+fn output_of(command: &mut Command) -> io::Result<Vec<u8>> {
+    let output = command.output().map_err(start_error)?;
 
     if output.status.success() {
         Ok(output.stdout)

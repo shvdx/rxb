@@ -6,11 +6,12 @@ use std::{
 
 use crate::{
     android::{
-        avd::CONFIG,
+        avd::{self, CONFIG},
+        boot::running_as,
         emulator::{adb, parse_running, running_texts, sdk, unreadable},
         sdk::{Sdk, property},
     },
-    common::device::{Device, Platform},
+    common::device::{Device, Platform, State},
 };
 
 const PNG: &[u8] = b"\x89PNG";
@@ -18,8 +19,44 @@ const PNG: &[u8] = b"\x89PNG";
 pub struct Emulator {
     pub port: u16,
     pub token: String,
+    pub look: Look,
+}
+
+pub struct Look {
     pub display: (u32, u32),
     pub frame: Option<PathBuf>,
+}
+
+pub fn look(device: &Device) -> io::Result<Look> {
+    assert!(device.platform == Platform::Android);
+
+    let config = match device.state {
+        State::Shutdown => avd::read_config(&device.udid)?,
+        _ => avd::read_config(&running_as(device)?.avd)?,
+    };
+
+    look_in(&config).map_err(|err| io::Error::other(format!("{}: {err}", device.name)))
+}
+
+fn look_in(config: &str) -> io::Result<Look> {
+    let side = |name: &str| property(config, name).and_then(|side| side.parse::<u32>().ok());
+    let (width, height) = (side("hw.lcd.width"), side("hw.lcd.height"));
+
+    let (Some(width @ 1..), Some(height @ 1..)) = (width, height) else {
+        return Err(io::Error::other("its config.ini has no screen size"));
+    };
+
+    Ok(Look {
+        display: (width, height),
+        frame: find_frame(config, &sdk()?),
+    })
+}
+
+fn find_frame(config: &str, sdk: &Sdk) -> Option<PathBuf> {
+    let own = property(config, "skin.path").map(PathBuf::from);
+    let own = own.filter(|frame| frame.join("layout").is_file());
+
+    own.or_else(|| sdk.skin(property(config, "hw.device.name")?))
 }
 
 pub fn find(device: &Device) -> io::Result<Emulator> {
@@ -32,7 +69,7 @@ pub fn find(device: &Device) -> io::Result<Emulator> {
             let emulator = read_emulator(&text)
                 .map_err(|err| io::Error::other(format!("{}: {err}", device.name)))?;
 
-            if let Some(frame) = &emulator.frame {
+            if let Some(frame) = &emulator.look.frame {
                 make_room_for_camera(&device.udid, frame)?;
             }
 
@@ -57,26 +94,11 @@ fn read_emulator(text: &str) -> io::Result<Emulator> {
     let path = folder.join(CONFIG);
     let config = fs::read_to_string(&path).map_err(|err| unreadable(&path, &err))?;
 
-    let side = |name: &str| property(&config, name).and_then(|side| side.parse::<u32>().ok());
-    let (width, height) = (side("hw.lcd.width"), side("hw.lcd.height"));
-
-    let (Some(width @ 1..), Some(height @ 1..)) = (width, height) else {
-        return Err(io::Error::other("its config.ini has no screen size"));
-    };
-
     Ok(Emulator {
         port,
         token: token.to_owned(),
-        display: (width, height),
-        frame: find_frame(&config, &sdk()?),
+        look: look_in(&config)?,
     })
-}
-
-fn find_frame(config: &str, sdk: &Sdk) -> Option<PathBuf> {
-    let own = property(config, "skin.path").map(PathBuf::from);
-    let own = own.filter(|frame| frame.join("layout").is_file());
-
-    own.or_else(|| sdk.skin(property(config, "hw.device.name")?))
 }
 
 fn make_room_for_camera(serial: &str, frame: &Path) -> io::Result<()> {

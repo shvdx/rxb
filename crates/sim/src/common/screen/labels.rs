@@ -19,6 +19,25 @@ pub struct Label {
     is_bold: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    Starting,
+    Booting,
+    Live,
+    ShuttingDown,
+}
+
+impl Status {
+    fn label(self) -> &'static str {
+        match self {
+            Status::Starting => "starting",
+            Status::Booting => "booting",
+            Status::Live => "live",
+            Status::ShuttingDown => "shutting down",
+        }
+    }
+}
+
 pub struct Note<'a> {
     pub text: &'a str,
     pub is_error: bool,
@@ -50,7 +69,7 @@ impl Label {
     }
 }
 
-pub fn header(columns: usize, title: &str, system: &str, is_live: bool) -> Vec<Label> {
+pub fn header(columns: usize, title: &str, system: &str, status: Status) -> Vec<Label> {
     let colors = theme::tints();
     let [green, yellow, ..] = colors.tab_bands;
 
@@ -60,10 +79,12 @@ pub fn header(columns: usize, title: &str, system: &str, is_live: bool) -> Vec<L
     };
     let system = Label::new(title.end() + 1, system, colors.muted);
 
-    let (color, status) = match is_live {
-        true => (green.0, "live"),
-        false => (yellow.0, "starting"),
+    let color = match status {
+        Status::Live => green.0,
+        _ => yellow.0,
     };
+    let status = status.label();
+
     let status_column = columns.saturating_sub(EDGE + status.len());
     let dot_column = status_column.saturating_sub(2);
 
@@ -173,7 +194,7 @@ mod tests {
     use super::*;
 
     fn texts(columns: usize) -> Vec<(usize, String)> {
-        let labels = header(columns, "iPhone 17", "iOS 27.0", true);
+        let labels = header(columns, "iPhone 17", "iOS 27.0", Status::Live);
 
         labels
             .into_iter()
