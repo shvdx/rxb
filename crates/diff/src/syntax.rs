@@ -90,6 +90,7 @@ fn paint(
     text: &str,
     syntaxes: &SyntaxSet,
 ) -> Vec<(Range<usize>, Color)> {
+    let text = text.trim_end_matches('\r');
     let Ok(parts) = highlighter.highlight_line(text, syntaxes) else {
         return Vec::new();
     };

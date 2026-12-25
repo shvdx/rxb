@@ -120,6 +120,7 @@ pub fn comment_template(span: &LineSpan, patch: &Patch, nav: Nav) -> String {
             diff::Line::Del { line, .. } => Some(format!("# -{line}")),
             _ => None,
         })
+        .map(|line| line.trim_end_matches('\r').to_owned())
         .collect();
 
     format!(
