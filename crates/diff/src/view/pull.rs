@@ -996,53 +996,6 @@ fn message_lines(commit: &PrCommit, width: usize, room: usize) -> Vec<Line<'stat
     lines
 }
 
-pub fn word_wrap(text: &str, cols: usize) -> Vec<String> {
-    let cols = cols.max(1);
-
-    let mut rows = Vec::new();
-
-    for line in text.lines() {
-        let line = printable(line, 0);
-        let words = line.trim_start();
-        let indent = &line[..line.len() - words.len()];
-
-        let mut row = indent.to_owned();
-
-        for word in words.split(' ') {
-            let has_text = row.len() > indent.len();
-            let gap = usize::from(has_text);
-
-            if has_text && text_cols(&row) + gap + text_cols(word) > cols {
-                rows.push(mem::replace(&mut row, indent.to_owned()));
-            } else if has_text {
-                row.push(' ');
-            }
-
-            row.push_str(word);
-
-            while text_cols(&row) > cols {
-                let Some(cut) = cut_at(&row, cols) else {
-                    break;
-                };
-                let rest = row.split_off(cut);
-
-                rows.push(mem::replace(&mut row, rest));
-            }
-        }
-
-        rows.push(row);
-    }
-
-    rows
-}
-
-fn cut_at(row: &str, cols: usize) -> Option<usize> {
-    let first = row.graphemes(true).next()?.len();
-    let cut = clip(row, cols).len().max(first);
-
-    (cut < row.len()).then_some(cut)
-}
-
 pub fn draw_pull(frame: &mut Frame, area: Rect, opened: &mut Opened) {
     let Some(view) = &opened.view else {
         let message = opened
@@ -2625,25 +2578,5 @@ mod tests {
         assert_eq!(line.width(), 80);
         assert!(line.starts_with(" #12  a very long"));
         assert!(line.ends_with("open · shvdx · diff/prs → main · 4 minutes ago "));
-    }
-
-    #[test]
-    fn wide_symbols_wrap_whole_and_never_loop() {
-        assert_eq!(word_wrap("❤️❤️❤️", 4), ["❤️❤️", "❤️"]);
-        assert_eq!(word_wrap("👨‍👩‍👧👨‍👩‍👧", 3), ["👨‍👩‍👧", "👨‍👩‍👧"]);
-        assert_eq!(word_wrap("漢字 a", 1), ["漢", "字", "a"]);
-        assert_eq!(word_wrap("  漢", 1), [" ", " ", "漢"]);
-    }
-
-    #[test]
-    fn words_wrap_on_spaces_keep_indent_and_split_long_words() {
-        let rows = word_wrap("one two three\r\n  - four five\n\nabcdefghij", 8);
-
-        assert_eq!(
-            rows,
-            [
-                "one two", "three", "  - four", "  five", "", "abcdefgh", "ij"
-            ]
-        );
     }
 }

@@ -1,10 +1,10 @@
-mod events;
-
-pub use events::Events;
-
 use std::sync::RwLock;
 
 use ratatui::style::{Color, Style};
+
+mod events;
+
+pub use events::Events;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tints {

@@ -333,20 +333,6 @@ fn refs_label(refs: &str, cols: usize) -> String {
     }
 }
 
-pub fn clip(text: &str, cols: usize) -> &str {
-    let mut used = 0;
-
-    for (i, symbol) in text.grapheme_indices(true) {
-        used += symbol_cols(symbol);
-
-        if used > cols {
-            return &text[..i];
-        }
-    }
-
-    text
-}
-
 pub fn draw_head(frame: &mut Frame, area: Rect, head: &[Line<'static>]) {
     if area.height == 0 {
         return;

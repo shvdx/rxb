@@ -17,6 +17,7 @@ pub struct Acting {
     pub started: &'static str,
     done: &'static str,
     failed: &'static str,
+
     body: String,
     receiver: Receiver<Posted<Vec<Thread>>>,
 }

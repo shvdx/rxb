@@ -9,6 +9,14 @@ use std::{
     str,
 };
 
+const PATCH_FLAGS: [&str; 5] = [
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-color",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+];
+
 pub fn up_to_top(root: &Path) -> io::Result<String> {
     git(root, &[0], |cmd| cmd.args(["rev-parse", "--show-cdup"]))
 }
@@ -19,23 +27,21 @@ where
     S: AsRef<OsStr>,
 {
     git(root, &[0], |cmd| {
-        cmd.args([
-            "--literal-pathspecs",
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-color",
-            "--src-prefix=a/",
-            "--dst-prefix=b/",
-            "--find-renames",
-            "--submodule=short",
-        ])
-        .args(args)
+        cmd.args(["--literal-pathspecs", "diff"])
+            .args(PATCH_FLAGS)
+            .args(["--find-renames", "--submodule=short"])
+            .args(args)
     })
 }
 
 pub fn unmerged(root: &Path) -> io::Result<Vec<String>> {
     names(root, &["diff", "--name-only", "--diff-filter=U", "-z"])
+}
+
+fn names(root: &Path, args: &[&str]) -> io::Result<Vec<String>> {
+    let out = git(root, &[0], |cmd| cmd.args(args))?;
+
+    Ok(out.split_terminator('\0').map(str::to_owned).collect())
 }
 
 pub fn changed(root: &Path) -> io::Result<Vec<String>> {
@@ -46,26 +52,12 @@ pub fn untracked(root: &Path) -> io::Result<Vec<String>> {
     names(root, &["ls-files", "--others", "--exclude-standard", "-z"])
 }
 
-fn names(root: &Path, args: &[&str]) -> io::Result<Vec<String>> {
-    let out = git(root, &[0], |cmd| cmd.args(args))?;
-
-    Ok(out.split_terminator('\0').map(str::to_owned).collect())
-}
-
 pub fn untracked_diff(root: &Path, path: &str) -> io::Result<String> {
     let patch = git(root, &[0, 1], |cmd| {
-        cmd.args([
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-color",
-            "--src-prefix=a/",
-            "--dst-prefix=b/",
-            "--no-index",
-            "--",
-            "/dev/null",
-        ])
-        .arg(path)
+        cmd.arg("diff")
+            .args(PATCH_FLAGS)
+            .args(["--no-index", "--", "/dev/null"])
+            .arg(path)
     })?;
 
     if patch.is_empty() {
