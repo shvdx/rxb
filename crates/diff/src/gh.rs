@@ -1,10 +1,11 @@
 use std::{
+    env,
     io::{self, ErrorKind, Write},
     ops::Range,
     path::Path,
     process::{Command, Stdio},
     sync::{
-        OnceLock,
+        Mutex, OnceLock, PoisonError,
         mpsc::{self, Receiver, TryRecvError},
     },
     thread,
@@ -13,9 +14,16 @@ use std::{
 
 use serde_json::Value;
 
-use crate::review::{self, Side};
+use crate::{
+    git,
+    review::{self, Side},
+};
 
 static REPO: OnceLock<String> = OnceLock::new();
+static HOST: Mutex<Option<String>> = Mutex::new(None);
+
+const DOTCOM: &str = "github.com";
+const UNSENT: &str = "not sent yet";
 
 const STAMP_LEN: usize = "2026-01-01T00:00:00Z".len();
 const SHA_COLS: usize = 7;
@@ -49,7 +57,7 @@ const PRS_QUERY: &str = "query($owner: String!, $repo: String!, $states: [PullRe
 
 const PR_DETAIL_FIELDS: &str = "number,title,author,state,isDraft,headRefName,updatedAt,\
     statusCheckRollup,body,baseRefName,headRefOid,url,additions,deletions,reviewDecision,labels,\
-    commits,reviews,comments";
+    commits,reviews,comments,changedFiles";
 
 const THREADS_QUERY: &str = "query($owner: String!, $repo: String!, $number: Int!) {
   repository(owner: $owner, name: $repo) {
@@ -59,7 +67,7 @@ const THREADS_QUERY: &str = "query($owner: String!, $repo: String!, $number: Int
           path line startLine originalLine originalStartLine diffSide startDiffSide isOutdated
           id isResolved viewerCanReply viewerCanResolve viewerCanUnresolve
           comments(first: 100) {
-            nodes { author { login } body createdAt diffHunk pullRequestReview { id } }
+            nodes { author { login } body state createdAt diffHunk pullRequestReview { id } }
           }
         }
       }
@@ -125,6 +133,7 @@ pub struct PrDetail {
     pub head: String,
     pub url: String,
 
+    pub files: Option<u32>,
     pub additions: u32,
     pub deletions: u32,
     pub review: Option<Verdict>,
@@ -275,6 +284,73 @@ fn gh(root: &Path, args: &[&str]) -> io::Result<String> {
 }
 
 fn gh_with(root: &Path, args: &[&str], input: Option<&str>) -> io::Result<String> {
+    let host = if args.first() == Some(&"api") {
+        api_host(root)?
+    } else {
+        None
+    };
+
+    run(root, args, input, host.as_deref())
+}
+
+fn api_host(root: &Path) -> io::Result<Option<String>> {
+    if let Some(repo) = REPO.get() {
+        return Ok(repo_host(repo).map(str::to_owned));
+    }
+
+    let is_chosen = ["GH_HOST", "GH_REPO"]
+        .iter()
+        .any(|name| env::var_os(name).is_some());
+
+    if is_chosen {
+        return Ok(None);
+    }
+
+    let mut known = HOST.lock().unwrap_or_else(PoisonError::into_inner);
+
+    if known.is_none() {
+        *known = Some(find_host(root)?);
+    }
+
+    Ok(known.clone())
+}
+
+fn repo_host(repo: &str) -> Option<&str> {
+    let (host, rest) = repo.split_once('/')?;
+
+    rest.contains('/').then_some(host)
+}
+
+fn find_host(root: &Path) -> io::Result<String> {
+    let remotes = git::remote_urls(root)?;
+    let is_dotcom = remotes
+        .lines()
+        .filter_map(|line| url_host(line.split_once('\t')?.1))
+        .all(|host| host == DOTCOM);
+
+    if is_dotcom {
+        return Ok(DOTCOM.to_owned());
+    }
+
+    let args = ["repo", "view", "--json", "url", "--jq", ".url"];
+    let url = run(root, &args, None, None)?;
+
+    url_host(&url)
+        .map(str::to_owned)
+        .ok_or_else(|| missing("url"))
+}
+
+fn url_host(url: &str) -> Option<&str> {
+    let authority = match url.split_once("://") {
+        Some((_, rest)) => rest.split('/').next()?,
+        None => url.split_once(':')?.0,
+    };
+    let host = authority.rsplit('@').next()?.split(':').next()?;
+
+    (!host.is_empty() && !host.contains('/')).then_some(host)
+}
+
+fn run(root: &Path, args: &[&str], input: Option<&str>, host: Option<&str>) -> io::Result<String> {
     let stdin = if input.is_some() {
         Stdio::piped()
     } else {
@@ -286,12 +362,18 @@ fn gh_with(root: &Path, args: &[&str], input: Option<&str>) -> io::Result<String
         command.env("GH_REPO", repo);
     }
 
+    if let Some(host) = host {
+        command.env("GH_HOST", host);
+    }
+
     let mut child = command
         .args(args)
         .current_dir(root)
         .env("GH_PAGER", "cat")
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")
+        .env_remove("CLICOLOR_FORCE")
+        .env_remove("GH_FORCE_TTY")
         .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -602,11 +684,17 @@ fn ago(count: u64, unit: &str) -> String {
     format!("{count} {unit}{plural} ago")
 }
 
-pub fn load_pr(root: &'static Path, number: u32) -> Receiver<io::Result<(PrDetail, String)>> {
+pub struct Loaded {
+    pub detail: PrDetail,
+    pub diff: io::Result<String>,
+    pub threads_error: Option<io::Error>,
+}
+
+pub fn load_pr(root: &'static Path, number: u32) -> Receiver<io::Result<Loaded>> {
     background(move || pr_with_diff(root, number))
 }
 
-fn pr_with_diff(root: &Path, number: u32) -> io::Result<(PrDetail, String)> {
+fn pr_with_diff(root: &Path, number: u32) -> io::Result<Loaded> {
     let number = number.to_string();
     let (json, diff, threads) = thread::scope(|scope| {
         let diff = scope.spawn(|| gh(root, &["pr", "diff", &number, "--color", "never"]));
@@ -617,9 +705,13 @@ fn pr_with_diff(root: &Path, number: u32) -> io::Result<(PrDetail, String)> {
     });
     let mut detail = parse_pr_detail(&json?, now_seconds())?;
 
-    detail.threads = threads?;
+    let threads_error = threads.map(|threads| detail.threads = threads).err();
 
-    Ok((detail, diff?))
+    Ok(Loaded {
+        detail,
+        diff,
+        threads_error,
+    })
 }
 
 fn joined<T>(handle: thread::ScopedJoinHandle<'_, io::Result<T>>) -> io::Result<T> {
@@ -652,6 +744,7 @@ fn parse_pr_detail(json: &str, now: u64) -> io::Result<PrDetail> {
         head: text(&item, "headRefOid")?.to_owned(),
         url: text(&item, "url")?.to_owned(),
 
+        files: count(&item, "changedFiles").ok(),
         additions: count(&item, "additions")?,
         deletions: count(&item, "deletions")?,
         review,
@@ -815,7 +908,13 @@ fn notes_of(item: &Value, now: u64) -> io::Result<Vec<Note>> {
     let reviews = list(item, "reviews").iter().map(|review| {
         let verdict = verdict_of(text(review, "state")?)?;
 
-        let mut note = note_of(review, "submittedAt", Some(verdict), now)?;
+        let at = if verdict == Verdict::Pending {
+            None
+        } else {
+            Some(stamp_of(review, "submittedAt")?)
+        };
+
+        let mut note = note_of(review, at, Some(verdict), now)?;
 
         note.review = Some(text(review, "id")?.to_owned());
 
@@ -823,7 +922,7 @@ fn notes_of(item: &Value, now: u64) -> io::Result<Vec<Note>> {
     });
     let comments = list(item, "comments")
         .iter()
-        .map(|comment| note_of(comment, "createdAt", None, now));
+        .map(|comment| note_of(comment, Some(stamp_of(comment, "createdAt")?), None, now));
 
     let mut notes = reviews.chain(comments).collect::<io::Result<Vec<Note>>>()?;
 
@@ -833,14 +932,17 @@ fn notes_of(item: &Value, now: u64) -> io::Result<Vec<Note>> {
     Ok(notes)
 }
 
-fn note_of(item: &Value, stamp_key: &str, verdict: Option<Verdict>, now: u64) -> io::Result<Note> {
+fn stamp_of(item: &Value, key: &str) -> io::Result<u64> {
+    epoch_seconds(text(item, key)?).ok_or_else(|| missing(key))
+}
+
+fn note_of(item: &Value, at: Option<u64>, verdict: Option<Verdict>, now: u64) -> io::Result<Note> {
     let author = item.get("author").unwrap_or(&Value::Null);
-    let at = epoch_seconds(text(item, stamp_key)?).ok_or_else(|| missing(stamp_key))?;
 
     Ok(Note {
-        author: text(author, "login")?.to_owned(),
-        age: age_text(now.saturating_sub(at)),
-        at,
+        author: text(author, "login").unwrap_or("ghost").to_owned(),
+        age: at.map_or_else(|| UNSENT.to_owned(), |at| age_text(now.saturating_sub(at))),
+        at: at.unwrap_or(now),
 
         verdict,
         body: text(item, "body")?.trim().to_owned(),
@@ -934,12 +1036,16 @@ fn thread_of(thread: &Value, now: u64) -> io::Result<Thread> {
 fn thread_comment_of(comment: &Value, now: u64) -> io::Result<ThreadComment> {
     let author = comment.get("author").unwrap_or(&Value::Null);
     let review = comment.get("pullRequestReview").unwrap_or(&Value::Null);
-    let at = text(comment, "createdAt")?;
-    let at = epoch_seconds(at).ok_or_else(|| missing("createdAt"))?;
+    let at = stamp_of(comment, "createdAt")?;
+    let age = if text(comment, "state").is_ok_and(|state| state == "PENDING") {
+        UNSENT.to_owned()
+    } else {
+        age_text(now.saturating_sub(at))
+    };
 
     Ok(ThreadComment {
         author: text(author, "login").unwrap_or("ghost").to_owned(),
-        age: age_text(now.saturating_sub(at)),
+        age,
         body: text(comment, "body")?.trim().to_owned(),
         review: text(review, "id").unwrap_or_default().to_owned(),
     })
@@ -1253,6 +1359,37 @@ mod tests {
         assert_eq!(detail.notes[0].age, "23 minutes ago");
         assert_eq!(detail.notes[0].review, None);
         assert_eq!(detail.notes[1].review.as_deref(), Some("PRR_1"));
+    }
+
+    #[test]
+    fn a_review_that_is_not_sent_yet_comes_last() {
+        let unsent = r#""reviews": [
+            {"id": "PRR_2", "author": null, "state": "PENDING", "body": "", "submittedAt": null},"#;
+        let json = DETAIL.replace(r#""reviews": ["#, unsent);
+        let detail = parse_pr_detail(&json, NOW).unwrap();
+        let last = detail.notes.last().expect("a note");
+
+        assert_eq!(last.verdict, Some(Verdict::Pending));
+        assert_eq!((last.author.as_str(), last.age.as_str()), ("ghost", UNSENT));
+    }
+
+    #[test]
+    fn hosts_come_from_every_kind_of_remote() {
+        for (url, host) in [
+            ("git@github.com:o/r.git (fetch)", Some("github.com")),
+            ("https://github.com/o/r.git (push)", Some("github.com")),
+            ("https://me@git.corp:8443/o/r", Some("git.corp")),
+            ("ssh://git@git.corp:22/o/r.git", Some("git.corp")),
+            ("work:o/r.git", Some("work")),
+            ("/srv/git/r.git (fetch)", None),
+            ("../a:b/r.git", None),
+            ("file:///srv/r.git", None),
+        ] {
+            assert_eq!(url_host(url), host, "{url}");
+        }
+
+        assert_eq!(repo_host("git.corp/o/r"), Some("git.corp"));
+        assert_eq!(repo_host("o/r"), None);
     }
 
     #[test]

@@ -1,5 +1,10 @@
 use super::*;
 
+use std::{
+    env,
+    process::{Command, Stdio},
+};
+
 const BASE64_DIGITS: &[u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -77,7 +82,7 @@ fn nearest_row(drawn: &[(usize, Rect)], y: u16) -> Option<usize> {
     )
 }
 
-pub fn copy_picked(lines: &[diff::Line], rows: &[Row], nav: Nav) -> io::Result<Option<usize>> {
+pub fn copy_picked(lines: &[diff::Line], rows: &[Row], nav: Nav) -> io::Result<Option<String>> {
     let split_rows = if nav.is_split { Some(rows) } else { None };
     let picked = selection(nav).unwrap_or(nav.cursor..=nav.cursor);
     let text = yank_text(lines, split_rows, picked);
@@ -86,9 +91,9 @@ pub fn copy_picked(lines: &[diff::Line], rows: &[Row], nav: Nav) -> io::Result<O
         return Ok(None);
     }
 
-    copy(&text)?;
+    let count = text.matches('\n').count();
 
-    Ok(Some(text.matches('\n').count()))
+    copy(&text, &plural(count, "line")).map(Some)
 }
 
 fn yank_text(
@@ -131,12 +136,67 @@ fn yank_text(
     out
 }
 
-pub fn copy(text: &str) -> io::Result<()> {
+pub fn copy(text: &str, what: &str) -> io::Result<String> {
     let mut out = io::stdout();
 
     write!(out, "\x1b]52;c;{}\x07", base64(text.as_bytes()))?;
+    out.flush()?;
 
-    out.flush()
+    let is_kept = clipboard_tool().is_some_and(|tool| feed(tool, text).is_ok());
+
+    Ok(if is_kept {
+        format!("copied {what}")
+    } else {
+        format!("copied {what}, if your terminal allows it")
+    })
+}
+
+fn clipboard_tool() -> Option<Command> {
+    let is_set = |name: &str| env::var_os(name).is_some_and(|value| !value.is_empty());
+
+    if is_set("SSH_CONNECTION") {
+        return None;
+    }
+
+    if cfg!(target_os = "macos") {
+        let mut tool = Command::new("pbcopy");
+
+        tool.env("LC_CTYPE", "UTF-8");
+
+        return Some(tool);
+    }
+
+    if is_set("WAYLAND_DISPLAY") {
+        return Some(Command::new("wl-copy"));
+    }
+
+    is_set("DISPLAY").then(|| {
+        let mut tool = Command::new("xclip");
+
+        tool.args(["-selection", "clipboard"]);
+
+        tool
+    })
+}
+
+fn feed(mut tool: Command, text: &str) -> io::Result<()> {
+    let mut child = tool
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let written = child
+        .stdin
+        .take()
+        .expect("piped stdin")
+        .write_all(text.as_bytes());
+    let status = child.wait()?;
+
+    if !status.success() {
+        return Err(io::Error::other(status.to_string()));
+    }
+
+    written
 }
 
 fn base64(bytes: &[u8]) -> String {

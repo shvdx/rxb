@@ -5,7 +5,7 @@ use std::sync::mpsc::Receiver;
 use ratatui::widgets::Clear;
 
 use crate::{
-    gh::{self, Checks, Posted, PrCommit, PrDetail, PrState, ThreadAct, Verdict},
+    gh::{self, Checks, Loaded, Posted, PrCommit, PrDetail, PrState, ThreadAct, Verdict},
     review::{self, Draft, ReviewEvent, Side},
 };
 
@@ -34,7 +34,7 @@ enum PullTab {
 
 pub struct Opened {
     number: u32,
-    load: Option<Receiver<io::Result<(PrDetail, String)>>>,
+    load: Option<Receiver<io::Result<Loaded>>>,
     view: Option<PullView>,
     error: Option<String>,
 
@@ -67,6 +67,7 @@ struct PullView {
     detail: PrDetail,
     screens: Vec<Option<Screen>>,
     blank: Screen,
+    diff_error: Option<String>,
 
     pick: usize,
     pick_top: usize,
@@ -317,7 +318,9 @@ impl Opened {
             return None;
         }
 
-        assert!(view.pick > 0);
+        if view.pick == 0 {
+            return view.diff_error.clone();
+        }
 
         let sha = &view.detail.commits[view.pick - 1].sha;
 
@@ -384,15 +387,10 @@ pub fn sync_pull(opened: &mut Opened) -> Option<Synced> {
         .or_else(|| sync_finish(opened))
         .or(acted);
 
-    let Some(receiver) = &opened.load else {
-        return note;
-    };
+    let loaded = opened.load.as_ref().and_then(gh::answer);
+    let landed = loaded.and_then(|loaded| land_pull(opened, loaded));
 
-    if let Some(loaded) = gh::answer(receiver) {
-        land_pull(opened, loaded);
-    }
-
-    note
+    note.or(landed)
 }
 
 fn sync_submit(opened: &mut Opened) -> Option<Synced> {
@@ -481,47 +479,71 @@ fn sync_finish(opened: &mut Opened) -> Option<Synced> {
     }
 }
 
-fn land_pull(opened: &mut Opened, loaded: io::Result<(PrDetail, String)>) {
+fn land_pull(opened: &mut Opened, loaded: io::Result<Loaded>) -> Option<Synced> {
     opened.load = None;
 
-    match loaded {
-        Ok((detail, patch)) => {
-            assert_eq!(detail.pr.number, opened.number);
+    let Loaded {
+        detail,
+        diff,
+        threads_error,
+    } = match loaded {
+        Ok(loaded) => loaded,
+        Err(err) if opened.view.is_some() => {
+            let reason = gh_failure(&err);
 
-            let commits = iter::repeat_with(|| None).take(detail.commits.len());
-            let screens = iter::once(Some(patch_screen(&patch)))
-                .chain(commits)
-                .collect();
-            let checks = Checklist::new(detail.runs.len());
-            let drafts = review::review_key(&detail.url)
-                .map_or(Ok(Vec::new()), |key| review::load_drafts(&key));
-
-            let mut view = PullView {
-                detail,
-                screens,
-                blank: patch_screen(""),
-
-                pick: 0,
-                pick_top: 0,
-                pick_rows: 0,
-                in_commits: true,
-
-                commit_load: None,
-                commit_error: None,
-                checks,
-
-                drafts_error: drafts.as_ref().err().map(ToString::to_string),
-                drafts: drafts.unwrap_or_default(),
-
-                thread_pick: None,
-                acting: None,
-            };
-
-            place_notes(&mut view);
-            opened.view = Some(view);
-            opened.error = None;
+            return Some(Synced::Notice(format!("not reloaded: {reason}")));
         }
-        Err(err) => opened.error = Some(gh_failure(&err)),
+        Err(err) => {
+            opened.error = Some(gh_failure(&err));
+            return None;
+        }
+    };
+
+    assert_eq!(detail.pr.number, opened.number);
+
+    let mut view = pull_view(detail, diff);
+
+    place_notes(&mut view);
+    opened.view = Some(view);
+    opened.error = None;
+
+    let reason = gh_failure(&threads_error?);
+
+    Some(Synced::Notice(format!("comments not loaded: {reason}")))
+}
+
+fn pull_view(detail: PrDetail, diff: io::Result<String>) -> PullView {
+    let (changes, diff_error) = match diff {
+        Ok(patch) => (Some(patch_screen(&patch)), None),
+        Err(err) => (None, Some(gh_failure(&err))),
+    };
+    let commits = iter::repeat_with(|| None).take(detail.commits.len());
+    let screens = iter::once(changes).chain(commits).collect();
+
+    let checks = Checklist::new(detail.runs.len());
+    let drafts =
+        review::review_key(&detail.url).map_or(Ok(Vec::new()), |key| review::load_drafts(&key));
+
+    PullView {
+        detail,
+        screens,
+        blank: patch_screen(""),
+        diff_error,
+
+        pick: 0,
+        pick_top: 0,
+        pick_rows: 0,
+        in_commits: true,
+
+        commit_load: None,
+        commit_error: None,
+        checks,
+
+        drafts_error: drafts.as_ref().err().map(ToString::to_string),
+        drafts: drafts.unwrap_or_default(),
+
+        thread_pick: None,
+        acting: None,
     }
 }
 
@@ -722,12 +744,18 @@ fn pull_head(detail: &PrDetail, width: usize) -> Line<'static> {
     Line::from(spans)
 }
 
+fn file_count(view: &PullView) -> usize {
+    let listed = view.detail.files.map_or(0, |files| files as usize);
+
+    view.screens[0]
+        .as_ref()
+        .map_or(listed, |screen| screen.patch.files.len())
+}
+
 fn summary_line(view: &PullView) -> Line<'static> {
     let detail = &view.detail;
     let muted = palette::muted();
-    let files = view.screens[0]
-        .as_ref()
-        .map_or(0, |screen| screen.patch.files.len());
+    let files = file_count(view);
     let commits = detail.commits.len();
     let checks: Vec<Checks> = detail.runs.iter().map(|run| run.checks).collect();
 
@@ -851,9 +879,7 @@ fn commit_rows(view: &PullView, rows: usize) -> Vec<Line<'static>> {
         .unwrap_or(0)
         .min(AUTHOR_COLS_MAX);
 
-    let files = view.screens[0]
-        .as_ref()
-        .map_or(0, |screen| screen.patch.files.len());
+    let files = file_count(view);
     let shown = (0..view.screens.len()).skip(view.pick_top).take(rows);
     let mut lines = Vec::new();
 
@@ -1689,7 +1715,7 @@ fn jump_to_item(view: &mut PullView, tab: &mut usize, item: OverviewItem) -> Pul
     };
 
     let Some(screen) = view.screens[0].as_mut() else {
-        return notice("the changes are not loaded");
+        return notice("the diff is not loaded, see Changes");
     };
 
     let patch = &screen.patch;
@@ -1844,7 +1870,7 @@ mod tests {
     fn landed(detail: PrDetail, patch: &str) -> Opened {
         let mut opened = opened();
 
-        land_pull(&mut opened, Ok((detail, patch.to_owned())));
+        land_pull(&mut opened, loaded(detail, patch.to_owned()));
 
         opened
     }
@@ -1877,6 +1903,7 @@ mod tests {
             head: "0660061f31b59f8de39c8108f6e0fd990167f52f".to_owned(),
             url: "https://github.com/o/r/pull/12".to_owned(),
 
+            files: None,
             additions: 10,
             deletions: 2,
             review: Some(Verdict::Required),
@@ -1911,6 +1938,45 @@ mod tests {
         }
     }
 
+    fn loaded(detail: PrDetail, patch: String) -> io::Result<Loaded> {
+        Ok(Loaded {
+            detail,
+            diff: Ok(patch),
+            threads_error: None,
+        })
+    }
+
+    #[test]
+    fn a_part_that_fails_leaves_the_rest_open() {
+        let mut opened = landed(detail(12), PATCH_A_B);
+        let failed = |text: &str| io::Error::other(text.to_owned());
+
+        assert_eq!(
+            land_pull(&mut opened, Err(failed("offline"))),
+            Some(Synced::Notice("not reloaded: offline".to_owned()))
+        );
+        assert_eq!(file_count(opened.view.as_ref().expect("view")), 1);
+
+        let part = Loaded {
+            detail: PrDetail {
+                files: Some(400),
+                ..detail(12)
+            },
+            diff: Err(failed("HTTP 406: too long")),
+            threads_error: Some(failed("no such field")),
+        };
+
+        assert_eq!(
+            land_pull(&mut opened, Ok(part)),
+            Some(Synced::Notice(
+                "comments not loaded: no such field".to_owned()
+            ))
+        );
+        opened.tab = 2;
+        assert_eq!(opened.pick_message().as_deref(), Some("HTTP 406: too long"));
+        assert_eq!(file_count(opened.view.as_ref().expect("view")), 400);
+    }
+
     #[test]
     fn a_load_lands_into_the_view_or_an_error() {
         let mut opened = opened();
@@ -1920,7 +1986,7 @@ mod tests {
         assert_eq!(opened.error.as_deref(), Some("no pull request"));
         assert!(opened.view.is_none());
 
-        land_pull(&mut opened, Ok((detail(12), PATCH_A_B.to_owned())));
+        land_pull(&mut opened, loaded(detail(12), PATCH_A_B.to_owned()));
 
         assert_eq!(opened.error, None);
         assert_eq!(
@@ -1939,7 +2005,7 @@ mod tests {
         assert_eq!(pull_key(&mut opened, KeyCode::Char('3')), PullFlow::Done);
         assert_eq!(opened.tab, 0);
 
-        land_pull(&mut opened, Ok((detail(12), String::new())));
+        land_pull(&mut opened, loaded(detail(12), String::new()));
 
         assert_eq!(pull_key(&mut opened, KeyCode::Char('j')), PullFlow::Done);
         assert_eq!(pull_key(&mut opened, KeyCode::Char('3')), PullFlow::Done);
@@ -2364,7 +2430,7 @@ mod tests {
         let mut merged = detail(12);
 
         merged.pr.state = PrState::Merged;
-        land_pull(&mut opened, Ok((merged, String::new())));
+        land_pull(&mut opened, loaded(merged, String::new()));
 
         assert_eq!(
             pull_key(&mut opened, KeyCode::Char('M')),

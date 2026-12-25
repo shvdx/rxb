@@ -230,8 +230,7 @@ pub fn output_key(state: &mut State, code: KeyCode) -> io::Result<()> {
         KeyCode::Char('y') => {
             let text: Vec<&str> = output.text.lines().map(latest).collect();
 
-            copy(&text.join("\n"))?;
-            state.notice = Some(format!("copied {} lines", text.len()));
+            state.notice = Some(copy(&text.join("\n"), &plural(text.len(), "line"))?);
         }
         KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter => {
             state.output = None;
