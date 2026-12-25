@@ -298,7 +298,11 @@ fn api_host(root: &Path) -> io::Result<Option<String>> {
         return Ok(repo_host(repo).map(str::to_owned));
     }
 
-    if env::var_os("GH_HOST").is_some() || env::var_os("GH_REPO").is_some() {
+    let is_chosen = ["GH_HOST", "GH_REPO"]
+        .iter()
+        .any(|name| env::var_os(name).is_some());
+
+    if is_chosen {
         return Ok(None);
     }
 

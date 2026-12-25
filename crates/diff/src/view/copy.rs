@@ -142,11 +142,13 @@ pub fn copy(text: &str, what: &str) -> io::Result<String> {
     write!(out, "\x1b]52;c;{}\x07", base64(text.as_bytes()))?;
     out.flush()?;
 
-    if clipboard_tool().is_some_and(|tool| fed(tool, text).is_ok_and(|status| status.success())) {
-        return Ok(format!("copied {what}"));
-    }
+    let is_kept = clipboard_tool().is_some_and(|tool| feed(tool, text).is_ok());
 
-    Ok(format!("copied {what}, if your terminal allows it"))
+    Ok(if is_kept {
+        format!("copied {what}")
+    } else {
+        format!("copied {what}, if your terminal allows it")
+    })
 }
 
 fn clipboard_tool() -> Option<Command> {
@@ -177,7 +179,7 @@ fn clipboard_tool() -> Option<Command> {
     })
 }
 
-fn fed(mut tool: Command, text: &str) -> io::Result<ExitStatus> {
+fn feed(mut tool: Command, text: &str) -> io::Result<()> {
     let mut child = tool
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -190,7 +192,11 @@ fn fed(mut tool: Command, text: &str) -> io::Result<ExitStatus> {
         .write_all(text.as_bytes());
     let status = child.wait()?;
 
-    written.map(|()| status)
+    if !status.success() {
+        return Err(io::Error::other(status.to_string()));
+    }
+
+    written
 }
 
 fn base64(bytes: &[u8]) -> String {
