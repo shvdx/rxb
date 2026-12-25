@@ -19,7 +19,7 @@ use android::sdk::Sdk;
 use common::{
     choose::{
         BOOT_FIRST, NOTHING_DELETED, devices_or_hint, find_or_ask, find_to_delete, is_booted,
-        is_shut_down, is_started, list_text, running, size_text,
+        is_shut_down, is_started, json_text, list_text, running, size_text,
     },
     device::{self, Device, Platform, State},
     prompt::{agrees, print},
@@ -33,7 +33,10 @@ const NONE_RUNNING: &str = "no simulator is running";
 
 #[derive(Debug, Subcommand)]
 pub enum Cmd {
-    Ls,
+    Ls {
+        #[arg(long)]
+        json: bool,
+    },
     Open {
         name: Option<String>,
         #[arg(long, value_name = "SIDE")]
@@ -108,7 +111,8 @@ pub struct On {
 
 pub fn run(cmd: Cmd) -> io::Result<()> {
     match cmd {
-        Cmd::Ls => io::stdout().write_all(list_text(&devices_or_hint()?).as_bytes()),
+        Cmd::Ls { json: true } => writeln!(io::stdout(), "{}", json_text(&device::devices()?)),
+        Cmd::Ls { json: false } => print(&list_text(&devices_or_hint()?)),
         Cmd::Open { name, split } => {
             let place = Place::new(split)?;
             let devices = devices_or_hint()?;
@@ -251,9 +255,7 @@ fn shut_down(device: &Device) -> io::Result<()> {
         return writeln!(io::stdout(), "{} is already shut down", device.name);
     }
 
-    device::shut_down(device)?;
-
-    writeln!(io::stdout(), "{} is shut down", device.name)
+    device::shut_down(device)
 }
 
 fn delete(device: &Device) -> io::Result<()> {

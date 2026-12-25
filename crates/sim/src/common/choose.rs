@@ -1,12 +1,15 @@
 use std::io;
 
-use crate::common::{
-    device::{self, Device, State},
-    prompt::{ask, index_in, print},
+use serde_json::{Value, json};
+
+use crate::{
+    common::{
+        device::{self, Device, State},
+        prompt::{ask, index_in, print},
+    },
+    ios::NO_DEVICES,
 };
 
-const NO_DEVICES: &str = "no simulator can run yet, set one up with: \
-    rxb sim setup ios, or: rxb sim setup android";
 pub const BOOT_FIRST: &str = "no simulator is running, start one with: rxb sim boot";
 pub const NOTHING_DELETED: &str = "nothing was deleted";
 
@@ -48,6 +51,23 @@ pub fn list_text(devices: &[Device]) -> String {
 
         line.trim_end().to_owned()
     })
+}
+
+pub fn json_text(devices: &[Device]) -> String {
+    let usable = devices.iter().filter(|device| device.is_available);
+
+    let phones = usable.map(|device| {
+        json!({
+            "platform": device.platform.label(),
+            "id": device.udid,
+            "name": device.name,
+            "runtime": device.runtime,
+            "state": device.state.label(),
+            "size": device.size,
+        })
+    });
+
+    Value::Array(phones.collect()).to_string()
 }
 
 fn name_width(devices: &[&Device]) -> usize {
@@ -308,6 +328,22 @@ iOS 27.2
 ";
 
         assert_eq!(list_text(&devices()), expected);
+    }
+
+    #[test]
+    fn scripts_get_every_usable_device_with_its_id() {
+        let mut devices = devices();
+        devices.remove(2);
+        devices[1].size = None;
+
+        assert_eq!(
+            json_text(&devices),
+            r#"[{"platform":"ios","id":"A-1","name":"iPhone 16","runtime":"iOS 18.5","#.to_owned()
+                + r#""state":"booted","size":18337792},"#
+                + r#"{"platform":"ios","id":"B-2","name":"iPad mini (A17 Pro)","#
+                + r#""runtime":"iOS 18.5","state":"shut down","size":null}]"#
+        );
+        assert_eq!(json_text(&[]), "[]");
     }
 
     #[test]

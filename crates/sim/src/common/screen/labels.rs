@@ -3,7 +3,14 @@ use std::iter;
 use ratatui::{style::Color, text::Span};
 
 const EDGE: usize = 2;
-const QUIT: &str = "ctrl+q quit";
+
+pub const FOOTER_ROWS: usize = 3;
+
+const HINTS: [&[&str]; 3] = [
+    &["ctrl+x background   ctrl+q shutdown"],
+    &["ctrl+x background", "ctrl+q shutdown"],
+    &["^x background", "^q shutdown"],
+];
 
 pub struct Label {
     column: usize,
@@ -76,7 +83,11 @@ pub fn header(columns: usize, title: &str, system: &str, is_live: bool) -> Vec<L
     labels
 }
 
-pub fn footer(columns: usize, note: Option<Note>, toolbar: Option<usize>) -> Option<Label> {
+pub fn footer(
+    columns: usize,
+    note: Option<Note>,
+    toolbar: Option<usize>,
+) -> [Option<Label>; FOOTER_ROWS] {
     let colors = theme::tints();
 
     if let Some(note) = note {
@@ -85,16 +96,26 @@ pub fn footer(columns: usize, note: Option<Note>, toolbar: Option<usize>) -> Opt
             false => Color::Reset,
         };
 
-        return Some(centered(columns, note.text, color));
+        return [None, Some(centered(columns, note.text, color)), None];
     }
 
-    let Some(toolbar) = toolbar else {
-        return Some(centered(columns, QUIT, colors.muted));
+    let label = |line: &str| match toolbar {
+        Some(_) => Label::new(EDGE, line, colors.muted),
+        None => centered(columns, line, colors.muted),
     };
 
-    let quit = Label::new(EDGE, QUIT, colors.muted);
+    match hints(columns, toolbar) {
+        Some([line]) => [None, Some(label(line)), None],
+        Some([first, second]) => [None, Some(label(first)), Some(label(second))],
+        _ => [None, None, None],
+    }
+}
 
-    (quit.end() < toolbar).then_some(quit)
+pub fn hints(columns: usize, toolbar: Option<usize>) -> Option<&'static [&'static str]> {
+    let room = toolbar.map_or(room(columns), |left| left.saturating_sub(EDGE + 1));
+    let mut hints = HINTS.into_iter();
+
+    hints.find(|lines| lines.iter().all(|line| width(line) <= room))
 }
 
 pub fn command(row: usize, labels: impl IntoIterator<Item = Label>) -> String {
@@ -189,18 +210,38 @@ mod tests {
             is_error: true,
         };
 
-        let label = footer(20, Some(note("no input: the simulator is gone")), Some(9)).unwrap();
+        let shown = |text, toolbar| {
+            let [_, label, _] = footer(20, Some(note(text)), toolbar);
+
+            label.unwrap()
+        };
+
+        let label = shown("no input: the simulator is gone", Some(9));
         assert_eq!((label.column, label.text.as_str()), (2, "no input: the s…"));
 
-        let label = footer(20, Some(note("saved\n")), None).unwrap();
+        let label = shown("saved\n", None);
         assert_eq!((label.column, label.text.as_str()), (7, "saved"));
     }
 
     #[test]
-    fn quit_makes_room_for_the_toolbar() {
-        assert_eq!(footer(60, None, Some(14)).unwrap().column, 2);
-        assert!(footer(60, None, Some(13)).is_none());
-        assert_eq!(footer(21, None, None).unwrap().column, 5);
+    fn the_hints_make_room_for_the_toolbar() {
+        let shown = |columns, toolbar| {
+            footer(columns, None, toolbar)
+                .map(|label| label.map(|label| (label.column, label.text)))
+        };
+        let at = |column: usize, text: &str| Some((column, text.to_owned()));
+
+        let line = "ctrl+x background   ctrl+q shutdown";
+        assert_eq!(shown(120, Some(38)), [None, at(2, line), None]);
+
+        let (first, second) = ("ctrl+x background", "ctrl+q shutdown");
+        assert_eq!(shown(80, Some(37)), [None, at(2, first), at(2, second)]);
+        assert_eq!(shown(66, Some(20)), [None, at(2, first), at(2, second)]);
+
+        let (first, second) = ("^x background", "^q shutdown");
+        assert_eq!(shown(60, Some(16)), [None, at(2, first), at(2, second)]);
+        assert_eq!(shown(60, Some(15)), [None, None, None]);
+        assert_eq!(shown(18, None), [None, at(2, first), at(3, second)]);
     }
 
     #[test]

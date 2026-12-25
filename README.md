@@ -315,10 +315,11 @@ shows kitty graphics from shared memory, like [Rex](https://www.superlogical.com
 </p>
 
 ```sh
-rxb sim setup ios                # downloads iOS if it's missing and adds a simulator
-rxb sim setup ios "iPhone 17"    # the same, for a given model
+rxb sim setup ios                # downloads iOS if it's missing, asks for a model if there's none
+rxb sim setup ios "iPhone 17"    # adds this model
 rxb sim setup android            # the same for Android, with a choice of Pixels
 rxb sim ls                       # lists the simulators and their size, the running ones with an id
+rxb sim ls --json                # the same for scripts, each one with its id
 rxb sim open "iPhone 17"         # shows its live screen, and boots it first if needed
 rxb sim open                     # asks which of the running ones
 rxb sim boot "iPhone 17"         # boots it and shows it, in a script it only boots
@@ -333,13 +334,24 @@ leaves those out.
 `--split` works in Rex and Ghostty. Android's setup also fetches the phone's own frame from Google,
 without it the phone gets a plain one.
 
+In Rex, `rxb rex install` adds Simulators to the command palette. On a Mac it asks for Android or
+iOS first. Then it asks what to do, setup, boot, open or shut down, and opens the phone in a split.
+Run it again after an upgrade. It writes `rxb_sim.lua` to `~/.config/rex` and loads it in your
+`init.lua`. For a key, add this there:
+
+```lua
+rex.bind('alt+s', 'rxb_sim')
+```
+
 Click to tap, drag to swipe and scroll with the wheel. A swipe up from the bottom edge goes home.
 The buttons on an iPhone's frame work too.
 
 What you type goes to the simulator, shortcuts like `cmd+a` included. The on-screen keyboard stays,
 so you can click its emoji and language keys. Pasting goes through the simulator's clipboard and
 replaces what was in it. On Android `cmd` works as `ctrl`, `esc` goes back, and a held key repeats.
-`ctrl+q` and `ctrl+c` quit rxb, the simulator keeps running.
+
+`ctrl+x` closes the screen and leaves the simulator running in the background, `ctrl+c` does the
+same. `rxb sim open` brings it back. `ctrl+q`, pressed twice, shuts the simulator down.
 
 The toolbar has these buttons:
 

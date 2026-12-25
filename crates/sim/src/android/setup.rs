@@ -6,9 +6,9 @@ use crate::{
         sdk::{self, Sdk},
     },
     common::{
-        device::{self, Device},
+        device::{self, Device, Platform},
         prompt::{agrees, ask, index_in, print},
-        setup::{free_bytes, print_ready},
+        setup::{free_bytes, has_device, print_ready, print_set_up},
     },
 };
 
@@ -23,6 +23,11 @@ pub fn run(name: Option<&str>) -> io::Result<()> {
 
     let phone = match wanted {
         Some(phone) => phone,
+        None if has_device(Platform::Android)? => {
+            print_set_up(Platform::Android, "Pixel 9")?;
+
+            return offer_google_tool(&sdk);
+        }
         None => ask_phone(&sdk)?,
     };
 

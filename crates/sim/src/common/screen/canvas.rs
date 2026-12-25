@@ -383,12 +383,6 @@ impl Canvas {
         }
     }
 
-    pub fn pill(&mut self, rect: Rect, color: Color, alpha: f64) {
-        assert!(rect.width >= rect.height);
-
-        self.rounded(rect, rect.height / 2.0, color, alpha);
-    }
-
     pub fn rounded(&mut self, rect: Rect, corner: f64, color: Color, alpha: f64) {
         assert!(rect.width > 0.0);
         assert!(rect.height > 0.0);

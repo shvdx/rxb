@@ -2,7 +2,10 @@ use std::{io, process::Command};
 
 use crate::{
     android,
-    common::{device::Platform, prompt::print},
+    common::{
+        device::{self, Platform},
+        prompt::print,
+    },
     ios,
 };
 
@@ -11,6 +14,26 @@ pub fn run(platform: Platform, name: Option<&str>) -> io::Result<()> {
         Platform::Ios => ios::setup::run(name),
         Platform::Android => android::setup::run(name),
     }
+}
+
+pub fn has_device(platform: Platform) -> io::Result<bool> {
+    let devices = device::devices()?;
+    let mut own = devices.iter().filter(|device| device.platform == platform);
+
+    Ok(own.any(|device| device.is_available))
+}
+
+pub fn print_set_up(platform: Platform, example: &str) -> io::Result<()> {
+    let system = match platform {
+        Platform::Ios => "iOS",
+        Platform::Android => "Android",
+    };
+
+    print(&format!(
+        "{system} is set up, start a simulator with: rxb sim boot\n\
+         To add another one, name it: rxb sim setup {} \"{example}\"\n",
+        platform.label()
+    ))
 }
 
 pub fn free_bytes() -> io::Result<u64> {

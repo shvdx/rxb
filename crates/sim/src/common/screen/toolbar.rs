@@ -11,11 +11,13 @@ use crate::common::{
 };
 
 const BAR_HEIGHT: f64 = 2.0;
-const BAR_END: f64 = 0.4;
-const SLOT_WIDTH: f64 = 2.4;
+const BAR_CORNER: f64 = 0.6;
+const BAR_END: f64 = 0.5;
+const SLOT_WIDTH: f64 = 2.7;
 
-const LIGHT_SIZE: f64 = 1.7;
-const SYMBOL_SIZE: f64 = 0.8;
+const LIGHT_SIZE: f64 = 1.6;
+const LIGHT_CORNER: f64 = 0.4;
+const SYMBOL_SIZE: f64 = 1.0;
 
 const BAR_ALPHA: f64 = 0.08;
 const LIGHT_ALPHA: f64 = 0.16;
@@ -69,6 +71,16 @@ impl Toolbar {
         })
     }
 
+    pub fn lowered(self, by: f64) -> Toolbar {
+        Toolbar {
+            bar: Rect {
+                y: (self.bar.y + by).round(),
+                ..self.bar
+            },
+            ..self
+        }
+    }
+
     pub fn left(&self) -> f64 {
         self.bar.x
     }
@@ -105,7 +117,7 @@ impl Toolbar {
         color: Color,
         is_lit: impl Fn(Tool) -> bool,
     ) -> io::Result<()> {
-        canvas.pill(self.bar, color, BAR_ALPHA);
+        canvas.rounded(self.bar, BAR_CORNER * self.row, color, BAR_ALPHA);
 
         for (symbol, tool, slot) in self.slots() {
             let center = (slot.x + slot.width / 2.0, slot.y + slot.height / 2.0);
@@ -119,7 +131,7 @@ impl Toolbar {
                     height: size,
                 };
 
-                canvas.pill(light, color, LIGHT_ALPHA);
+                canvas.rounded(light, LIGHT_CORNER * self.row, color, LIGHT_ALPHA);
             }
 
             canvas.symbol(symbol, center, SYMBOL_SIZE * self.row, color)?;
@@ -145,14 +157,14 @@ mod tests {
         let toolbar = Toolbar::fit(Platform::Ios, FOOTER, 20.0).unwrap();
         let tool_at = |x| toolbar.tool_at(x, 930.0);
 
-        assert_eq!(toolbar.left(), 372.0);
-        assert_eq!(tool_at(379.0), None);
-        assert_eq!(tool_at(381.0), Some(Tool::Button(HOME)));
-        assert_eq!(tool_at(429.0), Some(Tool::Button(POWER)));
-        assert_eq!(tool_at(477.0), Some(Tool::Errand(Errand::Screenshot)));
-        assert_eq!(tool_at(525.0), Some(Tool::Errand(Errand::Rotation)));
-        assert_eq!(tool_at(619.0), Some(Tool::Errand(Errand::Appearance)));
-        assert_eq!(tool_at(621.0), None);
+        assert_eq!(toolbar.left(), 355.0);
+        assert_eq!(tool_at(364.0), None);
+        assert_eq!(tool_at(366.0), Some(Tool::Button(HOME)));
+        assert_eq!(tool_at(420.0), Some(Tool::Button(POWER)));
+        assert_eq!(tool_at(474.0), Some(Tool::Errand(Errand::Screenshot)));
+        assert_eq!(tool_at(528.0), Some(Tool::Errand(Errand::Rotation)));
+        assert_eq!(tool_at(634.0), Some(Tool::Errand(Errand::Appearance)));
+        assert_eq!(tool_at(636.0), None);
 
         assert_eq!(toolbar.tool_at(405.0, 909.0), None);
         assert_eq!(toolbar.tool_at(405.0, 951.0), None);
@@ -163,16 +175,16 @@ mod tests {
         let toolbar = Toolbar::fit(Platform::Android, FOOTER, 20.0).unwrap();
         let tool_at = |x| toolbar.tool_at(x, 930.0);
 
-        assert_eq!(toolbar.left(), 348.0);
-        assert_eq!(tool_at(357.0), Some(Tool::Button(BACK)));
-        assert_eq!(tool_at(405.0), Some(Tool::Button(HOME)));
-        assert_eq!(tool_at(643.0), Some(Tool::Errand(Errand::Appearance)));
+        assert_eq!(toolbar.left(), 328.0);
+        assert_eq!(tool_at(339.0), Some(Tool::Button(BACK)));
+        assert_eq!(tool_at(393.0), Some(Tool::Button(HOME)));
+        assert_eq!(tool_at(661.0), Some(Tool::Errand(Errand::Appearance)));
     }
 
     #[test]
     fn a_small_footer_has_no_toolbar() {
         let narrow = Rect {
-            width: 255.0,
+            width: 289.0,
             ..FOOTER
         };
         let low = Rect {
