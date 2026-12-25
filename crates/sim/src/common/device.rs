@@ -10,9 +10,12 @@ use clap::ValueEnum;
 
 use crate::{
     android::{boot, emulator},
+    common::prompt::print,
     ios::simctl,
 };
 
+const SHUTDOWN_WAIT_MAX: Duration = Duration::from_secs(60);
+const SHUTDOWN_CHECK: Duration = Duration::from_millis(300);
 const OUTPUT_CHECK: Duration = Duration::from_millis(10);
 
 type Reading = JoinHandle<io::Result<Vec<u8>>>;
@@ -80,10 +83,39 @@ pub fn boot(device: &Device) -> io::Result<String> {
 }
 
 pub fn shut_down(device: &Device) -> io::Result<()> {
+    print(&format!("{} is shutting down\n", device.name))?;
+
     match device.platform {
-        Platform::Ios => simctl::shut_down(device),
-        Platform::Android => boot::shut_down(device),
+        Platform::Ios => simctl::shut_down(device)?,
+        Platform::Android => boot::shut_down(device)?,
     }
+
+    print(&format!("{} is shut down\n", device.name))
+}
+
+pub fn wait_until_shut_down(device: &Device) -> io::Result<()> {
+    print(&format!("{} is shutting down\n", device.name))?;
+    let started_at = Instant::now();
+
+    while is_up(device)? {
+        if started_at.elapsed() >= SHUTDOWN_WAIT_MAX {
+            return Err(io::Error::other(format!(
+                "{} doesn't shut down",
+                device.name
+            )));
+        }
+
+        thread::sleep(SHUTDOWN_CHECK);
+    }
+
+    print(&format!("{} is shut down\n", device.name))
+}
+
+fn is_up(device: &Device) -> io::Result<bool> {
+    let devices = devices()?;
+    let mut same = devices.iter().filter(|now| now.udid == device.udid);
+
+    Ok(same.any(|now| now.state != State::Shutdown))
 }
 
 pub fn delete(device: &Device) -> io::Result<()> {

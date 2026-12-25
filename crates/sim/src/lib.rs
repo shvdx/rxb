@@ -251,9 +251,7 @@ fn shut_down(device: &Device) -> io::Result<()> {
         return writeln!(io::stdout(), "{} is already shut down", device.name);
     }
 
-    device::shut_down(device)?;
-
-    writeln!(io::stdout(), "{} is shut down", device.name)
+    device::shut_down(device)
 }
 
 fn delete(device: &Device) -> io::Result<()> {

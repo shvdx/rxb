@@ -272,13 +272,12 @@ pub fn shut_down(device: &Device) -> io::Result<()> {
     assert!(device.platform == Platform::Android);
     assert!(device.state != State::Shutdown);
 
-    let answer = adb(&sdk()?, &device.udid, &["emu", "kill"])?;
+    let running = running_as(device)?;
+    let answer = adb(&sdk()?, &running.serial, &["emu", "kill"])?;
     let started_at = Instant::now();
 
     while started_at.elapsed() < SHUTDOWN_WAIT_MAX {
-        let is_there = |running: &Running| running.serial == device.udid;
-
-        if !running()?.iter().any(is_there) {
+        if !is_emulator(&running.pid)? {
             return Ok(());
         }
 

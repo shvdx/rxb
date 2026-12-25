@@ -8,7 +8,6 @@ use crate::common::{
     device::{self, Device},
     finger::Finger,
     keys::Keys,
-    prompt::print,
     screen::{
         errands::{Done, Errand, Errands},
         input::{Action, Event, Input},
@@ -29,6 +28,7 @@ const SCREEN_WAIT_MAX: Duration = Duration::from_secs(60);
 enum End {
     Left,
     ShutDown,
+    ShutDownElsewhere,
 }
 
 struct Hand {
@@ -188,15 +188,9 @@ pub fn run(device: &Device) -> io::Result<()> {
 
     match end {
         End::Left => Ok(()),
-        End::ShutDown => shut_down(device),
+        End::ShutDown => device::shut_down(device),
+        End::ShutDownElsewhere => device::wait_until_shut_down(device),
     }
-}
-
-fn shut_down(device: &Device) -> io::Result<()> {
-    print(&format!("{} is shutting down\n", device.name))?;
-    device::shut_down(device)?;
-
-    print(&format!("{} is shut down\n", device.name))
 }
 
 fn show(device: &Device, phone: &mut Phone, pane: &mut Pane) -> io::Result<End> {
@@ -222,7 +216,7 @@ fn show(device: &Device, phone: &mut Phone, pane: &mut Pane) -> io::Result<End> 
             checked_at = Instant::now();
 
             if !phone.is_booted()? {
-                return Err(io::Error::other(format!("{} shut down", device.name)));
+                return Ok(End::ShutDownElsewhere);
             }
         }
 
