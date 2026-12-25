@@ -1,62 +1,36 @@
-use std::{ops::Range, path::Path, sync::OnceLock};
+use std::ops::Range;
 
 use ratatui::style::Color;
-use syntect::{
-    easy::HighlightLines,
-    highlighting::{Color as SyntectColor, ScopeSelectors, StyleModifier, Theme, ThemeItem},
-    parsing::{SyntaxReference, SyntaxSet},
-};
+use text::{Painter, Syntax};
 
 use super::Line;
 
-pub const COMMENT: u8 = 8;
-
-static SYNTAXES: OnceLock<SyntaxSet> = OnceLock::new();
-
-const PALETTE_RULES: [(&str, u8); 6] = [
-    ("comment", COMMENT),
-    ("string", 2),
-    ("constant", 3),
-    ("keyword, storage", 5),
-    (
-        "entity.name.function, support.function, meta.function-call",
-        4,
-    ),
-    (
-        "entity.name.type, entity.name.struct, entity.name.enum, support.type",
-        6,
-    ),
-];
-
 pub fn colors(lines: &[Line]) -> Vec<Vec<(Range<usize>, Color)>> {
-    let syntaxes = SYNTAXES.get_or_init(two_face::syntax::extra_no_newlines);
-    let theme = &palette_theme();
-
     let mut out = vec![Vec::new(); lines.len()];
-    let mut syntax: Option<&SyntaxReference> = None;
-    let mut state: Option<(HighlightLines, HighlightLines)> = None;
+    let mut syntax: Option<Syntax> = None;
+    let mut state: Option<(Painter, Painter)> = None;
 
     for (i, line) in lines.iter().enumerate() {
         match line {
             Line::File(path) => {
-                syntax = find(syntaxes, path);
+                syntax = Syntax::of(path);
                 state = None;
             }
-            Line::Hunk(_) => state = syntax.map(|found| fresh(found, theme)),
+            Line::Hunk(_) => state = syntax.map(|found| (found.painter(), found.painter())),
             Line::Same { line, .. } => {
                 if let Some((old, new)) = &mut state {
-                    paint(old, line, syntaxes);
-                    out[i] = paint(new, line, syntaxes);
+                    old.paint(line);
+                    out[i] = new.paint(line);
                 }
             }
             Line::Add { line, .. } => {
                 if let Some((_, new)) = &mut state {
-                    out[i] = paint(new, line, syntaxes);
+                    out[i] = new.paint(line);
                 }
             }
             Line::Del { line, .. } => {
                 if let Some((old, _)) = &mut state {
-                    out[i] = paint(old, line, syntaxes);
+                    out[i] = old.paint(line);
                 }
             }
             Line::Rename(_) | Line::Note(_) => {}
@@ -64,81 +38,6 @@ pub fn colors(lines: &[Line]) -> Vec<Vec<(Range<usize>, Color)>> {
     }
 
     out
-}
-
-fn find<'a>(syntaxes: &'a SyntaxSet, path: &str) -> Option<&'a SyntaxReference> {
-    let path = Path::new(path);
-    let ext = path.extension().and_then(|ext| ext.to_str());
-    let name = path.file_name().and_then(|name| name.to_str());
-
-    ext.and_then(|ext| syntaxes.find_syntax_by_extension(ext))
-        .or_else(|| name.and_then(|name| syntaxes.find_syntax_by_extension(name)))
-}
-
-fn fresh<'a>(
-    syntax: &SyntaxReference,
-    theme: &'a Theme,
-) -> (HighlightLines<'a>, HighlightLines<'a>) {
-    (
-        HighlightLines::new(syntax, theme),
-        HighlightLines::new(syntax, theme),
-    )
-}
-
-fn paint(
-    highlighter: &mut HighlightLines,
-    text: &str,
-    syntaxes: &SyntaxSet,
-) -> Vec<(Range<usize>, Color)> {
-    let text = text.trim_end_matches('\r');
-    let Ok(parts) = highlighter.highlight_line(text, syntaxes) else {
-        return Vec::new();
-    };
-
-    let mut at = 0;
-
-    parts
-        .into_iter()
-        .map(|(style, part)| {
-            let range = at..at + part.len();
-            let fg = style.foreground;
-            let color = if fg.a == 0 {
-                Color::Indexed(fg.r)
-            } else {
-                Color::Reset
-            };
-
-            at = range.end;
-
-            (range, color)
-        })
-        .collect()
-}
-
-fn palette_theme() -> Theme {
-    let scopes = PALETTE_RULES
-        .iter()
-        .map(|&(scope, slot)| ThemeItem {
-            scope: scope
-                .parse::<ScopeSelectors>()
-                .expect("valid scope selector"),
-            style: StyleModifier {
-                foreground: Some(SyntectColor {
-                    r: slot,
-                    g: 0,
-                    b: 0,
-                    a: 0,
-                }),
-                background: None,
-                font_style: None,
-            },
-        })
-        .collect();
-
-    Theme {
-        scopes,
-        ..Theme::default()
-    }
 }
 
 #[cfg(test)]
