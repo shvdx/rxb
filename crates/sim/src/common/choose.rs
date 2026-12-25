@@ -10,10 +10,11 @@ use crate::{
     ios::NO_DEVICES,
 };
 
-pub const BOOT_FIRST: &str = "no simulator is running, start one with: rxb sim boot";
+const BOOT_FIRST: &str = "no simulator is running, start one with: rxb sim boot";
 pub const NOTHING_DELETED: &str = "nothing was deleted";
 
 const GIGABYTE: u64 = 1_000_000_000;
+const GIBIBYTE: u64 = 1 << 30;
 const MEGABYTE: u64 = 1_000_000;
 const SIZE_WIDTH: usize = 8;
 
@@ -34,16 +35,25 @@ pub fn list_text(devices: &[Device]) -> String {
         .collect();
 
     let name_width = name_width(&usable);
-    let state_widths = usable.iter().map(|device| device.state.label().len());
-    let state_width = state_widths.max().unwrap_or(0);
+    let state_width = width(&usable, |device| device.state.label().to_owned());
 
     grouped(usable.iter().copied(), |device| {
+        let same = usable
+            .iter()
+            .filter(|other| other.runtime == device.runtime);
+        let same: Vec<&Device> = same.copied().collect();
+        let memory_width = width(&same, memory_text);
+
         let id = match device.state {
             State::Booted => &device.udid,
             _ => "",
         };
+        let memory = match memory_width {
+            0 => String::new(),
+            _ => format!("{:<memory_width$}   ", memory_text(device)),
+        };
         let line = format!(
-            "  {:<name_width$}   {:<state_width$}   {:>SIZE_WIDTH$}   {id}",
+            "  {:<name_width$}   {:<state_width$}   {:>SIZE_WIDTH$}   {memory}{id}",
             device.name,
             device.state.label(),
             size_text(device),
@@ -51,6 +61,23 @@ pub fn list_text(devices: &[Device]) -> String {
 
         line.trim_end().to_owned()
     })
+}
+
+fn width(devices: &[&Device], text: impl Fn(&Device) -> String) -> usize {
+    let widths = devices.iter().map(|device| text(device).chars().count());
+
+    widths.max().unwrap_or(0)
+}
+
+fn memory_text(device: &Device) -> String {
+    let gigabytes = |bytes: u64| bytes as f64 / GIBIBYTE as f64;
+    let storage = device
+        .storage
+        .map(|storage| format!("{} GB storage", gigabytes(storage)));
+    let ram = device.ram.map(|ram| format!("{} GB RAM", gigabytes(ram)));
+
+    let texts: Vec<String> = [storage, ram].into_iter().flatten().collect();
+    texts.join(", ")
 }
 
 pub fn json_text(devices: &[Device]) -> String {
@@ -64,6 +91,8 @@ pub fn json_text(devices: &[Device]) -> String {
             "runtime": device.runtime,
             "state": device.state.label(),
             "size": device.size,
+            "storage": device.storage,
+            "ram": device.ram,
         })
     });
 
@@ -71,9 +100,7 @@ pub fn json_text(devices: &[Device]) -> String {
 }
 
 fn name_width(devices: &[&Device]) -> usize {
-    let widths = devices.iter().map(|device| device.name.chars().count());
-
-    widths.max().unwrap_or(0)
+    width(devices, |device| device.name.clone())
 }
 
 pub fn size_text(device: &Device) -> String {
@@ -111,7 +138,7 @@ pub fn is_shut_down(device: &Device) -> bool {
     device.state == State::Shutdown
 }
 
-pub fn is_booted(device: &Device) -> bool {
+fn is_booted(device: &Device) -> bool {
     device.state == State::Booted
 }
 
@@ -270,7 +297,7 @@ fn find<'a>(devices: &'a [Device], name: &str) -> io::Result<&'a Device> {
 
 fn unknown_error(name: &str) -> io::Error {
     io::Error::other(format!(
-        "no simulator is called {name}, `rxb sim ls` shows them"
+        "no simulator is called {name}, `rxb sim list` shows them"
     ))
 }
 
@@ -300,6 +327,8 @@ mod tests {
             state,
             is_available: true,
             size: Some(18_337_792),
+            storage: None,
+            ram: None,
         }
     }
 
@@ -318,16 +347,19 @@ mod tests {
 
     #[test]
     fn usable_devices_are_listed_by_runtime() {
+        let mut devices = devices();
+        devices[2].storage = Some(6 << 30);
+        devices[2].ram = Some(4 << 30);
         let expected = "\
 iOS 18.5
   iPhone 16             booted         19 MB   A-1
   iPad mini (A17 Pro)   shut down     2.8 GB
 
 iOS 27.2
-  iPhone 16             shut down      19 MB
+  iPhone 16             shut down      19 MB   6 GB storage, 4 GB RAM
 ";
 
-        assert_eq!(list_text(&devices()), expected);
+        assert_eq!(list_text(&devices), expected);
     }
 
     #[test]
@@ -335,13 +367,16 @@ iOS 27.2
         let mut devices = devices();
         devices.remove(2);
         devices[1].size = None;
+        devices[1].storage = Some(6 << 30);
+        devices[1].ram = Some(4 << 30);
 
         assert_eq!(
             json_text(&devices),
             r#"[{"platform":"ios","id":"A-1","name":"iPhone 16","runtime":"iOS 18.5","#.to_owned()
-                + r#""state":"booted","size":18337792},"#
+                + r#""state":"booted","size":18337792,"storage":null,"ram":null},"#
                 + r#"{"platform":"ios","id":"B-2","name":"iPad mini (A17 Pro)","#
-                + r#""runtime":"iOS 18.5","state":"shut down","size":null}]"#
+                + r#""runtime":"iOS 18.5","state":"shut down","size":null,"#
+                + r#""storage":6442450944,"ram":4294967296}]"#
         );
         assert_eq!(json_text(&[]), "[]");
     }

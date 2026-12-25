@@ -315,29 +315,27 @@ shows kitty graphics from shared memory, like [Rex](https://www.superlogical.com
 </p>
 
 ```sh
-rxb sim setup ios                # downloads iOS if it's missing, asks for a model if there's none
-rxb sim setup ios "iPhone 17"    # adds this model
-rxb sim setup android            # the same for Android, with a choice of Pixels
-rxb sim ls                       # lists the simulators and their size, the running ones with an id
-rxb sim ls --json                # the same for scripts, each one with its id
-rxb sim open "iPhone 17"         # shows its live screen, and boots it first if needed
-rxb sim open                     # asks which of the running ones
-rxb sim boot "iPhone 17"         # boots it and shows it, in a script it only boots
-rxb sim boot --split right       # shows it in a new pane: up, down, left or right, also with open
+rxb sim setup android            # downloads the emulator and its tools, asks first
+rxb sim setup ios                # checks that Xcode is there
+rxb sim create android           # asks for the Android version, model, storage and RAM
+rxb sim create ios               # asks for the iOS version and model
+rxb sim create android "Pixel 9" --os 16 --storage 16 --ram 6
+rxb sim create ios "iPhone 17" --os 26.1
+
+rxb sim open                     # asks which one, boots it if needed and shows its live screen
+rxb sim open "iPhone 17" --split right    # in a new pane: up, down, left or right
 rxb sim shutdown "iPhone 17"     # without a name it asks which one
+rxb sim list                     # what you have: system, state, size on the Mac, storage, RAM, id
+rxb sim edit "Pixel 9"           # opens an Android phone's settings in git's editor
 rxb sim delete "iPhone 17"       # deletes it with its apps and data, asks first
+rxb sim boot "iPhone 17"         # like open, but in a script it only boots
 ```
 
-Without a name, `delete` also offers simulators whose iOS or Android isn't installed any more. `ls`
-leaves those out.
+Without `--os`, `create` takes the newest version you have. It asks before it downloads another one.
+`--split` works in Rex and Ghostty.
 
-`--split` works in Rex and Ghostty. Android's setup also fetches the phone's own frame from Google,
-without it the phone gets a plain one.
-
-In Rex, `rxb rex install` adds Simulators to the command palette. On a Mac it asks for Android or
-iOS first. Then it asks what to do, setup, boot, open or shut down, and opens the phone in a split.
-Run it again after an upgrade. It writes `rxb_sim.lua` to `~/.config/rex` and loads it in your
-`init.lua`. For a key, add this there:
+In Rex, `rxb rex install` adds all of this to the command palette. Run it again after an upgrade.
+For a key, add this to your `init.lua`:
 
 ```lua
 rex.bind('alt+s', 'rxb_sim')
@@ -382,8 +380,8 @@ rxb sim press home               # a button, or a key like enter or cmd+a
 With several simulators running, add `--device "iPhone 17"`. For the rest, like installing apps or
 screenshots, use Apple's `xcrun simctl`.
 
-On Android agents use Google's `android` tool and `adb`. `rxb sim setup android` offers to download
-the tool, and `rxb sim ui` prints where it is. `rxb skills install` teaches agents all of this.
+On Android agents use Google's `android` tool and `adb`. `rxb sim setup android` downloads both, and
+`rxb sim ui` prints where the tool is. `rxb skills install` teaches agents all of this.
 
 ## License
 

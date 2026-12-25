@@ -13,12 +13,18 @@ const NO_VERSION_MAX: u32 = 65535;
 pub struct Model {
     pub id: String,
     pub name: String,
-    pub runs_newest_ios: bool,
+
+    pub version_min: Vec<u32>,
+    pub version_max: Vec<u32>,
 }
 
 impl Model {
-    pub fn is_named(&self, name: &str) -> bool {
-        self.name.eq_ignore_ascii_case(name)
+    pub fn runs(&self, version: &[u32]) -> bool {
+        *self.version_min <= *version && *version <= *self.version_max
+    }
+
+    pub fn runs_newest_ios(&self) -> bool {
+        self.version_max[0] == NO_VERSION_MAX
     }
 }
 
@@ -42,7 +48,7 @@ pub fn devices() -> io::Result<Vec<Device>> {
     }
 }
 
-fn is_installed() -> bool {
+pub fn is_installed() -> bool {
     let output = Command::new("xcrun").args(["--find", "simctl"]).output();
 
     output.is_ok_and(|output| output.status.success())
@@ -81,20 +87,24 @@ fn act(command: &str, device: &Device) -> io::Result<()> {
     }
 }
 
-pub fn create(model: &Model, runtime: &Runtime) -> io::Result<()> {
-    assert!(runtime.can_run(model));
+pub fn create(name: &str, model_id: &str, runtime_id: &str) -> io::Result<String> {
+    assert!(!runtime_id.is_empty());
 
-    match simctl(&["create", &model.name, &model.id, &runtime.id]) {
-        Ok(_) => Ok(()),
-        Err(err) => Err(io::Error::other(format!("{}: {err}", model.name))),
+    match simctl(&["create", name, model_id, runtime_id]) {
+        Ok(udid) => Ok(String::from_utf8_lossy(&udid).trim().to_owned()),
+        Err(err) => Err(io::Error::other(format!("{name}: {err}"))),
     }
 }
 
-pub fn download_ios() -> io::Result<()> {
-    let status = Command::new("xcrun")
-        .args(["xcodebuild", "-downloadPlatform", "iOS"])
-        .status()
-        .map_err(start_error)?;
+pub fn download_ios(version: Option<&str>) -> io::Result<()> {
+    let mut command = Command::new("xcrun");
+    command.args(["xcodebuild", "-downloadPlatform", "iOS"]);
+
+    if let Some(version) = version {
+        command.args(["-buildVersion", version]);
+    }
+
+    let status = command.status().map_err(start_error)?;
 
     if status.success() {
         Ok(())
@@ -158,7 +168,10 @@ fn parse_devices(json: &[u8]) -> io::Result<Vec<Device>> {
 
                 state: state_of(text_field(entry, "state")?),
                 is_available: bool_field(entry, "isAvailable")?,
+
                 size: entry["dataPathSize"].as_u64(),
+                storage: None,
+                ram: None,
             });
         }
     }
@@ -185,12 +198,12 @@ fn parse_models(json: &[u8]) -> io::Result<Vec<Model>> {
             continue;
         }
 
-        let version_max = version_of(text_field(model, "maxRuntimeVersionString")?)?;
-
         models.push(Model {
             id: text_field(model, "identifier")?.to_owned(),
             name: text_field(model, "name")?.to_owned(),
-            runs_newest_ios: version_max[0] == NO_VERSION_MAX,
+
+            version_min: version_of(text_field(model, "minRuntimeVersionString")?)?,
+            version_max: version_of(text_field(model, "maxRuntimeVersionString")?)?,
         });
     }
 
@@ -223,7 +236,7 @@ fn parse_ios_runtimes(json: &[u8]) -> io::Result<Vec<Runtime>> {
     Ok(runtimes)
 }
 
-fn version_of(text: &str) -> io::Result<Vec<u32>> {
+pub fn version_of(text: &str) -> io::Result<Vec<u32>> {
     let numbers: Result<Vec<u32>, _> = text.split('.').map(str::parse).collect();
 
     numbers.map_err(|_| list_error(&format!("{text} is not a version")))
@@ -298,18 +311,18 @@ mod tests {
     fn only_iphones_and_ipads_are_models() {
         let json = br#"{"devicetypes": [
             {"identifier": "18", "name": "iPhone 18", "productFamily": "iPhone",
-             "maxRuntimeVersionString": "65535.255.255"},
+             "minRuntimeVersionString": "11.0.0", "maxRuntimeVersionString": "65535.255.255"},
             {"identifier": "X", "name": "iPhone X", "productFamily": "iPhone",
-             "maxRuntimeVersionString": "16.9.0"},
+             "minRuntimeVersionString": "11.0.0", "maxRuntimeVersionString": "16.9.0"},
             {"identifier": "tv", "name": "Apple TV", "productFamily": "Apple TV",
-             "maxRuntimeVersionString": "65535.255.255"}
+             "minRuntimeVersionString": "11.0.0", "maxRuntimeVersionString": "65535.255.255"}
         ]}"#;
 
         let models = parse_models(json).unwrap();
 
         assert_eq!(models.len(), 2);
-        assert!(models[0].runs_newest_ios);
-        assert!(!models[1].runs_newest_ios);
+        assert!(models[0].runs_newest_ios());
+        assert!(!models[1].runs_newest_ios());
     }
 
     #[test]

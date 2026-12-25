@@ -15,13 +15,14 @@ If `rxb` has no `sim ui` command, it's too old. Ask the user to run `rxb upgrade
 ## iOS: pick a simulator
 
 ```sh
-rxb sim ls                       # names, state, size, and the id of what is running
+rxb sim list                     # names, state, size, and the id of what is running
 xcrun simctl boot "iPhone 17"    # `rxb sim boot` would show its live screen in a terminal
 ```
 
 With one simulator running, leave `--device` out. With several, pass `--device NAME` or its id to
 every command. The user may be using a running simulator themselves: ask before you use one that you
-didn't start, or make your own with `xcrun simctl create`, and delete only that one afterwards.
+didn't start, or make your own with `rxb sim create ios "iPhone 17"`, and delete only that one
+afterwards.
 
 ## iOS: look, act, look again
 
@@ -66,7 +67,7 @@ rxb sim swipe 300 400 100 400    # from one point to another
 
 ## iOS: everything else
 
-`booted` means the running simulator. With several running, use an id from `rxb sim ls`.
+`booted` means the running simulator. With several running, use an id from `rxb sim list`.
 
 ```sh
 xcrun simctl install booted path/to/My.app
@@ -83,19 +84,21 @@ xcrun devicectl device orientation set --device ID landscapeLeft   # or portrait
 
 ## Android
 
-`rxb sim ls` prints the id of a running phone, like `emulator-5554`. Pass it to every command. The
+`rxb sim list` prints the id of a running phone, like `emulator-5554`. Pass it to every command. The
 same rule as on iOS: ask before you use a phone that you didn't start.
 
 ```sh
-rxb sim ls
+rxb sim list
+rxb sim create android "Pixel 9"     # a new phone, with --os 16, --storage 16, --ram 6 if needed
 rxb sim ui --device emulator-5554    # fails on Android, and prints where Google's tool is
 rxb sim boot "Pixel 9" | cat         # boots it, and doesn't show its live screen
 rxb sim shutdown "Pixel 9"
 ```
 
 If the tool is missing, ask the user to run `rxb sim setup android` in a terminal. It asks them
-before it downloads. `adb` is in `platform-tools` of the same SDK folder. Use both with their full
-path, they are often not on the `PATH`.
+before it downloads, and so does `create` for an Android version that isn't installed. `adb` is in
+`platform-tools` of the same SDK folder. Use both with their full path, they are often not on the
+`PATH`.
 
 ```sh
 android --no-metrics layout --flat --no-idle --device=emulator-5554

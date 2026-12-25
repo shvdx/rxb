@@ -1,5 +1,6 @@
 pub mod accessibility;
 pub mod act;
+pub mod create;
 pub mod elements;
 pub mod frame;
 pub mod hid;
@@ -9,5 +10,5 @@ pub mod screen;
 pub mod setup;
 pub mod simctl;
 
-pub const NO_DEVICES: &str = "no simulator can run yet, set one up with: \
-    rxb sim setup ios, or: rxb sim setup android";
+pub const NO_DEVICES: &str = "there is no simulator yet, create one with: \
+    rxb sim create ios, or: rxb sim create android";

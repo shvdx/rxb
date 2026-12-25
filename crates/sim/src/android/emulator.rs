@@ -125,6 +125,13 @@ fn read_device(pointer: &Path, sdk: &Sdk, running: &[Running]) -> io::Result<Dev
         None => (&*avd, State::Shutdown),
     };
 
+    let used = fs::read_to_string(folder.join(avd::USED_CONFIG)).unwrap_or_default();
+    let value = |name| {
+        let value = property(&used, name).or(property(&config, name))?;
+
+        Some(value.to_owned())
+    };
+
     Ok(Device {
         platform: Platform::Android,
         udid: udid.to_owned(),
@@ -134,6 +141,8 @@ fn read_device(pointer: &Path, sdk: &Sdk, running: &[Running]) -> io::Result<Dev
         state,
         is_available: !image.is_empty() && sdk.has_image(image),
         size: avd::size_of(&folder).ok(),
+        storage: value(avd::STORAGE).and_then(|size| avd::bytes_in(&size, 1)),
+        ram: value(avd::RAM).and_then(|size| avd::bytes_in(&size, avd::MEBIBYTE)),
     })
 }
 
@@ -166,7 +175,11 @@ pub fn unreadable(path: &Path, err: &io::Error) -> io::Error {
 }
 
 pub fn sdk() -> io::Result<Sdk> {
-    Sdk::find().ok_or_else(|| io::Error::other("the Android emulator is not installed"))
+    Sdk::find().ok_or_else(|| {
+        io::Error::other(
+            "the Android emulator is not installed, get it with: rxb sim setup android",
+        )
+    })
 }
 
 #[cfg(test)]

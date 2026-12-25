@@ -1,6 +1,8 @@
 pub mod avd;
 pub mod boot;
+pub mod create;
 pub mod droid;
+pub mod edit;
 pub mod emulator;
 pub mod frame;
 pub mod grpc;

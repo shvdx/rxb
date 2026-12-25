@@ -65,7 +65,10 @@ pub struct Device {
 
     pub state: State,
     pub is_available: bool,
+
     pub size: Option<u64>,
+    pub storage: Option<u64>,
+    pub ram: Option<u64>,
 }
 
 pub fn devices() -> io::Result<Vec<Device>> {

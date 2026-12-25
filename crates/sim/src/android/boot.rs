@@ -101,12 +101,15 @@ fn start(sdk: &Sdk, avd: &str, more: &[&str]) -> io::Result<Started> {
     let log_path = log_path(avd);
     let log = fs::File::create(&log_path).map_err(|err| unreadable(&log_path, &err))?;
 
+    let low_ram = avd::needs_low_ram(&avd::read_config(avd)?).then_some("-lowram");
+
     let mut command = Command::new(sdk.emulator());
     command
         .args(["-avd", avd, "-no-window", "-no-audio", "-no-boot-anim"])
         .args(["-gpu", "host", "-port", &port.to_string()])
         .args(["-grpc", &(port + GRPC_OFFSET).to_string()])
         .arg("-grpc-use-token")
+        .args(low_ram)
         .args(more)
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
