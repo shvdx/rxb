@@ -339,7 +339,9 @@ The buttons on an iPhone's frame work too.
 What you type goes to the simulator, shortcuts like `cmd+a` included. The on-screen keyboard stays,
 so you can click its emoji and language keys. Pasting goes through the simulator's clipboard and
 replaces what was in it. On Android `cmd` works as `ctrl`, `esc` goes back, and a held key repeats.
-`ctrl+q` and `ctrl+c` quit rxb, the simulator keeps running.
+
+`ctrl+x` closes the screen and leaves the simulator running in the background, `ctrl+c` does the
+same. `rxb sim open` brings it back. `ctrl+q`, pressed twice, shuts the simulator down.
 
 The toolbar has these buttons:
 

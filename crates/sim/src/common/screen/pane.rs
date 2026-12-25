@@ -38,11 +38,12 @@ const CELL_WAIT_MAX: Duration = Duration::from_millis(200);
 const THEME_CHECK: Duration = Duration::from_secs(1);
 const READ_CHECK: Duration = Duration::from_millis(5);
 const DONE_NOTE: Duration = Duration::from_secs(2);
+const QUESTION_NOTE: Duration = Duration::from_secs(3);
 const LAST_KEYS: Duration = Duration::from_millis(40);
 const CLEAR_TEXT: &str = "\x1b[2J";
 
 const HEADER_ROWS: usize = 3;
-const FOOTER_ROWS: usize = 3;
+const FOOTER_ROWS: usize = labels::FOOTER_ROWS;
 const NO_THEME: Color = (128, 128, 128);
 
 const MOVING_ROWS: f64 = 0.25;
@@ -65,8 +66,16 @@ struct Layout {
     is_live: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NoteKind {
+    Error,
+    Done,
+    Question,
+}
+
 #[derive(PartialEq, Eq)]
 struct Note {
+    kind: NoteKind,
     text: String,
     ends_at: Option<Instant>,
 }
@@ -316,6 +325,7 @@ impl Pane {
 
     pub fn show_error(&mut self, text: String) {
         self.set_note(Some(Note {
+            kind: NoteKind::Error,
             text,
             ends_at: None,
         }));
@@ -323,9 +333,24 @@ impl Pane {
 
     pub fn show_done(&mut self, text: &str) {
         self.set_note(Some(Note {
+            kind: NoteKind::Done,
             text: text.to_owned(),
             ends_at: Some(Instant::now() + DONE_NOTE),
         }));
+    }
+
+    pub fn ask_to_shut_down(&mut self) {
+        self.set_note(Some(Note {
+            kind: NoteKind::Question,
+            text: format!("ctrl+q again shuts down {}", self.title),
+            ends_at: Some(Instant::now() + QUESTION_NOTE),
+        }));
+    }
+
+    pub fn is_asking(&self) -> bool {
+        let note = self.note.as_ref();
+
+        note.is_some_and(|note| note.kind == NoteKind::Question)
     }
 
     pub fn clear_note(&mut self) {
@@ -458,19 +483,28 @@ impl Pane {
             position,
             screen,
 
-            toolbar: Toolbar::fit(
-                self.platform,
-                Rect {
-                    x: 0.0,
-                    y: height - footer,
-                    width,
-                    height: footer,
-                },
-                cell.1,
-            ),
+            toolbar: self.new_toolbar(cell, (width, height)),
             reduced: Reduced::new(screen, cell, self.grid.cells()),
             is_live,
         }
+    }
+
+    fn new_toolbar(&self, cell: (f64, f64), (width, height): (f64, f64)) -> Option<Toolbar> {
+        let footer = FOOTER_ROWS as f64 * cell.1;
+        let place = Rect {
+            x: 0.0,
+            y: height - footer,
+            width,
+            height: footer,
+        };
+
+        let toolbar = Toolbar::fit(self.platform, place, cell.1)?;
+        let left = (toolbar.left() / cell.0) as usize;
+
+        Some(match labels::hints(self.grid.cells().0, Some(left)) {
+            Some([_, _]) => toolbar.lowered(cell.1 / 2.0),
+            _ => toolbar,
+        })
     }
 
     fn texts_command(&self, layout: &Layout) -> String {
@@ -484,14 +518,20 @@ impl Pane {
 
         let note = self.note.as_ref().map(|note| labels::Note {
             text: &note.text,
-            is_error: note.ends_at.is_none(),
+            is_error: note.kind == NoteKind::Error,
         });
         let toolbar = layout
             .toolbar
             .map(|toolbar| (toolbar.left() / layout.cell.0) as usize);
         let footer = labels::footer(columns, note, toolbar);
+        let first_row = rows - FOOTER_ROWS;
 
-        header + &labels::command(rows - 1 - FOOTER_ROWS / 2, footer)
+        let lines = footer
+            .into_iter()
+            .enumerate()
+            .map(|(row, label)| labels::command(first_row + row, label));
+
+        header + &lines.collect::<String>()
     }
 
     fn is_lit(&self, tool: Tool) -> bool {

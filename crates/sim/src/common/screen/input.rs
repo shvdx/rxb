@@ -15,6 +15,7 @@ const PASTE_MAX: usize = 1 << 20;
 
 const CTRL_C: u8 = 0x03;
 const CTRL_Q: u8 = 0x11;
+const CTRL_X: u8 = 0x18;
 const ESC: u8 = 0x1b;
 const BELL: u8 = 0x07;
 
@@ -35,7 +36,8 @@ pub const ASK_CELL: &str = "\x1b[16t";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Input {
-    Quit,
+    Leave,
+    ShutDown,
     FocusLost,
     Key(Key),
     Text(String),
@@ -161,7 +163,8 @@ impl Parser {
 
     fn input(&mut self, sequence: &[u8], cell: (f64, f64)) -> Option<Input> {
         match sequence {
-            [CTRL_C | CTRL_Q] => Some(Input::Quit),
+            [CTRL_C | CTRL_X] => Some(Input::Leave),
+            [CTRL_Q] => Some(Input::ShutDown),
             b"\x1b[O" => Some(Input::FocusLost),
             b"\x1b[?1016;1$y" | b"\x1b[?1016;3$y" => {
                 self.is_in_pixels = true;
@@ -305,8 +308,10 @@ fn key(fields: &[u8], last: u8, has_releases: bool) -> Option<Input> {
     };
     let is_one_key = key.text.is_none_or(keys::can_type) && letters.next().is_none();
 
-    if key.modifiers == keys::CONTROL && [u32::from('c'), u32::from('q')].contains(&code) {
-        return matches!(phase, KeyPhase::Press | KeyPhase::Tap).then_some(Input::Quit);
+    if key.modifiers == keys::CONTROL
+        && let Some(end) = ending(code)
+    {
+        return matches!(phase, KeyPhase::Press | KeyPhase::Tap).then_some(end);
     }
 
     if is_one_key || key.is_shortcut() || phase == KeyPhase::Release {
@@ -314,6 +319,14 @@ fn key(fields: &[u8], last: u8, has_releases: bool) -> Option<Input> {
     }
 
     (phase != KeyPhase::Repeat).then_some(Input::Text(text))
+}
+
+fn ending(code: u32) -> Option<Input> {
+    match char::from_u32(code)? {
+        'c' | 'x' => Some(Input::Leave),
+        'q' => Some(Input::ShutDown),
+        _ => None,
+    }
 }
 
 fn key_code(number: Option<u32>, last: u8) -> Option<u32> {
@@ -486,13 +499,17 @@ mod tests {
     }
 
     #[test]
-    fn only_a_real_ctrl_q_quits() {
+    fn only_real_presses_leave_or_shut_down() {
         let mut parser = Parser::default();
 
         assert_eq!(inputs(&mut parser, b"\x1b_Gi=1;OK\x11\x1b\\\x1b[2~"), []);
-        assert_eq!(inputs(&mut parser, b"\x11"), [Input::Quit]);
-        assert_eq!(inputs(&mut parser, b"\x1b[113;5u"), [Input::Quit]);
-        assert_eq!(inputs(&mut parser, b"\x1b[99;69u"), [Input::Quit]);
+        assert_eq!(inputs(&mut parser, b"\x11"), [Input::ShutDown]);
+        assert_eq!(inputs(&mut parser, b"\x18"), [Input::Leave]);
+        assert_eq!(inputs(&mut parser, b"\x1b[113;5u"), [Input::ShutDown]);
+        assert_eq!(inputs(&mut parser, b"\x1b[99;69u"), [Input::Leave]);
+        assert_eq!(inputs(&mut parser, b"\x1b[120;5u"), [Input::Leave]);
+        assert_eq!(inputs(&mut parser, b"\x1b[120;9u").len(), 1);
+        assert_ne!(inputs(&mut parser, b"\x1b[120;9u"), [Input::Leave]);
 
         let not_alone = key_input(113, keys::CONTROL | keys::SHIFT, None, KeyPhase::Tap);
         assert_eq!(inputs(&mut parser, b"\x1b[113;6u"), [not_alone]);

@@ -5,9 +5,10 @@ use std::{
 
 use crate::common::{
     button::Usage,
-    device::Device,
+    device::{self, Device},
     finger::Finger,
     keys::Keys,
+    prompt::print,
     screen::{
         errands::{Done, Errand, Errands},
         input::{Action, Event, Input},
@@ -24,6 +25,11 @@ const STILL: Duration = Duration::from_millis(100);
 const LAST_SEND: Duration = Duration::from_millis(50);
 const STATE_CHECK: Duration = Duration::from_secs(1);
 const SCREEN_WAIT_MAX: Duration = Duration::from_secs(60);
+
+enum End {
+    Left,
+    ShutDown,
+}
 
 struct Hand {
     finger: Finger,
@@ -50,18 +56,6 @@ impl Hand {
             typist: Typist::new(phone.clipboard(device)),
             errands: Errands::new(device),
         }
-    }
-
-    fn take(&mut self, input: Input, phone: &mut Phone, pane: &mut Pane) -> io::Result<()> {
-        match input {
-            Input::Quit => {}
-            Input::FocusLost => self.typist.strokes(self.keys.lift()),
-            Input::Key(key) => self.typist.strokes(self.keys.take(key)),
-            Input::Text(text) => self.typist.paste(text),
-            Input::Mouse(event) => self.point(event, phone, pane)?,
-        }
-
-        Ok(())
     }
 
     fn point(&mut self, event: Event, phone: &mut Phone, pane: &mut Pane) -> io::Result<()> {
@@ -189,10 +183,23 @@ pub fn run(device: &Device) -> io::Result<()> {
     let result = show(device, &mut phone, &mut pane);
     let closed = pane.close();
 
-    result.and(closed)
+    let end = result?;
+    closed?;
+
+    match end {
+        End::Left => Ok(()),
+        End::ShutDown => shut_down(device),
+    }
 }
 
-fn show(device: &Device, phone: &mut Phone, pane: &mut Pane) -> io::Result<()> {
+fn shut_down(device: &Device) -> io::Result<()> {
+    print(&format!("{} is shutting down\n", device.name))?;
+    device::shut_down(device)?;
+
+    print(&format!("{} is shut down\n", device.name))
+}
+
+fn show(device: &Device, phone: &mut Phone, pane: &mut Pane) -> io::Result<End> {
     let opened_at = Instant::now();
     let mut checked_at = Instant::now();
     let mut changed_at = Instant::now();
@@ -203,12 +210,10 @@ fn show(device: &Device, phone: &mut Phone, pane: &mut Pane) -> io::Result<()> {
     let mut hand = Hand::new(device, phone);
 
     loop {
-        for input in pane.inputs()? {
-            if input == Input::Quit {
-                return hand.finish(phone, pane);
-            }
+        if let Some(end) = take_inputs(&mut hand, phone, pane)? {
+            hand.finish(phone, pane)?;
 
-            hand.take(input, phone, pane)?;
+            return Ok(end);
         }
 
         hand.act(phone, pane);
@@ -258,4 +263,20 @@ fn show(device: &Device, phone: &mut Phone, pane: &mut Pane) -> io::Result<()> {
             }
         }
     }
+}
+
+fn take_inputs(hand: &mut Hand, phone: &mut Phone, pane: &mut Pane) -> io::Result<Option<End>> {
+    for input in pane.inputs()? {
+        match input {
+            Input::Leave => return Ok(Some(End::Left)),
+            Input::ShutDown if pane.is_asking() => return Ok(Some(End::ShutDown)),
+            Input::ShutDown => pane.ask_to_shut_down(),
+            Input::FocusLost => hand.typist.strokes(hand.keys.lift()),
+            Input::Key(key) => hand.typist.strokes(hand.keys.take(key)),
+            Input::Text(text) => hand.typist.paste(text),
+            Input::Mouse(event) => hand.point(event, phone, pane)?,
+        }
+    }
+
+    Ok(None)
 }
