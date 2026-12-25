@@ -21,7 +21,7 @@ use crate::{
         keys::Stroke,
         turn::Turn,
     },
-    ios::objc::{Object, caught, description, developer_folder, load, new_queue},
+    ios::objc::{Object, caught, description, developer_folder, load, new_queue, reason_of},
 };
 
 const FOLDERS: [&str; 2] = [
@@ -172,8 +172,5 @@ fn new_client(device: &AnyObject) -> io::Result<Object> {
     let client: Option<Object> =
         unsafe { msg_send![client, initWithDevice: device, error: &mut error] };
 
-    client.ok_or_else(|| match unsafe { error.as_ref() } {
-        Some(error) => io::Error::other(description(error)),
-        None => io::Error::other("the simulator takes no input"),
-    })
+    client.ok_or_else(|| reason_of(error, "input client"))
 }

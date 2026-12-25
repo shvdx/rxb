@@ -1,15 +1,28 @@
 use std::{
-    io,
+    env, io,
     os::unix::process::CommandExt,
-    process::{Command, ExitStatus, Stdio},
+    process::{Command, Output, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
 
 use serde_json::Value;
 
-use crate::common::device::{Device, Platform, State};
+use crate::common::{
+    device::{Device, Platform, State},
+    program::{answer_within, failure},
+};
 
 const IOS_FAMILIES: [&str; 2] = ["iPhone", "iPad"];
 const NO_VERSION_MAX: u32 = 65535;
+const VERSION_NUMBERS: usize = 3;
+
+const OWN_DEVICES: &str = "Library/Developer/CoreSimulator/Devices";
+const LONG_ERROR: &str = "An error was encountered processing the command";
+
+const FIND_WAIT_MAX: Duration = Duration::from_secs(20);
+const BOOT_WAIT_MAX: Duration = Duration::from_secs(60);
+const BOOT_CHECK: Duration = Duration::from_millis(300);
 
 pub struct Model {
     pub id: String,
@@ -21,7 +34,10 @@ pub struct Model {
 
 impl Model {
     pub fn runs(&self, version: &[u32]) -> bool {
-        *self.version_min <= *version && *version <= *self.version_max
+        let mut version = version.to_vec();
+        version.resize(version.len().max(VERSION_NUMBERS), 0);
+
+        self.version_min <= version && version <= self.version_max
     }
 
     pub fn runs_newest_ios(&self) -> bool {
@@ -44,15 +60,27 @@ impl Runtime {
 pub fn devices() -> io::Result<Vec<Device>> {
     match simctl(&["list", "devices", "--json"]) {
         Ok(json) => parse_devices(&json),
-        Err(_) if !is_installed() => Ok(Vec::new()),
+        Err(_) if check_installed().is_err() => Ok(Vec::new()),
         Err(err) => Err(err),
     }
 }
 
-pub fn is_installed() -> bool {
-    let output = Command::new("xcrun").args(["--find", "simctl"]).output();
+pub fn check_installed() -> io::Result<()> {
+    let mut command = Command::new("xcrun");
 
-    output.is_ok_and(|output| output.status.success())
+    answer_within(command.args(["--find", "simctl"]), FIND_WAIT_MAX).map(drop)
+}
+
+pub fn problem() -> Option<String> {
+    let folder = env::home_dir()?.join(OWN_DEVICES);
+
+    if !folder.is_dir() {
+        return None;
+    }
+
+    let err = check_installed().err()?;
+
+    Some(format!("iOS simulators are left out: {err}"))
 }
 
 pub fn models() -> io::Result<Vec<Model>> {
@@ -66,7 +94,25 @@ pub fn ios_runtimes() -> io::Result<Vec<Runtime>> {
 pub fn boot(device: &Device) -> io::Result<()> {
     assert!(device.is_available);
 
-    act("boot", device)
+    let started_at = Instant::now();
+
+    while started_at.elapsed() < BOOT_WAIT_MAX {
+        match state(device)? {
+            State::Booted => return Ok(()),
+            State::Shutdown => return act("boot", device),
+            _ => thread::sleep(BOOT_CHECK),
+        }
+    }
+
+    Err(io::Error::other(format!("{} doesn't boot", device.name)))
+}
+
+fn state(device: &Device) -> io::Result<State> {
+    let mut same = devices()?.into_iter().filter(|now| now.udid == device.udid);
+
+    same.next()
+        .map(|now| now.state)
+        .ok_or_else(|| io::Error::other(format!("{} is gone", device.name)))
 }
 
 pub fn shut_down(device: &Device) -> io::Result<()> {
@@ -84,7 +130,7 @@ fn act(command: &str, device: &Device) -> io::Result<()> {
 
     let mut simctl = simctl_command(&[command, &device.udid]);
 
-    match output_of(simctl.process_group(0)) {
+    match output_of("simctl", simctl.process_group(0)) {
         Ok(_) => Ok(()),
         Err(err) => Err(io::Error::other(format!("{}: {err}", device.name))),
     }
@@ -117,23 +163,23 @@ pub fn download_ios(version: Option<&str>) -> io::Result<()> {
 }
 
 pub fn simctl(args: &[&str]) -> io::Result<Vec<u8>> {
-    output_of(&mut simctl_command(args))
+    output_of("simctl", &mut simctl_command(args))
 }
 
-fn simctl_command(args: &[&str]) -> Command {
+pub fn simctl_command(args: &[&str]) -> Command {
     let mut command = Command::new("xcrun");
     command.arg("simctl").args(args).stdin(Stdio::null());
 
     command
 }
 
-fn output_of(command: &mut Command) -> io::Result<Vec<u8>> {
+pub fn output_of(program: &str, command: &mut Command) -> io::Result<Vec<u8>> {
     let output = command.output().map_err(start_error)?;
 
     if output.status.success() {
         Ok(output.stdout)
     } else {
-        Err(simctl_error(output.status, &output.stderr))
+        Err(xcrun_error(program, &output))
     }
 }
 
@@ -144,14 +190,22 @@ pub fn start_error(err: io::Error) -> io::Error {
     }
 }
 
-pub fn simctl_error(status: ExitStatus, stderr: &[u8]) -> io::Error {
-    let stderr = String::from_utf8_lossy(stderr);
+pub fn xcrun_error(program: &str, output: &Output) -> io::Error {
+    let err = failure(program, output.status, &output.stderr);
 
-    if stderr.trim().is_empty() {
-        io::Error::other(format!("simctl failed without a reason, {status}"))
-    } else {
-        io::Error::other(stderr.trim().to_owned())
-    }
+    io::Error::other(reason(&err.to_string()).to_owned())
+}
+
+fn reason(text: &str) -> &str {
+    let mut lines = text.lines();
+
+    let line = match lines.find(|line| line.starts_with(LONG_ERROR)) {
+        Some(_) => lines.next(),
+        None => text.lines().next(),
+    };
+    let line = line.unwrap_or(text).trim();
+
+    line.strip_prefix("ERROR: ").unwrap_or(line)
 }
 
 fn parse_devices(json: &[u8]) -> io::Result<Vec<Device>> {
@@ -172,6 +226,7 @@ fn parse_devices(json: &[u8]) -> io::Result<Vec<Device>> {
             devices.push(Device {
                 platform: Platform::Ios,
                 udid: text_field(entry, "udid")?.to_owned(),
+                alias: None,
                 name: text_field(entry, "name")?.to_owned(),
                 runtime: runtime_name(runtime),
 
@@ -277,7 +332,7 @@ fn bool_field(entry: &Value, name: &str) -> io::Result<bool> {
         .ok_or_else(|| list_error(&format!("an entry has no {name}")))
 }
 
-fn runtime_name(id: &str) -> String {
+pub fn runtime_name(id: &str) -> String {
     let name = id.rsplit('.').next().unwrap_or(id);
 
     match name.split_once('-') {
@@ -351,6 +406,35 @@ mod tests {
         assert_eq!(runtimes[0].version, [27, 0, 1]);
         assert_eq!(runtimes[0].model_ids, ["iPhone-18"]);
         assert_eq!(runtimes[1].version, [9, 3]);
+    }
+
+    #[test]
+    fn a_reason_is_one_line() {
+        let text = "Detected file type from extension: PNG\n\
+                    An error was encountered processing the command (domain=X, code=4):\n\
+                    The disk is full.\nUnderlying error (domain=Y, code=2):";
+
+        assert_eq!(reason(text), "The disk is full.");
+        assert_eq!(reason("Invalid device: x\nmore"), "Invalid device: x");
+        assert_eq!(reason("ERROR: Not found.\n  Name = x"), "Not found.");
+        assert_eq!(reason(""), "");
+    }
+
+    #[test]
+    fn a_short_version_is_its_first_release() {
+        let model = Model {
+            id: String::new(),
+            name: "iPhone 17".to_owned(),
+
+            version_min: vec![26, 0, 0],
+            version_max: vec![NO_VERSION_MAX, 255, 255],
+        };
+
+        for version in [&[26][..], &[26, 0], &[26, 0, 0], &[26, 1], &[27]] {
+            assert!(model.runs(version), "{version:?}");
+        }
+
+        assert!(!model.runs(&[25, 9]));
     }
 
     #[test]

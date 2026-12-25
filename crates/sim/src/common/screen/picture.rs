@@ -40,6 +40,21 @@ pub struct ImageBuffer {
     pub row_bytes: usize,
 }
 
+impl ImageBuffer {
+    pub fn new(
+        bytes: *const u8,
+        (width, height): (usize, usize),
+        pixel_bytes: usize,
+    ) -> ImageBuffer {
+        ImageBuffer {
+            data: bytes.cast_mut().cast(),
+            height,
+            width,
+            row_bytes: width * pixel_bytes,
+        }
+    }
+}
+
 pub fn rotate(
     pixels: &[u8],
     turned: &mut [u8],
@@ -49,19 +64,8 @@ pub fn rotate(
     assert!(pixels.len() == width * height * 4);
     assert!(turned.len() == pixels.len());
 
-    let (phone_width, phone_height) = turn.size((width, height));
-    let source = ImageBuffer {
-        data: pixels.as_ptr().cast_mut().cast(),
-        height: phone_height,
-        width: phone_width,
-        row_bytes: phone_width * 4,
-    };
-    let target = ImageBuffer {
-        data: turned.as_mut_ptr().cast(),
-        height,
-        width,
-        row_bytes: width * 4,
-    };
+    let source = ImageBuffer::new(pixels.as_ptr(), turn.size((width, height)), 4);
+    let target = ImageBuffer::new(turned.as_mut_ptr(), (width, height), 4);
 
     let quarters = match turn {
         Turn::Upright => 0,
@@ -71,10 +75,16 @@ pub fn rotate(
     };
     let black = [0, 0, 0, u8::MAX];
 
-    match unsafe { vImageRotate90_ARGB8888(&source, &target, quarters, black.as_ptr(), 0) } {
+    let status = unsafe { vImageRotate90_ARGB8888(&source, &target, quarters, black.as_ptr(), 0) };
+
+    check(status, "turn")
+}
+
+pub fn check(status: isize, action: &str) -> io::Result<()> {
+    match status {
         0 => Ok(()),
         status => Err(io::Error::other(format!(
-            "could not turn the screen, vImage error {status}"
+            "could not {action} the picture, vImage error {status}"
         ))),
     }
 }
@@ -83,23 +93,11 @@ pub fn to_rgb(pixels: &[u8], colors: &mut [u8], (width, height): (usize, usize))
     assert!(pixels.len() == width * height * 4);
     assert!(colors.len() == width * height * 3);
 
-    let source = ImageBuffer {
-        data: pixels.as_ptr().cast_mut().cast(),
-        height,
-        width,
-        row_bytes: width * 4,
-    };
-    let target = ImageBuffer {
-        data: colors.as_mut_ptr().cast(),
-        height,
-        width,
-        row_bytes: width * 3,
-    };
+    let source = ImageBuffer::new(pixels.as_ptr(), (width, height), 4);
+    let target = ImageBuffer::new(colors.as_mut_ptr(), (width, height), 3);
+    let status = unsafe { vImageConvert_BGRA8888toRGB888(&source, &target, 0) };
 
-    match unsafe { vImageConvert_BGRA8888toRGB888(&source, &target, 0) } {
-        0 => Ok(()),
-        status => Err(io::Error::other(format!("vImage error {status}"))),
-    }
+    check(status, "convert")
 }
 
 #[derive(Default)]
@@ -175,37 +173,16 @@ fn scale_rgb(
     pixels.resize(source_size + width * height * 4, 0);
     let (whole, scaled) = pixels.split_at_mut(source_size);
 
-    let source = ImageBuffer {
-        data: colors.as_ptr().cast_mut().cast(),
-        height: source_height,
-        width: source_width,
-        row_bytes: source_width * 3,
-    };
-    let whole = ImageBuffer {
-        data: whole.as_mut_ptr().cast(),
-        height: source_height,
-        width: source_width,
-        row_bytes: source_width * 4,
-    };
-    let small = ImageBuffer {
-        data: scaled.as_mut_ptr().cast(),
-        height,
-        width,
-        row_bytes: width * 4,
-    };
+    let source = ImageBuffer::new(colors.as_ptr(), (source_width, source_height), 3);
+    let whole = ImageBuffer::new(whole.as_mut_ptr(), (source_width, source_height), 4);
+    let small = ImageBuffer::new(scaled.as_mut_ptr(), (width, height), 4);
 
-    let status = unsafe {
-        match vImageConvert_RGB888toBGRA8888(&source, ptr::null(), u8::MAX, &whole, false, 0) {
-            0 => vImageScale_ARGB8888(&whole, &small, ptr::null_mut(), 0),
-            status => status,
-        }
-    };
+    let status =
+        unsafe { vImageConvert_RGB888toBGRA8888(&source, ptr::null(), u8::MAX, &whole, false, 0) };
+    check(status, "convert")?;
 
-    if status != 0 {
-        return Err(io::Error::other(format!(
-            "could not scale the screen, vImage error {status}"
-        )));
-    }
+    let status = unsafe { vImageScale_ARGB8888(&whole, &small, ptr::null_mut(), 0) };
+    check(status, "scale")?;
 
     to_rgb(scaled, target, (width, height))
 }

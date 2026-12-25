@@ -280,12 +280,22 @@ pub fn swipe(device: &Device, path: &[String]) -> io::Result<()> {
 pub fn type_text(device: &Device, text: &str) -> io::Result<()> {
     let mut typist = Typist::new(live::clipboard(&device.udid));
     let mut keys = Keys::default();
+    let has_keys = text.chars().all(|letter| keys::typed(letter).is_some());
 
-    for letter in text.chars() {
-        match keys::typed(letter) {
-            Some(key) => typist.strokes(keys.take(key)),
-            None => typist.paste(letter.to_string()),
+    let typed = if has_keys && live::has_us_keys(&device.udid) {
+        text
+    } else {
+        let words = text.trim_end_matches('\n');
+
+        if !words.is_empty() {
+            typist.paste(words.to_owned());
         }
+
+        &text[words.len()..]
+    };
+
+    for key in typed.chars().filter_map(keys::typed) {
+        typist.strokes(keys.take(key));
     }
 
     send_keys(device, typist)

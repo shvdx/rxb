@@ -102,6 +102,13 @@ pub fn responds(object: &AnyObject, selector: Sel) -> bool {
     answer.as_bool()
 }
 
+pub fn reason_of(error: *mut AnyObject, what: &str) -> io::Error {
+    match unsafe { error.as_ref() } {
+        Some(error) => io::Error::other(description(error)),
+        None => missing(what),
+    }
+}
+
 pub fn missing(what: &str) -> io::Error {
     io::Error::other(format!("this Xcode's CoreSimulator has no {what}"))
 }

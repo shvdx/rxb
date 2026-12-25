@@ -3,10 +3,11 @@ use std::io;
 use serde_json::{Value, json};
 
 use crate::{
-    android,
+    android::{self, places},
     common::{
         device::{self, Device, Platform},
-        memory::{self, Memory, USUAL, ask_ram, ask_storage, print_warnings},
+        machine::free_bytes,
+        memory::{self, Disk, Memory, USUAL, ask_ram, ask_storage, print_warnings},
         prompt::{ask, index_in, print},
         units::GIGABYTE,
     },
@@ -87,12 +88,15 @@ pub fn run(platform: Platform, wish: &Wish) -> io::Result<()> {
         Platform::Ios => ios::create::add(system, model, &name)?,
         Platform::Android => {
             let memory = memory(wish)?;
-            let download = match system.is_installed {
-                true => 0,
-                false => DOWNLOAD_BYTES,
+            let disk = Disk {
+                free: free_bytes(&places::phones()?)?,
+                download: match system.is_installed {
+                    true => 0,
+                    false => DOWNLOAD_BYTES,
+                },
             };
 
-            print_warnings(memory, download)?;
+            print_warnings(memory, &disk)?;
 
             android::create::add(system, model, &name, memory)?
         }
@@ -280,7 +284,11 @@ pub fn print_choices(platform: Platform, os: Option<&str>, is_all: bool) -> io::
     let systems: Vec<Value> = systems.iter().map(System::json).collect();
     let (storage, ram) = match platform {
         Platform::Ios => (Value::Null, Value::Null),
-        Platform::Android => (memory::storage_choices()?, memory::ram_choices()),
+        Platform::Android => {
+            let free = free_bytes(&places::phones()?)?;
+
+            (memory::storage_choices(free), memory::ram_choices()?)
+        }
     };
 
     print(&format!(

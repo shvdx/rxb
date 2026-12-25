@@ -33,12 +33,14 @@ fn ensure(sdk: &Sdk, missing: &[Tool]) -> io::Result<()> {
 
     let names: Vec<&str> = missing.iter().map(|tool| tool.name()).collect();
 
-    agrees_to_download(&format!(
+    let question = format!(
         "Missing for Android: {}. Downloading from Google accepts its terms,\n\
          {TERMS_URL}\n\
          Download?",
         names.join(", ")
-    ))?;
+    );
+
+    agrees_to_download(&question, sdk.root())?;
 
     sdk.download_tools(missing)
 }

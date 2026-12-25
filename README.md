@@ -12,6 +12,20 @@ The colors come from your terminal's theme, light or dark.
   <tr>
     <td valign="top">
       <picture>
+        <source media="(prefers-color-scheme: light)" srcset="assets/sim-ios-light.png">
+        <img width="333" alt="rxb sim: an iPhone" src="assets/sim-ios-dark.png">
+      </picture>
+      <br><sub>rxb&nbsp;sim:&nbsp;iOS&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</sub>
+    </td>
+    <td valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: light)" srcset="assets/sim-android-light.png">
+        <img width="333" alt="rxb sim: an Android phone" src="assets/sim-android-dark.png">
+      </picture>
+      <br><sub>rxb&nbsp;sim:&nbsp;Android&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</sub>
+    </td>
+    <td valign="top">
+      <picture>
         <source media="(prefers-color-scheme: light)" srcset="assets/diff-changes-light.png">
         <img width="760" alt="rxb diff: changes" src="assets/diff-changes-dark.png">
       </picture>
@@ -30,20 +44,6 @@ The colors come from your terminal's theme, light or dark.
         <img width="760" alt="rxb diff: a pull request" src="assets/diff-pr-dark.png">
       </picture>
       <br><sub>rxb&nbsp;diff:&nbsp;a&nbsp;pull&nbsp;request&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</sub>
-    </td>
-    <td valign="top">
-      <picture>
-        <source media="(prefers-color-scheme: light)" srcset="assets/sim-ios-light.png">
-        <img width="333" alt="rxb sim: an iPhone" src="assets/sim-ios-dark.png">
-      </picture>
-      <br><sub>rxb&nbsp;sim:&nbsp;iOS&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</sub>
-    </td>
-    <td valign="top">
-      <picture>
-        <source media="(prefers-color-scheme: light)" srcset="assets/sim-android-light.png">
-        <img width="333" alt="rxb sim: an Android phone" src="assets/sim-android-dark.png">
-      </picture>
-      <br><sub>rxb&nbsp;sim:&nbsp;Android&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</sub>
     </td>
     <td valign="top">
       <picture>
@@ -100,6 +100,18 @@ rxb skills install
 
 It writes to `~/.agents/skills`, which Codex, opencode, pi and Gemini CLI read, and to
 `~/.claude/skills` for Claude Code.
+
+To get the simulators into Rex's command palette, run this. Run it again after an upgrade:
+
+```sh
+rxb rex install
+```
+
+For a key, add this to your `init.lua`:
+
+```lua
+rex.bind('alt+s', 'rxb_sim')
+```
 
 ## diff
 
@@ -239,12 +251,7 @@ rxb sim boot "iPhone 17"         # like open, but in a script it only boots
 Without `--os`, `create` takes the newest version you have. It asks before it downloads another one.
 `--split` works in Rex and Ghostty.
 
-In Rex, `rxb rex install` adds all of this to the command palette. Run it again after an upgrade.
-For a key, add this to your `init.lua`:
-
-```lua
-rex.bind('alt+s', 'rxb_sim')
-```
+In Rex, the command palette can do all of this too, once you've run [`rxb rex install`](#install).
 
 Click to tap, drag to swipe and scroll with the wheel. A swipe up from the bottom edge goes home.
 The buttons on an iPhone's frame work too.

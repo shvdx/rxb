@@ -4,7 +4,9 @@ pub mod create;
 pub mod device;
 pub mod finger;
 pub mod keys;
+pub mod machine;
 pub mod memory;
+pub mod program;
 pub mod prompt;
 #[cfg(target_os = "macos")]
 pub mod screen;

@@ -12,24 +12,6 @@ pub enum Turn {
 }
 
 impl Turn {
-    pub fn of_device(orientation: u32) -> Turn {
-        match orientation {
-            2 => Turn::Down,
-            3 => Turn::Left,
-            4 => Turn::Right,
-            _ => Turn::Upright,
-        }
-    }
-
-    pub fn of_picture(orientation: u32) -> Turn {
-        match orientation {
-            2 => Turn::Down,
-            3 => Turn::Right,
-            4 => Turn::Left,
-            _ => Turn::Upright,
-        }
-    }
-
     pub fn is_sideways(self) -> bool {
         matches!(self, Turn::Left | Turn::Right)
     }

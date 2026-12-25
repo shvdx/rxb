@@ -210,7 +210,7 @@ impl Reading {
         }
 
         let matches: [&dyn Fn(&Element) -> bool; 5] = [
-            &|element| target.strip_prefix('#') == Some(element.id.as_str()),
+            &|element| !element.id.is_empty() && target.strip_prefix('#') == Some(&element.id),
             &|element| element.name() == target,
             &|element| element.value == target,
             &|element| element.name().to_lowercase() == wanted,
@@ -409,6 +409,7 @@ mod tests {
         assert_eq!(found("send"), 120.0);
         assert_eq!(found("LATER"), 220.0);
         assert_eq!(found("#save"), 320.0);
+        assert!(reading.find("#").is_err());
 
         assert!(reading.shows("mail") && reading.shows("later"));
         assert!(!reading.shows("Calendar"));

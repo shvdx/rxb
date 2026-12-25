@@ -8,7 +8,7 @@ use std::{
 
 use crate::{
     Side,
-    common::device::{Device, output_within},
+    common::{device::Device, program::answer_within},
 };
 
 const ANSWER_WAIT_MAX: Duration = Duration::from_secs(20);
@@ -80,19 +80,9 @@ impl Split {
             Terminal::Ghostty { tty } => ghostty(tty, self.side, &shown),
         };
 
-        let output = output_within(&mut command, ANSWER_WAIT_MAX)
-            .map_err(|err| io::Error::other(format!("could not split the pane: {err}")))?;
-
-        if output.status.success() {
-            return Ok(());
-        }
-
-        let reason = String::from_utf8_lossy(&output.stderr);
-
-        Err(io::Error::other(format!(
-            "could not split the pane: {}",
-            reason.trim()
-        )))
+        answer_within(&mut command, ANSWER_WAIT_MAX)
+            .map(drop)
+            .map_err(|err| io::Error::other(format!("could not split the pane: {err}")))
     }
 }
 

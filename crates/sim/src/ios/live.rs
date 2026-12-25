@@ -6,9 +6,12 @@ use std::{
 };
 
 use crate::{
-    common::typist::Clipboard,
-    ios::simctl::{simctl, simctl_error, start_error},
+    common::{turn::Turn, typist::Clipboard},
+    ios::simctl::{output_of, simctl, simctl_command, start_error, xcrun_error},
 };
+
+const US_LANGUAGES: [&str; 6] = ["en", "en_US", "en_AU", "en_CA", "en_IN", "en_NZ"];
+const EMOJI: &str = "emoji";
 
 const ORIENTATION: &str = "com.apple.backboardd.unambiguousOrientation";
 
@@ -21,8 +24,8 @@ pub fn clipboard(udid: &str) -> Clipboard {
 }
 
 fn set_clipboard(udid: &str, text: &str) -> io::Result<()> {
-    let mut child = Command::new("xcrun")
-        .args(["simctl", "pbcopy", udid])
+    let mut child = simctl_command(&["pbcopy", udid])
+        .env_remove("LC_ALL")
         .env("LC_CTYPE", "UTF-8")
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -39,7 +42,31 @@ fn set_clipboard(udid: &str, text: &str) -> io::Result<()> {
     if output.status.success() {
         written
     } else {
-        Err(simctl_error(output.status, &output.stderr))
+        Err(xcrun_error("simctl", &output))
+    }
+}
+
+pub fn has_us_keys(udid: &str) -> bool {
+    let read = |name| simctl(&["spawn", udid, "defaults", "read", "-g", name]);
+    let keyboards = read("AppleKeyboards").or_else(|_| read("AppleLanguages"));
+
+    keyboards.is_ok_and(|keyboards| are_us_keys(&String::from_utf8_lossy(&keyboards)))
+}
+
+fn are_us_keys(keyboards: &str) -> bool {
+    let entries = keyboards.split('"').skip(1).step_by(2);
+    let mut entries = entries.filter(|entry| !entry.starts_with(EMOJI)).peekable();
+
+    entries.peek().is_some() && entries.all(is_us_keyboard)
+}
+
+fn is_us_keyboard(entry: &str) -> bool {
+    let (language, layouts) = entry.split_once('@').unwrap_or((entry, ""));
+    let mut layouts = layouts.split(';');
+
+    match layouts.find_map(|layout| layout.strip_prefix("hw=")) {
+        None | Some("Automatic") => US_LANGUAGES.contains(&&*language.replace('-', "_")),
+        Some(layout) => layout == "US",
     }
 }
 
@@ -62,34 +89,32 @@ pub fn switch_appearance(udid: &str) -> io::Result<()> {
     simctl(&["ui", udid, "appearance", next]).map(drop)
 }
 
-pub fn orientation(udid: &str) -> io::Result<u32> {
+pub fn turn(udid: &str) -> io::Result<Turn> {
     let output = simctl(&["spawn", udid, "notifyutil", "-g", ORIENTATION])?;
 
-    parse_orientation(&String::from_utf8_lossy(&output))
+    parse_turn(&String::from_utf8_lossy(&output))
 }
 
-fn parse_orientation(text: &str) -> io::Result<u32> {
+fn parse_turn(text: &str) -> io::Result<Turn> {
     let value = text.trim().strip_prefix(ORIENTATION).map(str::trim);
 
-    match value.map(str::parse) {
-        Some(Ok(value)) => Ok(value),
+    match value.map(str::parse::<u32>) {
+        Some(Ok(2)) => Ok(Turn::Down),
+        Some(Ok(3)) => Ok(Turn::Left),
+        Some(Ok(4)) => Ok(Turn::Right),
+        Some(Ok(_)) => Ok(Turn::Upright),
         _ => Err(io::Error::other(format!("iOS says {}", text.trim()))),
     }
 }
 
 pub fn rotate_right(udid: &str) -> io::Result<()> {
-    let output = Command::new("xcrun")
+    let mut command = Command::new("xcrun");
+    command
         .args(["devicectl", "device", "orientation", "rotate", "right"])
         .args(["--quiet", "--timeout", "5", "--device", udid])
-        .stdin(Stdio::null())
-        .output()
-        .map_err(start_error)?;
+        .stdin(Stdio::null());
 
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(simctl_error(output.status, &output.stderr))
-    }
+    output_of("devicectl", &mut command).map(drop)
 }
 
 #[cfg(test)]
@@ -97,11 +122,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn an_orientation_is_the_number_after_its_name() {
-        let parsed = parse_orientation("com.apple.backboardd.unambiguousOrientation 3\n");
-        assert_eq!(parsed.unwrap(), 3);
+    fn only_known_keyboards_have_us_keys() {
+        for keyboards in [
+            "(\n    \"en-IN\"\n)\n",
+            "(\n \"en_US@sw=QWERTY;hw=Automatic\",\n \"emoji@sw=Emoji\"\n)\n",
+            "(\n \"de_DE@sw=QWERTZ-German;hw=US\"\n)\n",
+        ] {
+            assert!(are_us_keys(keyboards), "{keyboards}");
+        }
 
-        assert!(parse_orientation("com.apple.backboardd.unambiguousOrientation").is_err());
-        assert!(parse_orientation("failed 3").is_err());
+        for keyboards in [
+            "",
+            "(\n)\n",
+            "(\n    \"en-GB\"\n)\n",
+            "(\n \"de_DE@sw=QWERTZ-German;hw=German\",\n \"emoji@sw=Emoji\"\n)\n",
+            "(\n \"en_US@sw=QWERTY;hw=Automatic\",\n \"fr_FR@hw=Automatic\"\n)\n",
+        ] {
+            assert!(!are_us_keys(keyboards), "{keyboards}");
+        }
+    }
+
+    #[test]
+    fn an_orientation_is_the_number_after_its_name() {
+        let parsed = parse_turn("com.apple.backboardd.unambiguousOrientation 3\n");
+        assert_eq!(parsed.unwrap(), Turn::Left);
+
+        assert!(parse_turn("com.apple.backboardd.unambiguousOrientation").is_err());
+        assert!(parse_turn("failed 3").is_err());
     }
 }

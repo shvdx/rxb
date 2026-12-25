@@ -1,3 +1,5 @@
+use std::process;
+
 use clap::{Parser, Subcommand};
 
 mod rex;
@@ -56,52 +58,33 @@ enum SkillsCmd {
 }
 
 fn main() {
-    let args = Args::parse();
-
-    match args.commands {
-        Commands::Browser => println!("browser"),
-        Commands::Doc => println!("doc"),
+    let result = match Args::parse().commands {
+        Commands::Browser => {
+            println!("browser");
+            Ok(())
+        }
+        Commands::Doc => {
+            println!("doc");
+            Ok(())
+        }
         Commands::Diff { tab, open } => {
             let pr = open.map(|DiffOpen::Pr { number, repo }| diff::PrTarget { number, repo });
 
-            if let Err(err) = diff::diff(tab, pr) {
-                eprintln!("rxb: {err}");
-                std::process::exit(1);
-            }
+            diff::diff(tab, pr)
         }
-        Commands::Sim { cmd } => {
-            if let Err(err) = sim::run(cmd) {
-                eprintln!("rxb: {err}");
-                std::process::exit(1);
-            }
-        }
-        Commands::Task { cmd } => {
-            if let Err(err) = task::run(cmd) {
-                eprintln!("rxb: {err}");
-                std::process::exit(1);
-            }
-        }
+        Commands::Sim { cmd } => sim::run(cmd),
+        Commands::Task { cmd } => task::run(cmd),
         Commands::Rex {
             cmd: RexCmd::Install,
-        } => {
-            if let Err(err) = rex::install() {
-                eprintln!("rxb: {err}");
-                std::process::exit(1);
-            }
-        }
+        } => rex::install(),
         Commands::Skills {
             cmd: SkillsCmd::Install,
-        } => {
-            if let Err(err) = skills::install() {
-                eprintln!("rxb: {err}");
-                std::process::exit(1);
-            }
-        }
-        Commands::Upgrade => {
-            if let Err(err) = upgrade::upgrade() {
-                eprintln!("rxb: {err}");
-                std::process::exit(1);
-            }
-        }
+        } => skills::install(),
+        Commands::Upgrade => upgrade::upgrade(),
+    };
+
+    if let Err(err) = result {
+        eprintln!("rxb: {err}");
+        process::exit(1);
     }
 }

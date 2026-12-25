@@ -67,17 +67,23 @@ fn change_storage(device: &Device, before: &str, after: &str) -> io::Result<()> 
         return avd::wipe(&device.udid);
     }
 
-    let old = property(before, STORAGE).unwrap_or_default();
+    let old = property(before, STORAGE);
     fs::write(avd::config_path(&device.udid)?, with_storage(after, old))
 }
 
-fn with_storage(config: &str, storage: &str) -> String {
-    let lines = config.lines().map(|line| match line.split_once('=') {
-        Some((key, _)) if key.trim() == STORAGE => format!("{STORAGE}={storage}\n"),
-        _ => format!("{line}\n"),
-    });
+fn with_storage(config: &str, storage: Option<&str>) -> String {
+    let mut storage = storage.map(|storage| format!("{STORAGE}={storage}\n"));
+    let mut text = String::new();
 
-    lines.collect()
+    for line in config.lines() {
+        match line.split_once('=') {
+            Some((key, _)) if key.trim() == STORAGE => text.extend(storage.take()),
+            _ => text.push_str(&format!("{line}\n")),
+        }
+    }
+
+    text.extend(storage);
+    text
 }
 
 #[cfg(test)]
@@ -88,9 +94,16 @@ mod tests {
     fn only_the_storage_goes_back() {
         let config = "hw.ramSize=6144\ndisk.dataPartition.size = 12G\ntag.id=x\n";
 
+        let without = "hw.ramSize=6144\ntag.id=x\n";
+
         assert_eq!(
-            with_storage(config, "6G"),
+            with_storage(config, Some("6G")),
             "hw.ramSize=6144\ndisk.dataPartition.size=6G\ntag.id=x\n"
         );
+        assert_eq!(
+            with_storage(without, Some("6G")),
+            "hw.ramSize=6144\ntag.id=x\ndisk.dataPartition.size=6G\n"
+        );
+        assert_eq!(with_storage(config, None), without);
     }
 }

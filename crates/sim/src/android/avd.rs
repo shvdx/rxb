@@ -1,16 +1,17 @@
 use std::{
-    env, fs, io,
+    fs, io,
     path::{Path, PathBuf},
 };
 
 use crate::{
     android::{
         emulator::unreadable,
-        sdk::{Image, Sdk, folder_in, property},
+        places,
+        sdk::{Image, Sdk, property},
     },
     common::{
         memory::Memory,
-        units::{GIBIBYTE, MEBIBYTE},
+        units::{GIBIBYTE, KIBIBYTE, MEBIBYTE},
     },
 };
 
@@ -56,20 +57,6 @@ const fn phone(id: &'static str, name: &'static str, size: (u32, u32), density: 
     }
 }
 
-pub fn home() -> io::Result<PathBuf> {
-    if let Some(folder) = folder_in("ANDROID_AVD_HOME") {
-        return Ok(folder);
-    }
-
-    let named = ["ANDROID_EMULATOR_HOME", "ANDROID_USER_HOME"].map(folder_in);
-    let own = env::home_dir().map(|home| home.join(".android"));
-
-    match named.into_iter().chain([own]).flatten().next() {
-        Some(folder) => Ok(folder.join("avd")),
-        None => Err(io::Error::other("there is no home folder")),
-    }
-}
-
 pub fn create(
     phone: &Phone,
     image: &Image,
@@ -77,7 +64,7 @@ pub fn create(
     name: &str,
     memory: Memory,
 ) -> io::Result<String> {
-    let home = home()?;
+    let home = places::phones()?;
     let path = |id: &str, end: &str| home.join(format!("{id}.{end}"));
 
     let id = free_id(phone.id, |id| {
@@ -199,7 +186,7 @@ fn folder(id: &str) -> io::Result<PathBuf> {
 }
 
 fn pointer(id: &str) -> io::Result<PathBuf> {
-    Ok(home()?.join(format!("{id}.ini")))
+    Ok(places::phones()?.join(format!("{id}.ini")))
 }
 
 pub fn folder_of(pointer: &Path) -> io::Result<PathBuf> {
@@ -230,7 +217,7 @@ pub fn bytes_in(size: &str, plain_unit: u64) -> Option<u64> {
 
     let unit = match size[digits.len()..].to_ascii_lowercase().as_str() {
         "" => plain_unit,
-        "k" | "kb" => 1 << 10,
+        "k" | "kb" => KIBIBYTE,
         "m" | "mb" => MEBIBYTE,
         "g" | "gb" => GIBIBYTE,
         _ => return None,
@@ -321,7 +308,7 @@ fn is_phone(folder: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashSet, process};
+    use std::{collections::HashSet, env, process};
 
     use super::*;
 
