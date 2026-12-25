@@ -3,7 +3,10 @@ use std::{
     env, fs, io,
     path::{Path, PathBuf},
     process::{self, Command},
+    time::Duration,
 };
+
+use crate::{common::device::output_within, ios::NO_DOWNLOAD};
 
 const ABI: &str = if cfg!(target_arch = "aarch64") {
     "arm64-v8a"
@@ -17,7 +20,12 @@ const TAGS: [&str; 4] = [
     "google_apis_ps16k",
 ];
 
-pub const CAN_DOWNLOAD: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+const CAN_DOWNLOAD: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+
+const OFFERED_LEVEL_MIN: u32 = 33;
+const VERSION_OFFSET: u32 = 20;
+
+const LIST_WAIT_MAX: Duration = Duration::from_secs(15);
 
 const TOOLS_VERSION: &str = "24.0";
 const TOOLS_URL: &str = "https://dl.google.com/android/repository/\
@@ -40,10 +48,45 @@ pub struct Image {
 }
 
 impl Image {
+    pub fn version(&self) -> u32 {
+        assert!(self.level[0] >= OFFERED_LEVEL_MIN);
+
+        self.level[0] - VERSION_OFFSET
+    }
+
     fn rank(&self) -> (&[u32], Reverse<Option<usize>>) {
         let tag = TAGS.iter().position(|tag| *tag == self.tag);
 
         (&self.level, Reverse(tag))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tool {
+    Emulator,
+    Adb,
+    Google,
+}
+
+impl Tool {
+    pub fn name(self) -> &'static str {
+        match self {
+            Tool::Emulator => "the emulator",
+            Tool::Adb => "adb",
+            Tool::Google => "Google's android tool",
+        }
+    }
+
+    pub fn is_needed_to_run(self) -> bool {
+        self != Tool::Google
+    }
+
+    fn package(self) -> Option<&'static str> {
+        match self {
+            Tool::Emulator => Some("emulator"),
+            Tool::Adb => Some("platform-tools"),
+            Tool::Google => None,
+        }
     }
 }
 
@@ -114,10 +157,10 @@ impl Sdk {
         }
     }
 
-    pub fn newest_image(&self) -> io::Result<Option<Image>> {
+    pub fn images(&self) -> io::Result<Vec<Image>> {
         let entries = match fs::read_dir(self.root.join("system-images")) {
             Ok(entries) => entries,
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(err) => return Err(err),
         };
 
@@ -131,71 +174,88 @@ impl Sdk {
         }
 
         images.retain(|image| self.has_image(&image.folder));
+        sort_newest_first(&mut images);
 
-        Ok(newest(images))
+        Ok(images)
     }
 
-    pub fn missing(&self) -> io::Result<Vec<&'static str>> {
+    pub fn offered(&self) -> io::Result<Vec<Image>> {
+        let Some(tool) = self.google_tool() else {
+            return Err(io::Error::other(
+                "Google's android tool is missing, get it with: rxb sim setup android",
+            ));
+        };
+
+        let mut command = self.google(&tool);
+        command.args(["sdk", "list", "--all", "system-images/*"]);
+
+        let output = output_within(&mut command, LIST_WAIT_MAX).map_err(|err| {
+            io::Error::other(format!("{err}, it also waits while something downloads"))
+        })?;
+
+        if output.status.success() {
+            Ok(images_in_list(&String::from_utf8_lossy(&output.stdout)))
+        } else {
+            let reason = String::from_utf8_lossy(&output.stderr);
+
+            Err(io::Error::other(reason.trim().to_owned()))
+        }
+    }
+
+    pub fn missing_tools(&self) -> Vec<Tool> {
         let mut missing = Vec::new();
 
         if !self.emulator().is_file() {
-            missing.push("the emulator");
+            missing.push(Tool::Emulator);
         }
 
         if !self.adb().is_file() {
-            missing.push("adb");
+            missing.push(Tool::Adb);
         }
 
-        if self.newest_image()?.is_none() {
-            missing.push("Android itself");
+        if self.google_tool().is_none() {
+            missing.push(Tool::Google);
         }
 
-        Ok(missing)
+        missing
     }
 
-    pub fn download(&self) -> io::Result<()> {
+    pub fn check_can_install(&self) -> io::Result<()> {
+        if CAN_DOWNLOAD || self.google_tool().is_some() {
+            Ok(())
+        } else {
+            Err(io::Error::other(NO_DOWNLOAD))
+        }
+    }
+
+    pub fn download_tools(&self, tools: &[Tool]) -> io::Result<()> {
         let installer = self.installer()?;
-        let mut packages = Vec::new();
+        let packages: Vec<&str> = tools.iter().filter_map(|tool| tool.package()).collect();
 
-        if !self.emulator().is_file() {
-            packages.push("emulator".to_owned());
+        if !packages.is_empty() {
+            self.install(&installer, &packages)?;
         }
 
-        if !self.adb().is_file() {
-            packages.push("platform-tools".to_owned());
-        }
-
-        if self.newest_image()?.is_none() {
-            packages.push(self.newest_offered(&installer)?);
-        }
-
-        run(self
-            .google(&installer)
-            .args(["sdk", "install", "--ignore-outdated-xmls"])
-            .args(packages))?;
-
-        match self.missing()?.as_slice() {
-            [] => Ok(()),
-            missing => Err(io::Error::other(format!(
-                "the download ended, but this is still missing: {}",
-                missing.join(", ")
-            ))),
+        match self.missing_tools().first() {
+            None => Ok(()),
+            Some(tool) => Err(still_missing(tool.name())),
         }
     }
 
-    fn newest_offered(&self, installer: &Path) -> io::Result<String> {
-        let output = self
-            .google(installer)
-            .args(["sdk", "list", "--all", "system-images/*"])
-            .output()?;
-        let list = String::from_utf8_lossy(&output.stdout);
+    pub fn download_image(&self, folder: &str) -> io::Result<()> {
+        self.install(&self.installer()?, &[folder])?;
 
-        match newest_in_list(&list) {
-            Some(image) => Ok(image.folder),
-            None => Err(io::Error::other(format!(
-                "Google's list has no Android for {ABI}"
-            ))),
+        match self.has_image(folder) {
+            true => Ok(()),
+            false => Err(still_missing(folder)),
         }
+    }
+
+    fn install(&self, installer: &Path, packages: &[&str]) -> io::Result<()> {
+        run(self
+            .google(installer)
+            .args(["sdk", "install", "--ignore-outdated-xmls"])
+            .args(packages))
     }
 
     fn google(&self, installer: &Path) -> Command {
@@ -216,16 +276,12 @@ impl Sdk {
         tools.find(|tool| tool.is_file())
     }
 
-    pub fn installer(&self) -> io::Result<PathBuf> {
+    fn installer(&self) -> io::Result<PathBuf> {
         if let Some(tool) = self.google_tool() {
             return Ok(tool);
         }
 
-        if !CAN_DOWNLOAD {
-            return Err(io::Error::other(
-                "rxb can download it only on a Mac with Apple silicon, install Android Studio",
-            ));
-        }
+        self.check_can_install()?;
 
         let folder = self.root.join("cmdline-tools");
         let target = folder.join(TOOLS_VERSION);
@@ -261,7 +317,7 @@ pub fn property<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     values.next().map(|(_, value)| value.trim())
 }
 
-fn image_in(folder: &str) -> Option<Image> {
+pub fn image_in(folder: &str) -> Option<Image> {
     let folder = folder.strip_prefix("system-images/").unwrap_or(folder);
     let mut parts = folder.split('/');
 
@@ -280,16 +336,26 @@ fn image_in(folder: &str) -> Option<Image> {
     })
 }
 
-fn newest(images: Vec<Image>) -> Option<Image> {
-    images.into_iter().max_by(|a, b| a.rank().cmp(&b.rank()))
+fn sort_newest_first(images: &mut [Image]) {
+    images.sort_by(|a, b| b.rank().cmp(&a.rank()));
 }
 
-fn newest_in_list(list: &str) -> Option<Image> {
+fn images_in_list(list: &str) -> Vec<Image> {
     let names = list
         .lines()
         .filter_map(|line| line.split_whitespace().next());
 
-    newest(names.filter_map(image_in).collect())
+    let mut images: Vec<Image> = names.filter_map(image_in).collect();
+    images.retain(|image| image.level[0] >= OFFERED_LEVEL_MIN);
+    sort_newest_first(&mut images);
+
+    images
+}
+
+fn still_missing(what: &str) -> io::Error {
+    io::Error::other(format!(
+        "the download ended, but this is still missing: {what}"
+    ))
 }
 
 fn fetch_tools(unpacking: &Path, target: &Path) -> io::Result<()> {
@@ -389,11 +455,24 @@ mod tests {
             "  system-images/android-39/google_apis_playstore/riscv64  1.0.0".to_owned(),
         ];
 
-        let newest = newest_in_list(&list.join("\n")).unwrap();
+        let images = images_in_list(&list.join("\n"));
         let expected = format!("system-images/android-37.2/google_apis_playstore/{ABI}");
-        assert_eq!(newest.folder, expected);
 
-        assert_eq!(newest_in_list("no list"), None);
+        assert_eq!(images.len(), 4);
+        assert_eq!(images[0].folder, expected);
+        assert_eq!(images[0].version(), 17);
+
+        assert!(images_in_list("no list").is_empty());
+    }
+
+    #[test]
+    fn only_a_mac_with_apple_silicon_can_download_the_tools() {
+        let sdk = Sdk {
+            root: PathBuf::from("/no-sdk"),
+        };
+
+        assert_eq!(sdk.missing_tools().len(), 3);
+        assert_eq!(sdk.check_can_install().is_ok(), CAN_DOWNLOAD);
     }
 
     #[test]
@@ -402,16 +481,17 @@ mod tests {
         let folder = |level: &str| format!("system-images/android-{level}/google_apis/{ABI}");
         let sdk = Sdk { root: root.clone() };
 
-        assert_eq!(sdk.newest_image().unwrap(), None);
+        assert!(sdk.images().unwrap().is_empty());
 
         fs::create_dir_all(root.join(folder("36.1"))).unwrap();
         fs::create_dir_all(root.join(folder("36"))).unwrap();
         fs::write(root.join(folder("36")).join("system.img"), "").unwrap();
 
-        let newest = sdk.newest_image().unwrap().unwrap();
+        let images = sdk.images().unwrap();
         fs::remove_dir_all(&root).unwrap();
 
-        assert_eq!(newest.folder, folder("36"));
-        assert_eq!(sdk.runtime(&newest.folder), "Android API 36");
+        assert_eq!(images.len(), 1);
+        assert_eq!(images[0].folder, folder("36"));
+        assert_eq!(sdk.runtime(&images[0].folder), "Android API 36");
     }
 }

@@ -13,7 +13,7 @@ use crate::{
     android::{
         grpc::{Connection, Event},
         keyboard::Keyboard,
-        live::{self, Emulator},
+        live,
         protobuf::{Message, Value, fields},
     },
     common::{
@@ -70,7 +70,7 @@ struct Frame<'a> {
 }
 
 impl Droid {
-    pub fn connect(device: &Device) -> io::Result<(Droid, Emulator)> {
+    pub fn connect(device: &Device) -> io::Result<Droid> {
         let emulator = live::find(device)?;
         let picture = Arc::new(Mutex::new(Picture::default()));
         let shown = Arc::clone(&picture);
@@ -83,7 +83,7 @@ impl Droid {
 
         let mut droid = Droid {
             connection: Arc::new(connection),
-            display: emulator.display,
+            display: emulator.look.display,
             input: None,
             keyboard: Keyboard::new(&device.udid),
 
@@ -95,7 +95,7 @@ impl Droid {
         };
         droid.ask(FIRST_SIZE)?;
 
-        Ok((droid, emulator))
+        Ok(droid)
     }
 
     pub fn ask(&mut self, size: (usize, usize)) -> io::Result<()> {

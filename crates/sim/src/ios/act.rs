@@ -15,7 +15,13 @@ use crate::{
         turn::Turn,
         typist::Typist,
     },
-    ios::{accessibility::Reader, elements::Reading, hid::Hid, live, screen::Screen},
+    ios::{
+        accessibility::Reader,
+        elements::Reading,
+        hid::Hid,
+        live,
+        screen::{Screen, model},
+    },
 };
 
 const TICK: Duration = Duration::from_millis(8);
@@ -78,7 +84,7 @@ impl Phone {
             }
         }
 
-        let model = screen.model()?;
+        let model = model(&device.udid)?;
 
         Ok(Phone {
             turn: screen.picture_turn()?,

@@ -9,33 +9,41 @@ mod ios;
 mod ios;
 
 use std::{
-    io::{self, IsTerminal, Write},
+    io::{self, IsTerminal},
     path::Path,
 };
 
 use clap::{Args, Subcommand, ValueEnum};
 
-use android::sdk::Sdk;
+use android::{edit, sdk::Sdk};
 use common::{
     choose::{
-        BOOT_FIRST, NOTHING_DELETED, devices_or_hint, find_or_ask, find_to_delete, is_booted,
-        is_shut_down, is_started, json_text, list_text, running, size_text,
+        NOTHING_DELETED, devices_or_hint, find_or_ask, find_to_delete, is_shut_down, is_started,
+        json_text, list_text, running, size_text,
     },
+    create::{self, Wish},
     device::{self, Device, Platform, State},
+    memory::{ram_in, storage_in},
     prompt::{agrees, print},
     screen::open,
     setup, split,
 };
-use ios::act;
+use ios::{NO_DEVICES, act};
 
 const ALL_RUNNING: &str = "every simulator is running already";
+const NONE_EDITABLE: &str = "no Android phone is shut down";
 const NONE_RUNNING: &str = "no simulator is running";
 
 #[derive(Debug, Subcommand)]
 pub enum Cmd {
-    Ls {
-        #[arg(long)]
-        json: bool,
+    Setup {
+        platform: Platform,
+    },
+    Create {
+        platform: Platform,
+        model: Option<String>,
+        #[command(flatten)]
+        with: With,
     },
     Open {
         name: Option<String>,
@@ -50,15 +58,36 @@ pub enum Cmd {
     Shutdown {
         name: Option<String>,
     },
-    Delete {
+    Edit {
         name: Option<String>,
     },
-    Setup {
-        platform: Platform,
+    Delete {
         name: Option<String>,
+        #[arg(long)]
+        yes: bool,
+    },
+    #[command(visible_alias = "ls")]
+    List {
+        #[arg(long)]
+        json: bool,
     },
     #[command(flatten)]
     Act(Act),
+}
+
+#[derive(Debug, Args)]
+pub struct With {
+    #[arg(long, value_name = "VERSION")]
+    os: Option<String>,
+    #[arg(long, value_name = "GB", value_parser = storage_in)]
+    storage: Option<u32>,
+    #[arg(long, value_name = "GB", value_parser = ram_in)]
+    ram: Option<u32>,
+
+    #[arg(long, conflicts_with_all = ["model", "storage", "ram"])]
+    choices: bool,
+    #[arg(long, requires = "choices")]
+    all: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -109,15 +138,31 @@ pub struct On {
     device: Option<String>,
 }
 
+impl With {
+    fn wish(self, model: Option<String>) -> Wish {
+        Wish {
+            model,
+            os: self.os,
+
+            storage_gb: self.storage,
+            ram_mb: self.ram,
+        }
+    }
+}
+
 pub fn run(cmd: Cmd) -> io::Result<()> {
     match cmd {
-        Cmd::Ls { json: true } => writeln!(io::stdout(), "{}", json_text(&device::devices()?)),
-        Cmd::Ls { json: false } => print(&list_text(&devices_or_hint()?)),
+        Cmd::Setup { platform } => setup::run(platform),
+        Cmd::Create {
+            platform,
+            model,
+            with,
+        } => create(platform, model, with),
         Cmd::Open { name, split } => {
             let place = Place::new(split)?;
             let devices = devices_or_hint()?;
 
-            open(find_or_ask(&devices, name, is_booted, BOOT_FIRST)?, &place)
+            open(find_or_ask(&devices, name, |_| true, NO_DEVICES)?, &place)
         }
         Cmd::Boot { name, split } => {
             let place = Place::new(split)?;
@@ -133,9 +178,23 @@ pub fn run(cmd: Cmd) -> io::Result<()> {
 
             shut_down(find_or_ask(&devices, name, is_started, NONE_RUNNING)?)
         }
-        Cmd::Delete { name } => delete(find_to_delete(&device::devices()?, name)?),
-        Cmd::Setup { platform, name } => setup::run(platform, name.as_deref()),
+        Cmd::Edit { name } => {
+            let devices = devices_or_hint()?;
+
+            edit(find_or_ask(&devices, name, is_editable, NONE_EDITABLE)?)
+        }
+        Cmd::Delete { name, yes } => delete(find_to_delete(&device::devices()?, name)?, yes),
+        Cmd::List { json: true } => print(&format!("{}\n", json_text(&device::devices()?))),
+        Cmd::List { json: false } => print(&list_text(&devices_or_hint()?)),
         Cmd::Act(act) => run_act(act),
+    }
+}
+
+fn create(platform: Platform, model: Option<String>, with: With) -> io::Result<()> {
+    if with.choices {
+        create::print_choices(platform, with.os.as_deref(), with.all)
+    } else {
+        create::run(platform, &with.wish(model))
     }
 }
 
@@ -183,12 +242,7 @@ fn android_hint(device: &Device, tool: Option<&Path>) -> String {
 }
 
 fn open(device: &Device, place: &Place) -> io::Result<()> {
-    let is_ready = match device.platform {
-        Platform::Ios => device.state != State::Shutdown,
-        Platform::Android => device.state == State::Booted,
-    };
-
-    if is_ready {
+    if device.is_ready() || io::stdout().is_terminal() {
         place.show(device)
     } else {
         place.show(&boot(device)?)
@@ -196,9 +250,13 @@ fn open(device: &Device, place: &Place) -> io::Result<()> {
 }
 
 fn boot_and_show(device: &Device, place: &Place) -> io::Result<()> {
+    if io::stdout().is_terminal() {
+        return place.show(device);
+    }
+
     let device = boot(device)?;
 
-    if place.is_elsewhere() || io::stdout().is_terminal() {
+    if place.is_elsewhere() {
         place.show(&device)
     } else {
         Ok(())
@@ -226,12 +284,10 @@ impl Place {
 
 fn boot(device: &Device) -> io::Result<Device> {
     if device.state == State::Booted {
-        writeln!(
-            io::stdout(),
-            "{} is already booted, id {}",
-            device.name,
-            device.udid
-        )?;
+        print(&format!(
+            "{} is already booted, id {}\n",
+            device.name, device.udid
+        ))?;
 
         return Ok(device.clone());
     }
@@ -240,45 +296,67 @@ fn boot(device: &Device) -> io::Result<Device> {
         print(&format!("{} is booting\n", device.name))?;
     }
 
-    let id = device::boot(device)?;
-    writeln!(io::stdout(), "{} is booted, id {id}", device.name)?;
+    let device = device::boot(device, &|text| print(&format!("{text}\n")))?;
+    print(&format!("{} is booted, id {}\n", device.name, device.udid))?;
 
-    Ok(Device {
-        udid: id,
-        state: State::Booted,
-        ..device.clone()
-    })
+    Ok(device)
 }
 
 fn shut_down(device: &Device) -> io::Result<()> {
     if device.state == State::Shutdown {
-        return writeln!(io::stdout(), "{} is already shut down", device.name);
+        return print(&format!("{} is already shut down\n", device.name));
     }
 
-    device::shut_down(device)
+    print(&format!("{} is shutting down\n", device.name))?;
+    device::shut_down(device)?;
+
+    print(&format!("{} is shut down\n", device.name))
 }
 
-fn delete(device: &Device) -> io::Result<()> {
-    let name = &device.name;
+fn is_editable(device: &Device) -> bool {
+    device.platform == Platform::Android && device.state == State::Shutdown
+}
 
-    if device.state != State::Shutdown {
+fn edit(device: &Device) -> io::Result<()> {
+    if device.platform == Platform::Ios {
         return Err(io::Error::other(format!(
-            "{name} is running, shut it down first with: rxb sim shutdown \"{name}\""
+            "{} has no settings to edit, only Android phones do",
+            device.name
         )));
     }
 
+    check_shut_down(device)?;
+
+    edit::edit(device)
+}
+
+fn check_shut_down(device: &Device) -> io::Result<()> {
+    let name = &device.name;
+
+    match device.state {
+        State::Shutdown => Ok(()),
+        _ => Err(io::Error::other(format!(
+            "{name} is running, shut it down first with: rxb sim shutdown \"{name}\""
+        ))),
+    }
+}
+
+fn delete(device: &Device, is_agreed: bool) -> io::Result<()> {
+    check_shut_down(device)?;
+
+    let name = &device.name;
     let question = match size_text(device).as_str() {
         "" => format!("Delete {name} with its apps and data? [y/N] "),
         size => format!("Delete {name} with its apps and data? Frees {size} [y/N] "),
     };
 
-    if !agrees(&question)? {
+    if !is_agreed && !agrees(&question)? {
         return Err(io::Error::other(NOTHING_DELETED));
     }
 
     device::delete(device)?;
 
-    writeln!(io::stdout(), "{name} is deleted")
+    print(&format!("{name} is deleted\n"))
 }
 
 #[cfg(test)]
@@ -288,13 +366,8 @@ mod tests {
     #[test]
     fn an_android_phone_is_left_to_googles_tool() {
         let pixel = Device {
-            platform: Platform::Android,
-            udid: "emulator-5554".to_owned(),
-            name: "Pixel 9".to_owned(),
-            runtime: "Android 16".to_owned(),
             state: State::Booted,
-            is_available: true,
-            size: None,
+            ..Device::sample(Platform::Android, "emulator-5554", "Pixel 9", "Android 16")
         };
 
         assert_eq!(

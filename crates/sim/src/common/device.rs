@@ -10,13 +10,14 @@ use clap::ValueEnum;
 
 use crate::{
     android::{boot, emulator},
-    common::prompt::print,
     ios::simctl,
 };
 
 const SHUTDOWN_WAIT_MAX: Duration = Duration::from_secs(60);
 const SHUTDOWN_CHECK: Duration = Duration::from_millis(300);
 const OUTPUT_CHECK: Duration = Duration::from_millis(10);
+
+pub type Say<'a> = &'a dyn Fn(&str) -> io::Result<()>;
 
 type Reading = JoinHandle<io::Result<Vec<u8>>>;
 
@@ -65,7 +66,38 @@ pub struct Device {
 
     pub state: State,
     pub is_available: bool,
+
     pub size: Option<u64>,
+    pub storage: Option<u64>,
+    pub ram: Option<u64>,
+}
+
+impl Device {
+    pub fn is_ready(&self) -> bool {
+        match self.platform {
+            Platform::Ios => self.state != State::Shutdown,
+            Platform::Android => self.state == State::Booted,
+        }
+    }
+}
+
+#[cfg(test)]
+impl Device {
+    pub fn sample(platform: Platform, udid: &str, name: &str, runtime: &str) -> Device {
+        Device {
+            platform,
+            udid: udid.to_owned(),
+            name: name.to_owned(),
+            runtime: runtime.to_owned(),
+
+            state: State::Shutdown,
+            is_available: true,
+
+            size: None,
+            storage: None,
+            ram: None,
+        }
+    }
 }
 
 pub fn devices() -> io::Result<Vec<Device>> {
@@ -75,26 +107,27 @@ pub fn devices() -> io::Result<Vec<Device>> {
     Ok(devices)
 }
 
-pub fn boot(device: &Device) -> io::Result<String> {
-    match device.platform {
-        Platform::Ios => simctl::boot(device).map(|()| device.udid.clone()),
-        Platform::Android => boot::boot(device),
-    }
+pub fn boot(device: &Device, say: Say) -> io::Result<Device> {
+    let udid = match device.platform {
+        Platform::Ios => simctl::boot(device).map(|()| device.udid.clone())?,
+        Platform::Android => boot::boot(device, say)?,
+    };
+
+    Ok(Device {
+        udid,
+        state: State::Booted,
+        ..device.clone()
+    })
 }
 
 pub fn shut_down(device: &Device) -> io::Result<()> {
-    print(&format!("{} is shutting down\n", device.name))?;
-
     match device.platform {
-        Platform::Ios => simctl::shut_down(device)?,
-        Platform::Android => boot::shut_down(device)?,
+        Platform::Ios => simctl::shut_down(device),
+        Platform::Android => boot::shut_down(device),
     }
-
-    print(&format!("{} is shut down\n", device.name))
 }
 
 pub fn wait_until_shut_down(device: &Device) -> io::Result<()> {
-    print(&format!("{} is shutting down\n", device.name))?;
     let started_at = Instant::now();
 
     while is_up(device)? {
@@ -108,7 +141,7 @@ pub fn wait_until_shut_down(device: &Device) -> io::Result<()> {
         thread::sleep(SHUTDOWN_CHECK);
     }
 
-    print(&format!("{} is shut down\n", device.name))
+    Ok(())
 }
 
 fn is_up(device: &Device) -> io::Result<bool> {
@@ -150,6 +183,7 @@ pub fn output_within(command: &mut Command, wait_max: Duration) -> io::Result<Ou
             let program = Path::new(command.get_program()).file_name();
             let program = program.unwrap_or_default().to_string_lossy();
             let seconds = wait_max.as_secs();
+
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 format!("{program} gave no answer in {seconds} s"),

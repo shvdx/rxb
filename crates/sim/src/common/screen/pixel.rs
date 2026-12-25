@@ -3,7 +3,7 @@ use std::io;
 use crate::{
     android::{
         frame::{self, Frame},
-        live::Emulator,
+        live::Look,
     },
     common::{
         screen::{
@@ -14,10 +14,10 @@ use crate::{
     },
 };
 
-pub fn skin(emulator: &Emulator) -> io::Result<Skin> {
-    let (width, height) = emulator.display;
+pub fn skin(look: &Look) -> io::Result<Skin> {
+    let (width, height) = look.display;
     let display = (f64::from(width), f64::from(height));
-    let frame = emulator.frame.as_deref().map(frame::read).transpose()?;
+    let frame = look.frame.as_deref().map(frame::read).transpose()?;
 
     match frame.filter(|frame| frame.display == display) {
         Some(frame) => framed(&frame),

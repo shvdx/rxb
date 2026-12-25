@@ -1,8 +1,10 @@
 pub mod button;
 pub mod choose;
+pub mod create;
 pub mod device;
 pub mod finger;
 pub mod keys;
+pub mod memory;
 pub mod prompt;
 #[cfg(target_os = "macos")]
 pub mod screen;
@@ -14,3 +16,4 @@ pub mod shape;
 pub mod split;
 pub mod turn;
 pub mod typist;
+pub mod units;
