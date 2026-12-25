@@ -14,6 +14,7 @@ mod pull_threads;
 mod render;
 mod screen;
 mod search;
+mod text;
 
 use std::{
     borrow::Cow,
@@ -71,6 +72,7 @@ use pull_threads::*;
 use render::*;
 use screen::*;
 use search::*;
+use text::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum Tab {

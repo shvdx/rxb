@@ -2,9 +2,7 @@ use super::*;
 
 const NOTE_GUTTER_COLS: usize = "1234 1234 ".len();
 const SIDE_GUTTER_COLS: usize = "1234 ".len();
-const TAB_COLS: usize = 4;
 const TAB_MARK: &str = "⇥";
-const RETURN_MARK: &str = "␍";
 const THREAD_HINT: &str = " enter reply · resolve ";
 
 #[derive(Clone, Copy)]
@@ -353,74 +351,6 @@ fn wrapped<'a>(
             tinted(Line::from(spans), style)
         })
         .collect()
-}
-
-fn breaks(text: &str, cols: usize) -> Vec<Range<usize>> {
-    let mut out = Vec::new();
-    let (mut start, mut used) = (0, 0);
-
-    for (i, symbol) in text.grapheme_indices(true) {
-        let is_full = used + code_cols(symbol, used) > cols;
-
-        if is_full && used > 0 {
-            out.push(start..i);
-            (start, used) = (i, 0);
-        }
-
-        used += code_cols(symbol, used);
-    }
-
-    out.push(start..text.len());
-
-    out
-}
-
-pub fn printable(text: &str, column: usize) -> Cow<'_, str> {
-    if !text.contains(char::is_control) {
-        return Cow::Borrowed(text);
-    }
-
-    let mut out = String::with_capacity(text.len());
-    let mut used = column;
-
-    for symbol in text.graphemes(true) {
-        let cols = code_cols(symbol, used);
-
-        match symbol {
-            "\t" => out.extend(iter::repeat_n(' ', cols)),
-            _ if symbol.contains(char::is_control) => continue,
-            _ => out.push_str(symbol),
-        }
-
-        used += cols;
-    }
-
-    Cow::Owned(out)
-}
-
-fn line_cols(text: &str) -> usize {
-    text.graphemes(true)
-        .fold(0, |used, symbol| used + code_cols(symbol, used))
-}
-
-fn code_cols(symbol: &str, column: usize) -> usize {
-    match symbol {
-        "\t" => TAB_COLS - column % TAB_COLS,
-        "\r" => RETURN_MARK.width(),
-        _ => symbol_cols(symbol),
-    }
-}
-
-pub fn symbol_cols(symbol: &str) -> usize {
-    if symbol.contains(char::is_control) {
-        return 0;
-    }
-
-    usize::from(symbol.cell_width())
-}
-
-pub fn text_cols(text: &str) -> usize {
-    text.graphemes(true).map(symbol_cols).sum()
 }
 
 fn tinted(line: Line<'_>, style: Style) -> Line<'_> {
@@ -776,18 +706,6 @@ mod tests {
     }
 
     #[test]
-    fn tabs_reach_the_next_stop_and_wrap_with_the_line() {
-        assert_eq!(printable("\ta\tbcd\te\r", 0), "    a   bcd e");
-        assert_eq!(printable("\tx", 3), " x");
-        assert!(matches!(printable("plain", 2), Cow::Borrowed("plain")));
-
-        assert_eq!(breaks("\tab", 6).len(), 1);
-        assert_eq!(breaks("abc\td", 4), [0..4, 4..5]);
-        assert_eq!(breaks("abcd\te", 6), [0..4, 4..6]);
-        assert_eq!(breaks("\t\t", 2), [0..1, 1..2]);
-    }
-
-    #[test]
     fn a_tab_is_marked_and_keeps_its_width_when_the_line_is_split() {
         let code = Code {
             text: "\tif\tx",
@@ -799,14 +717,6 @@ mod tests {
 
         assert_eq!(shown(0..5), "⇥   if⇥ x");
         assert_eq!(shown(3..5), "⇥   x");
-    }
-
-    #[test]
-    fn emoji_are_as_wide_as_they_are_drawn() {
-        assert_eq!(text_cols("❤️"), 2);
-        assert_eq!(text_cols("👨‍👩‍👧 🇮🇳"), 5);
-        assert_eq!(breaks("a❤️b", 3).len(), 2);
-        assert_eq!(breaks("👨‍👩‍👧b", 3).len(), 1);
     }
 
     #[test]
