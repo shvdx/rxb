@@ -3,7 +3,7 @@ use std::{
     io::{self, ErrorKind, Write},
     ops::Range,
     path::Path,
-    process::{Command, Stdio},
+    process::{Command, Output, Stdio},
     sync::{
         Mutex, OnceLock, PoisonError,
         mpsc::{self, Receiver, TryRecvError},
@@ -122,6 +122,12 @@ pub struct PrPage {
     pub total: u32,
     pub next: Option<String>,
     pub is_first: bool,
+}
+
+pub struct Loaded {
+    pub detail: PrDetail,
+    pub diff: io::Result<String>,
+    pub threads_error: Option<io::Error>,
 }
 
 #[derive(Debug)]
@@ -395,6 +401,10 @@ fn run(root: &Path, args: &[&str], input: Option<&str>, host: Option<&str>) -> i
         return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
     }
 
+    Err(io::Error::other(failure_text(&out)))
+}
+
+fn failure_text(out: &Output) -> String {
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
     let mut message = if stderr.is_empty() {
         format!("gh: {}", out.status)
@@ -407,7 +417,7 @@ fn run(root: &Path, args: &[&str], input: Option<&str>, host: Option<&str>) -> i
         message.push_str(&reason);
     }
 
-    Err(io::Error::other(message))
+    message
 }
 
 fn api_errors(stdout: &[u8]) -> Vec<String> {
@@ -684,12 +694,6 @@ fn ago(count: u64, unit: &str) -> String {
     format!("{count} {unit}{plural} ago")
 }
 
-pub struct Loaded {
-    pub detail: PrDetail,
-    pub diff: io::Result<String>,
-    pub threads_error: Option<io::Error>,
-}
-
 pub fn load_pr(root: &'static Path, number: u32) -> Receiver<io::Result<Loaded>> {
     background(move || pr_with_diff(root, number))
 }
@@ -907,7 +911,6 @@ fn civil_from_days(days: u64) -> (u64, u64, u64) {
 fn notes_of(item: &Value, now: u64) -> io::Result<Vec<Note>> {
     let reviews = list(item, "reviews").iter().map(|review| {
         let verdict = verdict_of(text(review, "state")?)?;
-
         let at = if verdict == Verdict::Pending {
             None
         } else {

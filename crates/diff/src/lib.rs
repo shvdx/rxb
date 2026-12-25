@@ -25,9 +25,11 @@ mod view;
 pub use view::Tab;
 
 const UNTRACKED_MAX: usize = 200;
-const CONFLICT_CONTEXT: usize = 3;
 const COMMANDS_MAX: usize = 200;
 const LOG_MAX: u32 = 500;
+
+const CONFLICT_CONTEXT: usize = 3;
+
 const EMPTY_TREE_SHA1: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const EMPTY_TREE_SHA256: &str = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
 
@@ -114,25 +116,13 @@ pub fn diff(tab: Tab, pr: Option<PrTarget>) -> io::Result<()> {
 
     let pull = pr.map(|pr| pr.number);
     let tab = if pull.is_some() { Tab::Prs } else { tab };
-    let branches = branches()?;
-    let missing = missing_remotes(&git::remotes(root())?, &branches);
-    let fetched = (!missing.is_empty()).then(|| {
-        let mut args = ["fetch", "--quiet", "--no-write-fetch-head", "--multiple"]
-            .map(String::from)
-            .to_vec();
-
-        args.extend(missing);
-
-        Job {
-            title: None,
-            ..job("fetching", "fetched", args, false)
-        }
-    });
-
     let opening = view::Opening {
         pull,
         prs_only: false,
     };
+
+    let branches = branches()?;
+    let fetched = fetch_missing(&branches)?;
 
     view::run(tab, work()?, log("HEAD")?, branches, fetched, opening)
 }
@@ -183,6 +173,25 @@ fn go_to_top() -> io::Result<()> {
     }
 
     env::set_current_dir(up)
+}
+
+fn fetch_missing(branches: &[Branch]) -> io::Result<Option<Job>> {
+    let missing = missing_remotes(&git::remotes(root())?, branches);
+
+    if missing.is_empty() {
+        return Ok(None);
+    }
+
+    let mut args = ["fetch", "--quiet", "--no-write-fetch-head", "--multiple"]
+        .map(String::from)
+        .to_vec();
+
+    args.extend(missing);
+
+    Ok(Some(Job {
+        title: None,
+        ..job("fetching", "fetched", args, false)
+    }))
 }
 
 fn missing_remotes(remotes: &str, branches: &[Branch]) -> Vec<String> {
@@ -258,15 +267,13 @@ fn parse_log(log: &str) -> Vec<Commit> {
 
 fn work() -> io::Result<Vec<(Stage, Vec<Line>)>> {
     let root = root();
-    let mut conflicts = Vec::new();
-
-    for path in git::unmerged(root)? {
-        match conflict_text(&path) {
-            Ok(text) => conflicts.extend(conflict_lines(&path, &text)),
-            Err(err) => conflicts.extend(unreadable(&path, &err)),
-        }
-    }
-
+    let conflicts = git::unmerged(root)?
+        .iter()
+        .flat_map(|path| match conflict_text(path) {
+            Ok(text) => conflict_lines(path, &text),
+            Err(err) => unreadable(path, &err),
+        })
+        .collect();
     let untracked = git::untracked(root)?
         .iter()
         .take(UNTRACKED_MAX)
@@ -727,15 +734,14 @@ fn opener() -> process::Command {
 }
 
 fn edit(path: &str, line: Option<u32>) -> io::Result<process::ExitStatus> {
-    let editor = git::editor(root())?;
-
+    let editor = with_jump(&git::editor(root())?, line);
     let path = if path.starts_with(['-', '+']) {
         format!("./{path}")
     } else {
         path.to_owned()
     };
 
-    git::edit(root(), &with_jump(&editor, line), &path)
+    git::edit(root(), &editor, &path)
 }
 
 fn with_jump(editor: &str, line: Option<u32>) -> String {

@@ -580,14 +580,11 @@ fn event_loop(
     opening: Opening,
 ) -> io::Result<()> {
     let mut state = State::new(tab, patch, commits, branches, job);
+    let mut stamp = None;
 
     execute!(io::stdout(), Clear(ClearType::All))?;
+
     state.events = Events::start()?;
-
-    let mut stamp = None;
-    let mut input_at = Instant::now();
-    let mut checked_at = Instant::now();
-
     state.prs_only = opening.prs_only;
 
     if let Some(number) = opening.pull {
@@ -601,6 +598,9 @@ fn event_loop(
     }
 
     mouse(true)?;
+
+    let mut input_at = Instant::now();
+    let mut checked_at = Instant::now();
 
     while !signals::is_asked_to_end() {
         finish_job(&mut state)?;
@@ -709,6 +709,18 @@ fn show_failure(state: &mut State, title: String, text: String) -> io::Result<()
     });
 
     mouse(false)
+}
+
+fn tick_of(state: &State) -> Duration {
+    if is_waiting(state) {
+        Duration::from_millis(100)
+    } else {
+        IDLE_TICK
+    }
+}
+
+fn is_waiting(state: &State) -> bool {
+    state.job.is_some() || state.pulls.is_loading()
 }
 
 fn on_idle(
@@ -1241,18 +1253,6 @@ fn row_id(entry: &Entry, branches: &[Branch]) -> (usize, String, Option<String>)
     let refname = entry.file.map(|branch| branches[branch].refname.clone());
 
     (entry.depth, entry.name.clone(), refname)
-}
-
-fn tick_of(state: &State) -> Duration {
-    if is_waiting(state) {
-        Duration::from_millis(100)
-    } else {
-        IDLE_TICK
-    }
-}
-
-fn is_waiting(state: &State) -> bool {
-    state.job.is_some() || state.pulls.is_loading()
 }
 
 fn reload_if_changed(state: &mut State, stamp: &mut Option<u64>) {

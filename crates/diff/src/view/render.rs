@@ -384,42 +384,33 @@ fn split<'a>(code: Code<'a, '_>, window: Range<usize>, style: Style) -> Vec<Span
     cuts.sort_unstable();
     cuts.dedup();
 
+    let tints = palette::tints();
     let mut column = 0;
 
     cuts.windows(2)
         .map(|pair| {
             let (start, end) = (pair[0], pair[1]);
-            let mark = control_mark(&text[start..end], column);
-            let is_mark = mark.is_some();
-            let piece = mark.map_or_else(|| printable(&text[start..end], column), Cow::Owned);
+            let control = control_mark(&text[start..end], column);
+            let is_control = control.is_some();
+            let piece = control.map_or_else(|| printable(&text[start..end], column), Cow::Owned);
 
             column += text_cols(&piece);
 
-            let style = if found.iter().any(|hit| hit.contains(&start)) {
-                Style {
-                    bg: Some(palette::tints().found),
-                    ..style
-                }
+            let bg = if found.iter().any(|hit| hit.contains(&start)) {
+                Some(tints.found)
             } else if marks.iter().any(|mark| mark.contains(&start)) {
-                Style {
-                    bg: palette::tints().mark(style.bg),
-                    ..style
-                }
+                tints.mark(style.bg)
             } else {
-                style
+                style.bg
+            };
+            let fg = match colors.iter().find(|(span, _)| span.contains(&start)) {
+                _ if is_control => Some(tints.muted),
+                Some((_, Color::Indexed(diff::syntax::COMMENT))) => Some(tints.muted),
+                Some((_, fg)) => Some(*fg),
+                None => style.fg,
             };
 
-            if is_mark {
-                return Span::styled(piece, style.fg(palette::tints().muted));
-            }
-
-            match colors.iter().find(|(span, _)| span.contains(&start)) {
-                Some((_, Color::Indexed(diff::syntax::COMMENT))) => {
-                    Span::styled(piece, style.fg(palette::tints().muted))
-                }
-                Some((_, fg)) => Span::styled(piece, style.fg(*fg)),
-                None => Span::styled(piece, style),
-            }
+            Span::styled(piece, Style { fg, bg, ..style })
         })
         .collect()
 }

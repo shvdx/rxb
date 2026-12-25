@@ -20,8 +20,9 @@ const LAST_ANSWER: &str = "4;5;";
 pub struct Events {
     asked_at: Option<Instant>,
     has_answers: bool,
-    is_after_esc: bool,
     early: VecDeque<Event>,
+
+    is_after_esc: bool,
     held: Option<(KeyEvent, Instant)>,
 
     answer: Option<String>,
@@ -131,21 +132,28 @@ impl Events {
         let is_esc = key.code == KeyCode::Esc;
         let is_after_esc = mem::replace(&mut self.is_after_esc, is_esc);
 
-        let Some(answer) = &mut self.answer else {
-            let has_esc = is_after_esc || key.modifiers.contains(KeyModifiers::ALT);
-            let is_due = self
-                .asked_at
-                .is_some_and(|asked_at| asked_at.elapsed() < LATE_ANSWER_MAX);
-            let is_start = has_esc && key.code == KeyCode::Char(']') && is_due;
+        if self.answer.is_some() {
+            return self.continue_answer(key);
+        }
 
-            if is_start {
-                self.answer = Some(String::new());
-                self.held = Some((key, Instant::now()));
-            }
+        let has_esc = is_after_esc || key.modifiers.contains(KeyModifiers::ALT);
+        let is_start = has_esc && key.code == KeyCode::Char(']') && self.is_answer_due();
 
-            return is_start;
-        };
+        if is_start {
+            self.answer = Some(String::new());
+            self.held = Some((key, Instant::now()));
+        }
 
+        is_start
+    }
+
+    fn is_answer_due(&self) -> bool {
+        self.asked_at
+            .is_some_and(|asked_at| asked_at.elapsed() < LATE_ANSWER_MAX)
+    }
+
+    fn continue_answer(&mut self, key: KeyEvent) -> bool {
+        let answer = self.answer.as_mut().expect("an answer has started");
         let is_bell = key == KeyEvent::new(KeyCode::Char('g'), KeyModifiers::CONTROL);
         let has_begun = !answer.is_empty();
 
