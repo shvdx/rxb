@@ -57,16 +57,23 @@ pub fn ios_runtimes() -> io::Result<Vec<Runtime>> {
 }
 
 pub fn boot(device: &Device) -> io::Result<()> {
+    assert!(device.is_available);
+
     act("boot", device)
 }
 
 pub fn shut_down(device: &Device) -> io::Result<()> {
+    assert!(device.is_available);
+
     act("shutdown", device)
+}
+
+pub fn delete(device: &Device) -> io::Result<()> {
+    act("delete", device)
 }
 
 fn act(command: &str, device: &Device) -> io::Result<()> {
     assert!(!device.udid.is_empty());
-    assert!(device.is_available);
 
     match simctl(&[command, &device.udid]) {
         Ok(_) => Ok(()),
@@ -151,6 +158,7 @@ fn parse_devices(json: &[u8]) -> io::Result<Vec<Device>> {
 
                 state: state_of(text_field(entry, "state")?),
                 is_available: bool_field(entry, "isAvailable")?,
+                size: entry["dataPathSize"].as_u64(),
             });
         }
     }
@@ -265,7 +273,8 @@ mod tests {
         let json = br#"{"devices": {
             "com.apple.CoreSimulator.SimRuntime.watchOS-11-0": [],
             "com.apple.CoreSimulator.SimRuntime.iOS-18-5": [
-                {"udid": "B", "name": "iPhone 16", "state": "Booted", "isAvailable": true}
+                {"udid": "B", "name": "iPhone 16", "state": "Booted", "isAvailable": true,
+                 "dataPathSize": 18337792}
             ],
             "com.apple.CoreSimulator.SimRuntime.iOS-9-3": [
                 {"udid": "A", "name": "iPhone 6", "state": "Creating", "isAvailable": false}
@@ -278,9 +287,11 @@ mod tests {
         assert_eq!(devices[0].runtime, "iOS 18.5");
         assert_eq!(devices[0].state, State::Booted);
         assert!(devices[0].is_available);
+        assert_eq!(devices[0].size, Some(18_337_792));
         assert_eq!(devices[1].runtime, "iOS 9.3");
         assert_eq!(devices[1].state, State::Other("creating".to_owned()));
         assert!(!devices[1].is_available);
+        assert_eq!(devices[1].size, None);
     }
 
     #[test]

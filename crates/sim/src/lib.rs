@@ -18,11 +18,11 @@ use clap::{Args, Subcommand, ValueEnum};
 use android::sdk::Sdk;
 use common::{
     choose::{
-        BOOT_FIRST, devices_or_hint, find_or_ask, is_booted, is_shut_down, is_started, list_text,
-        running,
+        BOOT_FIRST, NOTHING_DELETED, devices_or_hint, find_or_ask, find_to_delete, is_booted,
+        is_shut_down, is_started, list_text, running, size_text,
     },
     device::{self, Device, Platform, State},
-    prompt::print,
+    prompt::{agrees, print},
     screen::open,
     setup, split,
 };
@@ -45,6 +45,9 @@ pub enum Cmd {
         split: Option<Side>,
     },
     Shutdown {
+        name: Option<String>,
+    },
+    Delete {
         name: Option<String>,
     },
     Setup {
@@ -126,6 +129,7 @@ pub fn run(cmd: Cmd) -> io::Result<()> {
 
             shut_down(find_or_ask(&devices, name, is_started, NONE_RUNNING)?)
         }
+        Cmd::Delete { name } => delete(find_to_delete(&device::devices()?, name)?),
         Cmd::Setup { platform, name } => setup::run(platform, name.as_deref()),
         Cmd::Act(act) => run_act(act),
     }
@@ -252,6 +256,29 @@ fn shut_down(device: &Device) -> io::Result<()> {
     writeln!(io::stdout(), "{} is shut down", device.name)
 }
 
+fn delete(device: &Device) -> io::Result<()> {
+    let name = &device.name;
+
+    if device.state != State::Shutdown {
+        return Err(io::Error::other(format!(
+            "{name} is running, shut it down first with: rxb sim shutdown \"{name}\""
+        )));
+    }
+
+    let question = match size_text(device).as_str() {
+        "" => format!("Delete {name} with its apps and data? [y/N] "),
+        size => format!("Delete {name} with its apps and data? Frees {size} [y/N] "),
+    };
+
+    if !agrees(&question)? {
+        return Err(io::Error::other(NOTHING_DELETED));
+    }
+
+    device::delete(device)?;
+
+    writeln!(io::stdout(), "{name} is deleted")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -265,6 +292,7 @@ mod tests {
             runtime: "Android 16".to_owned(),
             state: State::Booted,
             is_available: true,
+            size: None,
         };
 
         assert_eq!(

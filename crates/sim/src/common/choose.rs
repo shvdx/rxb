@@ -8,6 +8,11 @@ use crate::common::{
 const NO_DEVICES: &str = "no simulator can run yet, set one up with: \
     rxb sim setup ios, or: rxb sim setup android";
 pub const BOOT_FIRST: &str = "no simulator is running, start one with: rxb sim boot";
+pub const NOTHING_DELETED: &str = "nothing was deleted";
+
+const GIGABYTE: u64 = 1_000_000_000;
+const MEGABYTE: u64 = 1_000_000;
+const SIZE_WIDTH: usize = 8;
 
 pub fn devices_or_hint() -> io::Result<Vec<Device>> {
     let devices = device::devices()?;
@@ -20,19 +25,43 @@ pub fn devices_or_hint() -> io::Result<Vec<Device>> {
 }
 
 pub fn list_text(devices: &[Device]) -> String {
-    let usable = || devices.iter().filter(|device| device.is_available);
-    let name_width = usable().map(|device| device.name.chars().count()).max();
-    let name_width = name_width.unwrap_or(0);
+    let usable: Vec<&Device> = devices
+        .iter()
+        .filter(|device| device.is_available)
+        .collect();
 
-    grouped(usable(), |device| {
-        let state = device.state.label();
-        let line = format!("  {:<name_width$}   {state}", device.name);
+    let name_width = name_width(&usable);
+    let state_widths = usable.iter().map(|device| device.state.label().len());
+    let state_width = state_widths.max().unwrap_or(0);
 
-        match device.state {
-            State::Booted => format!("{line}   {}", device.udid),
-            _ => line,
-        }
+    grouped(usable.iter().copied(), |device| {
+        let id = match device.state {
+            State::Booted => &device.udid,
+            _ => "",
+        };
+        let line = format!(
+            "  {:<name_width$}   {:<state_width$}   {:>SIZE_WIDTH$}   {id}",
+            device.name,
+            device.state.label(),
+            size_text(device),
+        );
+
+        line.trim_end().to_owned()
     })
+}
+
+fn name_width(devices: &[&Device]) -> usize {
+    let widths = devices.iter().map(|device| device.name.chars().count());
+
+    widths.max().unwrap_or(0)
+}
+
+pub fn size_text(device: &Device) -> String {
+    match device.size {
+        None => String::new(),
+        Some(size) if size >= GIGABYTE => format!("{:.1} GB", size as f64 / GIGABYTE as f64),
+        Some(size) => format!("{} MB", size.div_ceil(MEGABYTE)),
+    }
 }
 
 fn grouped<'a>(
@@ -87,13 +116,76 @@ pub fn find_or_ask<'a>(
         return Err(io::Error::other(none_offered));
     }
 
-    print(&format!("Which simulator?\n{}", menu(&offered)))?;
+    print(&format!("Which simulator?\n{}", menu(&offered, state_text)))?;
     let answer = ask("number or name [1]: ")?;
 
     match index_in(&answer, offered.len())? {
         Some(index) => Ok(offered[index]),
         None => find(devices, &answer),
     }
+}
+
+fn state_text(device: &Device) -> String {
+    match &device.state {
+        State::Shutdown => String::new(),
+        state => state.label().to_owned(),
+    }
+}
+
+pub fn find_to_delete(devices: &[Device], name: Option<String>) -> io::Result<&Device> {
+    if let Some(name) = name {
+        return find_any(devices, &name);
+    }
+
+    let offered: Vec<&Device> = devices
+        .iter()
+        .filter(|device| is_shut_down(device))
+        .collect();
+
+    if offered.is_empty() {
+        return Err(io::Error::other("no simulator is shut down"));
+    }
+
+    print(&format!(
+        "Delete which simulator?\n{}",
+        menu(&offered, loss_text)
+    ))?;
+    let answer = ask("number or name: ")?;
+
+    if answer.is_empty() {
+        return Err(io::Error::other(NOTHING_DELETED));
+    }
+
+    match index_in(&answer, offered.len())? {
+        Some(index) => Ok(offered[index]),
+        None => find_any(devices, &answer),
+    }
+}
+
+fn loss_text(device: &Device) -> String {
+    let size = size_text(device);
+
+    match device.is_available {
+        true => format!("{size:>SIZE_WIDTH$}"),
+        false => format!("{size:>SIZE_WIDTH$}   can't run any more"),
+    }
+}
+
+fn find_any<'a>(devices: &'a [Device], name: &str) -> io::Result<&'a Device> {
+    let found: Vec<&Device> = devices
+        .iter()
+        .filter(|device| is_called(device, name))
+        .collect();
+
+    match found.as_slice() {
+        [device] => Ok(device),
+        [] => Err(unknown_error(name)),
+        several => Err(several_error(several)),
+    }
+}
+
+fn is_called(device: &Device, name: &str) -> bool {
+    device.name.eq_ignore_ascii_case(name) || device.udid.eq_ignore_ascii_case(name)
 }
 
 pub fn running(devices: &[Device], name: Option<String>) -> io::Result<&Device> {
@@ -125,31 +217,24 @@ pub fn running(devices: &[Device], name: Option<String>) -> io::Result<&Device> 
     }
 }
 
-fn menu(devices: &[&Device]) -> String {
-    let widths = devices.iter().map(|device| device.name.chars().count());
-    let name_width = widths.max().unwrap_or(0);
+fn menu(devices: &[&Device], detail: impl Fn(&Device) -> String) -> String {
+    let name_width = name_width(devices);
     let mut number = 0;
 
     grouped(devices.iter().copied(), |device| {
         number += 1;
 
-        let state = match &device.state {
-            State::Shutdown => "",
-            state => state.label(),
-        };
-        let line = format!("  {number:>2}  {:<name_width$}   {state}", device.name);
+        let detail = detail(device);
+        let line = format!("  {number:>2}  {:<name_width$}   {detail}", device.name);
 
         line.trim_end().to_owned()
     })
 }
 
 fn find<'a>(devices: &'a [Device], name: &str) -> io::Result<&'a Device> {
-    let is_match = |device: &&Device| {
-        device.name.eq_ignore_ascii_case(name) || device.udid.eq_ignore_ascii_case(name)
-    };
     let (usable, unusable): (Vec<&Device>, Vec<&Device>) = devices
         .iter()
-        .filter(is_match)
+        .filter(|device| is_called(device, name))
         .partition(|device| device.is_available);
 
     match (usable.as_slice(), unusable.first()) {
@@ -158,11 +243,15 @@ fn find<'a>(devices: &'a [Device], name: &str) -> io::Result<&'a Device> {
             "{} can't run, its {} is not installed",
             device.name, device.runtime
         ))),
-        ([], None) => Err(io::Error::other(format!(
-            "no simulator is called {name}, `rxb sim ls` shows them"
-        ))),
+        ([], None) => Err(unknown_error(name)),
         (several, _) => Err(several_error(several)),
     }
+}
+
+fn unknown_error(name: &str) -> io::Error {
+    io::Error::other(format!(
+        "no simulator is called {name}, `rxb sim ls` shows them"
+    ))
 }
 
 fn several_error(devices: &[&Device]) -> io::Error {
@@ -190,6 +279,7 @@ mod tests {
             runtime: runtime.to_owned(),
             state,
             is_available: true,
+            size: Some(18_337_792),
         }
     }
 
@@ -200,6 +290,7 @@ mod tests {
             device("C-3", "iPhone 16", "iOS 27.2", State::Shutdown),
             device("D-4", "iPhone 8", "iOS 16.4", State::Shutdown),
         ];
+        devices[1].size = Some(2_768_928_768);
         devices[3].is_available = false;
 
         devices
@@ -209,11 +300,11 @@ mod tests {
     fn usable_devices_are_listed_by_runtime() {
         let expected = "\
 iOS 18.5
-  iPhone 16             booted   A-1
-  iPad mini (A17 Pro)   shut down
+  iPhone 16             booted         19 MB   A-1
+  iPad mini (A17 Pro)   shut down     2.8 GB
 
 iOS 27.2
-  iPhone 16             shut down
+  iPhone 16             shut down      19 MB
 ";
 
         assert_eq!(list_text(&devices()), expected);
@@ -257,7 +348,7 @@ iOS 27.2
         let devices = devices();
         let mut pixel = device("emulator-5554", "Pixel 9", "Android 16", State::Booted);
         pixel.platform = Platform::Android;
-        let menu = menu(&[&devices[0], &devices[1], &devices[2], &pixel]);
+        let menu = menu(&[&devices[0], &devices[1], &devices[2], &pixel], state_text);
         let lines: Vec<&str> = menu.lines().collect();
 
         assert_eq!(
@@ -288,6 +379,22 @@ iOS 27.2
 
         let nothing = find_or_ask(&devices[3..], None, is_started, "nothing runs");
         assert_eq!(nothing.unwrap_err().to_string(), "nothing runs");
+    }
+
+    #[test]
+    fn a_simulator_that_cannot_run_can_be_deleted() {
+        let devices = devices();
+        let menu = menu(&[&devices[1], &devices[3]], loss_text);
+        let found = |name| find_any(&devices, name).map(|device| device.udid.as_str());
+
+        assert_eq!(
+            menu,
+            "iOS 18.5\n   1  iPad mini (A17 Pro)     2.8 GB\n\n\
+             iOS 16.4\n   2  iPhone 8                 19 MB   can't run any more\n"
+        );
+        assert_eq!(found("iphone 8").unwrap(), "D-4");
+        assert!(found("iPhone 16").is_err());
+        assert!(found("iPhone").is_err());
     }
 
     #[test]

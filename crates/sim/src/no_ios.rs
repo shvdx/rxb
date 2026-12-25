@@ -54,4 +54,8 @@ pub mod simctl {
     pub fn shut_down(_: &Device) -> io::Result<()> {
         Err(super::needs_mac())
     }
+
+    pub fn delete(_: &Device) -> io::Result<()> {
+        Err(super::needs_mac())
+    }
 }

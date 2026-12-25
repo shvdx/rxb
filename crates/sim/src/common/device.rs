@@ -53,6 +53,7 @@ pub struct Device {
 
     pub state: State,
     pub is_available: bool,
+    pub size: Option<u64>,
 }
 
 pub fn devices() -> io::Result<Vec<Device>> {
@@ -73,6 +74,15 @@ pub fn shut_down(device: &Device) -> io::Result<()> {
     match device.platform {
         Platform::Ios => simctl::shut_down(device),
         Platform::Android => boot::shut_down(device),
+    }
+}
+
+pub fn delete(device: &Device) -> io::Result<()> {
+    assert!(device.state == State::Shutdown);
+
+    match device.platform {
+        Platform::Ios => simctl::delete(device),
+        Platform::Android => boot::delete(device),
     }
 }
 
