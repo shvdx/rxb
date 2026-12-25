@@ -129,7 +129,9 @@ fn commit_staged(terminal: &mut DefaultTerminal, state: &mut State) -> io::Resul
     } else if stages.contains(&Stage::Staged) || diff::is_merging() {
         let line = "git commit";
 
-        let ended = suspend(terminal, Some(line), || diff::shell(line))?;
+        let ended = suspend(terminal, &mut state.events, Some(line), || {
+            diff::shell(line)
+        })?;
 
         state.notice = Some(ending(&ended));
         mouse(true)?;
@@ -289,7 +291,9 @@ fn edit_file(terminal: &mut DefaultTerminal, state: &mut State) -> io::Result<St
     let jump = edit_line(patch, file, at);
     let path = file_path(&patch.lines, patch.files[file]).to_owned();
 
-    let ended = suspend(terminal, None, || diff::edit(&path, jump))?;
+    let ended = suspend(terminal, &mut state.events, None, || {
+        diff::edit(&path, jump)
+    })?;
 
     mouse(true)?;
 

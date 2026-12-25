@@ -698,7 +698,7 @@ fn opened_key(
             state.notice = Some("esc works once this is done".to_owned());
         }
         PullFlow::Close => state.pulls.opened = None,
-        flow => match pull_effect(terminal, opened, flow)? {
+        flow => match pull_effect(terminal, &mut state.events, opened, flow)? {
             Synced::Notice(text) => state.notice = Some(text),
             Synced::Failed { title, text } => show_failure(state, title, text)?,
         },
@@ -709,6 +709,7 @@ fn opened_key(
 
 fn pull_effect(
     terminal: &mut DefaultTerminal,
+    events: &mut Events,
     opened: &mut Opened,
     flow: PullFlow,
 ) -> io::Result<Synced> {
@@ -716,7 +717,7 @@ fn pull_effect(
         return Ok(effect_without_text(opened, flow));
     };
 
-    Ok(match write_text(terminal, &template)? {
+    Ok(match write_text(terminal, events, &template)? {
         Written::Text(body) => effect_with_text(opened, flow, body),
         Written::Stopped(why) => why,
     })
