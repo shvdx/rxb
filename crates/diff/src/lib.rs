@@ -5,7 +5,7 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     process,
-    sync::{Arc, mpsc},
+    sync::{Arc, OnceLock, mpsc},
     thread,
 };
 
@@ -15,6 +15,7 @@ mod emphasis;
 mod find;
 mod gh;
 mod git;
+mod names;
 mod review;
 mod syntax;
 mod tree;
@@ -26,7 +27,10 @@ const UNTRACKED_MAX: usize = 200;
 const CONFLICT_CONTEXT: usize = 3;
 const COMMANDS_MAX: usize = 200;
 const LOG_MAX: u32 = 500;
-const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+const EMPTY_TREE_SHA1: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+const EMPTY_TREE_SHA256: &str = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
+
+static START: OnceLock<PathBuf> = OnceLock::new();
 
 #[derive(Debug)]
 enum Line {
@@ -105,6 +109,8 @@ pub fn diff(tab: Tab, pr: Option<PrTarget>) -> io::Result<()> {
         return pr_only(number, repo);
     }
 
+    go_to_top()?;
+
     let pull = pr.map(|pr| pr.number);
     let tab = if pull.is_some() { Tab::Prs } else { tab };
     let branches = branches()?;
@@ -163,6 +169,19 @@ fn is_repo_name(repo: &str) -> bool {
 
 fn root() -> &'static Path {
     Path::new(".")
+}
+
+fn go_to_top() -> io::Result<()> {
+    let up = git::up_to_top(root())?;
+    let set = START.set(env::current_dir()?);
+
+    assert!(set.is_ok(), "the start folder is set once");
+
+    if up.is_empty() {
+        return Ok(());
+    }
+
+    env::set_current_dir(up)
 }
 
 fn missing_remotes(remotes: &str, branches: &[Branch]) -> Vec<String> {
@@ -238,31 +257,115 @@ fn parse_log(log: &str) -> Vec<Commit> {
 
 fn work() -> io::Result<Vec<(Stage, Vec<Line>)>> {
     let root = root();
-    let mut untracked = String::new();
-
-    for path in git::untracked(root)?.lines().take(UNTRACKED_MAX) {
-        untracked.push_str(&git::untracked_diff(root, path)?);
-        untracked.push('\n');
-    }
-
     let mut conflicts = Vec::new();
 
-    for path in git::unmerged(root)?.lines() {
-        match conflict_text(path) {
-            Ok(text) => conflicts.extend(conflict_lines(path, &text)),
-            Err(err) => conflicts.extend([
-                Line::File(path.into()),
-                Line::Note(format!("cannot read this file: {err}").into()),
-            ]),
+    for path in git::unmerged(root)? {
+        match conflict_text(&path) {
+            Ok(text) => conflicts.extend(conflict_lines(&path, &text)),
+            Err(err) => conflicts.extend(unreadable(&path, &err)),
         }
+    }
+
+    let untracked = git::untracked(root)?
+        .iter()
+        .take(UNTRACKED_MAX)
+        .flat_map(|path| untracked_lines(path))
+        .collect();
+
+    let (patch, blocked) = unstaged()?;
+    let mut changed = parse(&patch);
+
+    for (path, err) in &blocked {
+        changed.extend(unreadable(path, err));
     }
 
     Ok(vec![
         (Stage::Unmerged, conflicts),
         (Stage::Staged, parse(&git::diff(root, ["--cached"])?)),
-        (Stage::Unstaged, parse(&git::diff(root, None::<&str>)?)),
-        (Stage::Untracked, parse(&untracked)),
+        (Stage::Unstaged, changed),
+        (Stage::Untracked, untracked),
     ])
+}
+
+fn unstaged() -> io::Result<(String, Vec<(String, io::Error)>)> {
+    let root = root();
+    let failed = match git::diff(root, None::<&str>) {
+        Ok(patch) => return Ok((patch, Vec::new())),
+        Err(err) => err,
+    };
+
+    let mut readable = vec!["--".to_owned()];
+    let mut blocked = Vec::new();
+
+    for path in git::changed(root)? {
+        match read_error(&path) {
+            Some(err) => blocked.push((path, err)),
+            None => readable.push(path),
+        }
+    }
+
+    if blocked.is_empty() {
+        return Err(failed);
+    }
+
+    let patch = if readable.len() > 1 {
+        git::diff(root, &readable)?
+    } else {
+        String::new()
+    };
+
+    Ok((patch, blocked))
+}
+
+fn read_error(path: &str) -> Option<io::Error> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() => fs::File::open(path).err(),
+        Ok(_) => None,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+        Err(err) => Some(err),
+    }
+}
+
+fn untracked_lines(path: &str) -> Vec<Line> {
+    if let Some(folder) = path.strip_suffix('/') {
+        return noted(
+            folder,
+            "its own git repository; staging adds only a link to it",
+        );
+    }
+
+    if let Ok(target) = fs::read_link(path) {
+        return link_lines(path, &target.to_string_lossy());
+    }
+
+    match git::untracked_diff(root(), path) {
+        Ok(patch) => parse(&patch),
+        Err(_) if path.contains(char::REPLACEMENT_CHARACTER) => {
+            noted(path, "cannot read this file: its name is not UTF-8")
+        }
+        Err(_) if fs::symlink_metadata(path).is_err() => Vec::new(),
+        Err(err) => unreadable(path, &read_error(path).unwrap_or(err)),
+    }
+}
+
+fn link_lines(path: &str, target: &str) -> Vec<Line> {
+    vec![
+        Line::File(path.into()),
+        Line::Hunk("@@ -0,0 +1 @@".into()),
+        Line::Add {
+            new: 1,
+            line: target.into(),
+        },
+        Line::Note("\\ No newline at end of file".into()),
+    ]
+}
+
+fn unreadable(path: &str, err: &io::Error) -> Vec<Line> {
+    noted(path, &format!("cannot read this file: {err}"))
+}
+
+fn noted(path: &str, note: &str) -> Vec<Line> {
+    vec![Line::File(path.into()), Line::Note(note.into())]
 }
 
 fn conflict_text(path: &str) -> io::Result<String> {
@@ -278,7 +381,7 @@ fn conflict_text(path: &str) -> io::Result<String> {
 }
 
 fn conflict_lines(path: &str, text: &str) -> Vec<Line> {
-    let rows: Vec<&str> = text.lines().collect();
+    let rows: Vec<&str> = text.split_terminator('\n').collect();
     let number = |k: usize| k as u32 + 1;
     let same = |k: usize| Line::Same {
         old: number(k),
@@ -343,13 +446,11 @@ fn parse(patch: &str) -> Vec<Line> {
     let mut in_hunk = false;
     let (mut old, mut new) = (0u32, 0u32);
 
-    for text in patch.lines() {
+    for text in patch.split_terminator('\n') {
         if let Some(names) = text.strip_prefix("diff --git ") {
             in_hunk = false;
 
-            let path = names.rsplit_once(" b/").map_or(names, |(_, new)| new);
-
-            out.push(Line::File(path.into()));
+            out.push(Line::File(names::header_path(names).into()));
             continue;
         }
 
@@ -366,12 +467,8 @@ fn parse(patch: &str) -> Vec<Line> {
             continue;
         }
 
-        if !in_hunk && let Some(from) = text.strip_prefix("rename from ") {
-            out.push(Line::Rename(from.into()));
-            continue;
-        }
-
         if !in_hunk {
+            parse_rename(text, &mut out);
             continue;
         }
 
@@ -406,6 +503,21 @@ fn parse(patch: &str) -> Vec<Line> {
     }
 
     out
+}
+
+fn parse_rename(text: &str, out: &mut Vec<Line>) {
+    if let Some(from) = text.strip_prefix("rename from ") {
+        out.push(Line::Rename(names::unquote(from).into()));
+        return;
+    }
+
+    let Some(to) = text.strip_prefix("rename to ") else {
+        return;
+    };
+
+    if let Some(Line::File(path)) = out.iter_mut().rfind(|line| matches!(line, Line::File(_))) {
+        *path = names::unquote(to).into();
+    }
 }
 
 /// parses: `@@ -9,7 +9,7 @@ description.workspace = true`
@@ -451,11 +563,18 @@ fn stamp() -> io::Result<u64> {
     let mut hasher = DefaultHasher::new();
 
     git::diff(root, ["--cached"])?.hash(&mut hasher);
-    git::diff(root, None::<&str>)?.hash(&mut hasher);
     git::refs(root)?.hash(&mut hasher);
 
-    for path in git::untracked(root)?.lines().take(UNTRACKED_MAX) {
-        let meta = fs::metadata(path).ok();
+    let (patch, blocked) = unstaged()?;
+
+    patch.hash(&mut hasher);
+
+    for (path, _) in &blocked {
+        path.hash(&mut hasher);
+    }
+
+    for path in git::untracked(root)?.iter().take(UNTRACKED_MAX) {
+        let meta = fs::symlink_metadata(path).ok();
 
         path.hash(&mut hasher);
         meta.as_ref().map(fs::Metadata::len).hash(&mut hasher);
@@ -466,10 +585,21 @@ fn stamp() -> io::Result<u64> {
 }
 
 fn commit_lines(commit: &Commit) -> io::Result<Vec<Line>> {
-    let parent = commit.parents.first().map_or(EMPTY_TREE, String::as_str);
+    let parent = commit
+        .parents
+        .first()
+        .map_or_else(|| empty_tree(&commit.sha), String::as_str);
     let patch = git::diff(root(), [parent, commit.sha.as_str()])?;
 
     Ok(parse(&patch))
+}
+
+fn empty_tree(sha: &str) -> &'static str {
+    if sha.len() == EMPTY_TREE_SHA256.len() {
+        EMPTY_TREE_SHA256
+    } else {
+        EMPTY_TREE_SHA1
+    }
 }
 
 fn commit_detail(commit: &Commit) -> io::Result<Detail> {
@@ -556,7 +686,9 @@ fn push() -> Job {
 }
 
 fn shell(line: &str) -> io::Result<process::ExitStatus> {
-    git::shell(root(), line)
+    let start = START.get().filter(|dir| dir.is_dir());
+
+    git::shell(start.map_or(root(), PathBuf::as_path), line)
 }
 
 fn open_url(url: &str) -> io::Result<()> {
@@ -596,7 +728,13 @@ fn opener() -> process::Command {
 fn edit(path: &str, line: Option<u32>) -> io::Result<process::ExitStatus> {
     let editor = git::editor(root())?;
 
-    git::edit(root(), &with_jump(&editor, line), path)
+    let path = if path.starts_with(['-', '+']) {
+        format!("./{path}")
+    } else {
+        path.to_owned()
+    };
+
+    git::edit(root(), &with_jump(&editor, line), &path)
 }
 
 fn with_jump(editor: &str, line: Option<u32>) -> String {
@@ -636,10 +774,14 @@ fn commands_path() -> Option<PathBuf> {
 }
 
 fn state_dir() -> Option<PathBuf> {
-    let state = env::var_os("XDG_STATE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|home| Path::new(&home).join(".local/state")))
-        .or_else(|| env::var_os("LOCALAPPDATA").map(PathBuf::from))?;
+    let dir = |name: &str| {
+        env::var_os(name)
+            .map(PathBuf::from)
+            .filter(|dir| dir.is_absolute())
+    };
+    let state = dir("XDG_STATE_HOME")
+        .or_else(|| dir("HOME").map(|home| home.join(".local/state")))
+        .or_else(|| dir("LOCALAPPDATA"))?;
 
     Some(state.join("rxb"))
 }
@@ -740,7 +882,10 @@ fn partial_patch(
     let is_picked_change =
         |i: usize| picked.contains(&i) && matches!(lines[i], Line::Add { .. } | Line::Del { .. });
 
-    let mut out = format!("diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n");
+    let a = names::quoted(&format!("a/{path}"));
+    let b = names::quoted(&format!("b/{path}"));
+
+    let mut out = format!("diff --git {a} {b}\n--- {a}\n+++ {b}\n");
     let mut delta: i64 = 0;
     let mut kept_any = false;
 
@@ -1092,6 +1237,29 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert!(matches!(&lines[0], Line::File(p) if p.as_ref() == "y/new.rs"));
         assert!(matches!(&lines[1], Line::Rename(p) if p.as_ref() == "x/old.rs"));
+    }
+
+    #[test]
+    fn a_line_patch_keeps_carriage_returns_and_quotes_the_name() {
+        let patch = "diff --git \"a/t\\tab\" \"b/t\\tab\"\n@@ -1 +1,2 @@\n one\r\n+two\r\n";
+        let lines = parse(patch);
+
+        assert!(matches!(&lines[0], Line::File(p) if p.as_ref() == "t\tab"));
+        assert_eq!(
+            partial_patch("t\tab", &lines, 0..4, &[3], false).unwrap(),
+            "diff --git \"a/t\\011ab\" \"b/t\\011ab\"\n--- \"a/t\\011ab\"\n+++ \"b/t\\011ab\"\n\
+             @@ -1,1 +1,2 @@\n one\r\n+two\r\n"
+        );
+    }
+
+    #[test]
+    fn a_quoted_rename_shows_both_real_names() {
+        let patch = "diff --git \"a/\\303\\251 b/x\" b/y b/z\nsimilarity index 100%\n\
+                     rename from \"\\303\\251 b/x\"\nrename to y b/z\n";
+        let lines = parse(patch);
+
+        assert!(matches!(&lines[0], Line::File(p) if p.as_ref() == "y b/z"));
+        assert!(matches!(&lines[1], Line::Rename(p) if p.as_ref() == "é b/x"));
     }
 
     #[test]

@@ -124,7 +124,7 @@ fn yank_text(
             _ => continue,
         };
 
-        out.push_str(text);
+        out.push_str(text.trim_end_matches('\r'));
         out.push('\n');
     }
 

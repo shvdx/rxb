@@ -16,6 +16,7 @@ mod screen;
 mod search;
 
 use std::{
+    borrow::Cow,
     fs,
     io::{self, Write},
     iter, mem,

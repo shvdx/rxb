@@ -3,11 +3,15 @@ use std::os::unix::process::CommandExt;
 use std::{
     env,
     ffi::OsStr,
-    io::{self, Read, Write},
+    io::{self, ErrorKind, Read, Write},
     path::Path,
     process::{Command, ExitStatus, Stdio},
     str,
 };
+
+pub fn up_to_top(root: &Path) -> io::Result<String> {
+    git(root, &[0], |cmd| cmd.args(["rev-parse", "--show-cdup"]))
+}
 
 pub fn diff<I, S>(root: &Path, args: I) -> io::Result<String>
 where
@@ -24,25 +28,32 @@ where
             "--src-prefix=a/",
             "--dst-prefix=b/",
             "--find-renames",
+            "--submodule=short",
         ])
         .args(args)
     })
 }
 
-pub fn unmerged(root: &Path) -> io::Result<String> {
-    git(root, &[0], |cmd| {
-        cmd.args(["diff", "--name-only", "--diff-filter=U"])
-    })
+pub fn unmerged(root: &Path) -> io::Result<Vec<String>> {
+    names(root, &["diff", "--name-only", "--diff-filter=U", "-z"])
 }
 
-pub fn untracked(root: &Path) -> io::Result<String> {
-    git(root, &[0], |cmd| {
-        cmd.args(["ls-files", "--others", "--exclude-standard"])
-    })
+pub fn changed(root: &Path) -> io::Result<Vec<String>> {
+    names(root, &["diff", "--name-only", "--no-renames", "-z"])
+}
+
+pub fn untracked(root: &Path) -> io::Result<Vec<String>> {
+    names(root, &["ls-files", "--others", "--exclude-standard", "-z"])
+}
+
+fn names(root: &Path, args: &[&str]) -> io::Result<Vec<String>> {
+    let out = git(root, &[0], |cmd| cmd.args(args))?;
+
+    Ok(out.split_terminator('\0').map(str::to_owned).collect())
 }
 
 pub fn untracked_diff(root: &Path, path: &str) -> io::Result<String> {
-    git(root, &[0, 1], |cmd| {
+    let patch = git(root, &[0, 1], |cmd| {
         cmd.args([
             "diff",
             "--no-ext-diff",
@@ -55,7 +66,13 @@ pub fn untracked_diff(root: &Path, path: &str) -> io::Result<String> {
             "/dev/null",
         ])
         .arg(path)
-    })
+    })?;
+
+    if patch.is_empty() {
+        return Err(io::Error::other("git could not open it"));
+    }
+
+    Ok(patch)
 }
 
 pub fn log(root: &Path, rev: &str, limit: u32) -> io::Result<String> {
@@ -63,6 +80,7 @@ pub fn log(root: &Path, rev: &str, limit: u32) -> io::Result<String> {
         cmd.args([
             "log",
             "--no-color",
+            "--no-show-signature",
             "--date-order",
             "--format=%H%x00%P%x00%an%x00%ar%x00%D%x00%s",
         ])
@@ -78,6 +96,7 @@ pub fn show(root: &Path, sha: &str) -> io::Result<String> {
             "show",
             "-s",
             "--no-color",
+            "--no-show-signature",
             "--date=format:%a %d %b %Y %H:%M %z",
             "--format=%ad%x00%b",
         ])
@@ -187,7 +206,8 @@ pub fn apply_cached(root: &Path, patch: &str, reverse: bool) -> io::Result<()> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()?;
+        .spawn()
+        .map_err(not_found)?;
 
     child
         .stdin
@@ -216,7 +236,8 @@ where
         .stdin(Stdio::null())
         .stdout(writer.try_clone()?)
         .stderr(writer)
-        .spawn()?;
+        .spawn()
+        .map_err(not_found)?;
 
     let mut chunk = [0u8; 4096];
     let mut pending: Vec<u8> = Vec::new();
@@ -274,7 +295,10 @@ fn git<F>(root: &Path, ok: &[i32], modifier: F) -> io::Result<String>
 where
     F: FnOnce(&mut Command) -> &mut Command,
 {
-    let out = modifier(&mut git_in(root)).stdin(Stdio::null()).output()?;
+    let out = modifier(&mut git_in(root))
+        .stdin(Stdio::null())
+        .output()
+        .map_err(not_found)?;
 
     if out.status.code().is_some_and(|code| ok.contains(&code)) {
         return Ok(cmd_output(&out.stdout));
@@ -299,6 +323,13 @@ fn git_in(root: &Path) -> Command {
     cmd.arg("-C").arg(root).env("GIT_PAGER", "cat");
 
     cmd
+}
+
+fn not_found(err: io::Error) -> io::Error {
+    match err.kind() {
+        ErrorKind::NotFound => io::Error::new(ErrorKind::NotFound, "git not found"),
+        _ => err,
+    }
 }
 
 fn cmd_output(bytes: &[u8]) -> String {
@@ -368,5 +399,23 @@ mod tests {
 
         assert_eq!(status().expect("status"), "?? a.txt");
         assert!(root.join("a.txt").exists());
+    }
+
+    #[test]
+    fn new_files_are_listed_by_their_real_names() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path();
+        let sub = root.join("sub");
+
+        git(root, &[0], |cmd| cmd.args(["init", "-q"])).expect("init");
+        fs::create_dir(&sub).expect("folder");
+        fs::write(root.join("é b.txt"), "hi\n").expect("write");
+
+        assert_eq!(untracked(root).expect("ls-files"), ["é b.txt"]);
+        assert_eq!(up_to_top(&sub).expect("rev-parse"), "../");
+        assert_eq!(up_to_top(root).expect("rev-parse"), "");
+
+        assert!(untracked_diff(root, "é b.txt").is_ok());
+        assert!(untracked_diff(root, "gone.txt").is_err());
     }
 }

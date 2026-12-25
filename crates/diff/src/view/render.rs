@@ -2,6 +2,9 @@ use super::*;
 
 const NOTE_GUTTER_COLS: usize = "1234 1234 ".len();
 const SIDE_GUTTER_COLS: usize = "1234 ".len();
+const TAB_COLS: usize = 4;
+const TAB_MARK: &str = "⇥";
+const RETURN_MARK: &str = "␍";
 const THREAD_HINT: &str = " enter reply · resolve ";
 
 #[derive(Clone, Copy)]
@@ -108,7 +111,7 @@ fn hint_threads(frame: &mut Frame, view: Rect, patch: &Patch, nav: Nav, drawn: &
             .iter()
             .any(|note| note.kind != NoteKind::Pending)
     });
-    let used = x + 2 + code(&patch.lines[last]).map_or(0, |text| text.width());
+    let used = x + 2 + code(&patch.lines[last]).map_or(0, code_cols);
     let hint_cols = THREAD_HINT.width();
 
     if !has_thread || used + hint_cols + 1 > view.width as usize {
@@ -232,7 +235,7 @@ pub fn row<'a>(
         diff::Line::File(path) => vec![
             Line::styled(path.as_ref(), Style::new().fg(Color::Cyan)).add_modifier(Modifier::BOLD),
         ],
-        diff::Line::Hunk(text) => vec![Line::styled(text.as_ref(), palette::muted())],
+        diff::Line::Hunk(text) => vec![Line::styled(printable(text, 0), palette::muted())],
         diff::Line::Same { old, new, line } => wrapped(
             gutter(Some(*old), Some(*new)),
             ' ',
@@ -357,19 +360,52 @@ fn breaks(text: &str, cols: usize) -> Vec<Range<usize>> {
     let (mut start, mut used) = (0, 0);
 
     for (i, c) in text.char_indices() {
-        let width = c.width().unwrap_or(0);
-
-        if used + width > cols && used > 0 {
+        if used + char_cols(c, used) > cols && used > 0 {
             out.push(start..i);
             (start, used) = (i, 0);
         }
 
-        used += width;
+        used += char_cols(c, used);
     }
 
     out.push(start..text.len());
 
     out
+}
+
+pub fn printable(text: &str, column: usize) -> Cow<'_, str> {
+    if !text.contains(char::is_control) {
+        return Cow::Borrowed(text);
+    }
+
+    let mut out = String::with_capacity(text.len());
+    let mut used = column;
+
+    for c in text.chars() {
+        let cols = char_cols(c, used);
+
+        match c {
+            '\t' => out.extend(iter::repeat_n(' ', cols)),
+            _ if c.is_control() => continue,
+            _ => out.push(c),
+        }
+
+        used += cols;
+    }
+
+    Cow::Owned(out)
+}
+
+fn char_cols(c: char, column: usize) -> usize {
+    match c {
+        '\t' => TAB_COLS - column % TAB_COLS,
+        '\r' => RETURN_MARK.width(),
+        _ => c.width().unwrap_or(0),
+    }
+}
+
+fn code_cols(text: &str) -> usize {
+    text.chars().fold(0, |used, c| used + char_cols(c, used))
 }
 
 fn tinted(line: Line<'_>, style: Style) -> Line<'_> {
@@ -392,6 +428,10 @@ fn split<'a>(code: Code<'a, '_>, window: Range<usize>, style: Style) -> Vec<Span
         .map(|(span, _)| span.start)
         .chain(marks.iter().flat_map(|mark| [mark.start, mark.end]))
         .chain(found.iter().flat_map(|hit| [hit.start, hit.end]))
+        .chain(
+            text.match_indices(['\t', '\r'])
+                .flat_map(|(at, _)| [at, at + 1]),
+        )
         .filter(|at| window.contains(at))
         .chain([window.start, window.end])
         .collect();
@@ -399,10 +439,17 @@ fn split<'a>(code: Code<'a, '_>, window: Range<usize>, style: Style) -> Vec<Span
     cuts.sort_unstable();
     cuts.dedup();
 
+    let mut column = 0;
+
     cuts.windows(2)
         .map(|pair| {
             let (start, end) = (pair[0], pair[1]);
-            let piece = &text[start..end];
+            let mark = control_mark(&text[start..end], column);
+            let is_mark = mark.is_some();
+            let piece = mark.map_or_else(|| printable(&text[start..end], column), Cow::Owned);
+
+            column += piece.width();
+
             let style = if found.iter().any(|hit| hit.contains(&start)) {
                 Style {
                     bg: Some(palette::tints().found),
@@ -417,6 +464,10 @@ fn split<'a>(code: Code<'a, '_>, window: Range<usize>, style: Style) -> Vec<Span
                 style
             };
 
+            if is_mark {
+                return Span::styled(piece, style.fg(palette::tints().muted));
+            }
+
             match colors.iter().find(|(span, _)| span.contains(&start)) {
                 Some((_, Color::Indexed(diff::syntax::COMMENT))) => {
                     Span::styled(piece, style.fg(palette::tints().muted))
@@ -426,6 +477,18 @@ fn split<'a>(code: Code<'a, '_>, window: Range<usize>, style: Style) -> Vec<Span
             }
         })
         .collect()
+}
+
+fn control_mark(piece: &str, column: usize) -> Option<String> {
+    match piece {
+        "\t" => {
+            let cols = char_cols('\t', column);
+
+            Some(format!("{TAB_MARK:<cols$}"))
+        }
+        "\r" => Some(RETURN_MARK.to_owned()),
+        _ => None,
+    }
 }
 
 fn draw_split(
@@ -695,6 +758,50 @@ mod tests {
         );
         assert!(note_rows(&[], 22).is_empty());
         assert_eq!(row_note_rows(&[Vec::new()], Row::Wide(0), 22).len(), 0);
+    }
+
+    #[test]
+    fn tabs_reach_the_next_stop_and_wrap_with_the_line() {
+        assert_eq!(printable("\ta\tbcd\te\r", 0), "    a   bcd e");
+        assert_eq!(printable("\tx", 3), " x");
+        assert!(matches!(printable("plain", 2), Cow::Borrowed("plain")));
+
+        assert_eq!(breaks("\tab", 6).len(), 1);
+        assert_eq!(breaks("abc\td", 4), [0..4, 4..5]);
+        assert_eq!(breaks("abcd\te", 6), [0..4, 4..6]);
+        assert_eq!(breaks("\t\t", 2), [0..1, 1..2]);
+    }
+
+    #[test]
+    fn a_tab_is_marked_and_keeps_its_width_when_the_line_is_split() {
+        let code = Code {
+            text: "\tif\tx",
+            marks: &[0..1, 3..4],
+            colors: &[(1..3, Color::Blue)],
+            find: "x",
+        };
+        let shown = |window| Line::from(split(code, window, Style::new())).to_string();
+
+        assert_eq!(shown(0..5), "⇥   if⇥ x");
+        assert_eq!(shown(3..5), "⇥   x");
+    }
+
+    #[test]
+    fn a_carriage_return_is_marked_and_takes_a_column() {
+        let code = Code {
+            text: "ab\r",
+            marks: &[],
+            colors: &[],
+            find: "",
+        };
+
+        assert_eq!(
+            Line::from(split(code, 0..3, Style::new())).to_string(),
+            "ab␍"
+        );
+        assert_eq!(code_cols("\tab\r"), 7);
+        assert_eq!(breaks("ab\r", 2), [0..2, 2..3]);
+        assert_eq!(printable("ab\r", 0), "ab");
     }
 
     fn noted_patch() -> (Patch, [usize; 3]) {
