@@ -6,7 +6,9 @@ use ratatui::{
     text::{Line, Span},
 };
 
-use crate::markdown::Block;
+use crate::markdown::{Block, Content, Lead};
+
+const BAR: &str = "▎ ";
 
 #[derive(Debug)]
 pub struct Row {
@@ -26,27 +28,79 @@ pub fn rows(blocks: &[Block], cols: usize) -> Vec<Row> {
 
     let mut out = Vec::new();
 
-    for (block, content) in blocks.iter().enumerate() {
-        let lines = match content {
-            Block::Heading { level, text } => heading(*level, text, cols),
-            Block::Paragraph(text) => wrap(text, cols),
-            Block::Rule => vec![rule(cols)],
-            Block::Source(source) => source_lines(source, cols),
-        };
+    for (index, block) in blocks.iter().enumerate() {
+        let hidden = hidden_leads(&block.lead, cols);
+        let lead = &block.lead[hidden..];
+
+        let lead_cols: usize = lead.iter().map(cols_of).sum();
+        let lines = content_lines(&block.content, cols - lead_cols);
 
         assert!(!lines.is_empty());
 
-        out.extend(lines.into_iter().map(|line| Row { block, line }));
+        out.extend(lines.into_iter().enumerate().map(|(nth, line)| Row {
+            block: index,
+            line: with_lead(lead, nth == 0, line),
+        }));
 
-        if block + 1 < blocks.len() {
+        if let Some(depth) = block.gap
+            && index + 1 < blocks.len()
+        {
+            let lead = &block.lead[hidden.min(depth)..depth];
+
             out.push(Row {
-                block,
-                line: Line::default(),
+                block: index,
+                line: with_lead(lead, false, Line::default()),
             });
         }
     }
 
     out
+}
+
+fn hidden_leads(leads: &[Lead], cols: usize) -> usize {
+    let mut used = 0;
+
+    for (index, lead) in leads.iter().enumerate().rev() {
+        used += cols_of(lead);
+
+        if used > cols / 2 {
+            return index + 1;
+        }
+    }
+
+    0
+}
+
+fn cols_of(lead: &Lead) -> usize {
+    match lead {
+        Lead::Bar => text::text_cols(BAR),
+        Lead::Mark(mark) => text::text_cols(mark),
+        Lead::Space(count) => *count,
+    }
+}
+
+fn with_lead(leads: &[Lead], is_first: bool, line: Line<'static>) -> Line<'static> {
+    let mut spans: Vec<Span> = leads
+        .iter()
+        .map(|lead| match lead {
+            Lead::Bar => Span::styled(BAR, theme::rule()),
+            Lead::Mark(mark) if is_first => Span::styled(mark.clone(), theme::muted()),
+            Lead::Mark(_) | Lead::Space(_) => Span::raw(" ".repeat(cols_of(lead))),
+        })
+        .collect();
+
+    spans.extend(line.spans);
+
+    Line::from(spans)
+}
+
+fn content_lines(content: &Content, cols: usize) -> Vec<Line<'static>> {
+    match content {
+        Content::Heading { level, text } => heading(*level, text, cols),
+        Content::Paragraph(text) => wrap(text, cols),
+        Content::Rule => vec![rule(cols)],
+        Content::Source(source) => source_lines(source, cols),
+    }
 }
 
 fn heading(level: HeadingLevel, text: &[Span<'static>], cols: usize) -> Vec<Line<'static>> {
@@ -77,7 +131,7 @@ fn heading(level: HeadingLevel, text: &[Span<'static>], cols: usize) -> Vec<Line
 }
 
 fn rule(cols: usize) -> Line<'static> {
-    Line::styled("─".repeat(cols), theme::rule())
+    Line::from(Span::styled("─".repeat(cols), theme::rule()))
 }
 
 fn source_lines(source: &str, cols: usize) -> Vec<Line<'static>> {
@@ -247,9 +301,54 @@ mod tests {
     #[test]
     fn blocks_are_apart_and_source_keeps_its_lines() {
         assert_eq!(
-            shown("# a\n\n- b\n\n  c\n\n***", 3),
-            ["a", "───", "", "- b", "", "  c", "", "───"]
+            shown("# a\n\n<p>\n  b\n</p>\n\n***", 4),
+            ["a", "────", "", "<p>", "  b", "</p>", "", "────"]
         );
+    }
+
+    #[test]
+    fn list_items_line_up_and_only_loose_ones_are_apart() {
+        let tight = "9. one two three\n10. b\n    - [x] c d\n    - [ ] e\n    -\n\nend";
+        let expected = [
+            "9. one two",
+            "   three",
+            "10. b",
+            "    ☑ c d",
+            "    ☐ e",
+            "    • ",
+            "",
+            "end",
+        ];
+        assert_eq!(shown(tight, 12), expected);
+
+        let loose = "- a\n\n  b\n  - c\n\n- [x] d\n\nend";
+        let expected = ["• a", "  ", "  b", "  ", "  • c", "", "☑ d", "", "end"];
+        assert_eq!(shown(loose, 9), expected);
+    }
+
+    #[test]
+    fn quotes_have_a_bar_that_ends_with_them() {
+        let source = "> one two\n>\n> - a\n> > b\n\n> [!TIP]\n> c";
+        let expected = [
+            "▎ one",
+            "▎ two",
+            "▎ ",
+            "▎ • a",
+            "▎ ",
+            "▎ ▎ b",
+            "",
+            "▎ Tip",
+            "▎ c",
+        ];
+
+        assert_eq!(shown(source, 8), expected);
+    }
+
+    #[test]
+    fn a_narrow_pane_keeps_room_for_the_text() {
+        assert_eq!(shown("> > > abc", 4), ["▎ ab", "▎ c"]);
+        assert_eq!(shown("- a\n  - [x] b", 7), ["• a", "☑ b"]);
+        assert_eq!(shown("- abc", 1), ["a", "b", "c"]);
     }
 
     #[test]
