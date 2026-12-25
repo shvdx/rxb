@@ -1,0 +1,160 @@
+use pulldown_cmark::Alignment;
+use ratatui::{
+    style::Stylize,
+    text::{Line, Span},
+};
+
+use crate::rows::wrap;
+
+const COLUMN_GAP: usize = 2;
+const COLUMN_COLS_MIN: usize = 4;
+
+pub type Cell = Vec<Span<'static>>;
+
+#[derive(Debug, PartialEq)]
+pub struct Table {
+    pub aligns: Vec<Alignment>,
+    pub rows: Vec<Vec<Cell>>,
+    pub source: String,
+}
+
+impl Table {
+    pub fn lines(&self, cols: usize) -> Option<Vec<Line<'static>>> {
+        let widths = self.widths(cols)?;
+        let (head, body) = self.rows.split_first()?;
+
+        let head: Vec<Cell> = head
+            .iter()
+            .map(|cell| cell.iter().cloned().map(Stylize::bold).collect())
+            .collect();
+
+        let mut out = self.row_lines(&head, &widths);
+        out.push(rule(&widths));
+        out.extend(body.iter().flat_map(|row| self.row_lines(row, &widths)));
+
+        Some(out)
+    }
+
+    fn widths(&self, cols: usize) -> Option<Vec<usize>> {
+        let gaps = self.aligns.len().checked_sub(1)? * COLUMN_GAP;
+        let room = cols.checked_sub(gaps)?;
+
+        let mut widths = vec![1; self.aligns.len()];
+
+        for row in &self.rows {
+            for (width, cell) in widths.iter_mut().zip(row) {
+                *width = cols_of(cell).max(*width);
+            }
+        }
+
+        let widest = (1..=room).rev().find(|&widest| {
+            let used: usize = widths.iter().map(|width| widest.min(*width)).sum();
+            used <= room
+        })?;
+
+        let is_cut = widths.iter().any(|&width| width > widest);
+
+        if is_cut && widest < COLUMN_COLS_MIN {
+            return None;
+        }
+
+        Some(widths.iter().map(|width| widest.min(*width)).collect())
+    }
+
+    fn row_lines(&self, row: &[Cell], widths: &[usize]) -> Vec<Line<'static>> {
+        let cells: Vec<Vec<Line>> = row
+            .iter()
+            .zip(widths)
+            .map(|(cell, &width)| wrap(cell, width))
+            .collect();
+        let height = cells.iter().map(Vec::len).max().unwrap_or(1);
+
+        (0..height)
+            .map(|nth| {
+                let mut spans = Vec::new();
+                let mut blank = 0;
+
+                for ((lines, width), align) in cells.iter().zip(widths).zip(&self.aligns) {
+                    let line = lines.get(nth).map_or(&[][..], |line| &line.spans);
+                    let free = width.saturating_sub(cols_of(line));
+
+                    let left = match align {
+                        Alignment::Right => free,
+                        Alignment::Center => free / 2,
+                        Alignment::Left | Alignment::None => 0,
+                    };
+
+                    spans.push(Span::raw(" ".repeat(blank + left)));
+                    spans.extend_from_slice(line);
+
+                    blank = free - left + COLUMN_GAP;
+                }
+
+                Line::from(spans)
+            })
+            .collect()
+    }
+}
+
+fn cols_of(spans: &[Span]) -> usize {
+    spans
+        .iter()
+        .map(|span| text::text_cols(&span.content))
+        .sum()
+}
+
+fn rule(widths: &[usize]) -> Line<'static> {
+    let parts: Vec<String> = widths.iter().map(|width| "─".repeat(*width)).collect();
+
+    Line::from(Span::styled(
+        parts.join(&" ".repeat(COLUMN_GAP)),
+        theme::rule(),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{markdown::blocks, rows::rows};
+
+    fn shown(source: &str, cols: usize) -> Vec<String> {
+        rows(&blocks(source), cols)
+            .iter()
+            .map(|row| row.line.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn columns_line_up_and_follow_their_alignment() {
+        let source = "| a | b | c |\n|---|:-:|--:|\n| one | ❤️ | 漢字 |\n| x | `y` **zz** | \\| |";
+        let expected = [
+            "a     b       c",
+            "───  ────  ────",
+            "one   ❤️   漢字",
+            "x    y zz     |",
+        ];
+
+        assert_eq!(shown(source, 40), expected);
+    }
+
+    #[test]
+    fn the_widest_columns_shrink_and_their_cells_wrap() {
+        let source = "| id | text |\n|---|---|\n| 1 | one two three |\n| 2 | four |";
+        let expected = [
+            "id  text",
+            "──  ───────",
+            "1   one two",
+            "    three",
+            "2   four",
+        ];
+
+        assert_eq!(shown(source, 11), expected);
+    }
+
+    #[test]
+    fn a_table_without_room_shows_its_source() {
+        let source = "| a | b | c |\n|---|---|---|\n| one | twotwo | threes |";
+
+        assert_eq!(shown(source, 9).concat(), source.replace('\n', ""));
+        assert_eq!(shown("|a|\n|-|\n|b|", 1), ["a", "─", "b"]);
+    }
+}

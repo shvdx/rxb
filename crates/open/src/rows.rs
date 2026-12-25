@@ -99,6 +99,9 @@ fn content_lines(content: &Content, cols: usize) -> Vec<Line<'static>> {
         Content::Heading { level, text } => heading(*level, text, cols),
         Content::Paragraph(text) => wrap(text, cols),
         Content::Code { language, lines } => code(language, lines, cols),
+        Content::Table(table) => table
+            .lines(cols)
+            .unwrap_or_else(|| source_lines(&table.source, cols)),
         Content::Rule => vec![rule(cols)],
         Content::Source(source) => source_lines(source, cols),
     }
@@ -177,7 +180,7 @@ fn source_lines(source: &str, cols: usize) -> Vec<Line<'static>> {
         .collect()
 }
 
-fn wrap(spans: &[Span<'static>], cols: usize) -> Vec<Line<'static>> {
+pub fn wrap(spans: &[Span<'static>], cols: usize) -> Vec<Line<'static>> {
     let text: String = spans.iter().map(|span| span.content.as_ref()).collect();
 
     cut(spans, &word_rows(&text, cols))

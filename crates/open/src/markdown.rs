@@ -8,7 +8,10 @@ use ratatui::{
     text::Span,
 };
 
-use crate::code;
+use crate::{
+    code,
+    table::{Cell, Table},
+};
 
 const CODE_INDENT: usize = 2;
 const CODE_COLORED_MAX: usize = 256 * 1024;
@@ -42,6 +45,7 @@ pub enum Content {
         language: String,
         lines: Vec<Vec<Span<'static>>>,
     },
+    Table(Table),
     Rule,
     Source(String),
 }
@@ -93,6 +97,11 @@ pub fn blocks(source: &str) -> Vec<Block> {
             Event::Start(Tag::CodeBlock(kind)) => {
                 page.add_code(&kind, &inner_text(&mut events));
             }
+            Event::Start(Tag::Table(aligns)) => page.add(Content::Table(Table {
+                aligns,
+                rows: table_rows(&mut events),
+                source: source[range].trim_end().to_owned(),
+            })),
             Event::Start(Tag::HtmlBlock) => {
                 let html = inner_text(&mut events);
                 page.add(Content::Source(html.trim_end().to_owned()));
@@ -276,6 +285,24 @@ fn inner_text(events: &mut Events) -> String {
     out
 }
 
+fn table_rows(events: &mut Events) -> Vec<Vec<Cell>> {
+    let mut rows: Vec<Vec<Cell>> = Vec::new();
+
+    while let Some((event, _)) = events.next() {
+        match event {
+            Event::Start(Tag::TableHead | Tag::TableRow) => rows.push(Vec::new()),
+            Event::Start(Tag::TableCell) => {
+                let row = rows.last_mut().expect("a cell is in a row");
+                row.push(spans(events));
+            }
+            Event::End(TagEnd::Table) => break,
+            _ => {}
+        }
+    }
+
+    rows
+}
+
 fn spans(events: &mut Events) -> Vec<Span<'static>> {
     let mut out = Vec::new();
     let mut styles = vec![Style::new()];
@@ -344,6 +371,8 @@ fn clean(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use pulldown_cmark::Alignment;
+
     use super::*;
 
     fn apart(content: Content) -> Block {
@@ -357,7 +386,7 @@ mod tests {
     #[test]
     fn a_file_becomes_blocks_and_nothing_is_lost() {
         let source = "# `rxb`\n\nOne **two\nthree** [four](u)  \nfive\n\n---\n\n\
-                      <p>\n  <br>\n</p>\n\n| a |\n|---|\n| b |\n";
+                      <p>\n  <br>\n</p>\n\n| a |\n|:-:|\n| b |\n";
 
         let expected = [
             Content::Heading {
@@ -376,7 +405,11 @@ mod tests {
             ]),
             Content::Rule,
             Content::Source("<p>\n  <br>\n</p>".into()),
-            Content::Source("| a |\n|---|\n| b |".into()),
+            Content::Table(Table {
+                aligns: vec![Alignment::Center],
+                rows: vec![vec![vec!["a".into()]], vec![vec!["b".into()]]],
+                source: "| a |\n|:-:|\n| b |".into(),
+            }),
         ];
 
         assert_eq!(blocks(source), expected.map(apart));

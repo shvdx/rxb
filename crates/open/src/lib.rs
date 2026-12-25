@@ -7,6 +7,7 @@ use std::{
 mod code;
 mod markdown;
 mod rows;
+mod table;
 mod view;
 
 const FILE_SIZE_MAX: u64 = 16 * 1024 * 1024;
