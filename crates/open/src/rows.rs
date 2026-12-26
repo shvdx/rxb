@@ -164,17 +164,19 @@ pub fn block_rows(
     if let Some(depth) = blocks[next - 1].gap
         && next < blocks.len()
     {
-        let lead = &block.lead[hidden.min(depth)..depth];
-
-        out.push(Row {
-            block: index,
-            lead: lead.len(),
-            line: with_lead(lead, false, Line::default()),
-            ..Row::default()
-        });
+        out.push(gap_row(index, &block.lead[hidden.min(depth)..depth]));
     }
 
     out
+}
+
+fn gap_row(block: usize, lead: &[Lead]) -> Row {
+    Row {
+        block,
+        lead: lead.len(),
+        line: with_lead(lead, false, Line::default()),
+        ..Row::default()
+    }
 }
 
 fn centering(content: &Content, parts: &[Part], cols: usize) -> Vec<usize> {
@@ -325,6 +327,9 @@ fn content_parts(
         Content::Table(table) => table
             .parts(room, album)
             .unwrap_or_else(|| source_parts(&table.source, cols)),
+        Content::Facts(facts) => facts
+            .parts(room, album)
+            .unwrap_or_else(|| source_parts(&facts.source, cols)),
         Content::Pictures(pictures) => shelf_parts(pictures, room, album),
         Content::Strip(pictures) => strip_parts(pictures, strip_start, room, album),
         Content::Rule => vec![rule(cols, theme::rule())],

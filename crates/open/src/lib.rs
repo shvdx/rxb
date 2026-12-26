@@ -7,6 +7,7 @@ use std::{
 mod album;
 mod code;
 mod diagram;
+mod facts;
 mod find;
 mod folds;
 mod frame;

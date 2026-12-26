@@ -5,6 +5,7 @@ use ratatui::{style::Stylize, text::Span};
 
 use crate::{
     code,
+    facts::Facts,
     inline::{Inline, Part, Text, clean},
     picture::Picture,
     table::Table,
@@ -52,6 +53,7 @@ pub enum Content {
     Code(Code),
     Diagram(String),
     Table(Table),
+    Facts(Facts),
     Pictures(Vec<Picture>),
     Strip(Vec<Picture>),
     Rule,

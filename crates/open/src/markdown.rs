@@ -6,6 +6,7 @@ use pulldown_cmark::{
 use ratatui::style::Style;
 
 use crate::{
+    facts::Facts,
     html::tokens,
     html_blocks::add_html,
     inline::Inline,
@@ -66,9 +67,9 @@ pub fn blocks(source: &str) -> Vec<Block> {
                 }
             }
             Event::Start(Tag::HtmlBlock) => add_html(&mut page, &inner_text(&mut events)),
-            Event::Start(_) => {
+            Event::Start(tag) => {
                 inner_text(&mut events);
-                page.add(Content::Source(source[range].trim_end().to_owned()));
+                page.add(unread(&tag, source[range].trim_end()));
             }
             Event::End(TagEnd::List(_)) => page.end(Element::List, Origin::Markdown),
             Event::End(TagEnd::Item) => page.end(Element::Item, Origin::Markdown),
@@ -80,6 +81,15 @@ pub fn blocks(source: &str) -> Vec<Block> {
     }
 
     page.finish()
+}
+
+fn unread(tag: &Tag, source: &str) -> Content {
+    let facts = match tag {
+        Tag::MetadataBlock(_) => Facts::read(source),
+        _ => None,
+    };
+
+    facts.map_or_else(|| Content::Source(source.to_owned()), Content::Facts)
 }
 
 fn options() -> Options {
