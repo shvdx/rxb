@@ -5,6 +5,7 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     process,
+    str::FromStr,
     sync::{Arc, OnceLock, mpsc},
     thread,
 };
@@ -83,9 +84,55 @@ enum Feed {
     Done(io::Result<process::ExitStatus>),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrTarget {
-    pub number: u32,
-    pub repo: Option<String>,
+    number: u32,
+    repo: Option<String>,
+}
+
+impl PrTarget {
+    pub fn with_repo(self, repo: Option<String>) -> io::Result<PrTarget> {
+        if self.repo.is_some() && repo.is_some() {
+            return Err(io::Error::other("the link already names the repository"));
+        }
+
+        Ok(PrTarget {
+            repo: self.repo.or(repo),
+            ..self
+        })
+    }
+}
+
+impl FromStr for PrTarget {
+    type Err = &'static str;
+
+    fn from_str(text: &str) -> Result<PrTarget, Self::Err> {
+        if let Ok(number) = text.parse() {
+            return Ok(PrTarget { number, repo: None });
+        }
+
+        linked_pr(text).ok_or("expected a number or a link to a pull request")
+    }
+}
+
+fn linked_pr(link: &str) -> Option<PrTarget> {
+    let address = link
+        .strip_prefix("https://")
+        .or_else(|| link.strip_prefix("http://"))?;
+    let path = address.split(['?', '#']).next()?;
+    let parts: Vec<&str> = path.split('/').collect();
+
+    let [host, owner, repo, "pull", number, ..] = parts[..] else {
+        return None;
+    };
+
+    let repo = format!("{host}/{owner}/{repo}");
+    let number = number.parse().ok()?;
+
+    is_repo_name(&repo).then_some(PrTarget {
+        number,
+        repo: Some(repo),
+    })
 }
 
 struct Job {
@@ -979,6 +1026,55 @@ fn hunk_body(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pull_request_opens_by_number_or_link() {
+        let target = |number, repo: Option<&str>| {
+            Ok(PrTarget {
+                number,
+                repo: repo.map(str::to_owned),
+            })
+        };
+
+        assert_eq!("12".parse(), target(12, None));
+
+        let linked = target(12, Some("github.com/o/r.js"));
+
+        for link in [
+            "https://github.com/o/r.js/pull/12",
+            "http://github.com/o/r.js/pull/12/",
+            "https://github.com/o/r.js/pull/12/files?w=1#diff-a/b",
+            "https://github.com/o/r.js/pull/12#discussion_r5",
+        ] {
+            assert_eq!(link.parse(), linked, "{link}");
+        }
+
+        for text in [
+            "",
+            "-1",
+            "x",
+            "o/r/pull/12",
+            "https://github.com/o/r",
+            "https://github.com/o/r/pull/",
+            "https://github.com/o/r/pull/x",
+            "https://github.com/o/r/issues/12",
+            "https://github.com//r/pull/12",
+            "https://me@github.com/o/r/pull/12",
+        ] {
+            assert!(text.parse::<PrTarget>().is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_link_takes_no_second_repository() {
+        let number: PrTarget = "12".parse().unwrap();
+        let link: PrTarget = "https://github.com/o/r/pull/12".parse().unwrap();
+        let other = || Some("a/b".to_owned());
+
+        assert_eq!(number.with_repo(other()).unwrap().repo, other());
+        assert_eq!(link.clone().with_repo(None).unwrap(), link);
+        assert!(link.with_repo(other()).is_err());
+    }
 
     #[test]
     fn remote_branch_switches_to_existing_local_or_tracks() {

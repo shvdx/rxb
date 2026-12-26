@@ -56,7 +56,16 @@ enum Commands {
 
 #[derive(Debug, Subcommand)]
 enum DiffOpen {
-    Pr { number: u32, repo: Option<String> },
+    #[command(about = "Open a pull request")]
+    Pr {
+        #[arg(
+            value_name = "NUMBER|LINK",
+            help = "Like 12 or https://github.com/owner/repo/pull/12"
+        )]
+        target: diff::PrTarget,
+        #[arg(help = "Like owner/repo, when the number is from another repository")]
+        repo: Option<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -80,9 +89,11 @@ fn main() {
             Ok(())
         }
         Commands::Diff { tab, open } => {
-            let pr = open.map(|DiffOpen::Pr { number, repo }| diff::PrTarget { number, repo });
+            let pr = open
+                .map(|DiffOpen::Pr { target, repo }| target.with_repo(repo))
+                .transpose();
 
-            diff::diff(tab, pr)
+            pr.and_then(|pr| diff::diff(tab, pr))
         }
         Commands::Open { file, split } => open::run(&file, split),
         Commands::Sim { cmd } => sim::run(cmd),
