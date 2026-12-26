@@ -44,14 +44,12 @@ impl View {
         After::Nothing
     }
 
-    fn row_at(&self, pointer: Position) -> Option<usize> {
-        if !self.column.contains(pointer) {
-            return None;
+    fn wheel(&mut self, is_down: bool) {
+        match (&mut self.help, is_down) {
+            (Some(top), true) => *top += WHEEL_ROWS,
+            (Some(top), false) => *top = top.saturating_sub(WHEEL_ROWS),
+            (None, is_down) => self.scroll(is_down, WHEEL_ROWS),
         }
-
-        let row = self.top + usize::from(pointer.y - self.column.y);
-
-        (row < self.listing.rows.len()).then_some(row)
     }
 
     fn open_at(&mut self, pointer: Position) -> Go {
@@ -65,17 +63,14 @@ impl View {
         address.map_or(Go::Nowhere, Go::Browse)
     }
 
-    fn spot_at(&self, pointer: Position) -> Option<Spot> {
-        let last = self.listing.rows.len().checked_sub(1)?;
-        let below = pointer.y.saturating_sub(self.column.y);
+    fn row_at(&self, pointer: Position) -> Option<usize> {
+        if !self.column.contains(pointer) {
+            return None;
+        }
 
-        let shown = usize::from(below).min(self.height() - 1);
-        let col = pointer.x.saturating_sub(self.column.x);
+        let row = self.top + usize::from(pointer.y - self.column.y);
 
-        Some(Spot {
-            row: (self.top + shown).min(last),
-            col: col.into(),
-        })
+        (row < self.listing.rows.len()).then_some(row)
     }
 
     fn press(&mut self, pointer: Position) {
@@ -87,6 +82,19 @@ impl View {
             spot,
             scrolled_at: Instant::now(),
         });
+    }
+
+    fn spot_at(&self, pointer: Position) -> Option<Spot> {
+        let last = self.listing.rows.len().checked_sub(1)?;
+        let below = pointer.y.saturating_sub(self.column.y);
+
+        let shown = usize::from(below).min(self.height() - 1);
+        let col = pointer.x.saturating_sub(self.column.x);
+
+        Some(Spot {
+            row: (self.top + shown).min(last),
+            col: col.into(),
+        })
     }
 
     fn drag(&mut self, pointer: Position) {
@@ -136,14 +144,6 @@ impl View {
         if let Some(row) = self.row_at(pointer) {
             self.go_to(row);
             self.toggle();
-        }
-    }
-
-    fn wheel(&mut self, is_down: bool) {
-        match (&mut self.help, is_down) {
-            (Some(top), true) => *top += WHEEL_ROWS,
-            (Some(top), false) => *top = top.saturating_sub(WHEEL_ROWS),
-            (None, is_down) => self.scroll(is_down, WHEEL_ROWS),
         }
     }
 

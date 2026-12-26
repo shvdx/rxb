@@ -147,55 +147,6 @@ impl Find {
     }
 }
 
-pub fn query_title(
-    sign: &str,
-    query: &str,
-    is_typing: bool,
-    (nth, count): (usize, usize),
-    cols: usize,
-) -> Option<Line<'static>> {
-    if query.is_empty() && !is_typing {
-        return None;
-    }
-
-    let caret = if is_typing { "▏" } else { "" };
-    let place = match count {
-        _ if query.is_empty() => String::new(),
-        0 => "  no match".to_owned(),
-        count => format!("  {nth}/{count}"),
-    };
-
-    let around = text::text_cols(&format!(" {sign}{caret}{place} "));
-    let query = end_of(query, cols.saturating_sub(around));
-    let style = Style::new().fg(Color::Reset);
-
-    let line = Line::from(vec![
-        Span::styled(format!(" {sign}"), style),
-        Span::styled(query.to_owned(), style.bold()),
-        Span::styled(format!("{caret}{place} "), style),
-    ]);
-
-    Some(line.right_aligned())
-}
-
-pub fn lit_style(style: Style, is_current: bool) -> Style {
-    let tints = theme::tints();
-
-    if !is_current {
-        return style.bg(tints.found);
-    }
-
-    let [_, (yellow, text), ..] = tints.tab_bands;
-
-    style.bg(yellow).fg(text)
-}
-
-pub fn matches(text: &str, query: &str) -> Vec<Range<usize>> {
-    let found = text::matches(text, query).into_iter();
-
-    found.map(|range| whole_symbols(text, range)).collect()
-}
-
 pub fn add_to(query: &mut String, text: &str) {
     for letter in text.chars() {
         if query.len() + letter.len_utf8() > QUERY_SIZE_MAX {
@@ -204,14 +155,6 @@ pub fn add_to(query: &mut String, text: &str) {
 
         query.push(if letter.is_control() { ' ' } else { letter });
     }
-}
-
-fn end_of(text: &str, cols: usize) -> &str {
-    let mut starts = text.char_indices().map(|(at, _)| at);
-
-    starts
-        .find(|&at| text::text_cols(&text[at..]) <= cols)
-        .map_or("", |at| &text[at..])
 }
 
 fn marks(rows: &[Row], query: &str) -> Vec<Mark> {
@@ -281,6 +224,12 @@ fn add_marks(
     }
 }
 
+pub fn matches(text: &str, query: &str) -> Vec<Range<usize>> {
+    let found = text::matches(text, query).into_iter();
+
+    found.map(|range| whole_symbols(text, range)).collect()
+}
+
 fn whole_symbols(text: &str, range: Range<usize>) -> Range<usize> {
     let cursor = |at| GraphemeCursor::new(at, text.len(), true);
     let is_inside = |at| cursor(at).is_boundary(text, 0) == Ok(false);
@@ -297,6 +246,57 @@ fn whole_symbols(text: &str, range: Range<usize>) -> Range<usize> {
     };
 
     start.ok().flatten().unwrap_or(range.start)..end.ok().flatten().unwrap_or(range.end)
+}
+
+pub fn lit_style(style: Style, is_current: bool) -> Style {
+    let tints = theme::tints();
+
+    if !is_current {
+        return style.bg(tints.found);
+    }
+
+    let [_, (yellow, text), ..] = tints.tab_bands;
+
+    style.bg(yellow).fg(text)
+}
+
+pub fn query_title(
+    sign: &str,
+    query: &str,
+    is_typing: bool,
+    (nth, count): (usize, usize),
+    cols: usize,
+) -> Option<Line<'static>> {
+    if query.is_empty() && !is_typing {
+        return None;
+    }
+
+    let caret = if is_typing { "▏" } else { "" };
+    let place = match count {
+        _ if query.is_empty() => String::new(),
+        0 => "  no match".to_owned(),
+        count => format!("  {nth}/{count}"),
+    };
+
+    let around = text::text_cols(&format!(" {sign}{caret}{place} "));
+    let query = end_of(query, cols.saturating_sub(around));
+    let style = Style::new().fg(Color::Reset);
+
+    let line = Line::from(vec![
+        Span::styled(format!(" {sign}"), style),
+        Span::styled(query.to_owned(), style.bold()),
+        Span::styled(format!("{caret}{place} "), style),
+    ]);
+
+    Some(line.right_aligned())
+}
+
+fn end_of(text: &str, cols: usize) -> &str {
+    let mut starts = text.char_indices().map(|(at, _)| at);
+
+    starts
+        .find(|&at| text::text_cols(&text[at..]) <= cols)
+        .map_or("", |at| &text[at..])
 }
 
 #[cfg(test)]

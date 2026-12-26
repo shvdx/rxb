@@ -68,6 +68,62 @@ impl Mistake {
 }
 
 impl Reader<'_> {
+    fn next_byte(&mut self) -> Result<Option<u8>, Mistake> {
+        loop {
+            match self.bytes.get(self.at) {
+                Some(b' ' | b'\t' | b'\n' | b'\r') => self.at += 1,
+                Some(b'/') => self.comment()?,
+                byte => return Ok(byte.copied()),
+            }
+        }
+    }
+
+    fn comment(&mut self) -> Result<(), Mistake> {
+        let start = self.at;
+        let rest = &self.source[start..];
+
+        let length = if rest.starts_with("//") {
+            rest.find('\n').unwrap_or(rest.len())
+        } else if let Some(inner) = rest.strip_prefix("/*") {
+            let end = inner.find("*/").ok_or(Mistake {
+                at: start,
+                what: "this comment is never closed",
+            })?;
+
+            end + "/**/".len()
+        } else {
+            return Err(self.mistake("a value is missing here"));
+        };
+
+        self.at += length;
+        let comment = &self.source[start..self.at];
+
+        let is_beside = self
+            .row_end
+            .is_some_and(|end| !self.source[end..self.at].contains('\n'));
+
+        if is_beside {
+            self.add(Kind::Remark, 0..0, trimmed(comment, start));
+            self.row_end = Some(self.at);
+
+            return Ok(());
+        }
+
+        self.row_end = None;
+        let mut line_start = start;
+
+        for line in comment.split('\n') {
+            let bytes = trimmed(line, line_start);
+            line_start += line.len() + 1;
+
+            if !bytes.is_empty() {
+                self.add(Kind::Comment, 0..0, bytes);
+            }
+        }
+
+        Ok(())
+    }
+
     fn step(&mut self, byte: u8) -> Result<(), Mistake> {
         if matches!(byte, b'}' | b']') {
             return self.close(byte);
@@ -91,6 +147,35 @@ impl Reader<'_> {
         let key = if is_in_object { self.key()? } else { 0..0 };
 
         self.value(key)
+    }
+
+    fn close(&mut self, byte: u8) -> Result<(), Mistake> {
+        let Some(&block) = self.open.last() else {
+            return Err(self.mistake("this closes nothing"));
+        };
+
+        let count = index_of(self.nodes.len());
+        let node = &mut self.nodes[block as usize];
+
+        let expected = if node.kind == Kind::Object {
+            b'}'
+        } else {
+            b']'
+        };
+
+        if byte != expected {
+            return Err(self.mistake("this closes another kind of block"));
+        }
+
+        self.at += 1;
+        node.value.end = index_of(self.at);
+        node.end = count;
+
+        self.open.pop();
+        self.needs_comma = !self.open.is_empty();
+        self.row_end = Some(self.at);
+
+        Ok(())
     }
 
     fn key(&mut self) -> Result<Range<usize>, Mistake> {
@@ -148,119 +233,6 @@ impl Reader<'_> {
         }
 
         self.needs_comma = !kind.is_block() && !self.open.is_empty();
-
-        Ok(())
-    }
-
-    fn close(&mut self, byte: u8) -> Result<(), Mistake> {
-        let Some(&block) = self.open.last() else {
-            return Err(self.mistake("this closes nothing"));
-        };
-
-        let count = index_of(self.nodes.len());
-        let node = &mut self.nodes[block as usize];
-
-        let expected = if node.kind == Kind::Object {
-            b'}'
-        } else {
-            b']'
-        };
-
-        if byte != expected {
-            return Err(self.mistake("this closes another kind of block"));
-        }
-
-        self.at += 1;
-        node.value.end = index_of(self.at);
-        node.end = count;
-
-        self.open.pop();
-        self.needs_comma = !self.open.is_empty();
-        self.row_end = Some(self.at);
-
-        Ok(())
-    }
-
-    fn add(&mut self, kind: Kind, key: Range<usize>, value: Range<usize>) {
-        let parent = self.open.last().copied();
-        let count = match parent {
-            Some(parent) => &mut self.nodes[parent as usize].count,
-            None => &mut self.roots,
-        };
-
-        let nth = *count;
-        *count += u32::from(!kind.is_comment());
-
-        let depth = u16::try_from(self.open.len()).expect("the depth has a limit");
-        let end = index_of(self.nodes.len() + 1);
-
-        self.nodes.push(Node {
-            kind,
-            depth,
-
-            key: index_of(key.start)..index_of(key.end),
-            value: index_of(value.start)..index_of(value.end),
-
-            parent,
-            end,
-
-            nth,
-            count: 0,
-        });
-    }
-
-    fn next_byte(&mut self) -> Result<Option<u8>, Mistake> {
-        loop {
-            match self.bytes.get(self.at) {
-                Some(b' ' | b'\t' | b'\n' | b'\r') => self.at += 1,
-                Some(b'/') => self.comment()?,
-                byte => return Ok(byte.copied()),
-            }
-        }
-    }
-
-    fn comment(&mut self) -> Result<(), Mistake> {
-        let start = self.at;
-        let rest = &self.source[start..];
-
-        let length = if rest.starts_with("//") {
-            rest.find('\n').unwrap_or(rest.len())
-        } else if let Some(inner) = rest.strip_prefix("/*") {
-            let end = inner.find("*/").ok_or(Mistake {
-                at: start,
-                what: "this comment is never closed",
-            })?;
-
-            end + "/**/".len()
-        } else {
-            return Err(self.mistake("a value is missing here"));
-        };
-
-        self.at += length;
-        let comment = &self.source[start..self.at];
-
-        let is_beside = self
-            .row_end
-            .is_some_and(|end| !self.source[end..self.at].contains('\n'));
-
-        if is_beside {
-            self.add(Kind::Remark, 0..0, trimmed(comment, start));
-            self.row_end = Some(self.at);
-
-            return Ok(());
-        }
-
-        self.row_end = None;
-        let mut line_start = start;
-
-        for line in comment.split('\n') {
-            let bytes = trimmed(line, line_start);
-            line_start += line.len() + 1;
-
-            if !bytes.is_empty() {
-                self.add(Kind::Comment, 0..0, bytes);
-            }
-        }
 
         Ok(())
     }
@@ -375,6 +347,34 @@ impl Reader<'_> {
         self.bytes
             .get(self.at)
             .is_none_or(|byte| b" \t\r\n,:]}[{/\"".contains(byte))
+    }
+
+    fn add(&mut self, kind: Kind, key: Range<usize>, value: Range<usize>) {
+        let parent = self.open.last().copied();
+        let count = match parent {
+            Some(parent) => &mut self.nodes[parent as usize].count,
+            None => &mut self.roots,
+        };
+
+        let nth = *count;
+        *count += u32::from(!kind.is_comment());
+
+        let depth = u16::try_from(self.open.len()).expect("the depth has a limit");
+        let end = index_of(self.nodes.len() + 1);
+
+        self.nodes.push(Node {
+            kind,
+            depth,
+
+            key: index_of(key.start)..index_of(key.end),
+            value: index_of(value.start)..index_of(value.end),
+
+            parent,
+            end,
+
+            nth,
+            count: 0,
+        });
     }
 
     fn mistake(&self, what: &'static str) -> Mistake {

@@ -16,7 +16,7 @@ use ratatui::{
 use crate::{
     Contents, Document,
     border::{Labels, border, with_edit},
-    help::{Keys, draw_help, help_key},
+    help::{JSON_KEYS, draw_help, help_key},
     input::Input,
     json::{
         line::Painter,
@@ -51,67 +51,6 @@ const FOUND_HINTS: &[&str] = &["j/k", "n/N match", "esc clear", "? help", "q qui
 const TYPING_HINTS: &[&str] = &["enter keep", "esc cancel"];
 const PATH_HINTS: &[&str] = &["tab complete", "enter keep", "esc cancel"];
 const HELP_HINTS: &[&str] = &["j/k", "esc close"];
-
-const KEYS: &Keys = &[
-    (
-        "move",
-        &[
-            ("j / k", "one line down / up; the arrows too"),
-            ("^d / ^u", "half a page down / up"),
-            ("gg / G", "top / bottom"),
-            ("] / [", "next / previous value of the same block"),
-            ("backspace", "back to the file with the link"),
-        ],
-    ),
-    (
-        "open",
-        &[
-            ("enter", "open or close a block or a long string"),
-            ("l / h", "open and go in / close or go out; the arrows too"),
-            ("E / C", "open / close everything"),
-        ],
-    ),
-    (
-        "find",
-        &[
-            (
-                "/",
-                "find in keys and values; a capital letter makes it exact",
-            ),
-            ("enter", "keep the search"),
-            (".", "go to a path like .files[0]; .items[].name finds all"),
-            ("tab", "complete the key while typing a path"),
-            ("n / N", "next / previous match"),
-            ("esc", "clear the search"),
-        ],
-    ),
-    (
-        "copy",
-        &[
-            ("y", "copy the value, a string without its quotes"),
-            ("Y", "copy the path"),
-        ],
-    ),
-    (
-        "mouse",
-        &[
-            ("wheel", "scroll"),
-            ("click", "go to a line, open or close it"),
-            ("ctrl click", "open an address"),
-            ("drag", "select text and copy it"),
-            ("shift drag", "select like the terminal does"),
-        ],
-    ),
-    (
-        "other",
-        &[
-            ("e", "edit the file at this line, in $EDITOR"),
-            ("r", "reload the file"),
-            ("?", "this help"),
-            ("q", "quit"),
-        ],
-    ),
-];
 
 pub struct View {
     input: Input,
@@ -179,14 +118,6 @@ impl View {
         }
     }
 
-    fn height(&self) -> usize {
-        usize::from(self.column.height).max(1)
-    }
-
-    fn cols(&self) -> usize {
-        usize::from(self.column.width).max(1)
-    }
-
     fn lay_out(&mut self) {
         self.column = self.area.inner(PANE_MARGIN);
 
@@ -208,172 +139,6 @@ impl View {
 
         if let Some(node) = self.search.at_or_after(0) {
             self.show_match(node);
-        }
-    }
-
-    fn row(&self) -> Option<Row> {
-        self.listing.rows.get(self.current).copied()
-    }
-
-    fn list_again(&mut self) {
-        let row = self.row();
-        let above = self.current.saturating_sub(self.top);
-
-        self.listing.list(&self.tree, self.cols());
-
-        let current = row.map_or(0, |row| self.listing.index_of(&self.tree, row));
-        self.top = current.saturating_sub(above);
-        self.go_to(current);
-    }
-
-    fn last_top(&self) -> usize {
-        self.listing.rows.len().saturating_sub(self.height())
-    }
-
-    fn go_to(&mut self, row: usize) {
-        self.current = row.min(self.listing.rows.len().saturating_sub(1));
-
-        let first = (self.current + 1).saturating_sub(self.height());
-        self.top = self.top.clamp(first, self.current).min(self.last_top());
-    }
-
-    fn go_to_node(&mut self, node: usize) {
-        let row = self.listing.index_of(&self.tree, Row::start(node));
-
-        self.go_to(row);
-    }
-
-    fn scroll(&mut self, is_down: bool, count: usize) {
-        self.top = if is_down {
-            (self.top + count).min(self.last_top())
-        } else {
-            self.top.saturating_sub(count)
-        };
-
-        let last = self.top + self.height().saturating_sub(1);
-        self.go_to(self.current.clamp(self.top, last));
-    }
-
-    fn move_half(&mut self, is_down: bool) {
-        let half = (self.height() / 2).max(1);
-
-        if is_down {
-            self.top = (self.top + half).min(self.last_top());
-            self.go_to(self.current + half);
-        } else {
-            self.top = self.top.saturating_sub(half);
-            self.go_to(self.current.saturating_sub(half));
-        }
-    }
-
-    fn go_to_neighbor(&mut self, is_next: bool) {
-        let Some(node) = self.row().map(Row::node) else {
-            return;
-        };
-
-        let others = || self.tree.children(self.tree.parent(node));
-
-        let found = if is_next {
-            others().find(|&other| other > node)
-        } else {
-            others().take_while(|&other| other < node).last()
-        };
-
-        if let Some(found) = found {
-            self.go_to_node(found);
-        }
-    }
-
-    fn set_open(&mut self, node: usize, is_open: bool) {
-        self.go_to_node(node);
-        self.listing.set_open(&self.tree, node, is_open);
-        self.list_again();
-    }
-
-    fn toggle(&mut self) {
-        let Some(node) = self.row().map(Row::node) else {
-            return;
-        };
-
-        if self.listing.is_open(&self.tree, node) {
-            self.set_open(node, false);
-        } else if self.listing.can_open(&self.tree, node) {
-            self.set_open(node, true);
-        }
-    }
-
-    fn go_in(&mut self) {
-        let Some(row) = self.row().filter(|row| row.part == Part::Start) else {
-            return;
-        };
-        let node = row.node();
-
-        if self.listing.can_open(&self.tree, node) {
-            self.set_open(node, true);
-        }
-
-        if self.tree.has_inside(node) {
-            self.go_to(self.current + 1);
-        }
-    }
-
-    fn go_out(&mut self) {
-        let Some(node) = self.row().map(Row::node) else {
-            return;
-        };
-
-        if self.listing.is_open(&self.tree, node) {
-            self.set_open(node, false);
-        } else if let Some(parent) = self.tree.parent(node) {
-            self.go_to_node(parent);
-        }
-    }
-
-    fn open_all(&mut self, is_open: bool) {
-        if is_open {
-            self.listing.open_all(&self.tree);
-        } else {
-            self.listing.close_all(&self.tree);
-        }
-
-        self.list_again();
-    }
-
-    fn value_to_copy(&self) -> After {
-        self.row().map_or(After::Nothing, |row| After::Copy {
-            text: safe_to_paste(&self.tree.text(row.node())),
-            what: self.tree.path(row.node()),
-        })
-    }
-
-    fn path_to_copy(&self) -> After {
-        self.row().map_or(After::Nothing, |row| {
-            let text = self.tree.path(row.node());
-            let what = format!("the path {text}");
-
-            After::Copy { text, what }
-        })
-    }
-
-    fn edit(&mut self) -> Go {
-        let line = self.row().map_or(1, |row| row.line_in(&self.tree));
-
-        match self.input.editable() {
-            Ok(file) => Go::Edit(file.to_owned(), line),
-            Err(reason) => {
-                self.notices.say(reason.red());
-                Go::Nowhere
-            }
-        }
-    }
-
-    fn painter(&self) -> Painter<'_> {
-        Painter {
-            tree: &self.tree,
-            listing: &self.listing,
-
-            cols: self.cols(),
-            query: self.search.marked(),
         }
     }
 
@@ -422,6 +187,44 @@ impl View {
         let room = cols.saturating_sub(text::text_cols(&progress) + 1);
 
         format!("{progress}{} ", end_of(&path, room))
+    }
+
+    fn draw_row(&self, buffer: &mut Buffer, index: usize, line: Rect) {
+        let Some(row) = self.listing.rows.get(index) else {
+            return;
+        };
+
+        let is_current = index == self.current;
+        let text = self.painter().line(*row, is_current);
+        let marked = Style::new().bg(theme::tints().select);
+
+        if is_current && self.selection.is_none() {
+            let around = Rect {
+                x: line.x - 1,
+                width: line.width + 2,
+                ..line
+            };
+
+            buffer.set_style(around, marked);
+        }
+
+        buffer.set_line(line.x, line.y, &text, line.width);
+
+        let selection = self.selection.as_ref();
+
+        if let Some(cols) = selection.and_then(|it| it.cols(index, text.width())) {
+            buffer.set_style(cols_of(line, &cols), marked);
+        }
+    }
+
+    fn painter(&self) -> Painter<'_> {
+        Painter {
+            tree: &self.tree,
+            listing: &self.listing,
+
+            cols: self.cols(),
+            query: self.search.marked(),
+        }
     }
 
     fn on_event(&mut self, event: Event) -> After {
@@ -508,32 +311,168 @@ impl View {
         After::Nothing
     }
 
-    fn draw_row(&self, buffer: &mut Buffer, index: usize, line: Rect) {
-        let Some(row) = self.listing.rows.get(index) else {
+    fn move_half(&mut self, is_down: bool) {
+        let half = (self.height() / 2).max(1);
+
+        if is_down {
+            self.top = (self.top + half).min(self.last_top());
+            self.go_to(self.current + half);
+        } else {
+            self.top = self.top.saturating_sub(half);
+            self.go_to(self.current.saturating_sub(half));
+        }
+    }
+
+    fn scroll(&mut self, is_down: bool, count: usize) {
+        self.top = if is_down {
+            (self.top + count).min(self.last_top())
+        } else {
+            self.top.saturating_sub(count)
+        };
+
+        let last = self.top + self.height().saturating_sub(1);
+        self.go_to(self.current.clamp(self.top, last));
+    }
+
+    fn edit(&mut self) -> Go {
+        let line = self.row().map_or(1, |row| row.line_in(&self.tree));
+
+        match self.input.editable() {
+            Ok(file) => Go::Edit(file.to_owned(), line),
+            Err(reason) => {
+                self.notices.say(reason.red());
+                Go::Nowhere
+            }
+        }
+    }
+
+    fn go_to(&mut self, row: usize) {
+        self.current = row.min(self.listing.rows.len().saturating_sub(1));
+
+        let first = (self.current + 1).saturating_sub(self.height());
+        self.top = self.top.clamp(first, self.current).min(self.last_top());
+    }
+
+    fn go_to_neighbor(&mut self, is_next: bool) {
+        let Some(node) = self.row().map(Row::node) else {
             return;
         };
 
-        let is_current = index == self.current;
-        let text = self.painter().line(*row, is_current);
-        let marked = Style::new().bg(theme::tints().select);
+        let others = || self.tree.children(self.tree.parent(node));
 
-        if is_current && self.selection.is_none() {
-            let around = Rect {
-                x: line.x - 1,
-                width: line.width + 2,
-                ..line
-            };
+        let found = if is_next {
+            others().find(|&other| other > node)
+        } else {
+            others().take_while(|&other| other < node).last()
+        };
 
-            buffer.set_style(around, marked);
+        if let Some(found) = found {
+            self.go_to_node(found);
+        }
+    }
+
+    fn go_to_node(&mut self, node: usize) {
+        let row = self.listing.index_of(&self.tree, Row::start(node));
+
+        self.go_to(row);
+    }
+
+    fn toggle(&mut self) {
+        let Some(node) = self.row().map(Row::node) else {
+            return;
+        };
+
+        if self.listing.is_open(&self.tree, node) {
+            self.set_open(node, false);
+        } else if self.listing.can_open(&self.tree, node) {
+            self.set_open(node, true);
+        }
+    }
+
+    fn set_open(&mut self, node: usize, is_open: bool) {
+        self.go_to_node(node);
+        self.listing.set_open(&self.tree, node, is_open);
+        self.list_again();
+    }
+
+    fn list_again(&mut self) {
+        let row = self.row();
+        let above = self.current.saturating_sub(self.top);
+
+        self.listing.list(&self.tree, self.cols());
+
+        let current = row.map_or(0, |row| self.listing.index_of(&self.tree, row));
+        self.top = current.saturating_sub(above);
+        self.go_to(current);
+    }
+
+    fn go_in(&mut self) {
+        let Some(row) = self.row().filter(|row| row.part == Part::Start) else {
+            return;
+        };
+        let node = row.node();
+
+        if self.listing.can_open(&self.tree, node) {
+            self.set_open(node, true);
         }
 
-        buffer.set_line(line.x, line.y, &text, line.width);
-
-        let selection = self.selection.as_ref();
-
-        if let Some(cols) = selection.and_then(|it| it.cols(index, text.width())) {
-            buffer.set_style(cols_of(line, &cols), marked);
+        if self.tree.has_inside(node) {
+            self.go_to(self.current + 1);
         }
+    }
+
+    fn go_out(&mut self) {
+        let Some(node) = self.row().map(Row::node) else {
+            return;
+        };
+
+        if self.listing.is_open(&self.tree, node) {
+            self.set_open(node, false);
+        } else if let Some(parent) = self.tree.parent(node) {
+            self.go_to_node(parent);
+        }
+    }
+
+    fn open_all(&mut self, is_open: bool) {
+        if is_open {
+            self.listing.open_all(&self.tree);
+        } else {
+            self.listing.close_all(&self.tree);
+        }
+
+        self.list_again();
+    }
+
+    fn value_to_copy(&self) -> After {
+        self.row().map_or(After::Nothing, |row| After::Copy {
+            text: safe_to_paste(&self.tree.text(row.node())),
+            what: self.tree.path(row.node()),
+        })
+    }
+
+    fn path_to_copy(&self) -> After {
+        self.row().map_or(After::Nothing, |row| {
+            let text = self.tree.path(row.node());
+            let what = format!("the path {text}");
+
+            After::Copy { text, what }
+        })
+    }
+
+    fn row(&self) -> Option<Row> {
+        self.listing.rows.get(self.current).copied()
+    }
+
+    fn height(&self) -> usize {
+        usize::from(self.column.height).max(1)
+    }
+
+    fn cols(&self) -> usize {
+        usize::from(self.column.width).max(1)
+    }
+
+    fn last_top(&self) -> usize {
+        self.listing.rows.len().saturating_sub(self.height())
     }
 
     fn followed(&mut self, tree: Tree) -> View {
@@ -599,7 +538,7 @@ impl Screen for View {
         }
 
         if let Some(top) = &mut self.help {
-            draw_help(frame, KEYS, top);
+            draw_help(frame, JSON_KEYS, top);
         }
     }
 
@@ -715,6 +654,10 @@ mod tests {
         view.tree.path(row.node()) + end
     }
 
+    fn press_path(view: &View) -> String {
+        view.tree.path(view.row().expect("a row").node())
+    }
+
     #[test]
     fn keys_go_through_the_file() {
         let mut view = view_of(SOURCE, 40, 40);
@@ -821,10 +764,6 @@ mod tests {
         assert_eq!(key(&mut view, KeyCode::Esc), ".c");
         assert!(!draw(&mut view, 30, 7).contains("/needle"));
         assert_eq!(press(&mut view, "/x"), ".c");
-    }
-
-    fn press_path(view: &View) -> String {
-        view.tree.path(view.row().expect("a row").node())
     }
 
     #[test]

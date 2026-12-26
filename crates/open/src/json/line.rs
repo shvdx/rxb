@@ -161,59 +161,6 @@ fn cut(text: &str, cols: usize) -> (String, bool) {
 }
 
 impl Writer<'_> {
-    fn blank(&mut self, cols: usize) {
-        self.add(&" ".repeat(cols), PLAIN);
-    }
-
-    fn add(&mut self, text: &str, style: Style) {
-        if self.room == 0 {
-            return;
-        }
-
-        let shown = self.fitting(text);
-        self.spans.push(Span::styled(shown, style));
-    }
-
-    fn fitting(&mut self, text: &str) -> String {
-        let (shown, is_cut) = cut(text, self.room);
-
-        if is_cut {
-            let shown = cut(text, self.room - 1).0 + CUT;
-            self.room = 0;
-
-            return shown;
-        }
-
-        self.room -= text::text_cols(&shown);
-
-        shown
-    }
-
-    fn add_found(&mut self, text: &str, style: Style) {
-        if self.query.is_empty() || self.room == 0 {
-            self.add(text, style);
-            return;
-        }
-
-        let shown = self.fitting(text);
-        let mut at = 0;
-
-        for found in matches(&shown, self.query) {
-            self.push(&shown[at..found.start], style);
-            self.push(&shown[found.clone()], lit_style(style, self.is_current));
-
-            at = found.end;
-        }
-
-        self.push(&shown[at..], style);
-    }
-
-    fn push(&mut self, text: &str, style: Style) {
-        if !text.is_empty() {
-            self.spans.push(Span::styled(text.to_owned(), style));
-        }
-    }
-
     fn start(&mut self, tree: &Tree, listing: &Listing, node: usize, cols: usize) {
         let kind = tree.nodes()[node].kind;
         let is_block = tree.has_inside(node);
@@ -299,6 +246,59 @@ impl Writer<'_> {
             self.blank(1);
             self.add_found(tree.value(node), theme::muted());
         }
+    }
+
+    fn blank(&mut self, cols: usize) {
+        self.add(&" ".repeat(cols), PLAIN);
+    }
+
+    fn add(&mut self, text: &str, style: Style) {
+        if self.room == 0 {
+            return;
+        }
+
+        let shown = self.fitting(text);
+        self.spans.push(Span::styled(shown, style));
+    }
+
+    fn add_found(&mut self, text: &str, style: Style) {
+        if self.query.is_empty() || self.room == 0 {
+            self.add(text, style);
+            return;
+        }
+
+        let shown = self.fitting(text);
+        let mut at = 0;
+
+        for found in matches(&shown, self.query) {
+            self.push(&shown[at..found.start], style);
+            self.push(&shown[found.clone()], lit_style(style, self.is_current));
+
+            at = found.end;
+        }
+
+        self.push(&shown[at..], style);
+    }
+
+    fn push(&mut self, text: &str, style: Style) {
+        if !text.is_empty() {
+            self.spans.push(Span::styled(text.to_owned(), style));
+        }
+    }
+
+    fn fitting(&mut self, text: &str) -> String {
+        let (shown, is_cut) = cut(text, self.room);
+
+        if is_cut {
+            let shown = cut(text, self.room - 1).0 + CUT;
+            self.room = 0;
+
+            return shown;
+        }
+
+        self.room -= text::text_cols(&shown);
+
+        shown
     }
 }
 

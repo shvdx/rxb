@@ -58,6 +58,67 @@ pub const PAGE_KEYS: &Keys = &[
     ),
 ];
 
+pub const JSON_KEYS: &Keys = &[
+    (
+        "move",
+        &[
+            ("j / k", "one line down / up; the arrows too"),
+            ("^d / ^u", "half a page down / up"),
+            ("gg / G", "top / bottom"),
+            ("] / [", "next / previous value of the same block"),
+            ("backspace", "back to the file with the link"),
+        ],
+    ),
+    (
+        "open",
+        &[
+            ("enter", "open or close a block or a long string"),
+            ("l / h", "open and go in / close or go out; the arrows too"),
+            ("E / C", "open / close everything"),
+        ],
+    ),
+    (
+        "find",
+        &[
+            (
+                "/",
+                "find in keys and values; a capital letter makes it exact",
+            ),
+            ("enter", "keep the search"),
+            (".", "go to a path like .files[0]; .items[].name finds all"),
+            ("tab", "complete the key while typing a path"),
+            ("n / N", "next / previous match"),
+            ("esc", "clear the search"),
+        ],
+    ),
+    (
+        "copy",
+        &[
+            ("y", "copy the value, a string without its quotes"),
+            ("Y", "copy the path"),
+        ],
+    ),
+    (
+        "mouse",
+        &[
+            ("wheel", "scroll"),
+            ("click", "go to a line, open or close it"),
+            ("ctrl click", "open an address"),
+            ("drag", "select text and copy it"),
+            ("shift drag", "select like the terminal does"),
+        ],
+    ),
+    (
+        "other",
+        &[
+            ("e", "edit the file at this line, in $EDITOR"),
+            ("r", "reload the file"),
+            ("?", "this help"),
+            ("q", "quit"),
+        ],
+    ),
+];
+
 pub fn help_key(key: KeyEvent, top: usize) -> Option<usize> {
     match key.code {
         KeyCode::Char('j') | KeyCode::Down => Some(top + 1),

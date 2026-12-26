@@ -81,6 +81,43 @@ impl Path {
     }
 }
 
+fn in_brackets(inside: &str) -> Result<(Step, usize), &'static str> {
+    if inside.starts_with('"') {
+        let length = quoted_length(inside)?;
+        let key = unquoted(&inside[..length]).into_owned();
+
+        return if inside[length..].starts_with(']') {
+            Ok((Step::Key(key), length + "]".len()))
+        } else {
+            Err(NO_END)
+        };
+    }
+
+    let length = inside.find(']').ok_or(NO_END)?;
+
+    let step = match inside[..length].trim() {
+        "" => Step::Each,
+        number => Step::Nth(number.parse().map_err(|_| BAD_STEP)?),
+    };
+
+    Ok((step, length + "]".len()))
+}
+
+fn quoted_length(text: &str) -> Result<usize, &'static str> {
+    let mut is_escaped = false;
+
+    for (at, byte) in text.bytes().enumerate().skip(1) {
+        match byte {
+            _ if is_escaped => is_escaped = false,
+            b'\\' => is_escaped = true,
+            b'"' => return Ok(at + 1),
+            _ => {}
+        }
+    }
+
+    Err("a closing quote is missing")
+}
+
 fn blocks_at(tree: &Tree, steps: &[Step]) -> Vec<Option<usize>> {
     let mut blocks = if tree.has_one_root() {
         tree.children(None).map(Some).collect()
@@ -143,43 +180,6 @@ fn nth_of(tree: &Tree, block: Option<usize>, nth: i64) -> Option<usize> {
     let nth = if nth < 0 { i64::from(count) + nth } else { nth };
 
     tree.children(block).nth(usize::try_from(nth).ok()?)
-}
-
-fn in_brackets(inside: &str) -> Result<(Step, usize), &'static str> {
-    if inside.starts_with('"') {
-        let length = quoted_length(inside)?;
-        let key = unquoted(&inside[..length]).into_owned();
-
-        return if inside[length..].starts_with(']') {
-            Ok((Step::Key(key), length + "]".len()))
-        } else {
-            Err(NO_END)
-        };
-    }
-
-    let length = inside.find(']').ok_or(NO_END)?;
-
-    let step = match inside[..length].trim() {
-        "" => Step::Each,
-        number => Step::Nth(number.parse().map_err(|_| BAD_STEP)?),
-    };
-
-    Ok((step, length + "]".len()))
-}
-
-fn quoted_length(text: &str) -> Result<usize, &'static str> {
-    let mut is_escaped = false;
-
-    for (at, byte) in text.bytes().enumerate().skip(1) {
-        match byte {
-            _ if is_escaped => is_escaped = false,
-            b'\\' => is_escaped = true,
-            b'"' => return Ok(at + 1),
-            _ => {}
-        }
-    }
-
-    Err("a closing quote is missing")
 }
 
 #[cfg(test)]

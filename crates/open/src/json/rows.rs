@@ -387,6 +387,8 @@ fn moved(old: &Tree, new: &Tree) -> Vec<Option<u32>> {
 mod tests {
     use super::*;
 
+    const SMALL: &str = r#"{"a": [1, [2]], "b": {}, "c": {"d": 3}}"#;
+
     fn tree(source: &str) -> Tree {
         Tree::read(source.to_owned()).expect("valid JSON")
     }
@@ -401,8 +403,6 @@ mod tests {
         })
         .collect()
     }
-
-    const SMALL: &str = r#"{"a": [1, [2]], "b": {}, "c": {"d": 3}}"#;
 
     #[test]
     fn as_many_levels_open_as_there_is_room_for() {

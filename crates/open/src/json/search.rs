@@ -91,17 +91,14 @@ impl Search {
         self.shown = Some((index_of(node), Row::showing(tree, node)));
     }
 
-    fn place(&self, tree: &Tree, row: Row) -> u32 {
-        match self.shown {
-            Some((node, shown)) if shown.node == row.node => node,
-            _ => index_of(row.last_node(tree)),
-        }
-    }
-
     pub fn at_or_after(&self, node: usize) -> Option<usize> {
         let at = self.hits.partition_point(|&hit| (hit as usize) < node);
 
         self.hit(if at < self.hits.len() { at } else { 0 })
+    }
+
+    fn hit(&self, at: usize) -> Option<usize> {
+        self.hits.get(at).map(|&node| node as usize)
     }
 
     pub fn next(&self, tree: &Tree, row: Row) -> Option<usize> {
@@ -109,6 +106,13 @@ impl Search {
         let at = self.hits.partition_point(|&hit| hit <= place);
 
         self.hit(if at < self.hits.len() { at } else { 0 })
+    }
+
+    fn place(&self, tree: &Tree, row: Row) -> u32 {
+        match self.shown {
+            Some((node, shown)) if shown.node == row.node => node,
+            _ => index_of(row.last_node(tree)),
+        }
     }
 
     pub fn previous(&self, tree: &Tree, row: Row) -> Option<usize> {
@@ -119,10 +123,6 @@ impl Search {
             at.checked_sub(1)
                 .unwrap_or(self.hits.len().saturating_sub(1)),
         )
-    }
-
-    fn hit(&self, at: usize) -> Option<usize> {
-        self.hits.get(at).map(|&node| node as usize)
     }
 
     pub fn title(&self, tree: &Tree, row: Option<Row>, cols: usize) -> Option<Line<'static>> {

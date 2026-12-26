@@ -123,18 +123,6 @@ pub fn run(document: Document) -> io::Result<()> {
     result.and(deleted).and(released).and(restored)
 }
 
-fn take_mouse() -> io::Result<()> {
-    if cfg!(windows) {
-        execute!(io::stdout(), EnableMouseCapture)
-    } else {
-        execute!(io::stdout(), Print(MOUSE_EVENTS))
-    }
-}
-
-fn let_go() -> io::Result<()> {
-    execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste)
-}
-
 fn let_go_on_panic() {
     let hook = panic::take_hook();
 
@@ -146,6 +134,18 @@ fn let_go_on_panic() {
         _ = let_go();
         hook(info);
     }));
+}
+
+fn let_go() -> io::Result<()> {
+    execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste)
+}
+
+fn take_mouse() -> io::Result<()> {
+    if cfg!(windows) {
+        execute!(io::stdout(), EnableMouseCapture)
+    } else {
+        execute!(io::stdout(), Print(MOUSE_EVENTS))
+    }
 }
 
 fn event_loop(opened: &mut Opened) -> io::Result<()> {
@@ -219,6 +219,63 @@ fn event_loop(opened: &mut Opened) -> io::Result<()> {
     events.settle()
 }
 
+fn empty_terminal(area: Rect) -> io::Result<DefaultTerminal> {
+    execute!(io::stdout(), MoveTo(0, 0), Clear(ClearType::FromCursorDown))?;
+
+    Terminal::with_options(
+        CrosstermBackend::new(io::stdout()),
+        TerminalOptions {
+            viewport: Viewport::Fixed(area),
+        },
+    )
+}
+
+fn draw_at_once(terminal: &mut DefaultTerminal, view: &mut dyn Screen) -> io::Result<()> {
+    execute!(io::stdout(), BeginSynchronizedUpdate)?;
+
+    let drawn = draw(terminal, view);
+    let shown = execute!(io::stdout(), EndSynchronizedUpdate);
+
+    drawn.and(shown)
+}
+
+fn draw(terminal: &mut DefaultTerminal, view: &mut dyn Screen) -> io::Result<()> {
+    if terminal.get_frame().area() != view.area() {
+        *terminal = empty_terminal(view.area())?;
+    }
+
+    terminal.draw(|frame| view.draw(frame)).map(|_| ())
+}
+
+fn next_event(events: &mut Events, view: &mut dyn Screen) -> io::Result<Option<Event>> {
+    let drawn_in = theme::tints();
+
+    while !theme::is_asked_to_end() {
+        let wait = view.wait();
+
+        if let Some(event) = events.next(wait)? {
+            return Ok(Some(event));
+        }
+
+        if view.take_news() || theme::tints() != drawn_in {
+            break;
+        }
+
+        if wait == REFRESH {
+            events.ask_again()?;
+        }
+    }
+
+    Ok(None)
+}
+
+fn browse(address: &str, notices: &mut Notices) {
+    notices.say(match browser::open(address) {
+        Ok(()) => format!("opened {address}").green(),
+        Err(err) => format!("can't open {address}: {err}").red(),
+    });
+}
+
 fn edit(opened: &mut Opened, file: &Path, line: u32) -> io::Result<()> {
     let changed_at = || fs::metadata(file).and_then(|found| found.modified()).ok();
     let before = changed_at();
@@ -254,61 +311,4 @@ fn edit(opened: &mut Opened, file: &Path, line: u32) -> io::Result<()> {
     }
 
     Ok(())
-}
-
-fn browse(address: &str, notices: &mut Notices) {
-    notices.say(match browser::open(address) {
-        Ok(()) => format!("opened {address}").green(),
-        Err(err) => format!("can't open {address}: {err}").red(),
-    });
-}
-
-fn empty_terminal(area: Rect) -> io::Result<DefaultTerminal> {
-    execute!(io::stdout(), MoveTo(0, 0), Clear(ClearType::FromCursorDown))?;
-
-    Terminal::with_options(
-        CrosstermBackend::new(io::stdout()),
-        TerminalOptions {
-            viewport: Viewport::Fixed(area),
-        },
-    )
-}
-
-fn next_event(events: &mut Events, view: &mut dyn Screen) -> io::Result<Option<Event>> {
-    let drawn_in = theme::tints();
-
-    while !theme::is_asked_to_end() {
-        let wait = view.wait();
-
-        if let Some(event) = events.next(wait)? {
-            return Ok(Some(event));
-        }
-
-        if view.take_news() || theme::tints() != drawn_in {
-            break;
-        }
-
-        if wait == REFRESH {
-            events.ask_again()?;
-        }
-    }
-
-    Ok(None)
-}
-
-fn draw_at_once(terminal: &mut DefaultTerminal, view: &mut dyn Screen) -> io::Result<()> {
-    execute!(io::stdout(), BeginSynchronizedUpdate)?;
-
-    let drawn = draw(terminal, view);
-    let shown = execute!(io::stdout(), EndSynchronizedUpdate);
-
-    drawn.and(shown)
-}
-
-fn draw(terminal: &mut DefaultTerminal, view: &mut dyn Screen) -> io::Result<()> {
-    if terminal.get_frame().area() != view.area() {
-        *terminal = empty_terminal(view.area())?;
-    }
-
-    terminal.draw(|frame| view.draw(frame)).map(|_| ())
 }

@@ -20,13 +20,6 @@ pub struct Before {
 }
 
 impl View {
-    pub fn start_path(&mut self) {
-        self.start_search();
-
-        self.search = Search::of_path(".".to_owned());
-        self.search.is_typing = true;
-    }
-
     pub fn start_search(&mut self) {
         self.before = Some(Before {
             row: self.row(),
@@ -36,6 +29,60 @@ impl View {
             search: mem::take(&mut self.search),
         });
         self.search.is_typing = true;
+    }
+
+    pub fn start_path(&mut self) {
+        self.start_search();
+
+        self.search = Search::of_path(".".to_owned());
+        self.search.is_typing = true;
+    }
+
+    pub fn typing_key(&mut self, key: KeyEvent) {
+        let is_alt = key.modifiers.contains(KeyModifiers::ALT);
+        let is_ctrl = key.modifiers.contains(KeyModifiers::CONTROL) && !is_alt;
+
+        match key.code {
+            KeyCode::Tab => self.complete(),
+            KeyCode::Enter => {
+                self.complete();
+                self.search.is_typing = false;
+                self.before = None;
+            }
+            KeyCode::Esc => self.cancel_search(),
+            KeyCode::Backspace => self.erase(),
+            KeyCode::Char('h') if is_ctrl => self.erase(),
+            KeyCode::Char(letter) if !is_ctrl => {
+                self.search.add(letter.encode_utf8(&mut [0; 4]));
+                self.search_typed();
+            }
+            _ => {}
+        }
+    }
+
+    fn complete(&mut self) {
+        let query = self.search.query.clone();
+        self.search.complete(&self.tree);
+
+        if self.search.query != query {
+            self.search_typed();
+        }
+    }
+
+    fn cancel_search(&mut self) {
+        self.return_to_before();
+
+        if let Some(before) = self.before.take() {
+            self.search = before.search;
+        }
+    }
+
+    fn erase(&mut self) {
+        if self.search.query.pop().is_some() {
+            self.search_typed();
+        } else {
+            self.cancel_search();
+        }
     }
 
     pub fn search_typed(&mut self) {
@@ -67,31 +114,6 @@ impl View {
         self.current = self.listing.index_of(&self.tree, row);
         self.top = self.current.saturating_sub(above);
         self.go_to(self.current);
-    }
-
-    fn cancel_search(&mut self) {
-        self.return_to_before();
-
-        if let Some(before) = self.before.take() {
-            self.search = before.search;
-        }
-    }
-
-    fn complete(&mut self) {
-        let query = self.search.query.clone();
-        self.search.complete(&self.tree);
-
-        if self.search.query != query {
-            self.search_typed();
-        }
-    }
-
-    fn erase(&mut self) {
-        if self.search.query.pop().is_some() {
-            self.search_typed();
-        } else {
-            self.cancel_search();
-        }
     }
 
     pub fn go_to_match(&mut self, is_next: bool) {
@@ -153,28 +175,6 @@ impl View {
 
         if let Some(nth) = texts.position(|row| has_match(self, *row)) {
             self.go_to(self.current + nth);
-        }
-    }
-
-    pub fn typing_key(&mut self, key: KeyEvent) {
-        let is_alt = key.modifiers.contains(KeyModifiers::ALT);
-        let is_ctrl = key.modifiers.contains(KeyModifiers::CONTROL) && !is_alt;
-
-        match key.code {
-            KeyCode::Tab => self.complete(),
-            KeyCode::Enter => {
-                self.complete();
-                self.search.is_typing = false;
-                self.before = None;
-            }
-            KeyCode::Esc => self.cancel_search(),
-            KeyCode::Backspace => self.erase(),
-            KeyCode::Char('h') if is_ctrl => self.erase(),
-            KeyCode::Char(letter) if !is_ctrl => {
-                self.search.add(letter.encode_utf8(&mut [0; 4]));
-                self.search_typed();
-            }
-            _ => {}
         }
     }
 }

@@ -15,6 +15,13 @@ pub struct Labels<'a> {
     pub hints: Vec<&'static str>,
 }
 
+pub fn with_edit(hints: &[&'static str], is_editable: bool) -> Vec<&'static str> {
+    let (optional, kept) = hints.split_at(hints.len().saturating_sub(HINTS_KEPT));
+    let edit: &[&str] = if is_editable { &["e edit"] } else { &[] };
+
+    [optional, edit, kept].concat()
+}
+
 pub fn border(labels: Labels, cols: usize) -> Block<'static> {
     let name = format!(" {} ", labels.name);
     let room = cols.saturating_sub(text::text_cols(&labels.place) + 3);
@@ -47,13 +54,6 @@ pub fn border(labels: Labels, cols: usize) -> Block<'static> {
         Some(text) => border.title_bottom(Line::styled(text, theme::muted()).right_aligned()),
         None => border,
     }
-}
-
-pub fn with_edit(hints: &[&'static str], is_editable: bool) -> Vec<&'static str> {
-    let (optional, kept) = hints.split_at(hints.len().saturating_sub(HINTS_KEPT));
-    let edit: &[&str] = if is_editable { &["e edit"] } else { &[] };
-
-    [optional, edit, kept].concat()
 }
 
 fn hint_text(hints: &[&str], room: usize) -> Option<String> {

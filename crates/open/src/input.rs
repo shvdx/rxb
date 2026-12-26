@@ -9,10 +9,10 @@ use clap::ValueEnum;
 use crate::{Contents, img::decode, json, json::tree::Tree};
 
 pub const KIND_HELP: &str = "What it is, when the name or the content doesn't tell";
+pub const PIPE_NAME: &str = "stdin";
 
 const TEXT_SIZE_MAX: u64 = 16 * 1024 * 1024;
 const PDF_START: &[u8] = b"%PDF-";
-pub const PIPE_NAME: &str = "stdin";
 
 const DIAGRAMS: &[&str] = &[
     "architecture-beta",
@@ -107,28 +107,45 @@ impl Input {
     }
 }
 
-pub fn read(file: &Path) -> io::Result<String> {
-    text_of(&up_to(File::open(file)?, TEXT_SIZE_MAX)?)
+pub fn check_file(file: &Path) -> io::Result<()> {
+    let found = fs::metadata(file)?;
+
+    if found.is_dir() {
+        return Err(io::Error::other("this is a folder"));
+    }
+
+    if !found.is_file() {
+        return Err(io::Error::other("this is not a regular file"));
+    }
+
+    Ok(())
 }
 
-pub fn piped() -> io::Result<Vec<u8>> {
-    let mut stdin = io::stdin();
-    let mut bytes = up_to(&mut stdin, TEXT_SIZE_MAX)?;
+pub fn kind_of(file: &Path) -> io::Result<Kind> {
+    let ending = file.extension().map(|ending| ending.to_string_lossy());
 
-    if is_picture(&bytes) {
-        let room = decode::FILE_SIZE_MAX - bytes.len() as u64;
-        bytes.extend(up_to(&mut stdin, room)?);
+    let Some(ending) = ending else {
+        return Err(io::Error::other(
+            "can't tell what this is without an ending, name it with --as",
+        ));
+    };
+
+    let ending = ending.to_lowercase();
+
+    match ending.as_str() {
+        "json" | "jsonc" | "jsonl" | "ndjson" => Ok(Kind::Json),
+        "md" | "markdown" => Ok(Kind::Markdown),
+        "mermaid" | "mmd" => Ok(Kind::Mermaid),
+        "gif" | "jpeg" | "jpg" | "png" | "svg" | "webp" => Ok(Kind::Image),
+        _ => Err(io::Error::other(format!(
+            "can't show .{} files yet",
+            text::printable(&ending, 0)
+        ))),
     }
+}
 
-    if bytes.len() as u64 > decode::FILE_SIZE_MAX {
-        return Err(too_large(decode::FILE_SIZE_MAX));
-    }
-
-    if bytes.is_empty() {
-        return Err(io::Error::other("nothing was piped in"));
-    }
-
-    Ok(bytes)
+pub fn read(file: &Path) -> io::Result<String> {
+    text_of(&up_to(File::open(file)?, TEXT_SIZE_MAX)?)
 }
 
 fn up_to(source: impl Read, size_max: u64) -> io::Result<Vec<u8>> {
@@ -160,6 +177,26 @@ fn too_large(size_max: u64) -> io::Error {
     let megabytes = size_max / 1024 / 1024;
 
     io::Error::other(format!("larger than {megabytes} MB"))
+}
+
+pub fn piped() -> io::Result<Vec<u8>> {
+    let mut stdin = io::stdin();
+    let mut bytes = up_to(&mut stdin, TEXT_SIZE_MAX)?;
+
+    if is_picture(&bytes) {
+        let room = decode::FILE_SIZE_MAX - bytes.len() as u64;
+        bytes.extend(up_to(&mut stdin, room)?);
+    }
+
+    if bytes.len() as u64 > decode::FILE_SIZE_MAX {
+        return Err(too_large(decode::FILE_SIZE_MAX));
+    }
+
+    if bytes.is_empty() {
+        return Err(io::Error::other("nothing was piped in"));
+    }
+
+    Ok(bytes)
 }
 
 pub fn is_picture(bytes: &[u8]) -> bool {
@@ -225,43 +262,6 @@ fn without_settings(source: &str) -> &str {
     inside
         .and_then(|inside| inside.split_once("\n---\n"))
         .map_or(source, |(_, rest)| rest)
-}
-
-pub fn kind_of(file: &Path) -> io::Result<Kind> {
-    let ending = file.extension().map(|ending| ending.to_string_lossy());
-
-    let Some(ending) = ending else {
-        return Err(io::Error::other(
-            "can't tell what this is without an ending, name it with --as",
-        ));
-    };
-
-    let ending = ending.to_lowercase();
-
-    match ending.as_str() {
-        "json" | "jsonc" | "jsonl" | "ndjson" => Ok(Kind::Json),
-        "md" | "markdown" => Ok(Kind::Markdown),
-        "mermaid" | "mmd" => Ok(Kind::Mermaid),
-        "gif" | "jpeg" | "jpg" | "png" | "svg" | "webp" => Ok(Kind::Image),
-        _ => Err(io::Error::other(format!(
-            "can't show .{} files yet",
-            text::printable(&ending, 0)
-        ))),
-    }
-}
-
-pub fn check_file(file: &Path) -> io::Result<()> {
-    let found = fs::metadata(file)?;
-
-    if found.is_dir() {
-        return Err(io::Error::other("this is a folder"));
-    }
-
-    if !found.is_file() {
-        return Err(io::Error::other("this is not a regular file"));
-    }
-
-    Ok(())
 }
 
 #[cfg(test)]
