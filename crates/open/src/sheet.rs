@@ -476,12 +476,10 @@ impl Sheet {
         shown.find_map(|row| Some((row.block, row.strip?)))
     }
 
-    pub fn swipe(&mut self, pointed: Option<usize>, is_right: bool) {
-        let pointed = pointed
-            .and_then(|row| self.rows.get(row))
-            .and_then(|row| Some((row.block, row.strip?)));
+    pub fn swipe(&mut self, row: usize, is_right: bool) {
+        let pointed = self.rows.get(row);
 
-        let Some((block, strip)) = pointed.or_else(|| self.shown_strip()) else {
+        let Some((block, strip)) = pointed.and_then(|row| Some((row.block, row.strip?))) else {
             return;
         };
 

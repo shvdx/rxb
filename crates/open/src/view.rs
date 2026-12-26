@@ -97,7 +97,6 @@ struct View {
     area: Rect,
     pane: Rect,
     column: Rect,
-    first_row: u16,
     pending_g: bool,
 
     find: Find,
@@ -307,7 +306,6 @@ impl View {
             area: Rect::default(),
             pane: Rect::default(),
             column: Rect::default(),
-            first_row: 0,
             pending_g: false,
 
             find: Find::default(),
@@ -419,8 +417,6 @@ impl View {
         };
 
         self.pane = inner;
-        self.column = column;
-        self.first_row = column.y;
         self.sheet.lay_out(column.width, inner.width, column.height);
 
         if mem::take(&mut self.sheet.has_new_rows) {
@@ -430,11 +426,13 @@ impl View {
         self.outline
             .follow(self.sheet.current_block(), &self.sheet.folds);
 
-        if self.is_alone {
-            return self.around_picture(column);
-        }
+        self.column = if self.is_alone {
+            self.around_picture(column)
+        } else {
+            column
+        };
 
-        column
+        self.column
     }
 
     fn around_picture(&self, area: Rect) -> Rect {
@@ -850,10 +848,10 @@ impl View {
             }
             MouseEventKind::ScrollDown if is_outline => self.outline.scroll(true),
             MouseEventKind::ScrollUp if is_outline => self.outline.scroll(false),
-            MouseEventKind::ScrollRight => self.swipe(mouse.row, true),
-            MouseEventKind::ScrollLeft => self.swipe(mouse.row, false),
-            MouseEventKind::ScrollDown if is_sideways => self.swipe(mouse.row, true),
-            MouseEventKind::ScrollUp if is_sideways => self.swipe(mouse.row, false),
+            MouseEventKind::ScrollRight => self.swipe(mouse, true),
+            MouseEventKind::ScrollLeft => self.swipe(mouse, false),
+            MouseEventKind::ScrollDown if is_sideways => self.swipe(mouse, true),
+            MouseEventKind::ScrollUp if is_sideways => self.swipe(mouse, false),
             MouseEventKind::ScrollDown => self.wheel(true),
             MouseEventKind::ScrollUp => self.wheel(false),
             _ => {}
@@ -883,12 +881,16 @@ impl View {
     }
 
     fn summary_at(&self, mouse: MouseEvent) -> Option<usize> {
+        self.sheet.summary_at(self.row_at(mouse)?)
+    }
+
+    fn row_at(&self, mouse: MouseEvent) -> Option<usize> {
         let spot = Position::new(mouse.column, mouse.row);
         let mut shown = self.shown_rows(self.column);
 
         shown
             .find(|(_, area)| area.contains(spot))
-            .and_then(|(index, _)| self.sheet.summary_at(index))
+            .map(|(index, _)| index)
     }
 
     fn wheel(&mut self, is_down: bool) {
@@ -900,11 +902,10 @@ impl View {
         }
     }
 
-    fn swipe(&mut self, screen_row: u16, is_right: bool) {
-        let row = screen_row.checked_sub(self.first_row);
-        let pointed = row.map(|row| self.sheet.top + usize::from(row));
-
-        self.sheet.swipe(pointed, is_right);
+    fn swipe(&mut self, mouse: MouseEvent, is_right: bool) {
+        if let Some(row) = self.row_at(mouse) {
+            self.sheet.swipe(row, is_right);
+        }
     }
 }
 
@@ -1107,6 +1108,16 @@ mod tests {
         }
         assert!(draw(&mut view, 52, 16).contains("‹ 3-4/4"));
         assert_eq!(view.sheet.top, 1);
+
+        for (column, row) in [(5, 14), (0, 5), (51, 5)] {
+            view.on_event(Event::Mouse(MouseEvent {
+                kind: MouseEventKind::ScrollLeft,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            }));
+        }
+        assert!(draw(&mut view, 52, 16).contains("‹ 3-4/4"));
 
         view.on_event(wheel(MouseEventKind::ScrollDown, KeyModifiers::NONE));
         assert_eq!(view.sheet.top, 1 + WHEEL_ROWS);
