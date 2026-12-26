@@ -20,6 +20,7 @@ mod picture;
 mod rows;
 mod sheet;
 mod shelf;
+mod shrink;
 mod table;
 mod view;
 mod web;

@@ -18,6 +18,7 @@ use crate::{
     kitty::base64,
     page::{Block, Content},
     picture::{Address, Found, Source},
+    shrink::shrunk,
     web,
 };
 
@@ -299,16 +300,22 @@ impl<D: ImageDecoder> Opened<D> {
         let is_small = width.max(height) <= PNG_SIDE_MAX && bytes.len() <= SENT_SIZE_MAX;
         let is_upright = self.orientation == Orientation::NoTransforms;
 
-        let mut picture = DynamicImage::from_decoder(self.decoder).map_err(io::Error::other)?;
+        let picture = DynamicImage::from_decoder(self.decoder).map_err(io::Error::other)?;
 
         if is_png && is_small && is_upright {
             return Ok(bytes.to_vec());
         }
 
-        picture.apply_orientation(self.orientation);
+        let picture = if picture.color().has_alpha() {
+            DynamicImage::from(picture.into_rgba8())
+        } else {
+            DynamicImage::from(picture.into_rgb8())
+        };
 
         for side in SENT_SIDES {
-            let png = small_png(&picture, side)?;
+            let mut small = shrunk(&picture, side);
+            small.apply_orientation(self.orientation);
+            let png = png_of(&small)?;
 
             if png.len() <= SENT_SIZE_MAX {
                 return Ok(png);
@@ -333,19 +340,13 @@ fn pixels_of(png: &[u8]) -> u64 {
     side(PNG_WIDTH_AT) * side(PNG_WIDTH_AT + 4)
 }
 
-fn small_png(picture: &DynamicImage, side: u32) -> io::Result<Vec<u8>> {
-    let small = if picture.width().max(picture.height()) > side {
-        picture.thumbnail(side, side).into_rgba8()
-    } else {
-        picture.to_rgba8()
-    };
-
-    let mut out = Cursor::new(Vec::new());
-    DynamicImage::from(small)
+fn png_of(picture: &DynamicImage) -> io::Result<Vec<u8>> {
+    let mut out = Vec::new();
+    picture
         .write_with_encoder(PngEncoder::new(&mut out))
         .map_err(io::Error::other)?;
 
-    Ok(out.into_inner())
+    Ok(out)
 }
 
 #[cfg(test)]
