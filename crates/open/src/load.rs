@@ -1,6 +1,6 @@
 use std::{
     fs,
-    io::{self, BufRead, Cursor, Seek},
+    io::{self, BufRead, Cursor, ErrorKind, Seek},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
@@ -22,6 +22,9 @@ use crate::{
 };
 
 const FILE_SIZE_MAX: u64 = 64 * 1024 * 1024;
+const DECODED_SIZE_MAX: u64 = 512 * 1024 * 1024;
+const DECODED_SIZE_LARGE: u64 = 64 * 1024 * 1024;
+
 const SENT_SIZE_MAX: usize = 8 * 1024 * 1024;
 const PNG_SIDE_MAX: u32 = 2400;
 const PNG_WIDTH_AT: usize = 16;
@@ -61,6 +64,7 @@ pub struct Loader {
 
     fonts: FontdbResolver,
     pen: Mutex<Option<Arc<Pen>>>,
+    large_turn: Mutex<()>,
 }
 
 impl Loader {
@@ -71,6 +75,7 @@ impl Loader {
 
             fonts: FontdbResolver::system(),
             pen: Mutex::new(None),
+            large_turn: Mutex::new(()),
         }
     }
 
@@ -110,6 +115,7 @@ impl Loader {
                 size,
                 fetched: None,
             },
+            Err(err) if err.kind() == ErrorKind::FileTooLarge => Found::Failed(err.to_string()),
             Err(_) => Found::Nothing,
         }
     }
@@ -153,7 +159,7 @@ impl Loader {
             ..
         }) = source.found.get()
         {
-            return png_from(bytes);
+            return self.png_from(bytes);
         }
 
         let Address::File(name) = &source.address else {
@@ -162,7 +168,20 @@ impl Loader {
         let file = self.folder.join(name);
         check_file(&file)?;
 
-        png_from(&fs::read(file)?)
+        self.png_from(&fs::read(file)?)
+    }
+
+    fn png_from(&self, bytes: &[u8]) -> io::Result<Vec<u8>> {
+        let opened = opened(ImageReader::new(Cursor::new(bytes)))?;
+        let is_large = opened.decoder.total_bytes() > DECODED_SIZE_LARGE;
+
+        let _turn = is_large.then(|| {
+            self.large_turn
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        });
+
+        opened.png(bytes)
     }
 }
 
@@ -183,6 +202,7 @@ fn fetched(source: &Source) -> Found {
             size,
             fetched: Some(bytes),
         },
+        Err(err) if err.kind() == ErrorKind::FileTooLarge => Found::Failed(err.to_string()),
         Err(_) => Found::Failed("not a picture this can show".to_owned()),
     }
 }
@@ -202,7 +222,10 @@ fn check_file(file: &Path) -> io::Result<()> {
 
     if kind.len() > FILE_SIZE_MAX {
         let megabytes = FILE_SIZE_MAX / 1024 / 1024;
-        return Err(io::Error::other(format!("larger than {megabytes} MB")));
+        return Err(io::Error::new(
+            ErrorKind::FileTooLarge,
+            format!("larger than {megabytes} MB"),
+        ));
     }
 
     Ok(())
@@ -224,11 +247,26 @@ where
     let mut decoder = reader.into_decoder().map_err(io::Error::other)?;
     let orientation = decoder.orientation().map_err(io::Error::other)?;
 
+    check_decoded_size(decoder.total_bytes())?;
+
     Ok(Opened {
         decoder,
         format,
         orientation,
     })
+}
+
+fn check_decoded_size(size: u64) -> io::Result<()> {
+    if size <= DECODED_SIZE_MAX {
+        return Ok(());
+    }
+
+    let megabytes = size / 1024 / 1024;
+
+    Err(io::Error::new(
+        ErrorKind::FileTooLarge,
+        format!("too large, showing it takes {megabytes} MB of memory"),
+    ))
 }
 
 impl<D: ImageDecoder> Opened<D> {
@@ -253,33 +291,32 @@ impl<D: ImageDecoder> Opened<D> {
             (width, height)
         })
     }
-}
 
-fn png_from(bytes: &[u8]) -> io::Result<Vec<u8>> {
-    let opened = opened(ImageReader::new(Cursor::new(bytes)))?;
-    let (width, height) = opened.decoder.dimensions();
+    fn png(self, bytes: &[u8]) -> io::Result<Vec<u8>> {
+        let (width, height) = self.decoder.dimensions();
 
-    let is_png = opened.format == Some(ImageFormat::Png);
-    let is_small = width.max(height) <= PNG_SIDE_MAX && bytes.len() <= SENT_SIZE_MAX;
-    let is_upright = opened.orientation == Orientation::NoTransforms;
+        let is_png = self.format == Some(ImageFormat::Png);
+        let is_small = width.max(height) <= PNG_SIDE_MAX && bytes.len() <= SENT_SIZE_MAX;
+        let is_upright = self.orientation == Orientation::NoTransforms;
 
-    let mut picture = DynamicImage::from_decoder(opened.decoder).map_err(io::Error::other)?;
+        let mut picture = DynamicImage::from_decoder(self.decoder).map_err(io::Error::other)?;
 
-    if is_png && is_small && is_upright {
-        return Ok(bytes.to_vec());
-    }
-
-    picture.apply_orientation(opened.orientation);
-
-    for side in SENT_SIDES {
-        let png = small_png(&picture, side)?;
-
-        if png.len() <= SENT_SIZE_MAX {
-            return Ok(png);
+        if is_png && is_small && is_upright {
+            return Ok(bytes.to_vec());
         }
-    }
 
-    Err(too_large())
+        picture.apply_orientation(self.orientation);
+
+        for side in SENT_SIDES {
+            let png = small_png(&picture, side)?;
+
+            if png.len() <= SENT_SIZE_MAX {
+                return Ok(png);
+            }
+        }
+
+        Err(too_large())
+    }
 }
 
 fn too_large() -> io::Error {
@@ -340,6 +377,7 @@ mod tests {
     #[test]
     fn other_formats_and_large_pictures_become_a_small_png() {
         let folder = tempfile::tempdir().expect("a temporary folder");
+        let loader = Loader::new(Arc::default(), folder.path());
 
         for name in ["a.jpg", "a.gif", "a.webp", "a.png"] {
             let file = folder.path().join(name);
@@ -347,11 +385,25 @@ mod tests {
                 .save(&file)
                 .expect("a saved picture");
 
-            let png = png_from(&fs::read(&file).expect("a picture")).expect("a png");
+            let png = loader
+                .png_from(&fs::read(&file).expect("a picture"))
+                .expect("a png");
             let read = image::load_from_memory(&png).expect("a picture");
 
             assert!(png.starts_with(b"\x89PNG"));
             assert_eq!((read.width(), read.height()), (1600, 64));
         }
+    }
+
+    #[test]
+    fn a_small_file_with_a_huge_picture_is_refused() {
+        assert!(check_decoded_size(DECODED_SIZE_MAX).is_ok());
+
+        let huge = check_decoded_size(20_000 * 20_000 * 3).expect_err("too large");
+        assert_eq!(huge.kind(), ErrorKind::FileTooLarge);
+        assert_eq!(
+            huge.to_string(),
+            "too large, showing it takes 1144 MB of memory"
+        );
     }
 }
