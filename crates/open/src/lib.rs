@@ -1,11 +1,11 @@
 use std::{
     env,
-    fs::{self, File},
-    io::{self, IsTerminal, Read},
+    io::{self, IsTerminal},
     path::{self, Path, PathBuf},
     process::Stdio,
 };
 
+use clap::ValueEnum;
 use split::{Split, kept_open};
 
 mod border;
@@ -15,6 +15,7 @@ mod find;
 mod folds;
 mod help;
 mod img;
+mod input;
 mod json;
 mod lines;
 mod link;
@@ -32,27 +33,20 @@ mod view;
 mod workers;
 
 use img::{
-    album::check_picture,
-    picture::{Address, Picture},
+    album::check_terminal,
+    decode::{size_in, size_of},
+    picture::{Address, Found, Picture},
 };
+use input::{Input, PIPE_NAME, check_file, guessed, is_picture, kind_of, piped, read, text_of};
 use json::{mistake::page_of, tree::Tree};
 use page::{Block, Content};
 
+pub use input::{KIND_HELP, Kind};
 pub use lines::markdown_lines;
 pub use split::{HELP as SPLIT_HELP, Side};
 
-const FILE_SIZE_MAX: u64 = 16 * 1024 * 1024;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    Diagram,
-    Json,
-    Markdown,
-    Picture,
-}
-
 struct Document {
-    file: PathBuf,
+    input: Input,
     contents: Contents,
 }
 
@@ -61,16 +55,25 @@ enum Contents {
     Json(Tree),
 }
 
-pub fn run(file: &Path, side: Option<Side>) -> io::Result<()> {
-    let split = side.map(Split::new).transpose()?;
+pub fn run(file: Option<PathBuf>, kind: Option<Kind>, side: Option<Side>) -> io::Result<()> {
+    let input = Input {
+        file: file.filter(|file| file != Path::new("-")),
+        kind,
+    };
 
-    let document = Document::open(file).map_err(|err| {
-        let name = file.to_string_lossy();
-        io::Error::other(format!("{}: {err}", text::printable(&name, 0)))
-    })?;
+    if input.file.is_none() {
+        check_pipe(side)?;
+    }
+
+    let split = side.map(Split::new).transpose()?;
+    let name = input.name();
+    let shown = input.clone();
+
+    let document =
+        Document::open(input).map_err(|err| io::Error::other(format!("{name}: {err}")))?;
 
     if let Some(split) = split {
-        return show_in(&split, file);
+        return show_in(&split, &shown);
     }
 
     if !io::stdout().is_terminal() {
@@ -80,14 +83,35 @@ pub fn run(file: &Path, side: Option<Side>) -> io::Result<()> {
     screen::run(document)
 }
 
-fn show_in(split: &Split, file: &Path) -> io::Result<()> {
+fn check_pipe(side: Option<Side>) -> io::Result<()> {
+    if io::stdin().is_terminal() {
+        return Err(io::Error::other("give a file, or pipe something in"));
+    }
+
+    if side.is_some() {
+        return Err(io::Error::other(
+            "--split needs a file, a new pane can't read the pipe",
+        ));
+    }
+
+    Ok(())
+}
+
+fn show_in(split: &Split, input: &Input) -> io::Result<()> {
     let program = env::current_exe()?;
-    let file = path::absolute(file)?;
+    let file = path::absolute(input.file.as_deref().unwrap_or(Path::new("")))?;
     let file = file
         .to_str()
         .ok_or_else(|| io::Error::other("--split can't pass on a name that is not UTF-8"))?;
 
-    let shown = kept_open(&program, &["open", "--", file], &[]);
+    let kind = input.kind.and_then(|kind| kind.to_possible_value());
+    let kind = kind.map(|kind| format!("--as={}", kind.get_name()));
+
+    let mut args = vec!["open"];
+    args.extend(kind.as_deref());
+    args.extend(["--", file]);
+
+    let shown = kept_open(&program, &args, &[]);
     let output = split.command(&shown).stdin(Stdio::null()).output()?;
 
     if output.status.success() {
@@ -103,173 +127,125 @@ fn show_in(split: &Split, file: &Path) -> io::Result<()> {
 }
 
 impl Document {
-    fn open(file: &Path) -> io::Result<Document> {
-        let kind = kind_of(file)?;
-
-        let alone = |block| Contents::Page {
-            blocks: vec![block],
-            is_alone: true,
+    fn open(input: Input) -> io::Result<Document> {
+        let contents = match &input.file {
+            Some(file) => file_contents(file, input.kind)?,
+            None => piped_contents(piped()?, input.kind)?,
         };
 
-        let contents = match kind {
-            Kind::Diagram => alone(diagram_block(read(file)?)),
-            Kind::Json => json_contents(&read(file)?),
-            Kind::Markdown => Contents::page(markdown::blocks(&read(file)?)),
-            Kind::Picture => {
-                check_picture(file)?;
+        Ok(Document { input, contents })
+    }
 
-                alone(picture_block(file))
-            }
-        };
+    fn again(input: &Input) -> io::Result<Document> {
+        if input.file.is_none() {
+            return Err(io::Error::other("piped input can be read only once"));
+        }
 
-        Ok(Document {
-            file: file.to_owned(),
-            contents,
-        })
+        Document::open(input.clone())
     }
 }
 
+fn file_contents(file: &Path, kind: Option<Kind>) -> io::Result<Contents> {
+    check_file(file)?;
+
+    let kind = match kind {
+        Some(kind) => kind,
+        None => kind_of(file)?,
+    };
+
+    if kind != Kind::Image {
+        return Ok(Contents::of(kind, read(file)?));
+    }
+
+    check_terminal()?;
+    size_of(file)?;
+
+    let name = file.file_name().unwrap_or(file.as_os_str());
+
+    Ok(Contents::alone(picture(&name.to_string_lossy(), None)))
+}
+
+fn piped_contents(bytes: Vec<u8>, kind: Option<Kind>) -> io::Result<Contents> {
+    let is_image = match kind {
+        Some(kind) => kind == Kind::Image,
+        None => is_picture(&bytes),
+    };
+
+    if is_image {
+        check_terminal()?;
+
+        let found = Found::Picture {
+            size: size_in(&bytes)?,
+            fetched: Some(bytes),
+        };
+
+        return Ok(Contents::alone(picture(PIPE_NAME, Some(found))));
+    }
+
+    let source = text_of(&bytes)?;
+
+    Ok(match kind {
+        Some(kind) => Contents::of(kind, source),
+        None => guessed(source),
+    })
+}
+
 impl Contents {
+    fn of(kind: Kind, source: String) -> Contents {
+        match kind {
+            Kind::Markdown => Contents::markdown(&source),
+            Kind::Json => Contents::json(source),
+            Kind::Mermaid => Contents::diagram(source),
+            Kind::Image => unreachable!("a picture has no text"),
+        }
+    }
+
+    fn markdown(source: &str) -> Contents {
+        Contents::page(markdown::blocks(source))
+    }
+
+    fn json(source: String) -> Contents {
+        match Tree::read(source.clone()) {
+            Ok(tree) => Contents::Json(tree),
+            Err(mistake) => Contents::page(page_of(&source, mistake)),
+        }
+    }
+
+    fn diagram(source: String) -> Contents {
+        Contents::alone(Content::Diagram(source))
+    }
+
     fn page(blocks: Vec<Block>) -> Contents {
         Contents::Page {
             blocks,
             is_alone: false,
         }
     }
-}
 
-fn json_contents(source: &str) -> Contents {
-    match Tree::read(source.to_owned()) {
-        Ok(tree) => Contents::Json(tree),
-        Err(mistake) => Contents::page(page_of(source, mistake)),
+    fn alone(content: Content) -> Contents {
+        let block = Block {
+            anchors: Vec::new(),
+            lead: Vec::new(),
+            content,
+            gap: None,
+            is_centered: false,
+        };
+
+        Contents::Page {
+            blocks: vec![block],
+            is_alone: true,
+        }
     }
 }
 
-fn diagram_block(source: String) -> Block {
-    Block {
-        anchors: Vec::new(),
-        lead: Vec::new(),
-        content: Content::Diagram(source),
-        gap: None,
-        is_centered: false,
-    }
-}
-
-fn picture_block(file: &Path) -> Block {
-    let name = file.file_name().unwrap_or(file.as_os_str());
-    let name = name.to_string_lossy().into_owned();
-
-    let label = format!("[image: {}]", text::printable(&name, 0));
-    let file = Address::File(name);
+fn picture(name: &str, found: Option<Found>) -> Content {
+    let label = format!("[image: {}]", text::printable(name, 0));
+    let file = Address::File(name.to_owned());
     let picture = Picture::new(file.clone(), file, label);
 
-    Block {
-        anchors: Vec::new(),
-        lead: Vec::new(),
-        content: Content::Pictures(vec![picture]),
-        gap: None,
-        is_centered: false,
-    }
-}
-
-fn read(file: &Path) -> io::Result<String> {
-    let mut bytes = Vec::new();
-    File::open(file)?
-        .take(FILE_SIZE_MAX + 1)
-        .read_to_end(&mut bytes)?;
-
-    if bytes.len() as u64 > FILE_SIZE_MAX {
-        let megabytes = FILE_SIZE_MAX / 1024 / 1024;
-        return Err(io::Error::other(format!("larger than {megabytes} MB")));
+    if let Some(found) = found {
+        _ = picture.dark.found.set(found);
     }
 
-    if bytes.contains(&0) {
-        return Err(io::Error::other("this is not a text file"));
-    }
-
-    let source = String::from_utf8_lossy(&bytes);
-
-    Ok(source.trim_start_matches('\u{feff}').to_owned())
-}
-
-fn kind_of(file: &Path) -> io::Result<Kind> {
-    let found = fs::metadata(file)?;
-
-    if found.is_dir() {
-        return Err(io::Error::other("this is a folder"));
-    }
-
-    if !found.is_file() {
-        return Err(io::Error::other("this is not a regular file"));
-    }
-
-    let Some(ending) = file.extension() else {
-        return Err(io::Error::other("can't show files without an ending yet"));
-    };
-
-    let ending = ending.to_string_lossy().to_lowercase();
-
-    match ending.as_str() {
-        "json" | "jsonc" | "jsonl" | "ndjson" => Ok(Kind::Json),
-        "md" | "markdown" => Ok(Kind::Markdown),
-        "mermaid" | "mmd" => Ok(Kind::Diagram),
-        "gif" | "jpeg" | "jpg" | "png" | "svg" | "webp" => Ok(Kind::Picture),
-        _ => Err(io::Error::other(format!(
-            "can't show .{} files yet",
-            text::printable(&ending, 0)
-        ))),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_readable_markdown_is_opened() {
-        let folder = tempfile::tempdir().expect("a temporary folder");
-        let read_as = |name: &str, bytes: &[u8]| {
-            let file = folder.path().join(name);
-            fs::write(&file, bytes).expect("a written file");
-            read(&file).map_err(|err| err.to_string())
-        };
-
-        assert_eq!(read_as("a.md", b"\xef\xbb\xbf# a"), Ok("# a".to_owned()));
-        assert_eq!(read_as("b.MD", b"\xff"), Ok("\u{fffd}".to_owned()));
-        assert_eq!(read_as("c.markdown", b""), Ok(String::new()));
-
-        let refused = |name, bytes: &[u8]| read_as(name, bytes).expect_err("refused");
-        let large = vec![b'a'; FILE_SIZE_MAX as usize + 1];
-
-        assert_eq!(refused("d.md", b"a\0b"), "this is not a text file");
-        assert_eq!(refused("g.md", &large), "larger than 16 MB");
-        assert!(read_as("h.md", &large[1..]).is_ok());
-    }
-
-    #[test]
-    fn the_ending_decides_how_a_file_is_shown() {
-        let folder = tempfile::tempdir().expect("a temporary folder");
-        let kind = |name: &str| {
-            let file = folder.path().join(name);
-            fs::write(&file, "text").expect("a written file");
-            kind_of(&file).map_err(|err| err.to_string())
-        };
-
-        assert_eq!(kind("a.MD"), Ok(Kind::Markdown));
-        assert_eq!(kind("a.PNG"), Ok(Kind::Picture));
-        assert_eq!(kind("a.mmd"), Ok(Kind::Diagram));
-        assert_eq!(kind("a.jsonl"), Ok(Kind::Json));
-        assert_eq!(kind("a.svg"), Ok(Kind::Picture));
-        assert_eq!(kind("a.pdf"), Err("can't show .pdf files yet".to_owned()));
-        assert_eq!(
-            kind("a"),
-            Err("can't show files without an ending yet".to_owned())
-        );
-
-        let error = kind_of(folder.path()).expect_err("a folder");
-        assert_eq!(error.to_string(), "this is a folder");
-
-        let error = kind_of(&folder.path().join("gone.png")).expect_err("no file");
-        assert_eq!(error.kind(), io::ErrorKind::NotFound);
-    }
+    Content::Pictures(vec![picture])
 }

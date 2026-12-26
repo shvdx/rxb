@@ -66,13 +66,13 @@ pub trait Screen {
 
 impl Opened {
     pub fn new(document: Document) -> Opened {
-        let Document { file, contents } = document;
+        let Document { input, contents } = document;
 
         match contents {
             Contents::Page { blocks, is_alone } => {
-                Opened::Page(Box::new(View::of(file, blocks, is_alone)))
+                Opened::Page(Box::new(View::of(input, blocks, is_alone)))
             }
-            Contents::Json(tree) => Opened::Json(Box::new(JsonView::new(&file, tree))),
+            Contents::Json(tree) => Opened::Json(Box::new(JsonView::new(input, tree))),
         }
     }
 
@@ -97,6 +97,7 @@ pub fn run(document: Document) -> io::Result<()> {
     let mut opened = Opened::new(document);
 
     theme::watch_end();
+    theme::take_keyboard()?;
     ratatui::try_init()?;
     let_go_on_panic();
 

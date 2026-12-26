@@ -1,7 +1,6 @@
 use std::{
     io::{self, Write},
     mem,
-    path::{Path, PathBuf},
     time::Duration,
 };
 
@@ -20,6 +19,7 @@ use crate::{
     Contents, Document,
     border::{Labels, border},
     help::{Keys, draw_help, help_key},
+    input::Input,
     json::{
         line::line_of,
         rows::{Listing, Part, Row},
@@ -74,7 +74,7 @@ const KEYS: &Keys = &[
 ];
 
 pub struct View {
-    file: PathBuf,
+    input: Input,
     name: String,
     tree: Tree,
     listing: Listing,
@@ -95,14 +95,12 @@ pub struct View {
 }
 
 impl View {
-    pub fn new(file: &Path, tree: Tree) -> View {
-        let name = file.file_name().unwrap_or(file.as_os_str());
-        let name = text::printable(&name.to_string_lossy(), 0).into_owned();
+    pub fn new(input: Input, tree: Tree) -> View {
         let listing = Listing::new(&tree);
 
         View {
-            file: file.to_owned(),
-            name,
+            name: input.name(),
+            input,
             tree,
             listing,
 
@@ -392,7 +390,7 @@ impl View {
     }
 
     fn reload(&mut self) -> Go {
-        let document = match Document::open(&self.file) {
+        let document = match Document::again(&self.input) {
             Ok(document) => document,
             Err(err) => {
                 self.notices.say(format!("can't reload: {err}").red());
@@ -412,7 +410,7 @@ impl View {
     }
 
     fn followed(&self, tree: Tree) -> View {
-        let mut view = View::new(&self.file, tree);
+        let mut view = View::new(self.input.clone(), tree);
         let moved = view.listing.follow(&view.tree, &self.tree, &self.listing);
         view.listing.list(&view.tree, self.cols());
 
@@ -540,7 +538,7 @@ mod tests {
 
     fn view_of(source: &str, cols: u16, rows: u16) -> View {
         let tree = Tree::read(source.to_owned()).expect("valid JSON");
-        let mut view = View::new("a.json".as_ref(), tree);
+        let mut view = View::new(Input::of_file("a.json".as_ref()), tree);
         view.resized(cols, rows);
 
         view
@@ -641,7 +639,7 @@ mod tests {
         let write = |source: &str| fs::write(&file, source).expect("a written file");
 
         write(SOURCE);
-        let document = Document::open(&file).expect("a document");
+        let document = Document::open(Input::of_file(&file)).expect("a document");
         let Opened::Json(mut view) = Opened::new(document) else {
             panic!("a JSON screen");
         };

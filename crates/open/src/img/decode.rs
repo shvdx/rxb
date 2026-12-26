@@ -25,7 +25,7 @@ use crate::{
     view::TEXT_COLS_MAX,
 };
 
-const FILE_SIZE_MAX: u64 = 64 * 1024 * 1024;
+pub const FILE_SIZE_MAX: u64 = 64 * 1024 * 1024;
 const DECODED_SIZE_MAX: u64 = 512 * 1024 * 1024;
 const DECODED_SIZE_LARGE: u64 = 64 * 1024 * 1024;
 
@@ -160,6 +160,15 @@ pub fn fetched(source: &Source) -> Found {
     }
 }
 
+pub fn has_picture_start(bytes: &[u8]) -> bool {
+    let format = image::guess_format(bytes);
+
+    matches!(
+        format,
+        Ok(ImageFormat::Gif | ImageFormat::Jpeg | ImageFormat::Png | ImageFormat::WebP)
+    )
+}
+
 pub fn size_of(file: &Path) -> io::Result<(u32, u32)> {
     check_file(file)?;
 
@@ -173,7 +182,7 @@ pub fn size_of(file: &Path) -> io::Result<(u32, u32)> {
     opened(ImageReader::open(file)?)?.size()
 }
 
-fn size_in(bytes: &[u8]) -> io::Result<(u32, u32)> {
+pub fn size_in(bytes: &[u8]) -> io::Result<(u32, u32)> {
     if svg::is_svg(bytes) {
         return svg::size_of(bytes);
     }

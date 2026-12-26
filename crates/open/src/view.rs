@@ -1,7 +1,7 @@
 use std::{
     io::{self, Write},
     iter, mem,
-    path::{Path, PathBuf},
+    path::Path,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -25,6 +25,7 @@ use crate::{
     folds::Folds,
     help::{PAGE_KEYS, draw_help, help_key},
     img::album::{Album, can_show_pictures},
+    input::Input,
     link::{Target, cols_of, draw_address, file_in, target_of},
     markdown::frame::{COPIED, COPY, draw_frame, is_on_button},
     notices::Notices,
@@ -74,7 +75,7 @@ enum After {
 }
 
 pub struct View {
-    file: PathBuf,
+    input: Input,
     name: String,
     is_alone: bool,
     sheet: Sheet,
@@ -112,24 +113,21 @@ struct Before {
 }
 
 impl View {
-    pub fn of(file: PathBuf, blocks: Vec<Block>, is_alone: bool) -> View {
-        let name = file.file_name().unwrap_or(file.as_os_str());
-        let name = text::printable(&name.to_string_lossy(), 0).into_owned();
-        let folder = file.parent().unwrap_or(Path::new(""));
-
+    pub fn of(input: Input, blocks: Vec<Block>, is_alone: bool) -> View {
         let album = Album::new(can_show_pictures());
         let outline = Outline::new(&blocks);
-        let sheet = Sheet::new(blocks, folder, album);
+        let sheet = Sheet::new(blocks, input.folder(), album);
 
         View {
-            file,
-            ..View::new(&name, sheet, outline, is_alone)
+            name: input.name(),
+            input,
+            ..View::new("", sheet, outline, is_alone)
         }
     }
 
     fn new(name: &str, sheet: Sheet, outline: Outline, is_alone: bool) -> View {
         View {
-            file: PathBuf::new(),
+            input: Input::default(),
             name: name.to_owned(),
             is_alone,
             sheet,
@@ -331,10 +329,9 @@ impl View {
             Target::Web(address) => return Go::Browse(address.clone()),
             Target::Unknown(address) => self.notices.say(format!("can't open {address}").red()),
             Target::File { path, heading } => {
-                let folder = self.file.parent().unwrap_or(Path::new(""));
-                let file = file_in(folder, path);
+                let file = file_in(self.input.folder(), path);
 
-                if file != self.file {
+                if self.input.file.as_ref() != Some(&file) {
                     return self.go_to_file(&file, heading.as_deref());
                 }
 
@@ -346,7 +343,7 @@ impl View {
     }
 
     fn go_to_file(&mut self, file: &Path, heading: Option<&str>) -> Go {
-        let document = match Document::open(file) {
+        let document = match Document::open(Input::of_file(file)) {
             Ok(document) => document,
             Err(err) => {
                 let name = file.file_name().unwrap_or(file.as_os_str());
@@ -370,7 +367,7 @@ impl View {
     }
 
     fn reload(&mut self) -> Go {
-        let document = match Document::open(&self.file) {
+        let document = match Document::again(&self.input) {
             Ok(document) => document,
             Err(err) => {
                 self.notices.say(format!("can't reload: {err}").red());
@@ -380,7 +377,7 @@ impl View {
 
         let mut opened = match document.contents {
             Contents::Page { blocks, is_alone } => {
-                let view = self.followed(View::of(document.file, blocks, is_alone));
+                let view = self.followed(View::of(document.input, blocks, is_alone));
 
                 Opened::Page(Box::new(view))
             }
@@ -1542,7 +1539,7 @@ mod tests {
         let section = "<details><summary>one</summary>\n\napple\n\n</details>\n\n";
         write(&format!("top\n\n{section}# two\n\n{ends}"));
 
-        let document = Document::open(&file).expect("a document");
+        let document = Document::open(Input::of_file(&file)).expect("a document");
         let Opened::Page(mut view) = Opened::new(document) else {
             panic!("a page");
         };
@@ -1582,7 +1579,7 @@ mod tests {
         fs::write(folder.path().join("c.command"), "x").expect("a written file");
 
         let mut view = new_view("a.md", blocks("a"));
-        view.file = folder.path().join("a.md");
+        view.input = Input::of_file(&folder.path().join("a.md"));
         view.area = Rect::new(0, 0, 60, 20);
 
         let target = |source: &str| crate::link::target_of(source).expect("a link");

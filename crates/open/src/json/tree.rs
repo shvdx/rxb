@@ -82,6 +82,10 @@ impl Tree {
         self.nodes[node].end as usize > node + 1
     }
 
+    pub fn has_values(&self) -> bool {
+        self.roots > 0
+    }
+
     pub fn has_one_root(&self) -> bool {
         self.roots == 1
     }
