@@ -5,11 +5,15 @@ use ratatui::{
 };
 
 use crate::{
-    album::Album,
-    inline::{self, Inline, Text},
-    kitty::Cells,
-    laid::{Laid, laid},
-    picture::{Picture, Room},
+    img::{
+        album::Album,
+        kitty::Cells,
+        picture::{Picture, Room},
+    },
+    markdown::{
+        inline::{self, Inline, Text},
+        laid::{Laid, laid},
+    },
     rows::{Part, wrap_laid},
 };
 

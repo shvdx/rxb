@@ -4,11 +4,13 @@ use pulldown_cmark::{BlockQuoteKind, HeadingLevel};
 use ratatui::{style::Stylize, text::Span};
 
 use crate::{
-    code,
-    facts::Facts,
-    inline::{Inline, Part, Text, clean},
-    picture::Picture,
-    table::Table,
+    img::picture::Picture,
+    markdown::{
+        code,
+        facts::Facts,
+        inline::{Inline, Part, Text, clean},
+        table::Table,
+    },
 };
 
 pub const DIAGRAM_LANGUAGE: &str = "mermaid";

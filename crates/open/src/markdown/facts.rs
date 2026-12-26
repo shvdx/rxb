@@ -1,11 +1,11 @@
 use ratatui::text::{Line, Span};
 
 use crate::{
-    album::Album,
-    inline::{Inline, MUTED, Text, clean},
-    kitty::Cells,
-    laid::laid,
-    picture::Room,
+    img::{album::Album, kitty::Cells, picture::Room},
+    markdown::{
+        inline::{Inline, MUTED, Text, clean},
+        laid::laid,
+    },
     rows::{Part, wrap, wrap_laid},
 };
 

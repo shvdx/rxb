@@ -3,13 +3,14 @@ use std::{borrow::Cow, ops::Range, sync::Arc};
 use ratatui::text::Span;
 
 use crate::{
-    album::Album,
-    inline::Text,
-    kitty::{Cells, Shown},
+    img::{
+        album::Album,
+        kitty::{Cells, Shown},
+        picture::Room,
+        shelf::label,
+    },
     link::Target,
-    picture::Room,
-    shelf::label,
-    table::spans_cols,
+    markdown::{inline::Text, table::spans_cols},
 };
 
 const BLANK: &str = "\u{a0}";
@@ -95,10 +96,9 @@ impl Laid<'_> {
 #[cfg(test)]
 mod tests {
     use crate::{
-        album::Album,
+        img::{album::Album, picture::Room},
         load::measure,
         markdown::blocks,
-        picture::Room,
         rows::{Row, all_rows},
     };
 

@@ -7,18 +7,22 @@ use ratatui::{
 };
 
 use crate::{
-    album::Album,
-    code,
     folds::Folds,
-    frame::{Edge, Frame},
-    inline::{MUTED, Text},
-    kitty::Cells,
-    laid::{Laid, laid},
+    img::{
+        album::Album,
+        kitty::Cells,
+        picture::Room,
+        shelf::{diagram_parts, in_frame, shelf_parts, strip_parts},
+    },
     link::{LinkCells, Target},
+    markdown::{
+        code,
+        frame::{Edge, Frame},
+        inline::{MUTED, Text},
+        laid::{Laid, laid},
+        table::spans_cols,
+    },
     page::{Block, CODE_INDENT, Code, Content, DIAGRAM_LANGUAGE, Lead},
-    picture::Room,
-    shelf::{diagram_parts, in_frame, shelf_parts, strip_parts},
-    table::spans_cols,
 };
 
 const BAR: &str = "▎ ";

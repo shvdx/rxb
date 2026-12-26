@@ -10,7 +10,7 @@ use resvg::usvg::{FontdbResolver, Resolvers};
 use serde_json::json;
 use theme::Tints;
 
-use crate::svg::{drawn, parsed, png, tree, whole_size};
+use crate::img::svg::{drawn, parsed, png, tree, whole_size};
 
 const PLAIN_THEME: &str = r#"{
     "schema_version": 2,

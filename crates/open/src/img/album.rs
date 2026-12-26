@@ -10,9 +10,11 @@ use std::{
 
 use crate::{
     diagram::Drawing,
-    kitty::{Shown, Upload, delete_command},
+    img::{
+        kitty::{Shown, Upload, delete_command},
+        picture::{Address, Found, Picture, Room, Width},
+    },
     load::{Job, Origin, Sendable, size_of},
-    picture::{Address, Found, Picture, Room, Width},
 };
 
 const IMAGES_MAX: usize = 4095;

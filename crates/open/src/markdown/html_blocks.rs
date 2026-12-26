@@ -3,10 +3,12 @@ use std::mem;
 use pulldown_cmark::{Alignment, HeadingLevel};
 
 use crate::{
-    html::{Tag, Token, decoded, tokens},
-    inline::{Inline, Text, is_known},
+    markdown::{
+        html::{Tag, Token, decoded, tokens},
+        inline::{Inline, Text, is_known},
+        table::{Table, pictures_in, text_of},
+    },
     page::{Content, Element, Origin, Page},
-    table::{Table, pictures_in, text_of},
 };
 
 const BLOCK_TAGS: &str = "address article aside body caption center dd details div dl dt \

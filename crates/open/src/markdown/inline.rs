@@ -6,11 +6,13 @@ use ratatui::{
 };
 
 use crate::{
-    html::{Tag, Token, decoded},
-    letters::{Script, with_emoji},
+    img::picture::{Picture, Width, address_of},
     link::{Target, addresses_in, target_of},
-    notes::NOTE_ANCHOR,
-    picture::{Picture, Width, address_of},
+    markdown::{
+        html::{Tag, Token, decoded},
+        letters::{Script, with_emoji},
+        notes::NOTE_ANCHOR,
+    },
 };
 
 pub const MUTED: Color = Color::Indexed(text::COMMENT);
@@ -576,9 +578,9 @@ mod tests {
 
     use super::*;
     use crate::{
+        img::picture::Address,
         markdown::blocks,
         page::{Block, Content},
-        picture::Address,
     };
 
     fn spans(source: &str) -> Vec<Span<'static>> {

@@ -14,13 +14,15 @@ use text::base64;
 use theme::Tints;
 
 use crate::{
-    code,
     diagram::{Drawing, Pen},
+    img::{
+        picture::{Address, Found, Source, Width},
+        shrink::shrunk,
+        svg, web,
+    },
     link::file_in,
+    markdown::code,
     page::{Block, Content},
-    picture::{Address, Found, Source, Width},
-    shrink::shrunk,
-    svg, web,
 };
 
 const FILE_SIZE_MAX: u64 = 64 * 1024 * 1024;

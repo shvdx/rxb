@@ -12,13 +12,15 @@ use ratatui::crossterm::terminal::window_size;
 use theme::Tints;
 
 use crate::{
-    album::{Album, Wanted},
-    code,
     folds::Folds,
+    img::{
+        album::{Album, Wanted},
+        picture::{Address, Found, Room, Source},
+    },
     link::heading_named,
     load::{Done, Job, Loader},
+    markdown::code,
     page::{Block, Content},
-    picture::{Address, Found, Room, Source},
     rows::{Place, Row, Strip, block_rows, rows, rows_of},
     workers::Workers,
 };

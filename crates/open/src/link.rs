@@ -12,8 +12,8 @@ use ratatui::{
 };
 
 use crate::{
+    img::picture::without_percents,
     page::{Block, Content},
-    picture::without_percents,
 };
 
 const ADDRESS_LENGTH_MAX: usize = 2048;

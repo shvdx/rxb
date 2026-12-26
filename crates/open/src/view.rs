@@ -30,12 +30,12 @@ use theme::Events;
 
 use crate::{
     Document,
-    album::{Album, can_show_pictures},
     find::Find,
     folds::Folds,
-    frame::{COPIED, COPY, draw_frame, is_on_button},
     help::draw_help,
+    img::album::{Album, can_show_pictures},
     link::{Target, draw_address, file_in},
+    markdown::frame::{COPIED, COPY, draw_frame, is_on_button},
     outline::Outline,
     rows::{Place, Row},
     sheet::{FRAME, REFRESH, Sheet},

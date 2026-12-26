@@ -5,15 +5,28 @@ use pulldown_cmark::{
 };
 use ratatui::style::Style;
 
+pub mod code;
+pub mod facts;
+pub mod frame;
+mod html;
+mod html_blocks;
+pub mod inline;
+pub mod laid;
+mod letters;
+mod notes;
+pub mod table;
+
 use crate::{
-    facts::Facts,
-    html::tokens,
-    html_blocks::add_html,
-    inline::Inline,
     link::{Target, target_of},
-    notes::{NoteEvents, Notes, anchor},
+    markdown::{
+        facts::Facts,
+        html::tokens,
+        html_blocks::add_html,
+        inline::Inline,
+        notes::{NoteEvents, Notes, anchor},
+        table::{Table, pictures_in, text_of},
+    },
     page::{Block, Content, Element, Origin, Page},
-    table::{Table, pictures_in, text_of},
 };
 
 type Events<'a> = Peekable<Box<dyn Iterator<Item = (Event<'a>, Range<usize>)> + 'a>>;
@@ -277,8 +290,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        inline::Text,
         link::heading_named,
+        markdown::inline::Text,
         page::{CODE_COLORED_MAX, CODE_INDENT, LEADS_MAX, Lead},
         rows::text_rows,
     };

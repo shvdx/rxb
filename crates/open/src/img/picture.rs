@@ -2,7 +2,11 @@ use std::sync::{Arc, OnceLock};
 
 use ratatui::text::Span;
 
-use crate::{kitty::SIDE_CELLS_MAX, link::Target, view::TEXT_COLS_MAX, web::is_address};
+use crate::{
+    img::{kitty::SIDE_CELLS_MAX, web::is_address},
+    link::Target,
+    view::TEXT_COLS_MAX,
+};
 
 const PX_PER_COL: u32 = 8;
 const SHRINK_MIN: f64 = 0.8;

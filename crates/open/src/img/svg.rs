@@ -13,7 +13,7 @@ use resvg::{
     },
 };
 
-use crate::picture::Width;
+use crate::img::picture::Width;
 
 const SOURCE_SIZE_MAX: usize = 8 * 1024 * 1024;
 const NESTING_MAX: usize = 100;

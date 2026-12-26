@@ -8,40 +8,26 @@ use std::{
 
 use split::{Split, kept_open};
 
-mod album;
-mod code;
 mod diagram;
-mod facts;
 mod find;
 mod folds;
-mod frame;
 mod help;
-mod html;
-mod html_blocks;
-mod inline;
-mod kitty;
-mod laid;
-mod letters;
+mod img;
 mod link;
 mod load;
 mod markdown;
-mod notes;
 mod outline;
 mod page;
-mod picture;
 mod rows;
 mod sheet;
-mod shelf;
-mod shrink;
-mod svg;
-mod table;
 mod view;
-mod web;
 mod workers;
 
-use album::check_picture;
+use img::{
+    album::check_picture,
+    picture::{Address, Picture},
+};
 use page::{Block, Content};
-use picture::{Address, Picture};
 
 pub use split::{HELP as SPLIT_HELP, Side};
 

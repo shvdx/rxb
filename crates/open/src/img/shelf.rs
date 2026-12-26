@@ -7,13 +7,17 @@ use ratatui::{
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
-    album::Album,
-    inline::MUTED,
-    kitty::{Cells, Shown},
+    img::{
+        album::Album,
+        kitty::{Cells, Shown},
+        picture::{Found, Picture, Room},
+    },
     link::{LinkCells, Target},
-    picture::{Found, Picture, Room},
+    markdown::{
+        inline::MUTED,
+        table::{COLUMN_FRAME, border, spans_cols},
+    },
     rows::{Part, Strip, wrap},
-    table::{COLUMN_FRAME, border, spans_cols},
 };
 
 const PICTURE_GAP: usize = 2;
@@ -417,7 +421,7 @@ fn side_by_side(shelf: &[Framed]) -> Vec<Part> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::picture::Address;
+    use crate::img::picture::Address;
 
     const ROOM: Room = Room {
         cols: 17,
