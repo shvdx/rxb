@@ -66,13 +66,17 @@ pub trait Screen {
 
 impl Opened {
     pub fn new(document: Document) -> Opened {
-        let Document { input, contents } = document;
+        let Document {
+            input,
+            contents,
+            at,
+        } = document;
 
         match contents {
             Contents::Page { blocks, is_alone } => {
                 Opened::Page(Box::new(View::of(input, blocks, is_alone)))
             }
-            Contents::Json(tree) => Opened::Json(Box::new(JsonView::new(input, tree))),
+            Contents::Json(tree) => Opened::Json(Box::new(JsonView::new(input, tree, at))),
         }
     }
 

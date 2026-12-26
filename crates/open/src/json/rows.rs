@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, HashMap},
+    ops::Range,
+};
 
 use crate::{
     json::{
@@ -23,10 +26,20 @@ pub enum Part {
 
 pub struct Listing {
     pub rows: Vec<Row>,
-    open: Vec<bool>,
-
-    texts: BTreeMap<u32, Vec<String>>,
+    pub opened: Opened,
     cols: usize,
+}
+
+#[derive(Clone)]
+pub struct Opened {
+    blocks: Vec<bool>,
+    texts: BTreeMap<u32, Wrapped>,
+}
+
+#[derive(Clone, Default)]
+struct Wrapped {
+    text: String,
+    lines: Vec<Range<usize>>,
 }
 
 impl Row {
@@ -37,8 +50,39 @@ impl Row {
         }
     }
 
+    pub fn showing(tree: &Tree, node: usize) -> Row {
+        let nodes = tree.nodes();
+        let mut before = node;
+
+        while nodes[before].kind == Kind::Remark {
+            before -= 1;
+        }
+
+        let block = tree.parent(node);
+
+        if before == node || Some(before) == block || tree.parent(before) == block {
+            return Row::start(before);
+        }
+
+        while tree.parent(before) != block {
+            before = tree.parent(before).expect("a remark is beside a row");
+        }
+
+        Row {
+            node: index_of(before),
+            part: Part::End,
+        }
+    }
+
     pub fn node(self) -> usize {
         self.node as usize
+    }
+
+    pub fn last_node(self, tree: &Tree) -> usize {
+        match self.part {
+            Part::End => tree.nodes()[self.node()].end as usize - 1,
+            _ => self.node(),
+        }
     }
 
     fn order(self, tree: &Tree) -> (u32, u64) {
@@ -58,9 +102,10 @@ impl Listing {
     pub fn new(tree: &Tree) -> Listing {
         Listing {
             rows: Vec::new(),
-            open: vec![false; tree.nodes().len()],
-
-            texts: BTreeMap::new(),
+            opened: Opened {
+                blocks: vec![false; tree.nodes().len()],
+                texts: BTreeMap::new(),
+            },
             cols: 0,
         }
     }
@@ -68,10 +113,8 @@ impl Listing {
     pub fn open_levels(&mut self, tree: &Tree, height: usize) {
         let level = levels_in(tree, height);
 
-        for (is_open, node) in self.open.iter_mut().zip(tree.nodes()) {
-            if node.kind.is_block() {
-                *is_open = usize::from(node.depth) < level;
-            }
+        for (is_open, node) in self.opened.blocks.iter_mut().zip(tree.nodes()) {
+            *is_open = node.kind.is_block() && usize::from(node.depth) < level;
         }
     }
 
@@ -80,26 +123,48 @@ impl Listing {
     }
 
     pub fn close_all(&mut self, tree: &Tree) {
-        self.open.fill(false);
-        self.texts.clear();
+        self.opened.texts.clear();
         self.open_levels(tree, 0);
     }
 
     pub fn is_open(&self, tree: &Tree, node: usize) -> bool {
-        let is_string = tree.nodes()[node].kind == Kind::String;
-
-        self.open[node] && (is_string || tree.has_inside(node))
+        if tree.nodes()[node].kind == Kind::String {
+            self.opened.texts.contains_key(&index_of(node))
+        } else {
+            self.opened.blocks[node] && tree.has_inside(node)
+        }
     }
 
     pub fn text(&self, row: Row) -> Option<&str> {
+        let (text, line) = self.line(row)?;
+
+        Some(&text[line])
+    }
+
+    pub fn line(&self, row: Row) -> Option<(&str, Range<usize>)> {
         let Part::Text(nth) = row.part else {
             return None;
         };
 
-        self.texts
-            .get(&row.node)?
-            .get(nth as usize)
-            .map(String::as_str)
+        let wrapped = self.opened.texts.get(&row.node)?;
+        let line = wrapped.lines.get(nth as usize)?.clone();
+
+        Some((&wrapped.text, line))
+    }
+
+    pub fn before(&self, row: Row) -> &str {
+        let previous = match row.part {
+            Part::Text(nth) if nth > 0 => Row {
+                part: Part::Text(nth - 1),
+                ..row
+            },
+            _ => return "\n",
+        };
+
+        match (self.line(previous), self.line(row)) {
+            (Some((text, above)), Some((_, line))) => &text[above.end..line.start],
+            _ => "\n",
+        }
     }
 
     pub fn can_open(&self, tree: &Tree, node: usize) -> bool {
@@ -107,24 +172,38 @@ impl Listing {
     }
 
     pub fn set_open(&mut self, tree: &Tree, node: usize, is_open: bool) {
-        if tree.nodes()[node].kind == Kind::String {
-            if is_open {
-                self.texts
-                    .insert(index_of(node), wrapped(tree, node, self.cols));
-            } else {
-                self.texts.remove(&index_of(node));
-            }
+        let is_string = tree.nodes()[node].kind == Kind::String;
+
+        if is_string && is_open {
+            let wrapped = Wrapped::of(tree, node, self.cols);
+            self.opened.texts.insert(index_of(node), wrapped);
+        } else if is_string {
+            self.opened.texts.remove(&index_of(node));
+        } else {
+            self.opened.blocks[node] = is_open;
+        }
+    }
+
+    pub fn open_around(&mut self, tree: &Tree, node: usize) -> bool {
+        let mut is_changed = false;
+        let mut next = tree.parent(node);
+
+        while let Some(block) = next {
+            is_changed |= !self.opened.blocks[block];
+            self.opened.blocks[block] = true;
+
+            next = tree.parent(block);
         }
 
-        self.open[node] = is_open;
+        is_changed
     }
 
     pub fn list(&mut self, tree: &Tree, cols: usize) {
         if self.cols != cols {
             self.cols = cols;
 
-            for (&node, lines) in &mut self.texts {
-                *lines = wrapped(tree, node as usize, cols);
+            for (&node, wrapped) in &mut self.opened.texts {
+                *wrapped = Wrapped::of(tree, node as usize, cols);
             }
         }
 
@@ -156,13 +235,14 @@ impl Listing {
                 part: Part::Start,
             });
 
-            if self.open[at as usize] && node.kind.is_block() && node.end > at + 1 {
+            if self.opened.blocks[at as usize] && node.end > at + 1 {
                 blocks.push(at);
                 at += 1;
                 continue;
             }
 
-            let lines = self.texts.get(&at).map_or(0, Vec::len);
+            let wrapped = self.opened.texts.get(&at);
+            let lines = wrapped.map_or(0, |wrapped| wrapped.lines.len());
             self.rows.extend((0..index_of(lines)).map(|nth| Row {
                 node: at,
                 part: Part::Text(nth),
@@ -200,7 +280,10 @@ impl Listing {
         self.cols = old.cols;
 
         for (node, new) in moved.iter().enumerate() {
-            let Some(new) = new.map(|new| new as usize).filter(|_| old.open[node]) else {
+            let Some(new) = new
+                .map(|new| new as usize)
+                .filter(|_| old.is_open(old_tree, node))
+            else {
                 continue;
             };
 
@@ -246,22 +329,19 @@ fn levels_in(tree: &Tree, height: usize) -> usize {
     level.max(least)
 }
 
-fn wrapped(tree: &Tree, node: usize, cols: usize) -> Vec<String> {
-    let raw = tree.value(node);
-    let text: String =
-        serde_json::from_str(raw).unwrap_or_else(|_| raw.trim_matches('"').to_owned());
+impl Wrapped {
+    fn of(tree: &Tree, node: usize, cols: usize) -> Wrapped {
+        let text = tree.text(node);
+        let lines: Vec<_> = text
+            .split('\n')
+            .map(|line| text::printable(line, 0))
+            .collect();
 
-    let lines: Vec<_> = text
-        .split('\n')
-        .map(|line| text::printable(line, 0))
-        .collect();
-    let text = lines.join("\n");
-    let cols = text_cols(tree, node, cols);
+        let text = lines.join("\n");
+        let lines = word_rows(&text, text_cols(tree, node, cols));
 
-    word_rows(&text, cols)
-        .into_iter()
-        .map(|range| text[range].to_owned())
-        .collect()
+        Wrapped { text, lines }
+    }
 }
 
 fn moved(old: &Tree, new: &Tree) -> Vec<Option<u32>> {

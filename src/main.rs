@@ -28,6 +28,8 @@ enum Commands {
         file: Option<PathBuf>,
         #[arg(long = "as", value_name = "KIND", help = open::KIND_HELP)]
         kind: Option<open::Kind>,
+        #[arg(long, value_name = "PATH", help = open::AT_HELP)]
+        at: Option<String>,
         #[arg(
             long,
             value_name = "SIDE",
@@ -98,7 +100,17 @@ fn main() {
 
             pr.and_then(|pr| diff::diff(tab, pr))
         }
-        Commands::Open { file, kind, split } => open::run(file, kind, split),
+        Commands::Open {
+            file,
+            kind,
+            at,
+            split,
+        } => open::run(open::Options {
+            file,
+            kind,
+            at,
+            side: split,
+        }),
         Commands::Sim { cmd } => sim::run(cmd),
         Commands::Task { cmd } => task::run(cmd),
         Commands::Rex {

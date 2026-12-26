@@ -1,6 +1,6 @@
 use std::{
     env,
-    io::{self, IsTerminal},
+    io::{self, BufWriter, ErrorKind, IsTerminal, Write},
     path::{self, Path, PathBuf},
     process::Stdio,
 };
@@ -45,9 +45,19 @@ pub use input::{KIND_HELP, Kind};
 pub use lines::markdown_lines;
 pub use split::{HELP as SPLIT_HELP, Side};
 
+pub const AT_HELP: &str = "Go to a path in JSON, like .files[0], or print it into a pipe";
+
+pub struct Options {
+    pub file: Option<PathBuf>,
+    pub kind: Option<Kind>,
+    pub at: Option<String>,
+    pub side: Option<Side>,
+}
+
 struct Document {
     input: Input,
     contents: Contents,
+    at: Option<String>,
 }
 
 enum Contents {
@@ -55,7 +65,14 @@ enum Contents {
     Json(Tree),
 }
 
-pub fn run(file: Option<PathBuf>, kind: Option<Kind>, side: Option<Side>) -> io::Result<()> {
+pub fn run(options: Options) -> io::Result<()> {
+    let Options {
+        file,
+        kind,
+        at,
+        side,
+    } = options;
+
     let input = Input {
         file: file.filter(|file| file != Path::new("-")),
         kind,
@@ -66,21 +83,64 @@ pub fn run(file: Option<PathBuf>, kind: Option<Kind>, side: Option<Side>) -> io:
     }
 
     let split = side.map(Split::new).transpose()?;
-    let name = input.name();
     let shown = input.clone();
 
-    let document =
-        Document::open(input).map_err(|err| io::Error::other(format!("{name}: {err}")))?;
+    let named = |err| io::Error::other(format!("{}: {err}", shown.name()));
+    let mut document = Document::open(input).map_err(named)?;
+
+    if let Some(path) = &at {
+        let nodes = values_at(&document.contents, path).map_err(named)?;
+
+        if split.is_none() && !io::stdout().is_terminal() {
+            return print(&document.contents, &nodes);
+        }
+    }
 
     if let Some(split) = split {
-        return show_in(&split, &shown);
+        return show_in(&split, &shown, at.as_deref());
     }
 
     if !io::stdout().is_terminal() {
         return Err(io::Error::other("this screen needs a terminal"));
     }
 
+    document.at = at;
     screen::run(document)
+}
+
+fn values_at(contents: &Contents, path: &str) -> io::Result<Vec<u32>> {
+    let Contents::Json(tree) = contents else {
+        return Err(io::Error::other("--at needs valid JSON"));
+    };
+
+    let shown = text::printable(path, 0);
+    let steps = json::path::Path::read(path)
+        .map_err(|err| io::Error::other(format!("can't read the path {shown}, {err}")))?;
+    let nodes = steps.nodes(tree);
+
+    if nodes.is_empty() {
+        return Err(io::Error::other(format!("there is nothing at {shown}")));
+    }
+
+    Ok(nodes)
+}
+
+fn print(contents: &Contents, nodes: &[u32]) -> io::Result<()> {
+    let Contents::Json(tree) = contents else {
+        unreachable!("only JSON has values");
+    };
+
+    let mut out = BufWriter::new(io::stdout().lock());
+
+    let printed = nodes
+        .iter()
+        .try_for_each(|&node| writeln!(out, "{}", tree.text(node as usize)))
+        .and_then(|()| out.flush());
+
+    match printed {
+        Err(err) if err.kind() == ErrorKind::BrokenPipe => Ok(()),
+        printed => printed,
+    }
 }
 
 fn check_pipe(side: Option<Side>) -> io::Result<()> {
@@ -97,7 +157,7 @@ fn check_pipe(side: Option<Side>) -> io::Result<()> {
     Ok(())
 }
 
-fn show_in(split: &Split, input: &Input) -> io::Result<()> {
+fn show_in(split: &Split, input: &Input, at: Option<&str>) -> io::Result<()> {
     let program = env::current_exe()?;
     let file = path::absolute(input.file.as_deref().unwrap_or(Path::new("")))?;
     let file = file
@@ -107,8 +167,11 @@ fn show_in(split: &Split, input: &Input) -> io::Result<()> {
     let kind = input.kind.and_then(|kind| kind.to_possible_value());
     let kind = kind.map(|kind| format!("--as={}", kind.get_name()));
 
+    let at = at.map(|at| format!("--at={at}"));
+
     let mut args = vec!["open"];
     args.extend(kind.as_deref());
+    args.extend(at.as_deref());
     args.extend(["--", file]);
 
     let shown = kept_open(&program, &args, &[]);
@@ -133,7 +196,11 @@ impl Document {
             None => piped_contents(piped()?, input.kind)?,
         };
 
-        Ok(Document { input, contents })
+        Ok(Document {
+            input,
+            contents,
+            at: None,
+        })
     }
 
     fn again(input: &Input) -> io::Result<Document> {

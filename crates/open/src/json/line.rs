@@ -6,6 +6,7 @@ use ratatui::{
 };
 
 use crate::{
+    find::{lit_style, matches},
     json::{
         rows::{Listing, Part, Row},
         tree::{Kind, Tree},
@@ -25,35 +26,94 @@ const STRING: Style = Style::new().fg(Color::Green);
 const CONSTANT: Style = Style::new().fg(Color::Yellow);
 const PLAIN: Style = Style::new();
 
-struct Writer {
-    spans: Vec<Span<'static>>,
-    room: usize,
+#[derive(Clone, Copy)]
+pub struct Painter<'a> {
+    pub tree: &'a Tree,
+    pub listing: &'a Listing,
+
+    pub cols: usize,
+    pub query: &'a str,
 }
 
-pub fn line_of(tree: &Tree, listing: &Listing, row: Row, cols: usize) -> Line<'static> {
-    let node = row.node();
+pub struct Plain {
+    pub lead_cols: usize,
+    pub text: String,
+}
 
-    let mut out = Writer {
-        spans: Vec::new(),
-        room: cols,
-    };
-    out.blank(indent(tree, node, cols));
+struct Writer<'a> {
+    spans: Vec<Span<'static>>,
+    room: usize,
 
-    match row.part {
-        Part::Start => out.start(tree, listing, node, cols),
-        Part::Text(_) => {
-            out.blank(MARK_COLS);
-            out.add(BAR, theme::rule());
-            out.add(listing.text(row).unwrap_or_default(), STRING);
+    query: &'a str,
+    is_current: bool,
+    is_plain: bool,
+}
+
+impl Painter<'_> {
+    pub fn line(&self, row: Row, is_current: bool) -> Line<'static> {
+        self.write(
+            row,
+            Writer {
+                spans: Vec::new(),
+                room: self.cols,
+
+                query: self.query,
+                is_current,
+                is_plain: false,
+            },
+        )
+    }
+
+    pub fn plain(&self, row: Row) -> Plain {
+        if let Some(text) = self.listing.text(row) {
+            let cols = text_cols(self.tree, row.node(), self.cols);
+
+            return Plain {
+                lead_cols: self.cols.saturating_sub(cols),
+                text: text.to_owned(),
+            };
         }
-        Part::End => {
-            out.blank(MARK_COLS);
-            out.add(brackets(tree, node).1, PLAIN);
-            out.end(tree, node, tree.nodes()[node].end as usize);
+
+        let line = self.write(
+            row,
+            Writer {
+                spans: Vec::new(),
+                room: usize::MAX,
+
+                query: "",
+                is_current: false,
+                is_plain: true,
+            },
+        );
+
+        Plain {
+            lead_cols: 0,
+            text: line.to_string(),
         }
     }
 
-    Line::from(out.spans)
+    fn write(&self, row: Row, mut out: Writer) -> Line<'static> {
+        let Painter { tree, listing, .. } = *self;
+        let node = row.node();
+
+        out.blank(indent(tree, node, self.cols));
+
+        match row.part {
+            Part::Start => out.start(tree, listing, node, self.cols),
+            Part::Text(_) => {
+                out.blank(MARK_COLS);
+                out.add(BAR, theme::rule());
+                out.add_found(listing.text(row).unwrap_or_default(), STRING);
+            }
+            Part::End => {
+                out.blank(MARK_COLS);
+                out.add(brackets(tree, node).1, PLAIN);
+                out.end(tree, node, tree.nodes()[node].end as usize);
+            }
+        }
+
+        Line::from(out.spans)
+    }
 }
 
 pub fn is_long(tree: &Tree, node: usize, cols: usize) -> bool {
@@ -100,7 +160,7 @@ fn cut(text: &str, cols: usize) -> (String, bool) {
     (shown.to_owned(), is_cut)
 }
 
-impl Writer {
+impl Writer<'_> {
     fn blank(&mut self, cols: usize) {
         self.add(&" ".repeat(cols), PLAIN);
     }
@@ -110,16 +170,48 @@ impl Writer {
             return;
         }
 
-        let (mut shown, is_cut) = cut(text, self.room);
+        let shown = self.fitting(text);
+        self.spans.push(Span::styled(shown, style));
+    }
+
+    fn fitting(&mut self, text: &str) -> String {
+        let (shown, is_cut) = cut(text, self.room);
 
         if is_cut {
-            shown = cut(text, self.room - 1).0 + CUT;
+            let shown = cut(text, self.room - 1).0 + CUT;
             self.room = 0;
-        } else {
-            self.room -= text::text_cols(&shown);
+
+            return shown;
         }
 
-        self.spans.push(Span::styled(shown, style));
+        self.room -= text::text_cols(&shown);
+
+        shown
+    }
+
+    fn add_found(&mut self, text: &str, style: Style) {
+        if self.query.is_empty() || self.room == 0 {
+            self.add(text, style);
+            return;
+        }
+
+        let shown = self.fitting(text);
+        let mut at = 0;
+
+        for found in matches(&shown, self.query) {
+            self.push(&shown[at..found.start], style);
+            self.push(&shown[found.clone()], lit_style(style, self.is_current));
+
+            at = found.end;
+        }
+
+        self.push(&shown[at..], style);
+    }
+
+    fn push(&mut self, text: &str, style: Style) {
+        if !text.is_empty() {
+            self.spans.push(Span::styled(text.to_owned(), style));
+        }
     }
 
     fn start(&mut self, tree: &Tree, listing: &Listing, node: usize, cols: usize) {
@@ -127,7 +219,9 @@ impl Writer {
         let is_block = tree.has_inside(node);
         let is_open = listing.is_open(tree, node);
 
-        if is_open {
+        if self.is_plain {
+            self.blank(MARK_COLS);
+        } else if is_open {
             self.add(OPEN, PLAIN);
         } else if is_block || is_long(tree, node, cols) {
             self.add(CLOSED, PLAIN);
@@ -138,7 +232,7 @@ impl Writer {
         let key = tree.key(node);
 
         if !key.is_empty() {
-            self.add(key, KEY);
+            self.add_found(key, KEY);
             self.add(": ", PLAIN);
         }
 
@@ -152,7 +246,7 @@ impl Writer {
             }
             _ if is_block => self.closed_block(tree, node),
             _ => {
-                self.add(tree.value(node), style_of(kind));
+                self.add_found(tree.value(node), style_of(kind));
                 self.end(tree, node, node + 1);
             }
         }
@@ -173,6 +267,10 @@ impl Writer {
         self.add(&format!(" {count} {what} "), theme::muted());
         self.add(right, PLAIN);
         self.end(tree, node, tree.nodes()[node].end as usize);
+
+        if self.is_plain {
+            return;
+        }
 
         self.blank(MARK_COLS);
         self.add(&preview(tree.value(node), self.room), theme::muted());
@@ -199,7 +297,7 @@ impl Writer {
             }
 
             self.blank(1);
-            self.add(tree.value(node), theme::muted());
+            self.add_found(tree.value(node), theme::muted());
         }
     }
 }
@@ -239,8 +337,14 @@ mod tests {
         open(&mut listing, &tree);
         listing.list(&tree, cols);
 
-        let rows = listing.rows.iter();
-        let lines = rows.map(|row| line_of(&tree, &listing, *row, cols));
+        let painter = Painter {
+            tree: &tree,
+            listing: &listing,
+
+            cols,
+            query: "",
+        };
+        let lines = listing.rows.iter().map(|row| painter.line(*row, false));
 
         lines
             .map(|line| {

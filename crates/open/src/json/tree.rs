@@ -1,4 +1,4 @@
-use std::{iter, ops::Range};
+use std::{borrow::Cow, iter, ops::Range};
 
 use crate::json::read::{Mistake, read};
 
@@ -66,12 +66,26 @@ impl Tree {
         &self.nodes
     }
 
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
     pub fn key(&self, node: usize) -> &str {
         &self.source[bytes(&self.nodes[node].key)]
     }
 
     pub fn value(&self, node: usize) -> &str {
         &self.source[bytes(&self.nodes[node].value)]
+    }
+
+    pub fn text(&self, node: usize) -> Cow<'_, str> {
+        let raw = self.value(node);
+
+        if self.nodes[node].kind != Kind::String {
+            return Cow::Borrowed(raw);
+        }
+
+        unquoted(raw)
     }
 
     pub fn parent(&self, node: usize) -> Option<usize> {
@@ -108,6 +122,10 @@ impl Tree {
 
             None
         })
+    }
+
+    pub fn count(&self, block: Option<usize>) -> u32 {
+        block.map_or(self.roots, |block| self.nodes[block].count)
     }
 
     pub fn step(&self, node: usize) -> (&str, u32) {
@@ -153,7 +171,7 @@ impl Tree {
         out
     }
 
-    fn add_step(&self, out: &mut String, node: usize) {
+    pub fn add_step(&self, out: &mut String, node: usize) {
         let key = self.key(node);
         let name = key.trim_matches('"');
 
@@ -168,7 +186,17 @@ impl Tree {
     }
 }
 
-fn is_name(text: &str) -> bool {
+pub fn unquoted(raw: &str) -> Cow<'_, str> {
+    let inside = &raw[1..raw.len() - 1];
+
+    if !inside.contains('\\') {
+        return Cow::Borrowed(inside);
+    }
+
+    serde_json::from_str(raw).map_or(Cow::Borrowed(inside), Cow::Owned)
+}
+
+pub fn is_name(text: &str) -> bool {
     let is_letter = |byte: u8| byte.is_ascii_alphanumeric() || NAME_LETTERS.contains(&byte);
 
     !text.is_empty()

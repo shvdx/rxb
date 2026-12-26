@@ -1,16 +1,17 @@
 use std::{
     io::{self, Write},
     mem,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use ratatui::{
     Frame,
+    buffer::Buffer,
     crossterm::event::{
         Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
         MouseEventKind,
     },
-    layout::{Margin, Position, Rect},
+    layout::{Position, Rect},
     style::{Style, Stylize},
     text::Line,
 };
@@ -18,27 +19,35 @@ use ratatui::{
 use crate::{
     Contents, Document,
     border::{Labels, border},
+    find::matches,
     help::{Keys, draw_help, help_key},
     input::Input,
     json::{
-        line::line_of,
-        rows::{Listing, Part, Row},
+        line::Painter,
+        rows::{Listing, Opened as OpenedRows, Part, Row},
+        search::{Search, What},
+        select::{Selection, Spot, address_at},
         tree::Tree,
     },
+    link::cols_of,
     notices::Notices,
     screen::{Go, Opened, Screen},
     sheet::REFRESH,
-    view::{NOTHING, PANE_MARGIN, WHEEL_ROWS},
+    view::{DRAG_SCROLL, NOTHING, PANE_MARGIN, WHEEL_ROWS, lines_in},
 };
 
 const HINTS: &[&str] = &[
     "j/k",
     "enter open/close",
     "h/l out/in",
-    "e/c all",
+    "y copy",
+    "/ find",
     "? help",
     "q quit",
 ];
+const FOUND_HINTS: &[&str] = &["j/k", "n/N match", "esc clear", "? help", "q quit"];
+const TYPING_HINTS: &[&str] = &["enter keep", "esc cancel"];
+const PATH_HINTS: &[&str] = &["tab complete", "enter keep", "esc cancel"];
 const HELP_HINTS: &[&str] = &["j/k", "esc close"];
 
 const KEYS: &Keys = &[
@@ -61,10 +70,34 @@ const KEYS: &Keys = &[
         ],
     ),
     (
+        "find",
+        &[
+            (
+                "/",
+                "find in keys and values; a capital letter makes it exact",
+            ),
+            ("enter", "keep the search"),
+            (".", "go to a path like .files[0]; .items[].name finds all"),
+            ("tab", "complete the key while typing a path"),
+            ("n / N", "next / previous match"),
+            ("esc", "clear the search"),
+        ],
+    ),
+    (
+        "copy",
+        &[
+            ("y", "copy the value, a string without its quotes"),
+            ("Y", "copy the path"),
+        ],
+    ),
+    (
         "mouse",
         &[
             ("wheel", "scroll"),
             ("click", "go to a line, open or close it"),
+            ("ctrl click", "open an address"),
+            ("drag", "select text and copy it"),
+            ("shift drag", "select like the terminal does"),
         ],
     ),
     (
@@ -82,20 +115,47 @@ pub struct View {
     area: Rect,
     column: Rect,
     is_laid_out: bool,
+    start: Option<String>,
 
     top: usize,
     current: usize,
 
     pub is_first: bool,
     pending_g: bool,
-    press: Option<Position>,
+    press: Option<Press>,
+
+    search: Search,
+    before: Option<Before>,
+    selection: Option<Selection>,
 
     help: Option<usize>,
     pub notices: Notices,
 }
 
+enum After {
+    Nothing,
+    Copy { text: String, what: String },
+    Go(Go),
+}
+
+struct Press {
+    pointer: Position,
+    moved_to: Position,
+
+    spot: Spot,
+    scrolled_at: Instant,
+}
+
+struct Before {
+    row: Option<Row>,
+    above: usize,
+
+    opened: OpenedRows,
+    search: Search,
+}
+
 impl View {
-    pub fn new(input: Input, tree: Tree) -> View {
+    pub fn new(input: Input, tree: Tree, start: Option<String>) -> View {
         let listing = Listing::new(&tree);
 
         View {
@@ -107,6 +167,7 @@ impl View {
             area: Rect::default(),
             column: Rect::default(),
             is_laid_out: false,
+            start,
 
             top: 0,
             current: 0,
@@ -114,6 +175,10 @@ impl View {
             is_first: true,
             pending_g: false,
             press: None,
+
+            search: Search::default(),
+            before: None,
+            selection: None,
 
             help: None,
             notices: Notices::default(),
@@ -137,6 +202,19 @@ impl View {
         }
 
         self.list_again();
+
+        if let Some(path) = self.start.take() {
+            self.start_at(path);
+        }
+    }
+
+    fn start_at(&mut self, path: String) {
+        self.search = Search::of_path(path);
+        self.search.run(&self.tree);
+
+        if let Some(node) = self.search.at_or_after(0) {
+            self.show_match(node);
+        }
     }
 
     fn row(&self) -> Option<Row> {
@@ -267,12 +345,203 @@ impl View {
         self.list_again();
     }
 
+    fn value_to_copy(&self) -> After {
+        self.row().map_or(After::Nothing, |row| After::Copy {
+            text: self.tree.text(row.node()).into_owned(),
+            what: self.tree.path(row.node()),
+        })
+    }
+
+    fn path_to_copy(&self) -> After {
+        self.row().map_or(After::Nothing, |row| {
+            let text = self.tree.path(row.node());
+            let what = format!("the path {text}");
+
+            After::Copy { text, what }
+        })
+    }
+
+    fn painter(&self) -> Painter<'_> {
+        Painter {
+            tree: &self.tree,
+            listing: &self.listing,
+
+            cols: self.cols(),
+            query: self.search.marked(),
+        }
+    }
+
+    fn start_path(&mut self) {
+        self.start_search();
+
+        self.search = Search::of_path(".".to_owned());
+        self.search.is_typing = true;
+    }
+
+    fn start_search(&mut self) {
+        self.before = Some(Before {
+            row: self.row(),
+            above: self.current - self.top,
+
+            opened: self.listing.opened.clone(),
+            search: mem::take(&mut self.search),
+        });
+        self.search.is_typing = true;
+    }
+
+    fn search_typed(&mut self) {
+        self.return_to_before();
+        self.search.run(&self.tree);
+
+        let node = self.row().map_or(0, Row::node);
+
+        if let Some(found) = self.search.at_or_after(node) {
+            self.show_match(found);
+        }
+    }
+
+    fn return_to_before(&mut self) {
+        let Some(Before {
+            row: Some(row),
+            above,
+            opened,
+            ..
+        }) = &self.before
+        else {
+            return;
+        };
+        let (row, above) = (*row, *above);
+
+        self.listing.opened.clone_from(opened);
+        self.listing.list(&self.tree, self.cols());
+
+        self.current = self.listing.index_of(&self.tree, row);
+        self.top = self.current.saturating_sub(above);
+        self.go_to(self.current);
+    }
+
+    fn cancel_search(&mut self) {
+        self.return_to_before();
+
+        if let Some(before) = self.before.take() {
+            self.search = before.search;
+        }
+    }
+
+    fn complete(&mut self) {
+        let query = self.search.query.clone();
+        self.search.complete(&self.tree);
+
+        if self.search.query != query {
+            self.search_typed();
+        }
+    }
+
+    fn erase(&mut self) {
+        if self.search.query.pop().is_some() {
+            self.search_typed();
+        } else {
+            self.cancel_search();
+        }
+    }
+
+    fn go_to_match(&mut self, is_next: bool) {
+        let Some(row) = self.row() else {
+            return;
+        };
+
+        let found = if is_next {
+            self.search.next(&self.tree, row)
+        } else {
+            self.search.previous(&self.tree, row)
+        };
+
+        if let Some(found) = found {
+            self.show_match(found);
+        }
+    }
+
+    fn show_match(&mut self, node: usize) {
+        if self.listing.open_around(&self.tree, node) {
+            self.list_again();
+        }
+
+        self.search.show(&self.tree, node);
+
+        let shown = self.top..self.top + self.height();
+        let row = self
+            .listing
+            .index_of(&self.tree, Row::showing(&self.tree, node));
+
+        if !shown.contains(&row) {
+            self.top = row.saturating_sub(self.height() / 3);
+        }
+
+        self.go_to(row);
+
+        if self.search.what == What::Text {
+            self.show_hidden_text(node);
+        }
+    }
+
+    fn show_hidden_text(&mut self, node: usize) {
+        let has_match = |view: &View, row: Row| {
+            let line = view.painter().line(row, false).to_string();
+
+            !matches(&line, view.search.marked()).is_empty()
+        };
+
+        let start = Row::start(node);
+
+        if has_match(self, start) || !self.listing.can_open(&self.tree, node) {
+            return;
+        }
+
+        self.set_open(node, true);
+
+        let texts = self.listing.rows[self.current..].iter();
+        let mut texts = texts.take_while(|row| row.node() == node);
+
+        if let Some(nth) = texts.position(|row| has_match(self, *row)) {
+            self.go_to(self.current + nth);
+        }
+    }
+
+    fn typing_key(&mut self, key: KeyEvent) {
+        let is_alt = key.modifiers.contains(KeyModifiers::ALT);
+        let is_ctrl = key.modifiers.contains(KeyModifiers::CONTROL) && !is_alt;
+
+        match key.code {
+            KeyCode::Tab => self.complete(),
+            KeyCode::Enter => {
+                self.complete();
+                self.search.is_typing = false;
+                self.before = None;
+            }
+            KeyCode::Esc => self.cancel_search(),
+            KeyCode::Backspace => self.erase(),
+            KeyCode::Char('h') if is_ctrl => self.erase(),
+            KeyCode::Char(letter) if !is_ctrl => {
+                self.search.add(letter.encode_utf8(&mut [0; 4]));
+                self.search_typed();
+            }
+            _ => {}
+        }
+    }
+
     fn labels(&self, cols: usize) -> Labels<'_> {
-        let is_back = !self.is_first && self.help.is_none();
+        let is_busy = self.help.is_some() || self.search.is_typing;
+        let is_back = !self.is_first && !is_busy;
         let back: &[&str] = if is_back { &["backspace back"] } else { &[] };
 
         let hints = if self.help.is_some() {
             HELP_HINTS
+        } else if self.search.is_typing && self.search.what == What::Path {
+            PATH_HINTS
+        } else if self.search.is_typing {
+            TYPING_HINTS
+        } else if !self.search.query.is_empty() {
+            FOUND_HINTS
         } else {
             HINTS
         };
@@ -281,7 +550,9 @@ impl View {
             name: &self.name,
             place: self.place(cols / 2),
 
-            find: None,
+            find: self
+                .search
+                .title(&self.tree, self.row(), cols.saturating_sub(2)),
             message: self.notices.message(),
             hints: [back, hints].concat(),
         }
@@ -303,18 +574,43 @@ impl View {
         format!("{progress}{} ", end_of(&path, room))
     }
 
-    fn on_key(&mut self, key: KeyEvent) -> Go {
+    fn on_event(&mut self, event: Event) -> After {
+        match event {
+            Event::Resize(cols, rows) => self.resized(cols, rows),
+            Event::Mouse(mouse) => return self.on_mouse(mouse),
+            Event::Paste(text) if self.search.is_typing => {
+                self.search.add(text.trim());
+                self.search_typed();
+            }
+            Event::Key(key) if key.kind != KeyEventKind::Release => return self.on_key(key),
+            _ => {}
+        }
+
+        After::Nothing
+    }
+
+    fn on_key(&mut self, key: KeyEvent) -> After {
         let is_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
 
         if is_ctrl && key.code == KeyCode::Char('c') {
-            return Go::Quit;
+            return After::Go(Go::Quit);
+        }
+
+        if self.search.is_typing {
+            self.typing_key(key);
+            return After::Nothing;
         }
 
         if let Some(top) = self.help {
             self.help = help_key(key, top);
-            return Go::Nowhere;
+            return After::Nothing;
         }
 
+        self.navigate(key)
+    }
+
+    fn navigate(&mut self, key: KeyEvent) -> After {
+        let is_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let after_g = mem::take(&mut self.pending_g);
 
         if is_ctrl {
@@ -324,13 +620,13 @@ impl View {
                 _ => {}
             }
 
-            return Go::Nowhere;
+            return After::Nothing;
         }
 
         match key.code {
-            KeyCode::Char('q') => return Go::Quit,
-            KeyCode::Char('r') => return self.reload(),
-            KeyCode::Backspace => return Go::Back,
+            KeyCode::Char('q') => return After::Go(Go::Quit),
+            KeyCode::Char('r') => return After::Go(self.reload()),
+            KeyCode::Backspace => return After::Go(Go::Back),
             KeyCode::Char('?') => self.help = Some(0),
 
             KeyCode::Char('j') | KeyCode::Down => self.go_to(self.current + 1),
@@ -346,26 +642,169 @@ impl View {
             KeyCode::Char('h') | KeyCode::Left => self.go_out(),
             KeyCode::Char('e') => self.open_all(true),
             KeyCode::Char('c') => self.open_all(false),
+
+            KeyCode::Char('/') => self.start_search(),
+            KeyCode::Char('.') => self.start_path(),
+            KeyCode::Char('n') => self.go_to_match(true),
+            KeyCode::Char('N') => self.go_to_match(false),
+            KeyCode::Char('y') => return self.value_to_copy(),
+            KeyCode::Char('Y') => return self.path_to_copy(),
+            KeyCode::Esc if self.selection.is_some() => self.selection = None,
+            KeyCode::Esc => self.search = Search::default(),
             _ => {}
         }
 
-        Go::Nowhere
+        After::Nothing
     }
 
-    fn on_mouse(&mut self, mouse: MouseEvent) {
+    fn on_mouse(&mut self, mouse: MouseEvent) -> After {
         let pointer = Position::new(mouse.column, mouse.row);
+        let is_ctrl = mouse.modifiers.contains(KeyModifiers::CONTROL);
 
         match mouse.kind {
             MouseEventKind::ScrollDown => self.wheel(true),
             MouseEventKind::ScrollUp => self.wheel(false),
-            MouseEventKind::Down(MouseButton::Left) if self.help.is_none() => {
-                self.press = Some(pointer);
+            MouseEventKind::Down(MouseButton::Left | MouseButton::Right)
+                if is_ctrl && self.help.is_none() =>
+            {
+                return After::Go(self.open_at(pointer));
             }
-            MouseEventKind::Up(MouseButton::Left) if self.press.take() == Some(pointer) => {
-                self.click(pointer);
-            }
+            MouseEventKind::Down(MouseButton::Left) if self.help.is_none() => self.press(pointer),
+            MouseEventKind::Drag(MouseButton::Left) => self.drag(pointer),
+            MouseEventKind::Up(MouseButton::Left) => return self.release(pointer),
             _ => {}
         }
+
+        After::Nothing
+    }
+
+    fn row_at(&self, pointer: Position) -> Option<usize> {
+        if !self.column.contains(pointer) {
+            return None;
+        }
+
+        let row = self.top + usize::from(pointer.y - self.column.y);
+
+        (row < self.listing.rows.len()).then_some(row)
+    }
+
+    fn open_at(&mut self, pointer: Position) -> Go {
+        let Some(row) = self.row_at(pointer) else {
+            return Go::Nowhere;
+        };
+
+        let col = usize::from(pointer.x - self.column.x);
+        let address = address_at(&self.painter(), self.listing.rows[row], col);
+
+        address.map_or(Go::Nowhere, Go::Browse)
+    }
+
+    fn spot_at(&self, pointer: Position) -> Option<Spot> {
+        let last = self.listing.rows.len().checked_sub(1)?;
+        let below = pointer.y.saturating_sub(self.column.y);
+
+        let shown = usize::from(below).min(self.height() - 1);
+        let col = pointer.x.saturating_sub(self.column.x);
+
+        Some(Spot {
+            row: (self.top + shown).min(last),
+            col: col.into(),
+        })
+    }
+
+    fn press(&mut self, pointer: Position) {
+        self.selection = None;
+        self.press = self.spot_at(pointer).map(|spot| Press {
+            pointer,
+            moved_to: pointer,
+
+            spot,
+            scrolled_at: Instant::now(),
+        });
+    }
+
+    fn drag(&mut self, pointer: Position) {
+        let Some(press) = &mut self.press else {
+            return;
+        };
+
+        let is_moved = press.moved_to != pointer;
+        press.moved_to = pointer;
+
+        if is_moved {
+            self.select_to(pointer);
+        }
+    }
+
+    fn select_to(&mut self, pointer: Position) {
+        if let (Some(head), Some(press)) = (self.spot_at(pointer), &self.press) {
+            let anchor = press.spot;
+            self.selection = Some(Selection { anchor, head });
+        }
+    }
+
+    fn release(&mut self, pointer: Position) -> After {
+        self.drag(pointer);
+
+        let Some(press) = self.press.take() else {
+            return After::Nothing;
+        };
+
+        let Some(selection) = &self.selection else {
+            self.click(press.pointer);
+            return After::Nothing;
+        };
+
+        let text = selection.text(&self.painter(), &self.listing.rows);
+
+        if text.trim().is_empty() {
+            return After::Nothing;
+        }
+
+        let what = lines_in(&text);
+
+        After::Copy { text, what }
+    }
+
+    fn drag_wait(&self) -> Duration {
+        let press = self.press.as_ref();
+        let outside = press.filter(|press| self.scroll_of(press.moved_to).is_some());
+
+        outside.map_or(Duration::MAX, |press| {
+            DRAG_SCROLL.saturating_sub(press.scrolled_at.elapsed())
+        })
+    }
+
+    fn scroll_of(&self, pointer: Position) -> Option<bool> {
+        self.selection.as_ref()?;
+
+        if pointer.y < self.column.top() {
+            return (self.top > 0).then_some(false);
+        }
+
+        let is_below = pointer.y >= self.column.bottom();
+
+        (is_below && self.top < self.last_top()).then_some(true)
+    }
+
+    fn scroll_drag(&mut self) -> bool {
+        if self.drag_wait() > Duration::ZERO {
+            return false;
+        }
+
+        let Some(press) = &mut self.press else {
+            return false;
+        };
+
+        press.scrolled_at = Instant::now();
+        let pointer = press.moved_to;
+
+        if let Some(is_down) = self.scroll_of(pointer) {
+            self.scroll(is_down, 1);
+            self.select_to(pointer);
+        }
+
+        true
     }
 
     fn wheel(&mut self, is_down: bool) {
@@ -376,14 +815,36 @@ impl View {
         }
     }
 
-    fn click(&mut self, pointer: Position) {
-        if !self.column.contains(pointer) {
+    fn draw_row(&self, buffer: &mut Buffer, index: usize, line: Rect) {
+        let Some(row) = self.listing.rows.get(index) else {
             return;
+        };
+
+        let is_current = index == self.current;
+        let text = self.painter().line(*row, is_current);
+        let marked = Style::new().bg(theme::tints().select);
+
+        if is_current && self.selection.is_none() {
+            let around = Rect {
+                x: line.x - 1,
+                width: line.width + 2,
+                ..line
+            };
+
+            buffer.set_style(around, marked);
         }
 
-        let row = self.top + usize::from(pointer.y - self.column.y);
+        buffer.set_line(line.x, line.y, &text, line.width);
 
-        if row < self.listing.rows.len() {
+        let selection = self.selection.as_ref();
+
+        if let Some(cols) = selection.and_then(|it| it.cols(index, text.width())) {
+            buffer.set_style(cols_of(line, &cols), marked);
+        }
+    }
+
+    fn click(&mut self, pointer: Position) {
+        if let Some(row) = self.row_at(pointer) {
             self.go_to(row);
             self.toggle();
         }
@@ -409,8 +870,8 @@ impl View {
         Go::Again(opened)
     }
 
-    fn followed(&self, tree: Tree) -> View {
-        let mut view = View::new(self.input.clone(), tree);
+    fn followed(&mut self, tree: Tree) -> View {
+        let mut view = View::new(self.input.clone(), tree, None);
         let moved = view.listing.follow(&view.tree, &self.tree, &self.listing);
         view.listing.list(&view.tree, self.cols());
 
@@ -433,6 +894,9 @@ impl View {
         view.top = view.current.saturating_sub(self.current - self.top);
         view.is_laid_out = true;
 
+        view.search = mem::take(&mut self.search);
+        view.search.run(&view.tree);
+
         view
     }
 }
@@ -445,6 +909,7 @@ impl Screen for View {
     fn resized(&mut self, cols: u16, rows: u16) {
         self.area = Rect::new(0, 0, cols, rows);
         self.press = None;
+        self.selection = None;
 
         self.lay_out();
     }
@@ -463,23 +928,8 @@ impl Screen for View {
             frame.render_widget(note, self.column);
         }
 
-        let shown = self.listing.rows.iter().enumerate().skip(self.top);
-
-        for ((index, row), line) in shown.zip(self.column.rows()) {
-            let text = line_of(&self.tree, &self.listing, *row, self.cols());
-            let buffer = frame.buffer_mut();
-            buffer.set_line(line.x, line.y, &text, line.width);
-
-            if index == self.current {
-                let whole = Rect {
-                    x: area.x,
-                    width: area.width,
-                    ..line
-                };
-                let select = Style::new().bg(theme::tints().select);
-
-                buffer.set_style(whole.inner(Margin::new(1, 0)), select);
-            }
+        for (nth, line) in self.column.rows().enumerate() {
+            self.draw_row(frame.buffer_mut(), self.top + nth, line);
         }
 
         if let Some(top) = &mut self.help {
@@ -488,22 +938,23 @@ impl Screen for View {
     }
 
     fn handle(&mut self, event: Event) -> Go {
-        match event {
-            Event::Resize(cols, rows) => self.resized(cols, rows),
-            Event::Mouse(mouse) => self.on_mouse(mouse),
-            Event::Key(key) if key.kind != KeyEventKind::Release => return self.on_key(key),
-            _ => {}
+        match self.on_event(event) {
+            After::Nothing => {}
+            After::Copy { text, what } => self.notices.say_copied(text::copy(&text, &what)),
+            After::Go(go) => return go,
         }
 
         Go::Nowhere
     }
 
     fn wait(&self) -> Duration {
-        REFRESH.min(self.notices.time_left())
+        REFRESH.min(self.notices.time_left()).min(self.drag_wait())
     }
 
     fn take_news(&mut self) -> bool {
-        self.notices.drop_old()
+        let has_news = self.notices.drop_old();
+
+        self.scroll_drag() || has_news
     }
 
     fn notices(&mut self) -> &mut Notices {
@@ -538,7 +989,7 @@ mod tests {
 
     fn view_of(source: &str, cols: u16, rows: u16) -> View {
         let tree = Tree::read(source.to_owned()).expect("valid JSON");
-        let mut view = View::new(Input::of_file("a.json".as_ref()), tree);
+        let mut view = View::new(Input::of_file("a.json".as_ref()), tree, None);
         view.resized(cols, rows);
 
         view
@@ -558,7 +1009,7 @@ mod tests {
                 '\n' => KeyCode::Enter,
                 key => KeyCode::Char(key),
             };
-            assert!(matches!(view.on_key(code.into()), Go::Nowhere));
+            assert!(matches!(view.on_key(code.into()), After::Nothing));
         }
 
         let row = view.row().expect("a row");
@@ -611,12 +1062,13 @@ mod tests {
                 column: 6,
                 row,
                 modifiers: KeyModifiers::NONE,
-            });
+            })
         };
         let left = MouseButton::Left;
 
         mouse(&mut view, MouseEventKind::Down(left), 2);
-        mouse(&mut view, MouseEventKind::Up(left), 3);
+        let after = mouse(&mut view, MouseEventKind::Up(left), 3);
+        assert!(matches!(after, After::Copy { what, .. } if what == "2 lines"));
         assert_eq!(press(&mut view, ""), ".");
 
         mouse(&mut view, MouseEventKind::Down(left), 2);
@@ -630,6 +1082,136 @@ mod tests {
         assert_eq!(view.top, view.last_top());
         assert_eq!(view.current, view.top);
         assert!(draw(&mut view, 40, 8).contains(" 100% ─ "));
+    }
+
+    #[test]
+    fn finding_opens_what_hides_a_match_and_esc_closes_it() {
+        let source = r#"{"a": {"b": {"needle": 1}}, "c": "one two three four needle",
+                         "d": 2 // needle
+                        }"#;
+        let mut view = view_of(source, 30, 7);
+        let key = |view: &mut View, code: KeyCode| {
+            view.on_key(code.into());
+            press(view, "")
+        };
+
+        press(&mut view, "c");
+        assert_eq!(view.listing.rows.len(), 5);
+
+        assert_eq!(press(&mut view, "/"), ".");
+        for letter in "needle".chars() {
+            key(&mut view, KeyCode::Char(letter));
+        }
+        assert_eq!(press_path(&view), ".a.b.needle");
+        assert!(draw(&mut view, 30, 7).contains("/needle▏  1/3"));
+
+        assert_eq!(key(&mut view, KeyCode::Esc), ".");
+        assert_eq!(view.listing.rows.len(), 5);
+
+        press(&mut view, "/");
+        view.handle(Event::Paste("needle\n".to_owned()));
+        assert_eq!(key(&mut view, KeyCode::Enter), ".a.b.needle");
+
+        assert_eq!(press(&mut view, "n"), ".c");
+        let row = view.row().expect("a row");
+        assert!(view.listing.text(row).expect("text").contains("needle"));
+
+        assert_eq!(press(&mut view, "n"), ".d");
+        assert!(draw(&mut view, 30, 7).contains("/needle  3/3"));
+        assert_eq!(press(&mut view, "n"), ".a.b.needle");
+        assert_eq!(press(&mut view, "NN"), ".c");
+
+        assert_eq!(key(&mut view, KeyCode::Esc), ".c");
+        assert!(!draw(&mut view, 30, 7).contains("/needle"));
+        assert_eq!(press(&mut view, "/x"), ".c");
+    }
+
+    fn press_path(view: &View) -> String {
+        view.tree.path(view.row().expect("a row").node())
+    }
+
+    #[test]
+    fn a_path_is_followed_while_it_is_typed() {
+        let mut view = view_of(SOURCE, 60, 20);
+        press(&mut view, "c");
+
+        assert_eq!(press(&mut view, ".c"), ".c");
+        assert!(draw(&mut view, 60, 20).contains(" .c▏  1/1 "));
+        assert_eq!(press(&mut view, ".d"), ".c.d");
+
+        view.on_key(KeyCode::Esc.into());
+        assert_eq!(press(&mut view, ""), ".");
+        assert_eq!(view.listing.rows.len(), 6);
+
+        let source = r#"[{"name": 1, "x y": 2}, {"name": 3}]"#;
+        let mut view = view_of(source, 60, 20);
+        assert_eq!(press(&mut view, ".[].na"), ".[0].name");
+        view.on_key(KeyCode::Tab.into());
+        assert_eq!(view.search.query, ".[].name");
+        assert_eq!(press(&mut view, "\nn"), ".[1].name");
+        assert_eq!(press(&mut view, "n"), ".[0].name");
+
+        assert_eq!(press(&mut view, ".[0].x\n"), r#".[0]["x y"]"#);
+        assert_eq!(view.search.query, r#".[0]["x y"]"#);
+        assert_eq!(press(&mut view, ".[7]\n"), r#".[0]["x y"]"#);
+        assert!(draw(&mut view, 60, 20).contains("no match"));
+    }
+
+    #[test]
+    fn dragging_marks_and_scrolls_at_the_edges() {
+        let numbers: Vec<String> = (0..30).map(|nth| nth.to_string()).collect();
+        let mut view = view_of(&format!("[{}]", numbers.join(",")), 30, 8);
+        let drag = |view: &mut View, kind, column, row| {
+            view.on_mouse(MouseEvent {
+                kind,
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            });
+        };
+        let selected = |view: &View| {
+            let selection = view.selection.as_ref();
+            selection.map(|it| it.text(&view.painter(), &view.listing.rows))
+        };
+        let left = MouseButton::Left;
+
+        drag(&mut view, MouseEventKind::Down(left), 6, 2);
+        assert_eq!(selected(&view), None);
+        drag(&mut view, MouseEventKind::Drag(left), 6, 3);
+        assert_eq!(selected(&view).as_deref(), Some("0,\n    1"));
+
+        drag(&mut view, MouseEventKind::Drag(left), 6, 7);
+        assert!(view.drag_wait() <= DRAG_SCROLL);
+
+        for _ in 0..100 {
+            view.press.as_mut().expect("a press").scrolled_at -= DRAG_SCROLL;
+            view.take_news();
+            draw(&mut view, 30, 8);
+        }
+
+        assert_eq!(view.top, view.last_top());
+        assert_eq!(view.drag_wait(), Duration::MAX);
+        assert!(selected(&view).is_some_and(|text| text.ends_with("29\n  ]")));
+
+        view.on_key(KeyCode::Esc.into());
+        assert_eq!(selected(&view), None);
+    }
+
+    #[test]
+    fn values_and_paths_are_copied() {
+        let mut view = view_of(r#"{"a": "b\u00e9\n", "c": [1,  2]}"#, 40, 40);
+        let copied = |view: &mut View, key| match view.on_key(KeyCode::Char(key).into()) {
+            After::Copy { text, what } => (text, what),
+            _ => panic!("something to copy"),
+        };
+        let both = |text: &str, what: &str| (text.to_owned(), what.to_owned());
+
+        press(&mut view, "j");
+        assert_eq!(copied(&mut view, 'y'), both("b\u{e9}\n", ".a"));
+        assert_eq!(copied(&mut view, 'Y'), both(".a", "the path .a"));
+
+        press(&mut view, "j");
+        assert_eq!(copied(&mut view, 'y'), both("[1,  2]", ".c"));
     }
 
     #[test]
@@ -674,7 +1256,7 @@ mod tests {
             state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
             (state >> 16) as usize % count
         };
-        let keys: Vec<char> = "jk\n]][[lhecgG?".chars().collect();
+        let keys: Vec<char> = "jk\n]][[lhecgG?/nN1\"yY.d".chars().collect();
 
         assert!(draw(&mut view_of("", 40, 4), 40, 4).contains(NOTHING));
 

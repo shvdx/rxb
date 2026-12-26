@@ -29,14 +29,7 @@ struct Mark {
 
 impl Find {
     pub fn add(&mut self, text: &str) {
-        for letter in text.chars() {
-            if self.query.len() + letter.len_utf8() > QUERY_SIZE_MAX {
-                break;
-            }
-
-            self.query
-                .push(if letter.is_control() { ' ' } else { letter });
-        }
+        add_to(&mut self.query, text);
     }
 
     pub fn search(&mut self, rows: &[Row]) {
@@ -132,7 +125,7 @@ impl Find {
                     add(at..lit.start, span.style);
                 }
 
-                add(lit.clone(), self.lit(mark, span.style));
+                add(lit.clone(), lit_style(span.style, mark.hit == self.current));
                 at = lit.end;
             }
 
@@ -147,41 +140,69 @@ impl Find {
         Line::from(out)
     }
 
-    fn lit(&self, mark: &Mark, style: Style) -> Style {
-        let tints = theme::tints();
+    pub fn title(&self, cols: usize) -> Option<Line<'static>> {
+        let place = (self.current + 1, self.count());
 
-        if mark.hit != self.current {
-            return style.bg(tints.found);
-        }
+        query_title("/", &self.query, self.is_typing, place, cols)
+    }
+}
 
-        let [_, (yellow, text), ..] = tints.tab_bands;
-
-        style.bg(yellow).fg(text)
+pub fn query_title(
+    sign: &str,
+    query: &str,
+    is_typing: bool,
+    (nth, count): (usize, usize),
+    cols: usize,
+) -> Option<Line<'static>> {
+    if query.is_empty() && !is_typing {
+        return None;
     }
 
-    pub fn title(&self, cols: usize) -> Option<Line<'static>> {
-        if self.query.is_empty() && !self.is_typing {
-            return None;
+    let caret = if is_typing { "▏" } else { "" };
+    let place = match count {
+        _ if query.is_empty() => String::new(),
+        0 => "  no match".to_owned(),
+        count => format!("  {nth}/{count}"),
+    };
+
+    let around = text::text_cols(&format!(" {sign}{caret}{place} "));
+    let query = end_of(query, cols.saturating_sub(around));
+    let style = Style::new().fg(Color::Reset);
+
+    let line = Line::from(vec![
+        Span::styled(format!(" {sign}"), style),
+        Span::styled(query.to_owned(), style.bold()),
+        Span::styled(format!("{caret}{place} "), style),
+    ]);
+
+    Some(line.right_aligned())
+}
+
+pub fn lit_style(style: Style, is_current: bool) -> Style {
+    let tints = theme::tints();
+
+    if !is_current {
+        return style.bg(tints.found);
+    }
+
+    let [_, (yellow, text), ..] = tints.tab_bands;
+
+    style.bg(yellow).fg(text)
+}
+
+pub fn matches(text: &str, query: &str) -> Vec<Range<usize>> {
+    let found = text::matches(text, query).into_iter();
+
+    found.map(|range| whole_symbols(text, range)).collect()
+}
+
+pub fn add_to(query: &mut String, text: &str) {
+    for letter in text.chars() {
+        if query.len() + letter.len_utf8() > QUERY_SIZE_MAX {
+            break;
         }
 
-        let caret = if self.is_typing { "▏" } else { "" };
-        let count = match self.count() {
-            _ if self.query.is_empty() => String::new(),
-            0 => "  no match".to_owned(),
-            count => format!("  {}/{count}", self.current + 1),
-        };
-
-        let around = text::text_cols(&format!(" /{caret}{count} "));
-        let query = end_of(&self.query, cols.saturating_sub(around));
-        let style = Style::new().fg(Color::Reset);
-
-        let line = Line::from(vec![
-            Span::styled(" /", style),
-            Span::styled(query.to_owned(), style.bold()),
-            Span::styled(format!("{caret}{count} "), style),
-        ]);
-
-        Some(line.right_aligned())
+        query.push(if letter.is_control() { ' ' } else { letter });
     }
 }
 
@@ -234,8 +255,7 @@ fn add_marks(
 ) {
     let mut first = 0;
 
-    for found in text::matches(text, query) {
-        let found = whole_symbols(text, found);
+    for found in matches(text, query) {
         first += parts[first..].partition_point(|(_, part)| part.end <= found.start);
 
         let before = out.len();

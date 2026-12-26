@@ -40,7 +40,7 @@ use crate::{
 const JUMPS_MAX: usize = 100;
 
 pub const WHEEL_ROWS: usize = 1;
-const DRAG_SCROLL: Duration = Duration::from_millis(50);
+pub const DRAG_SCROLL: Duration = Duration::from_millis(50);
 
 pub const NOTHING: &str = "this file has no text to show";
 pub const PANE_MARGIN: Margin = Margin::new(2, 1);
@@ -931,7 +931,7 @@ impl Screen for View {
     }
 }
 
-fn lines_in(text: &str) -> String {
+pub fn lines_in(text: &str) -> String {
     let count = text.split('\n').count();
 
     format!("{count} line{}", if count == 1 { "" } else { "s" })
