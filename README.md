@@ -1,9 +1,10 @@
 # `rxb`
 
 A terminal toolbox: a git and pull request view, a viewer for markdown, JSON, pictures and diagrams,
-live iOS and Android simulators over kitty graphics (Rex, Ghostty), and a task list. It's
-opinionated, built from first principles, and grows whenever I need something. Use it if it fits,
-patch it if it doesn't.
+live iOS and Android simulators over kitty graphics (Rex, Ghostty), and a task list.
+
+It's opinionated, built from first principles, and grows whenever I need something. And it
+**actually works!** Use it if it fits, patch it if it doesn't.
 
 The colors come from your terminal's theme, light or dark.
 
