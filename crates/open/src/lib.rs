@@ -8,6 +8,7 @@ use std::{
 
 use split::{Split, kept_open};
 
+mod border;
 mod browser;
 mod diagram;
 mod find;
@@ -19,9 +20,11 @@ mod link;
 mod load;
 mod markdown;
 mod moves;
+mod notices;
 mod outline;
 mod page;
 mod rows;
+mod screen;
 mod select;
 mod sheet;
 mod view;
@@ -67,7 +70,7 @@ pub fn run(file: &Path, side: Option<Side>) -> io::Result<()> {
         return Err(io::Error::other("this screen needs a terminal"));
     }
 
-    view::run(document)
+    screen::run(document)
 }
 
 fn show_in(split: &Split, file: &Path) -> io::Result<()> {

@@ -1,60 +1,48 @@
 use std::{
     io::{self, Write},
-    iter, mem, panic,
+    iter, mem,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use ratatui::{
-    DefaultTerminal, Frame, Terminal, TerminalOptions, Viewport,
-    backend::CrosstermBackend,
+    Frame,
     buffer::Buffer,
-    crossterm::{
-        cursor::MoveTo,
-        event::{
-            DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-            Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
-            MouseEventKind,
-        },
-        execute,
-        style::Print,
-        terminal::{BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate, size},
+    crossterm::event::{
+        Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
+        MouseEventKind,
     },
     layout::{Constraint, Margin, Position, Rect},
-    style::{Color, Style, Stylize},
-    text::{Line, Span},
-    widgets::{Block as Border, BorderType},
+    style::{Style, Stylize},
+    text::Line,
 };
-use theme::Events;
 
 use crate::{
-    Document, browser,
+    Document,
+    border::{Labels, border},
+    browser,
     find::Find,
     folds::Folds,
     help::draw_help,
     img::album::{Album, can_show_pictures},
     link::{Target, cols_of, draw_address, file_in, target_of},
     markdown::frame::{COPIED, COPY, draw_frame, is_on_button},
+    notices::Notices,
     outline::Outline,
     rows::{Place, Row},
+    screen::Go,
     select::{Selection, Spot},
-    sheet::{FRAME, REFRESH, Sheet},
-    workers::is_working,
+    sheet::Sheet,
 };
 
-const FRAME_EVENTS_MAX: usize = 1000;
-const NOTICE_TIME: Duration = Duration::from_secs(2);
 const JUMPS_MAX: usize = 100;
-const BEHIND_MAX: usize = 20;
 
 const WHEEL_ROWS: usize = 1;
-const MOUSE_EVENTS: &str = "\x1b[?1002h\x1b[?1006h";
 const DRAG_SCROLL: Duration = Duration::from_millis(50);
 
 const PANE_MARGIN: Margin = Margin::new(2, 1);
 pub const TEXT_COLS_MAX: u16 = 100;
-const HINTS_KEPT: usize = 2;
 
 const HINTS: &[&str] = &["j/k", "^d/^u", "gg/G", "/ find", "? help", "q quit"];
 const HEADING_HINTS: &[&str] = &[
@@ -84,23 +72,14 @@ enum After {
     Quit,
 }
 
-enum Go {
-    Nowhere,
-    To(Box<View>),
-    Again(Box<View>),
-    Browse(String),
-    Back,
-    Quit,
-}
-
-struct View {
+pub struct View {
     file: PathBuf,
     name: String,
     is_alone: bool,
-    sheet: Sheet,
+    pub sheet: Sheet,
     outline: Outline,
 
-    area: Rect,
+    pub area: Rect,
     pane: Rect,
     column: Rect,
     pending_g: bool,
@@ -111,7 +90,7 @@ struct View {
     is_first: bool,
 
     help: Option<usize>,
-    notice: Option<Notice>,
+    pub notices: Notices,
 
     press: Option<Press>,
     selection: Option<Selection>,
@@ -125,183 +104,14 @@ struct Press {
     scrolled_at: Instant,
 }
 
-struct Notice {
-    message: Span<'static>,
-    copied: Option<usize>,
-    shown_at: Instant,
-}
-
 struct Before {
     find: Find,
     place: Place,
     folds: Folds,
 }
 
-pub fn run(document: Document) -> io::Result<()> {
-    let mut view = View::of(document);
-
-    theme::watch_end();
-    ratatui::try_init()?;
-    let_go_on_panic();
-
-    let result = execute!(io::stdout(), Clear(ClearType::All), EnableBracketedPaste)
-        .and_then(|()| take_mouse())
-        .and_then(|()| event_loop(&mut view));
-
-    let deleted = view.sheet.leave(&mut io::stdout());
-    let released = let_go();
-    let restored = ratatui::try_restore();
-
-    result.and(deleted).and(released).and(restored)
-}
-
-fn take_mouse() -> io::Result<()> {
-    if cfg!(windows) {
-        execute!(io::stdout(), EnableMouseCapture)
-    } else {
-        execute!(io::stdout(), Print(MOUSE_EVENTS))
-    }
-}
-
-fn let_go() -> io::Result<()> {
-    execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste)
-}
-
-fn let_go_on_panic() {
-    let hook = panic::take_hook();
-
-    panic::set_hook(Box::new(move |info| {
-        if is_working() {
-            return;
-        }
-
-        _ = let_go();
-        hook(info);
-    }));
-}
-
-fn event_loop(view: &mut View) -> io::Result<()> {
-    let mut events = Events::start()?;
-
-    let (cols, rows) = size()?;
-    view.resized(cols, rows);
-    let mut terminal = empty_terminal(view.area)?;
-    let mut behind: Vec<View> = Vec::new();
-
-    while !theme::is_asked_to_end() {
-        view.update(&mut io::stdout())?;
-        draw_at_once(&mut terminal, view)?;
-
-        let drawn_at = Instant::now();
-
-        let Some(event) = next_event(&mut events, view)? else {
-            continue;
-        };
-        let mut go = view.handle(event);
-
-        for _ in 0..FRAME_EVENTS_MAX {
-            if !matches!(go, Go::Nowhere) {
-                break;
-            }
-
-            let wait = FRAME.saturating_sub(drawn_at.elapsed());
-            let Some(event) = events.next(wait)? else {
-                break;
-            };
-            go = view.handle(event);
-        }
-
-        match go {
-            Go::Nowhere => {}
-            Go::To(next) => {
-                view.sheet.leave(&mut io::stdout())?;
-
-                if behind.len() == BEHIND_MAX {
-                    behind.remove(0);
-                }
-
-                behind.push(mem::replace(view, *next));
-            }
-            Go::Again(next) => {
-                view.sheet.leave(&mut io::stdout())?;
-                *view = *next;
-            }
-            Go::Browse(address) => view.browse(&address),
-            Go::Back => {
-                if let Some(mut previous) = behind.pop() {
-                    view.sheet.leave(&mut io::stdout())?;
-
-                    previous.resized(view.area.width, view.area.height);
-                    *view = previous;
-                }
-            }
-            Go::Quit => break,
-        }
-    }
-
-    events.settle()
-}
-
-fn empty_terminal(area: Rect) -> io::Result<DefaultTerminal> {
-    execute!(io::stdout(), MoveTo(0, 0), Clear(ClearType::FromCursorDown))?;
-
-    Terminal::with_options(
-        CrosstermBackend::new(io::stdout()),
-        TerminalOptions {
-            viewport: Viewport::Fixed(area),
-        },
-    )
-}
-
-fn next_event(events: &mut Events, view: &mut View) -> io::Result<Option<Event>> {
-    let drawn_in = theme::tints();
-
-    while !theme::is_asked_to_end() {
-        let wait = view
-            .sheet
-            .wait()
-            .min(view.notice_time())
-            .min(view.drag_wait());
-
-        if let Some(event) = events.next(wait)? {
-            return Ok(Some(event));
-        }
-
-        let has_news = view.sheet.take_done() || view.sheet.album.is_behind();
-        let has_news = view.drop_old_notice() || has_news;
-        let has_news = view.scroll_drag() || has_news;
-
-        if has_news || theme::tints() != drawn_in {
-            break;
-        }
-
-        if wait == REFRESH {
-            events.ask_again()?;
-        }
-    }
-
-    Ok(None)
-}
-
-fn draw_at_once(terminal: &mut DefaultTerminal, view: &mut View) -> io::Result<()> {
-    execute!(io::stdout(), BeginSynchronizedUpdate)?;
-
-    let drawn = draw(terminal, view);
-    let shown = execute!(io::stdout(), EndSynchronizedUpdate);
-
-    drawn.and(shown)
-}
-
-fn draw(terminal: &mut DefaultTerminal, view: &mut View) -> io::Result<()> {
-    if terminal.get_frame().area() != view.area {
-        *terminal = empty_terminal(view.area)?;
-    }
-
-    terminal.draw(|frame| view.draw(frame)).map(|_| ())
-}
-
 impl View {
-    fn of(document: Document) -> View {
+    pub fn of(document: Document) -> View {
         let Document {
             file,
             blocks,
@@ -341,14 +151,14 @@ impl View {
             is_first: true,
 
             help: None,
-            notice: None,
+            notices: Notices::default(),
 
             press: None,
             selection: None,
         }
     }
 
-    fn resized(&mut self, cols: u16, rows: u16) {
+    pub fn resized(&mut self, cols: u16, rows: u16) {
         self.area = Rect::new(0, 0, cols, rows);
         self.sheet.measure_cells();
 
@@ -356,18 +166,19 @@ impl View {
         self.selection = None;
     }
 
-    fn update(&mut self, out: &mut impl Write) -> io::Result<()> {
+    pub fn update(&mut self, out: &mut impl Write) -> io::Result<()> {
         self.sheet.take_done();
         self.lay_out(self.area);
 
         self.sheet.load(out)
     }
 
-    fn draw(&mut self, frame: &mut Frame) {
+    pub fn draw(&mut self, frame: &mut Frame) {
         let area = frame.area();
         let column = self.lay_out(area);
 
-        frame.render_widget(self.border(area.width.into()), area);
+        let cols = area.width.into();
+        frame.render_widget(border(self.labels(cols), cols), area);
 
         if self.sheet.rows.is_empty() {
             let note = Line::styled("this file has no text to show", theme::muted());
@@ -403,8 +214,7 @@ impl View {
             let line = row.seen_of(self.find.painted(index, row));
             buffer.set_line(area.x, area.y, &line, area.width);
 
-            let notice = self.notice.as_ref();
-            let is_copied = notice.is_some_and(|notice| notice.copied == Some(row.block));
+            let is_copied = self.notices.copied() == Some(row.block);
 
             draw_frame(buffer, row, area, if is_copied { COPIED } else { COPY });
         }
@@ -490,46 +300,22 @@ impl View {
         area.centered(cells(cols.unwrap_or(0)), cells(self.sheet.rows.len()))
     }
 
-    fn border(&self, cols: usize) -> Border<'static> {
-        let name = format!(" {} ", self.name);
-        let progress = format!(" {}% ", self.percent_seen());
-        let room = cols.saturating_sub(text::text_cols(&progress) + 3);
-
-        let find = self.find.title(cols.saturating_sub(2));
-        let find_cols = find.as_ref().map_or(0, Line::width);
-        let has_room = text::text_cols(&name) + find_cols + 3 <= cols;
-
-        let mut border = Border::bordered()
-            .border_type(BorderType::Rounded)
-            .border_style(theme::rule())
-            .title_style(Style::new().fg(Color::Reset))
-            .title_bottom(progress);
-
-        if has_room || find.is_none() {
-            border = border.title(name.bold());
-        }
-
-        if let Some(find) = find {
-            border = border.title(find);
-        }
-
-        if let Some(notice) = &self.notice {
-            let text = text::clip(&notice.message.content, room.saturating_sub(2));
-            let line = Line::styled(format!(" {text} "), notice.message.style);
-
-            return border.title_bottom(line.right_aligned());
-        }
-
+    fn labels(&self, cols: usize) -> Labels<'_> {
         let is_busy = self.help.is_some() || self.find.is_typing;
         let can_go_back = !is_busy && (!self.is_first || !self.jumps.is_empty());
-        let hints = match self.hints() {
-            hints if can_go_back => [&["backspace back"], hints].concat(),
-            hints => hints.to_vec(),
+        let back: &[&str] = if can_go_back {
+            &["backspace back"]
+        } else {
+            &[]
         };
 
-        match hint_text(&hints, room) {
-            Some(text) => border.title_bottom(Line::styled(text, theme::muted()).right_aligned()),
-            None => border,
+        Labels {
+            name: &self.name,
+            place: format!(" {}% ", self.percent_seen()),
+
+            find: self.find.title(cols.saturating_sub(2)),
+            message: self.notices.message(),
+            hints: [back, self.hints()].concat(),
         }
     }
 
@@ -562,7 +348,7 @@ impl View {
         (seen * 100).checked_div(count).unwrap_or(100)
     }
 
-    fn handle(&mut self, event: Event) -> Go {
+    pub fn handle(&mut self, event: Event) -> Go {
         match self.on_event(event) {
             After::Nothing => Go::Nowhere,
             After::Copy(block) => {
@@ -586,10 +372,10 @@ impl View {
 
         let copied = text::copy(code, &what);
         let is_copied = copied.is_ok();
-        self.say_copied(copied);
+        self.notices.say_copied(copied);
 
-        if let Some(notice) = self.notice.as_mut().filter(|_| is_copied) {
-            notice.copied = Some(block);
+        if is_copied {
+            self.notices.mark_copied(block);
         }
     }
 
@@ -598,32 +384,15 @@ impl View {
         let text = selected.map_or_else(String::new, |it| it.text(&self.sheet.rows));
 
         if !text.trim().is_empty() {
-            self.say_copied(text::copy(&text, &lines_in(&text)));
+            self.notices.say_copied(text::copy(&text, &lines_in(&text)));
         }
-    }
-
-    fn say_copied(&mut self, copied: io::Result<String>) {
-        self.say(match copied {
-            Ok(message) => message.green(),
-            Err(err) => format!("can't copy, {err}").red(),
-        });
-    }
-
-    fn say(&mut self, message: Span<'static>) {
-        let text = text::printable(&message.content, 0).into_owned();
-
-        self.notice = Some(Notice {
-            message: Span::styled(text, message.style),
-            copied: None,
-            shown_at: Instant::now(),
-        });
     }
 
     fn follow(&mut self, target: &Target) -> Go {
         match target {
             Target::Heading(name) => self.jump_to(name),
             Target::Web(address) => return Go::Browse(address.clone()),
-            Target::Unknown(address) => self.say(format!("can't open {address}").red()),
+            Target::Unknown(address) => self.notices.say(format!("can't open {address}").red()),
             Target::File { path, heading } => {
                 let folder = self.file.parent().unwrap_or(Path::new(""));
                 let file = file_in(folder, path);
@@ -639,8 +408,8 @@ impl View {
         Go::Nowhere
     }
 
-    fn browse(&mut self, address: &str) {
-        self.say(match browser::open(address) {
+    pub fn browse(&mut self, address: &str) {
+        self.notices.say(match browser::open(address) {
             Ok(()) => format!("opened {address}").green(),
             Err(err) => format!("can't open {address}: {err}").red(),
         });
@@ -651,7 +420,8 @@ impl View {
             Ok(document) => document,
             Err(err) => {
                 let name = file.file_name().unwrap_or(file.as_os_str());
-                self.say(format!("{}: {err}", name.to_string_lossy()).red());
+                self.notices
+                    .say(format!("{}: {err}", name.to_string_lossy()).red());
 
                 return Go::Nowhere;
             }
@@ -675,7 +445,7 @@ impl View {
         let document = match Document::open(&self.file) {
             Ok(document) => document,
             Err(err) => {
-                self.say(format!("can't reload: {err}").red());
+                self.notices.say(format!("can't reload: {err}").red());
                 return Go::Nowhere;
             }
         };
@@ -690,14 +460,15 @@ impl View {
         view.outline.keep_wish(&self.outline);
 
         view.resized(self.area.width, self.area.height);
-        view.say("reloaded".green());
+        view.notices.say("reloaded".green());
 
         Go::Again(Box::new(view))
     }
 
     fn jump_to(&mut self, name: &str) {
         let Some(block) = self.sheet.heading_named(name) else {
-            self.say(format!("there is no heading #{name}").red());
+            self.notices
+                .say(format!("there is no heading #{name}").red());
             return;
         };
 
@@ -717,22 +488,6 @@ impl View {
         self.sheet.return_to(place);
 
         After::Nothing
-    }
-
-    fn notice_time(&self) -> Duration {
-        self.notice.as_ref().map_or(Duration::MAX, |notice| {
-            NOTICE_TIME.saturating_sub(notice.shown_at.elapsed())
-        })
-    }
-
-    fn drop_old_notice(&mut self) -> bool {
-        let is_old = self.notice_time().is_zero();
-
-        if is_old {
-            self.notice = None;
-        }
-
-        is_old
     }
 
     fn on_event(&mut self, event: Event) -> After {
@@ -1047,7 +802,7 @@ impl View {
         Some(Spot::at(rows, index, col))
     }
 
-    fn drag_wait(&self) -> Duration {
+    pub fn drag_wait(&self) -> Duration {
         let press = self.press.as_ref();
         let outside = press.filter(|press| self.scroll_of(press.pointer).is_some());
 
@@ -1068,7 +823,7 @@ impl View {
         }
     }
 
-    fn scroll_drag(&mut self) -> bool {
+    pub fn scroll_drag(&mut self) -> bool {
         if self.drag_wait() > Duration::ZERO {
             return false;
         }
@@ -1162,22 +917,11 @@ fn lines_in(text: &str) -> String {
     format!("{count} line{}", if count == 1 { "" } else { "s" })
 }
 
-fn hint_text(hints: &[&str], room: usize) -> Option<String> {
-    let (optional, kept) = hints.split_at(hints.len().saturating_sub(HINTS_KEPT));
-
-    (0..=optional.len()).rev().find_map(|count| {
-        let shown = [&optional[..count], kept].concat();
-        let text = format!(" {} ", shown.join("  "));
-
-        (text::text_cols(&text) <= room).then_some(text)
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
 
-    use ratatui::{Terminal, backend::TestBackend};
+    use ratatui::{Terminal, backend::TestBackend, text::Span};
 
     use super::*;
     use crate::{markdown::blocks, page::Block};
@@ -1652,15 +1396,12 @@ mod tests {
         assert_eq!(click(&mut view, 10, row as u16), After::Nothing);
         assert_eq!(view.sheet.code_in(2), "ls\npwd");
 
-        view.notice = Some(Notice {
-            message: Span::raw("copied 2 lines"),
-            copied: Some(2),
-            shown_at: Instant::now(),
-        });
+        view.notices.say(Span::raw("copied 2 lines"));
+        view.notices.mark_copied(2);
         let screen = draw(&mut view, 60, 20);
         assert_eq!(screen.matches(" copied ─╮").count(), 1);
         assert!(screen.contains(" copied 2 lines ╯"));
-        assert!(!view.drop_old_notice());
+        assert!(!view.notices.drop_old());
 
         press(&mut view, "/copy");
         assert!(draw(&mut view, 60, 20).contains("no match"));
