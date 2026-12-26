@@ -39,6 +39,7 @@ const KEYS: &[(&str, &[(&str, &str)])] = &[
                 "click",
                 "open a link or a section, go to a heading, copy code",
             ),
+            ("ctrl click", "open an address in code"),
             ("drag", "select text and copy it"),
             ("shift drag", "select like the terminal does"),
         ],

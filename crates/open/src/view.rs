@@ -34,7 +34,7 @@ use crate::{
     folds::Folds,
     help::draw_help,
     img::album::{Album, can_show_pictures},
-    link::{Target, cols_of, draw_address, file_in},
+    link::{Target, cols_of, draw_address, file_in, target_of},
     markdown::frame::{COPIED, COPY, draw_frame, is_on_button},
     outline::Outline,
     rows::{Place, Row},
@@ -922,6 +922,7 @@ impl View {
 
     fn on_mouse(&mut self, mouse: MouseEvent) -> After {
         let is_sideways = mouse.modifiers.contains(KeyModifiers::SHIFT);
+        let is_ctrl = mouse.modifiers.contains(KeyModifiers::CONTROL);
         let is_outline = self.help.is_none() && self.outline.is_over(mouse.column, mouse.row);
 
         match mouse.kind {
@@ -929,6 +930,11 @@ impl View {
                 if let Some(block) = self.outline.block_at(mouse.column, mouse.row) {
                     self.sheet.go_to_block(block);
                 }
+            }
+            MouseEventKind::Down(MouseButton::Left | MouseButton::Right)
+                if is_ctrl && self.help.is_none() =>
+            {
+                return self.open_at(mouse);
             }
             MouseEventKind::Down(MouseButton::Left) if self.help.is_none() => self.press(mouse),
             MouseEventKind::Drag(MouseButton::Left) => self.drag(mouse),
@@ -945,6 +951,21 @@ impl View {
         }
 
         After::Nothing
+    }
+
+    fn open_at(&self, mouse: MouseEvent) -> After {
+        let address = || {
+            self.row_at(mouse)?;
+
+            let spot = self.spot_at(Position::new(mouse.column, mouse.row))?;
+            let address = spot.address(&self.sheet.rows)?;
+
+            target_of(&address).map(Arc::new)
+        };
+
+        self.link_at(mouse)
+            .or_else(address)
+            .map_or(After::Nothing, After::Follow)
     }
 
     fn press(&mut self, mouse: MouseEvent) {

@@ -4,6 +4,7 @@ use ratatui::text::Span;
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
+    link::addresses_in,
     markdown::frame::Edge,
     rows::{BAR, Joint, Row, rows_of},
 };
@@ -56,6 +57,25 @@ impl Spot {
         let index = rows_of(rows, self.block).start + self.nth;
 
         index.min(rows.len().saturating_sub(1))
+    }
+
+    pub fn address(self, rows: &[Row]) -> Option<String> {
+        let goes_on = |row: &&Row| row.joint == Joint::None;
+        let index = self.index(rows);
+
+        let start = index - rows[1..=index].iter().rev().take_while(goes_on).count();
+        let end = index + rows[index + 1..].iter().take_while(goes_on).count();
+
+        let before: String = rows[start..index].iter().map(Row::text).collect();
+        let after: String = rows[index..=end].iter().map(Row::text).collect();
+
+        let at = before.len() + self.start;
+        let line = before + &after;
+        let mut addresses = addresses_in(&line).into_iter();
+
+        addresses
+            .find(|address| address.contains(&at))
+            .map(|address| line[address].to_owned())
     }
 }
 
@@ -231,6 +251,23 @@ mod tests {
         let table = "| a | b |\n|---|--:|\n| c d | 1 |\n| e | |";
         assert_eq!(all(table, 30), "a\tb\nc d\t1\ne");
         assert_eq!(picked(table, 30, (3, 2), (3, 2)), "c");
+    }
+
+    #[test]
+    fn an_address_in_code_is_found_over_wrapped_lines() {
+        let rows = text_rows(&blocks("```sh\ncurl https://a.b/cdefghij | sh\n```"), 14);
+        let address = |row, col| Spot::at(&rows, row, Some(col)).address(&rows);
+
+        let lines: Vec<String> = rows.iter().map(Row::text).collect();
+        assert_eq!(lines, ["sh", "curl https", "://a.b/cde", "fghij | sh", ""]);
+
+        for (row, col) in [(1, 7), (1, 11), (2, 2), (2, 9), (3, 6)] {
+            assert_eq!(address(row, col).as_deref(), Some("https://a.b/cdefghij"));
+        }
+
+        for (row, col) in [(0, 2), (1, 3), (3, 7), (3, 60), (4, 0)] {
+            assert_eq!(address(row, col), None);
+        }
     }
 
     #[test]
