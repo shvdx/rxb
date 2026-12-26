@@ -3,6 +3,8 @@ use ratatui::text::Span;
 use crate::kitty::SIDE_CELLS_MAX;
 
 const PX_PER_COL: u32 = 8;
+const DIAGRAM_SHRINK_MAX: f64 = 0.5;
+const READABLE_SHRINK_MAX: f64 = 0.75;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Picture {
@@ -66,6 +68,28 @@ impl Room {
         let cells = |count: f64, max: f64| count.round().min(max).max(1.0) as u16;
 
         (cells(cols, cols_max), cells(rows, rows_max))
+    }
+
+    pub fn fit_diagram(self, (width, height): (u32, u32)) -> Option<(u16, u16)> {
+        let cols = f64::from(width) / f64::from(PX_PER_COL);
+        let rows = cols * f64::from(height) / f64::from(width) * self.cell_ratio;
+
+        if cols.max(rows) * DIAGRAM_SHRINK_MAX > SIDE_CELLS_MAX as f64 {
+            return None;
+        }
+
+        let is_readable = cols * READABLE_SHRINK_MAX <= self.cols as f64;
+        let room = Room {
+            cols: if is_readable {
+                self.cols
+            } else {
+                SIDE_CELLS_MAX
+            },
+            rows: SIDE_CELLS_MAX,
+            ..self
+        };
+
+        Some(room.fit((width, height), None))
     }
 }
 
@@ -131,6 +155,18 @@ mod tests {
             cell_ratio: 0.5,
         };
         assert_eq!(large.fit((90_000, 90_000), None), (297, 149));
+    }
+
+    #[test]
+    fn diagrams_stay_readable() {
+        assert_eq!(ROOM.fit_diagram((400, 160)), Some((50, 10)));
+        assert_eq!(ROOM.fit_diagram((1000, 2000)), Some((100, 100)));
+        assert_eq!(ROOM.fit_diagram((1040, 400)), Some((100, 19)));
+        assert_eq!(ROOM.fit_diagram((1200, 400)), Some((150, 25)));
+        assert_eq!(ROOM.fit_diagram((4000, 1600)), Some((297, 59)));
+
+        assert_eq!(ROOM.fit_diagram((5000, 100)), None);
+        assert_eq!(ROOM.fit_diagram((100, 10_000)), None);
     }
 
     #[test]

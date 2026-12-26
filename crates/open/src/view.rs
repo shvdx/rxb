@@ -46,7 +46,7 @@ const CELL_RATIO: f64 = 0.5;
 const HINTS_KEPT: usize = 2;
 
 const HINTS: &[&str] = &["j/k", "^d/^u", "gg/G", "/ find", "? help", "q quit"];
-const STRIP_HINTS: &[&str] = &["j/k", "h/l pictures", "/ find", "? help", "q quit"];
+const STRIP_HINTS: &[&str] = &["j/k", "h/l sideways", "/ find", "? help", "q quit"];
 const PICTURE_HINTS: &[&str] = &["? help", "q quit"];
 
 const FOUND_HINTS: &[&str] = &["j/k", "n/N match", "esc clear", "? help", "q quit"];
@@ -721,7 +721,7 @@ mod tests {
         draw(&mut view, 52, 16);
         press(&mut view, "h");
         let screen = draw(&mut view, 52, 16);
-        assert!(screen.contains("h/l pictures"));
+        assert!(screen.contains("h/l sideways"));
         assert_eq!(view.top, 1);
 
         let wheel = |kind, modifiers| {

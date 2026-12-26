@@ -8,6 +8,8 @@ use crate::{
     table::Table,
 };
 
+pub const DIAGRAM_LANGUAGE: &str = "mermaid";
+
 pub const CODE_INDENT: usize = 2;
 pub const CODE_COLORED_MAX: usize = 256 * 1024;
 pub const LEADS_MAX: usize = 32;
@@ -37,6 +39,10 @@ pub enum Content {
     Paragraph(Vec<Span<'static>>),
     Code {
         language: String,
+        lines: Vec<Vec<Span<'static>>>,
+    },
+    Diagram {
+        source: String,
         lines: Vec<Vec<Span<'static>>>,
     },
     Table(Table),
@@ -120,9 +126,17 @@ impl Page {
             ""
         };
 
-        let content = Content::Code {
-            language: clean(language),
-            lines: code::painted(painted_as, source),
+        let lines = code::painted(painted_as, source);
+        let content = if language.eq_ignore_ascii_case(DIAGRAM_LANGUAGE) {
+            Content::Diagram {
+                source: source.to_owned(),
+                lines,
+            }
+        } else {
+            Content::Code {
+                language: clean(language),
+                lines,
+            }
         };
         let gap = Some(self.depth());
 

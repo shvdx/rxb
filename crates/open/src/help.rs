@@ -15,7 +15,7 @@ const KEYS: [(&str, &[(&str, &str)]); 4] = [
             ("gg / G", "top / bottom"),
             (
                 "h / l",
-                "previous / next picture of a strip; the arrows too",
+                "move pictures or a wide diagram sideways; the arrows too",
             ),
         ],
     ),
@@ -31,7 +31,7 @@ const KEYS: [(&str, &[(&str, &str)]); 4] = [
     (
         "mouse",
         &[
-            ("wheel", "scroll; sideways moves a strip"),
+            ("wheel", "scroll; sideways moves pictures and diagrams"),
             ("shift drag", "select text"),
         ],
     ),

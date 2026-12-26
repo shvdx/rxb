@@ -168,7 +168,7 @@ fn cell_cols(cell: &Cell) -> usize {
     text.split('\n').map(text::text_cols).max().unwrap_or(0)
 }
 
-pub fn cols_of(spans: &[Span]) -> usize {
+fn cols_of(spans: &[Span]) -> usize {
     spans
         .iter()
         .map(|span| text::text_cols(&span.content))

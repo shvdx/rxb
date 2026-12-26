@@ -11,7 +11,10 @@ use image::{
     metadata::Orientation,
 };
 
+use resvg::usvg::FontdbResolver;
+
 use crate::{
+    diagram::{Drawing, Pen},
     kitty::{Shown, delete_command, send_command},
     picture::{Picture, Room, Width},
 };
@@ -19,10 +22,12 @@ use crate::{
 const FILE_SIZE_MAX: u64 = 64 * 1024 * 1024;
 const SENT_SIZE_MAX: usize = 8 * 1024 * 1024;
 const PNG_SIDE_MAX: u32 = 2400;
+const PNG_WIDTH_AT: usize = 16;
 const SENT_SIDES: [u32; 4] = [1600, 800, 400, 200];
 
 const IMAGES_MAX: usize = 4095;
 const SENT_MAX: usize = 16;
+const SENT_PIXELS_MAX: u64 = 64_000_000;
 
 pub struct Album {
     folder: PathBuf,
@@ -31,12 +36,38 @@ pub struct Album {
     images: Vec<Image>,
     by_source: HashMap<(String, Option<Width>), usize>,
     sent: Vec<usize>,
+
+    pen: Option<Pen>,
+    fonts: FontdbResolver,
+    diagrams: HashMap<String, Result<usize, String>>,
 }
 
 struct Image {
-    file: PathBuf,
+    origin: Origin,
     size: Option<(u32, u32)>,
+
     placed: Option<Shown>,
+    pixels: u64,
+}
+
+enum Origin {
+    File(PathBuf),
+    Diagram(Drawing),
+}
+
+impl Origin {
+    fn png(&self, fonts: &FontdbResolver) -> io::Result<Vec<u8>> {
+        let png = match self {
+            Origin::File(file) => png_of(file)?,
+            Origin::Diagram(drawing) => drawing.png(fonts)?,
+        };
+
+        if png.len() > SENT_SIZE_MAX {
+            return Err(too_large());
+        }
+
+        Ok(png)
+    }
 }
 
 impl Album {
@@ -48,6 +79,10 @@ impl Album {
             images: Vec::new(),
             by_source: HashMap::new(),
             sent: Vec::new(),
+
+            pen: None,
+            fonts: FontdbResolver::system(),
+            diagrams: HashMap::new(),
         }
     }
 
@@ -80,21 +115,75 @@ impl Album {
             return Some(*index);
         }
 
-        if self.images.len() >= IMAGES_MAX {
-            return None;
-        }
-
         let file = self.folder.join(source);
-        let index = self.images.len();
+        let size = size_of(&file).ok();
+        let index = self.add(Origin::File(file), size)?;
 
-        self.images.push(Image {
-            size: size_of(&file).ok(),
-            file,
-            placed: None,
-        });
         self.by_source.insert(key, index);
 
         Some(index)
+    }
+
+    fn add(&mut self, origin: Origin, size: Option<(u32, u32)>) -> Option<usize> {
+        let index = self.images.len();
+
+        if index >= IMAGES_MAX {
+            return None;
+        }
+
+        self.images.push(Image {
+            origin,
+            size,
+
+            placed: None,
+            pixels: 0,
+        });
+
+        Some(index)
+    }
+
+    pub fn show_diagram(&mut self, source: &str, room: Room) -> Option<Result<Shown, String>> {
+        if !self.is_on {
+            return None;
+        }
+
+        Some(self.diagram_of(source).and_then(|index| {
+            let size = self.images[index].size.ok_or("it could not be drawn")?;
+            let (cols, rows) = room.fit_diagram(size).ok_or("it is too large")?;
+
+            Ok(Shown {
+                id: id_of(index),
+                cols,
+                rows,
+            })
+        }))
+    }
+
+    fn diagram_of(&mut self, source: &str) -> Result<usize, String> {
+        let tints = theme::tints();
+
+        let pen = match self.pen.take() {
+            Some(pen) if pen.tints == tints => pen,
+            _ => {
+                self.diagrams.clear();
+                Pen::new(tints)
+            }
+        };
+        let pen = self.pen.insert(pen);
+
+        if let Some(known) = self.diagrams.get(source) {
+            return known.clone();
+        }
+
+        let drawn = pen.draw(source).and_then(|drawing| {
+            let size = Some(drawing.size);
+
+            self.add(Origin::Diagram(drawing), size)
+                .ok_or_else(|| "this file has too many pictures".to_owned())
+        });
+        self.diagrams.insert(source.to_owned(), drawn.clone());
+
+        drawn
     }
 
     pub fn send(&mut self, wanted: &[Shown], out: &mut impl Write) -> io::Result<Sent> {
@@ -106,14 +195,17 @@ impl Album {
             }
 
             if !self.sent.contains(&index) {
-                let Ok(png) = png_of(&self.images[index].file) else {
+                let Ok(png) = self.images[index].origin.png(&self.fonts) else {
                     self.images[index].size = None;
                     return Ok(Sent::Broken);
                 };
 
-                self.make_room(wanted, out)?;
+                let pixels = pixels_of(&png);
+
+                self.make_room(pixels, wanted, out)?;
                 out.write_all(send_command(shown.id, &png).as_bytes())?;
                 self.sent.push(index);
+                self.images[index].pixels = pixels;
             }
 
             out.write_all(shown.place_command().as_bytes())?;
@@ -125,14 +217,13 @@ impl Album {
         Ok(Sent::All)
     }
 
-    fn make_room(&mut self, wanted: &[Shown], out: &mut impl Write) -> io::Result<()> {
-        if self.sent.len() < SENT_MAX {
-            return Ok(());
-        }
-
+    fn make_room(&mut self, pixels: u64, wanted: &[Shown], out: &mut impl Write) -> io::Result<()> {
         let is_wanted = |index: usize| wanted.iter().any(|shown| shown.id == id_of(index));
 
-        if let Some(at) = self.sent.iter().position(|&index| !is_wanted(index)) {
+        while !self.has_room(pixels) {
+            let Some(at) = self.sent.iter().position(|&index| !is_wanted(index)) else {
+                break;
+            };
             let index = self.sent.remove(at);
 
             self.images[index].placed = None;
@@ -140,6 +231,12 @@ impl Album {
         }
 
         Ok(())
+    }
+
+    fn has_room(&self, pixels: u64) -> bool {
+        let used: u64 = self.sent.iter().map(|&i| self.images[i].pixels).sum();
+
+        self.sent.len() < SENT_MAX && used + pixels <= SENT_PIXELS_MAX
     }
 
     pub fn forget_sent(&mut self) {
@@ -278,7 +375,21 @@ fn png_of(file: &Path) -> io::Result<Vec<u8>> {
         }
     }
 
-    Err(io::Error::other("this picture is too large to send"))
+    Err(too_large())
+}
+
+fn too_large() -> io::Error {
+    io::Error::other("this picture is too large to send")
+}
+
+fn pixels_of(png: &[u8]) -> u64 {
+    let side = |at: usize| {
+        let bytes = png[at..at + 4].try_into().expect("four bytes");
+
+        u64::from(u32::from_be_bytes(bytes))
+    };
+
+    side(PNG_WIDTH_AT) * side(PNG_WIDTH_AT + 4)
 }
 
 fn small_png(picture: &DynamicImage, side: u32) -> io::Result<Vec<u8>> {
@@ -370,6 +481,49 @@ mod tests {
             assert_eq!(has_deleted, index >= SENT_MAX);
             assert!(album.sent.len() <= SENT_MAX);
         }
+    }
+
+    #[test]
+    fn large_pictures_leave_the_terminal_earlier() {
+        let mut album = Album::new("".as_ref(), true);
+        let mut out = Vec::new();
+
+        for index in 0..3 {
+            album.add(Origin::File(PathBuf::new()), None);
+            album.images[index].pixels = SENT_PIXELS_MAX / 4;
+            album.sent.push(index);
+        }
+
+        let kept = Shown {
+            id: id_of(0),
+            cols: 1,
+            rows: 1,
+        };
+        let quarter = SENT_PIXELS_MAX / 4;
+
+        album.make_room(quarter, &[kept], &mut out).expect("room");
+        assert_eq!(album.sent, [0, 1, 2]);
+
+        album
+            .make_room(3 * quarter, &[kept], &mut out)
+            .expect("room");
+        assert_eq!(album.sent, [0]);
+    }
+
+    #[test]
+    fn diagrams_are_drawn_once_and_sent_like_pictures() {
+        let mut album = Album::new("".as_ref(), true);
+        let mut show = |source| album.show_diagram(source, ROOM).expect("it is on");
+
+        let first = show("flowchart LR\n A --> B").expect("a diagram");
+        assert_eq!(show("flowchart LR\n A --> B"), Ok(first));
+        assert!(show("nothing").is_err());
+
+        assert_eq!(album.images.len(), 1);
+        assert!(sent(&mut album, &[first]).contains("a=t"));
+
+        let mut off = Album::new("".as_ref(), false);
+        assert_eq!(off.show_diagram("flowchart LR\n A --> B", ROOM), None);
     }
 
     #[test]

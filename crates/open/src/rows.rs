@@ -2,7 +2,7 @@ use std::{collections::HashMap, ops::Range};
 
 use pulldown_cmark::HeadingLevel;
 use ratatui::{
-    style::Style,
+    style::{Style, Stylize},
     text::{Line, Span},
 };
 
@@ -10,12 +10,13 @@ use crate::{
     album::Album,
     inline::MUTED,
     kitty::Shown,
-    page::{Block, Content, Lead},
+    page::{Block, Content, DIAGRAM_LANGUAGE, Lead},
     picture::Room,
-    shelf::{shelf_parts, strip_parts},
+    shelf::{diagram_parts, in_frame, shelf_parts, strip_parts},
 };
 
 const BAR: &str = "▎ ";
+const DIAGRAM_COLS_MIN: usize = 20;
 
 #[derive(Debug)]
 pub struct Row {
@@ -94,11 +95,7 @@ pub fn block_rows(
         ..room
     };
 
-    let parts = match &block.content {
-        Content::Strip(pictures) => strip_parts(pictures, strip_start, room, album),
-        content => content_parts(content, room, album),
-    };
-
+    let parts = content_parts(&block.content, strip_start, room, album);
     assert!(!parts.is_empty());
 
     let mut out: Vec<Row> = parts
@@ -190,23 +187,55 @@ fn with_lead(leads: &[Lead], is_first: bool, line: Line<'static>) -> Line<'stati
     Line::from(spans)
 }
 
-fn content_parts(content: &Content, room: Room, album: &mut Album) -> Vec<Part> {
+fn content_parts(
+    content: &Content,
+    strip_start: usize,
+    room: Room,
+    album: &mut Album,
+) -> Vec<Part> {
     let cols = room.cols;
 
     match content {
         Content::Heading { level, text } => heading(*level, text, cols),
         Content::Paragraph(text) => wrap(text, cols),
         Content::Code { language, lines } => code(language, lines, cols),
+        Content::Diagram { source, lines } => match diagram_shown(source, room, album) {
+            Some(Ok(shown)) => diagram_parts(shown, strip_start, room),
+            Some(Err(reason)) => {
+                let mut parts = wrap(&[reason], cols);
+                parts.extend(code(DIAGRAM_LANGUAGE, lines, cols));
+
+                parts
+            }
+            None => code(DIAGRAM_LANGUAGE, lines, cols),
+        },
         Content::Table(table) => match table.lines(cols) {
             Some(lines) => lines.into_iter().map(Part::new_line).collect(),
             None => source_parts(&table.source, cols),
         },
-        Content::Pictures(pictures) | Content::Strip(pictures) => {
-            shelf_parts(pictures, room, album)
-        }
+        Content::Pictures(pictures) => shelf_parts(pictures, room, album),
+        Content::Strip(pictures) => strip_parts(pictures, strip_start, room, album),
         Content::Rule => vec![rule(cols)],
         Content::Source(source) => source_parts(source, cols),
     }
+}
+
+fn diagram_shown(
+    source: &str,
+    room: Room,
+    album: &mut Album,
+) -> Option<Result<Shown, Span<'static>>> {
+    if room.cols < DIAGRAM_COLS_MIN {
+        return None;
+    }
+
+    let shown = album.show_diagram(source, in_frame(room))?;
+
+    Some(shown.map_err(|reason| {
+        let reason = format!("can't draw this diagram, {reason}");
+
+        Span::raw(text::printable(&reason, 0).into_owned()).red()
+    }))
 }
 
 fn heading(level: HeadingLevel, text: &[Span<'static>], cols: usize) -> Vec<Part> {
@@ -523,6 +552,30 @@ mod tests {
                 "end"
             ]
         );
+    }
+
+    #[test]
+    fn diagrams_are_code_where_pictures_are_not_shown() {
+        let expected = ["  mermaid", "  pie", "  \"a\": 1"];
+
+        assert_eq!(shown("```mermaid\npie\n\"a\": 1\n```", 40), expected);
+    }
+
+    #[test]
+    fn a_broken_diagram_has_its_reason_above_its_code() {
+        let blocks = blocks("```Mermaid\npie\n x y\n```");
+        let mut album = Album::new("".as_ref(), true);
+        let room = Room {
+            cols: 80,
+            rows: 40,
+            cell_ratio: 0.5,
+        };
+
+        let rows = rows(&blocks, room, &mut album, &HashMap::new());
+        let lines: Vec<String> = rows.iter().map(|row| row.line.to_string()).collect();
+
+        assert!(lines[0].starts_with("  can't draw this diagram, "));
+        assert_eq!(lines[1..], ["  mermaid", "  pie", "   x y"]);
     }
 
     #[test]

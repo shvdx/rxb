@@ -6,6 +6,7 @@ use std::{
 
 mod album;
 mod code;
+mod diagram;
 mod find;
 mod help;
 mod html;

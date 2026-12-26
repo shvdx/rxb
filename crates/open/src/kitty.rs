@@ -1,4 +1,4 @@
-use std::sync::OnceLock;
+use std::{ops::Range, sync::OnceLock};
 
 use ratatui::{
     buffer::{Buffer, Cell},
@@ -9,6 +9,7 @@ use ratatui::{
 pub const SIDE_CELLS_MAX: usize = 297;
 
 const PLACEHOLDER: char = '\u{10eeee}';
+const CELL_LETTERS: usize = 3;
 const CHUNK_SIZE: usize = 4096;
 const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -134,6 +135,18 @@ impl Shown {
 
         format!("\x1b_Ga=p,U=1,i={id},p=1,c={cols},r={rows},q=2\x1b\\")
     }
+}
+
+pub fn picture_cols(text: &str) -> Option<usize> {
+    text.starts_with(PLACEHOLDER)
+        .then(|| text.chars().count() / CELL_LETTERS)
+}
+
+pub fn cut_cells(text: &str, cells: Range<usize>) -> String {
+    text.chars()
+        .skip(cells.start * CELL_LETTERS)
+        .take(cells.len() * CELL_LETTERS)
+        .collect()
 }
 
 fn positions() -> impl Iterator<Item = char> {
