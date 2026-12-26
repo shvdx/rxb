@@ -72,8 +72,6 @@ const HEADING_HINTS: &[&str] = &[
 
 const STRIP_HINTS: &[&str] = &["j/k", "h/l sideways", "/ find", "? help", "q quit"];
 const PICTURE_HINTS: &[&str] = &["? help", "q quit"];
-const WEB_HINTS: &[&str] = &["j/k", "i load pictures", "/ find", "? help", "q quit"];
-const FETCH_HINTS: &[&str] = &["loading pictures", "? help", "q quit"];
 
 const FOUND_HINTS: &[&str] = &["j/k", "n/N match", "esc clear", "? help", "q quit"];
 const HELP_HINTS: &[&str] = &["j/k", "esc close"];
@@ -426,10 +424,6 @@ impl<'a> View<'a> {
             PICTURE_HINTS
         } else if !self.find.query.is_empty() {
             FOUND_HINTS
-        } else if self.sheet.is_fetching() {
-            FETCH_HINTS
-        } else if !self.sheet.has_web && !self.sheet.fetches().is_empty() {
-            WEB_HINTS
         } else if self.sheet.shown_strip().is_some() {
             STRIP_HINTS
         } else if self.outline.is_useful() && self.sheet.shown_code().is_some() {
@@ -549,7 +543,6 @@ impl<'a> View<'a> {
             }
             KeyCode::Char('/') => self.start_find(),
             KeyCode::Char('?') => self.help = Some(0),
-            KeyCode::Char('i') => self.sheet.has_web = true,
             KeyCode::Char('n') => {
                 self.find
                     .go_next(&(self.sheet.top..self.sheet.top + self.sheet.height));
@@ -1049,20 +1042,6 @@ mod tests {
         let mut empty = new_view("a.md", Vec::new());
         assert!(draw(&mut empty, 60, 5).contains("this file has no text to show"));
         press(&mut empty, "jGgg");
-    }
-
-    #[test]
-    fn web_pictures_have_a_hint_until_they_are_wanted() {
-        let source = "![](https://a.b/c.png)";
-        let on = Sheet::new(blocks(source), "".as_ref(), Album::new(true));
-        let mut view = view_of("a.md", on, false);
-
-        assert!(draw(&mut view, 80, 20).contains("i load pictures"));
-        press(&mut view, "i");
-        assert!(!draw(&mut view, 80, 20).contains("i load pictures"));
-
-        let mut off = new_view("a.md", blocks(source));
-        assert!(!draw(&mut off, 80, 20).contains("i load pictures"));
     }
 
     #[test]

@@ -36,7 +36,6 @@ pub struct Sheet {
 
     workers: Workers<Job, Done>,
     fetchers: Workers<Job, Done>,
-    pub has_web: bool,
 
     unfinished: BTreeSet<usize>,
     stale: BTreeSet<usize>,
@@ -65,7 +64,6 @@ impl Sheet {
 
             workers: Workers::new(move |job| loader.run(job)),
             fetchers: Workers::new(move |job| fetcher.run(job)),
-            has_web: false,
 
             unfinished: BTreeSet::new(),
             stale: BTreeSet::new(),
@@ -182,10 +180,8 @@ impl Sheet {
         let jobs = self.jobs(&wanted);
         self.workers.want(jobs);
 
-        if self.has_web {
-            let fetches = self.fetches();
-            self.fetchers.want(fetches);
-        }
+        let fetches = self.fetches();
+        self.fetchers.want(fetches);
 
         Ok(())
     }
@@ -251,13 +247,22 @@ impl Sheet {
             .filter(|source| source.found.get().is_none())
     }
 
-    pub fn fetches(&self) -> Vec<Job> {
+    fn fetches(&self) -> Vec<Job> {
         if !self.album.is_on {
             return Vec::new();
         }
 
-        let shown = self.rows.iter().skip(self.top).take(self.height);
-        let blocks: BTreeSet<usize> = shown.map(|row| row.block).collect();
+        let end = self.top + self.height;
+        let before = self.top.saturating_sub(self.height);
+        let mut blocks = Vec::new();
+
+        for rows in [self.top..end, end..end + self.height, before..self.top] {
+            for row in self.rows.iter().skip(rows.start).take(rows.len()) {
+                if !blocks.contains(&row.block) {
+                    blocks.push(row.block);
+                }
+            }
+        }
 
         let fetches = blocks.into_iter().flat_map(|block| {
             self.unknown_sources(block)
@@ -341,10 +346,6 @@ impl Sheet {
         };
 
         source.strip_suffix('\n').unwrap_or(source)
-    }
-
-    pub fn is_fetching(&self) -> bool {
-        self.fetchers.is_busy()
     }
 
     pub fn last_top(&self) -> usize {
@@ -599,7 +600,7 @@ mod tests {
     }
 
     #[test]
-    fn only_web_pictures_on_screen_are_fetched() {
+    fn web_pictures_far_from_the_screen_are_not_fetched() {
         let far = "x\n\n".repeat(50);
         let near = "![a](https://a.b/a.png) ![b](https://a.b/b.png)";
         let mut sheet = sheet(
@@ -635,5 +636,33 @@ mod tests {
 
         sheet.scroll_to(usize::MAX);
         assert_eq!(sheet.fetches().len(), 1);
+    }
+
+    #[test]
+    fn web_pictures_are_fetched_from_the_screen_outwards() {
+        let picture = |name: &str| format!("![](https://a.b/{name})\n\n");
+        let gap = "x\n\n".repeat(5);
+        let source = ["above", "shown", "below", "far"].map(|name| picture(name) + &gap);
+
+        let mut sheet = sheet(&source.concat(), "".as_ref());
+        sheet.scroll_to(12);
+        sheet.height = 12;
+
+        let fetches = sheet.fetches();
+        let addresses: Vec<&Address> = fetches
+            .iter()
+            .map(|job| match job {
+                Job::Fetch(_, source) => &source.address,
+                _ => panic!("a picture from the web, not {job:?}"),
+            })
+            .collect();
+        let expected = ["shown", "below", "above"];
+
+        assert_eq!(
+            addresses,
+            expected
+                .map(|name| Address::Web(format!("https://a.b/{name}")))
+                .each_ref()
+        );
     }
 }

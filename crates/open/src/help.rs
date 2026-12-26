@@ -42,7 +42,6 @@ const KEYS: [(&str, &[(&str, &str)]); 4] = [
         "other",
         &[
             ("y", "copy the first code block on screen"),
-            ("i", "load pictures from the web when you get to them"),
             ("?", "this help"),
             ("q", "quit"),
         ],
