@@ -1,7 +1,7 @@
-use std::iter::Peekable;
+use std::{iter::Peekable, ops::Range};
 
 use pulldown_cmark::{
-    CodeBlockKind, Event, LinkType, OffsetIter, Options, Parser, Tag, TagEnd, TextMergeWithOffset,
+    CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd, TextMergeWithOffset,
 };
 use ratatui::style::Style;
 
@@ -11,19 +11,60 @@ use crate::{
     html_blocks::add_html,
     inline::Inline,
     link::{Target, target_of},
+    notes::{NoteEvents, Notes, anchor},
     page::{Block, Content, Element, Origin, Page},
     table::{Table, pictures_in, text_of},
 };
 
-type Events<'a> = Peekable<TextMergeWithOffset<'a, OffsetIter<'a>>>;
+type Events<'a> = Peekable<Box<dyn Iterator<Item = (Event<'a>, Range<usize>)> + 'a>>;
 
 pub fn blocks(source: &str) -> Vec<Block> {
     let parser = Parser::new_ext(source, options());
-    let mut events = TextMergeWithOffset::new(parser.into_offset_iter()).peekable();
-    let mut page = Page::default();
+    let events = TextMergeWithOffset::new(parser.into_offset_iter());
 
+    let mut page = Page::default();
+    let mut notes = Notes::default();
+
+    add_events(&mut page, source, &mut boxed(events), &mut notes);
+    page.end_all();
+
+    if !notes.is_empty() {
+        add_notes(&mut page, source, &mut notes);
+    }
+
+    page.finish()
+}
+
+fn boxed<'a>(events: impl Iterator<Item = (Event<'a>, Range<usize>)> + 'a) -> Events<'a> {
+    let events: Box<dyn Iterator<Item = (Event<'a>, Range<usize>)> + 'a> = Box::new(events);
+
+    events.peekable()
+}
+
+fn add_notes<'a>(page: &mut Page, source: &str, notes: &mut Notes<'a>) {
+    notes.number_the_rest();
+
+    page.add(Content::Rule);
+    page.start_list(Some(1), Origin::Markdown);
+
+    for nth in 0.. {
+        let Some((anchor, events)) = notes.take(nth) else {
+            break;
+        };
+
+        page.start_item(Origin::Markdown);
+        page.add_anchor(anchor);
+
+        add_events(page, source, &mut boxed(events.into_iter()), notes);
+        page.end(Element::Item, Origin::Markdown);
+    }
+
+    page.end(Element::List, Origin::Markdown);
+}
+
+fn add_events<'a>(page: &mut Page, source: &str, events: &mut Events<'a>, notes: &mut Notes<'a>) {
     loop {
-        page.add_inline(&mut inline(&mut events), None, true);
+        page.add_inline(&mut inline(events, notes), None, true);
 
         let Some((event, range)) = events.next() else {
             break;
@@ -31,16 +72,16 @@ pub fn blocks(source: &str) -> Vec<Block> {
 
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
-                page.add_inline(&mut inline(&mut events), Some(level), false);
+                page.add_inline(&mut inline(events, notes), Some(level), false);
             }
             Event::Start(Tag::Paragraph) => {
                 page.loosen_list();
 
-                if let Some(is_done) = task_marker(&mut events) {
+                if let Some(is_done) = task_marker(events) {
                     page.mark_task(is_done);
                 }
 
-                page.add_inline(&mut inline(&mut events), None, false);
+                page.add_inline(&mut inline(events, notes), None, false);
             }
             Event::Start(Tag::List(number)) => page.start_list(number, Origin::Markdown),
             Event::Start(Tag::Item) => page.start_item(Origin::Markdown),
@@ -51,10 +92,10 @@ pub fn blocks(source: &str) -> Vec<Block> {
                     CodeBlockKind::Indented => "",
                 };
 
-                page.add_code(info, &inner_text(&mut events));
+                page.add_code(info, &inner_text(events));
             }
             Event::Start(Tag::Table(aligns)) => {
-                let rows = table_rows(&mut events);
+                let rows = table_rows(events, notes);
 
                 match pictures_in(&rows, true) {
                     Some(pictures) => page.add_strips(pictures),
@@ -66,9 +107,10 @@ pub fn blocks(source: &str) -> Vec<Block> {
                     })),
                 }
             }
-            Event::Start(Tag::HtmlBlock) => add_html(&mut page, &inner_text(&mut events)),
+            Event::Start(Tag::FootnoteDefinition(name)) => notes.keep(name, note_events(events)),
+            Event::Start(Tag::HtmlBlock) => add_html(page, &inner_text(events)),
             Event::Start(tag) => {
-                inner_text(&mut events);
+                inner_text(events);
                 page.add(unread(&tag, source[range].trim_end()));
             }
             Event::End(TagEnd::List(_)) => page.end(Element::List, Origin::Markdown),
@@ -79,8 +121,12 @@ pub fn blocks(source: &str) -> Vec<Block> {
             _ => {}
         }
     }
+}
 
-    page.finish()
+fn note_events<'a>(events: &mut Events<'a>) -> NoteEvents<'a> {
+    let is_end = |event: &Event| matches!(event, Event::End(TagEnd::FootnoteDefinition));
+
+    events.take_while(|(event, _)| !is_end(event)).collect()
 }
 
 fn unread(tag: &Tag, source: &str) -> Content {
@@ -131,7 +177,7 @@ fn inner_text(events: &mut Events) -> String {
     out
 }
 
-fn table_rows(events: &mut Events) -> Vec<Vec<Inline>> {
+fn table_rows<'a>(events: &mut Events<'a>, notes: &mut Notes<'a>) -> Vec<Vec<Inline>> {
     let mut rows: Vec<Vec<Inline>> = Vec::new();
 
     while let Some((event, _)) = events.next() {
@@ -139,7 +185,7 @@ fn table_rows(events: &mut Events) -> Vec<Vec<Inline>> {
             Event::Start(Tag::TableHead | Tag::TableRow) => rows.push(Vec::new()),
             Event::Start(Tag::TableCell) => {
                 let row = rows.last_mut().expect("a cell is in a row");
-                row.push(inline(events));
+                row.push(inline(events, notes));
             }
             Event::End(TagEnd::Table) => break,
             _ => {}
@@ -149,7 +195,7 @@ fn table_rows(events: &mut Events) -> Vec<Vec<Inline>> {
     rows
 }
 
-fn inline(events: &mut Events) -> Inline {
+fn inline<'a>(events: &mut Events<'a>, notes: &mut Notes<'a>) -> Inline {
     let mut inline = Inline::default();
 
     while let Some((event, _)) = events.next_if(|(event, _)| is_inline(event)) {
@@ -168,7 +214,7 @@ fn inline(events: &mut Events) -> Inline {
             Event::Code(text) | Event::InlineMath(text) | Event::DisplayMath(text) => {
                 inline.code(&text);
             }
-            Event::FootnoteReference(name) => inline.add_text(&format!("[^{name}]")),
+            Event::FootnoteReference(name) => inline.note(notes.number(&name), anchor(&name)),
             Event::SoftBreak => inline.add_text(" "),
             Event::HardBreak => inline.break_line(),
             Event::Html(_) | Event::Rule | Event::TaskListMarker(_) => {}
@@ -232,7 +278,9 @@ mod tests {
     use super::*;
     use crate::{
         inline::Text,
+        link::heading_named,
         page::{CODE_COLORED_MAX, CODE_INDENT, LEADS_MAX, Lead},
+        rows::text_rows,
     };
 
     fn apart(content: Content) -> Block {
@@ -279,6 +327,44 @@ mod tests {
         ];
 
         assert_eq!(blocks(source), expected.map(apart));
+    }
+
+    #[test]
+    fn footnotes_are_numbered_and_stand_at_the_end() {
+        let source = "a[^x][^2] b[^x]\n\n[^2]: two `c`\n[^x]: one[^in]\n\n    more\n\n\
+                      [^in]: inner\n[^unused]: rest\n\nend[^gone]";
+        let blocks = blocks(source);
+        let rows: Vec<String> = text_rows(&blocks, 20)
+            .iter()
+            .map(|row| row.line.to_string().replace('\u{a0}', "_"))
+            .collect();
+
+        let expected = [
+            "a¹_² b¹",
+            "",
+            "end[^gone]",
+            "",
+            "────────────────────",
+            "",
+            "1. one³",
+            "   ",
+            "   more",
+            "",
+            "2. two c",
+            "",
+            "3. inner",
+            "",
+            "4. rest",
+        ];
+        assert_eq!(rows, expected);
+
+        let first = &text_rows(&blocks, 20)[0].links[0];
+        let Target::Heading(anchor) = first.target.as_ref() else {
+            panic!("a link in this file, not {first:?}");
+        };
+        let note = heading_named(&blocks, anchor).expect("a note");
+
+        assert_eq!(blocks[note].lead, [Lead::Mark("1. ".to_owned())]);
     }
 
     #[test]

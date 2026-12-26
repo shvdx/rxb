@@ -33,7 +33,7 @@ impl Script {
             Script::Lowered => LOWERED,
         };
 
-        if text.chars().count() > SMALL_LETTERS_MAX {
+        if text.is_empty() || text.chars().count() > SMALL_LETTERS_MAX {
             return None;
         }
 

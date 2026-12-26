@@ -9,6 +9,7 @@ use crate::{
     html::{Tag, Token, decoded},
     letters::{Script, with_emoji},
     link::{Target, addresses_in, target_of},
+    notes::NOTE_ANCHOR,
     picture::{Picture, Width, address_of},
 };
 
@@ -19,6 +20,7 @@ const VIDEO_ENDINGS: [&str; 3] = ["mp4", "mov", "webm"];
 
 const KEY_START: &str = "▏";
 const KEY_END: &str = "▕";
+const NOTE_GAP: &str = "\u{a0}";
 
 const PLAIN_TAGS: &str = "abbr address article aside audio bdi bdo blockquote body caption \
     center col colgroup dd details div dl dt fieldset figcaption figure font footer form h1 h2 \
@@ -174,6 +176,22 @@ impl Inline {
 
     pub fn code(&mut self, text: &str) {
         self.add(&clean(text), self.style().yellow(), self.link());
+    }
+
+    pub fn note(&mut self, number: usize, anchor: String) {
+        let number = number.to_string();
+        let small = Script::Raised.write(&number).unwrap_or(number);
+
+        let before = self.items.last().and_then(|item| item.link.as_deref());
+        let is_after_note =
+            matches!(before, Some(Target::Heading(name)) if name.starts_with(NOTE_ANCHOR));
+
+        if is_after_note {
+            self.add(NOTE_GAP, Style::new(), None);
+        }
+
+        let target = Arc::new(Target::Heading(anchor));
+        self.add(&small, self.style().blue(), Some(target));
     }
 
     pub fn break_line(&mut self) {

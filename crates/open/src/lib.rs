@@ -21,6 +21,7 @@ mod letters;
 mod link;
 mod load;
 mod markdown;
+mod notes;
 mod outline;
 mod page;
 mod picture;

@@ -371,10 +371,14 @@ impl Page {
             .is_some_and(|open| open.element == Element::Item && open.origin == Origin::Html)
     }
 
-    pub fn finish(mut self) -> Vec<Block> {
+    pub fn end_all(&mut self) {
         while !self.open.is_empty() {
             self.end_last();
         }
+    }
+
+    pub fn finish(mut self) -> Vec<Block> {
+        self.end_all();
 
         self.blocks
     }
