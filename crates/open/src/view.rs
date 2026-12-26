@@ -1,7 +1,11 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     io::{self, Write},
-    mem, panic,
+    mem,
+    ops::Range,
+    panic,
+    path::Path,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -29,18 +33,21 @@ use ratatui::{
 use theme::{Events, Tints};
 
 use crate::{
-    album::{Album, Sent},
+    album::{Album, Wanted, can_show_pictures},
+    code,
     find::Find,
     help::draw_help,
-    kitty::Shown,
-    page::Block,
-    picture::Room,
+    load::{Done, Job, Loader},
+    page::{Block, Content},
+    picture::{Found, Room},
     rows::{Place, Row, Strip, block_rows, rows, rows_of},
+    workers::{Workers, is_working},
 };
 
 const REFRESH: Duration = Duration::from_secs(1);
 const FRAME: Duration = Duration::from_millis(16);
 const FRAME_EVENTS_MAX: usize = 1000;
+const BLOCK_JOBS_MAX: usize = 32;
 
 const WHEEL_ROWS: usize = 1;
 const WHEEL_COLS: usize = 2;
@@ -67,14 +74,17 @@ enum After {
 
 struct View<'a> {
     name: &'a str,
-    blocks: &'a [Block],
-    is_picture: bool,
+    blocks: Arc<Vec<Block>>,
+    is_alone: bool,
 
     album: Album,
+    workers: Workers<Job, Done>,
+    unfinished: BTreeSet<usize>,
+    stale: BTreeSet<usize>,
+
     area: Rect,
     cell_ratio: f64,
     strips: HashMap<usize, usize>,
-    moved_strips: Vec<usize>,
 
     rows: Vec<Row>,
     rows_for: Option<(Room, Tints)>,
@@ -95,8 +105,9 @@ struct Before {
     top: usize,
 }
 
-pub fn run(name: &str, blocks: &[Block], album: Album, is_picture: bool) -> io::Result<()> {
-    let mut view = View::new(name, blocks, album, is_picture);
+pub fn run(name: &str, blocks: Vec<Block>, folder: &Path, is_alone: bool) -> io::Result<()> {
+    let album = Album::new(can_show_pictures());
+    let mut view = View::new(name, blocks, folder, album, is_alone);
 
     theme::watch_end();
     ratatui::try_init()?;
@@ -129,6 +140,10 @@ fn let_go_on_panic() {
     let hook = panic::take_hook();
 
     panic::set_hook(Box::new(move |info| {
+        if is_working() {
+            return;
+        }
+
         _ = let_go();
         hook(info);
     }));
@@ -142,12 +157,12 @@ fn event_loop(view: &mut View) -> io::Result<()> {
     let mut terminal = empty_terminal(view.area)?;
 
     while !theme::is_asked_to_end() {
-        view.send_pictures(&mut io::stdout())?;
+        view.update(&mut io::stdout())?;
         draw_at_once(&mut terminal, view)?;
 
         let drawn_at = Instant::now();
 
-        let Some(event) = next_event(&mut events)? else {
+        let Some(event) = next_event(&mut events, view)? else {
             continue;
         };
         let mut after = view.on_event(event);
@@ -183,19 +198,25 @@ fn empty_terminal(area: Rect) -> io::Result<DefaultTerminal> {
     )
 }
 
-fn next_event(events: &mut Events) -> io::Result<Option<Event>> {
+fn next_event(events: &mut Events, view: &mut View) -> io::Result<Option<Event>> {
     let drawn_in = theme::tints();
 
     while !theme::is_asked_to_end() {
-        if let Some(event) = events.next(REFRESH)? {
+        let wait = view.wait();
+
+        if let Some(event) = events.next(wait)? {
             return Ok(Some(event));
         }
 
-        if theme::tints() != drawn_in {
+        let has_news = view.take_done() || view.album.is_behind();
+
+        if has_news || theme::tints() != drawn_in {
             break;
         }
 
-        events.ask_again()?;
+        if wait == REFRESH {
+            events.ask_again()?;
+        }
     }
 
     Ok(None)
@@ -219,17 +240,29 @@ fn draw(terminal: &mut DefaultTerminal, view: &mut View) -> io::Result<()> {
 }
 
 impl<'a> View<'a> {
-    fn new(name: &'a str, blocks: &'a [Block], album: Album, is_picture: bool) -> View<'a> {
+    fn new(
+        name: &'a str,
+        blocks: Vec<Block>,
+        folder: &Path,
+        album: Album,
+        is_alone: bool,
+    ) -> View<'a> {
+        let blocks = Arc::new(blocks);
+        let loader = Loader::new(Arc::clone(&blocks), folder);
+
         View {
             name,
             blocks,
-            is_picture,
+            is_alone,
 
             album,
+            workers: Workers::new(move |job| loader.run(job)),
+            unfinished: BTreeSet::new(),
+            stale: BTreeSet::new(),
+
             area: Rect::default(),
             cell_ratio: CELL_RATIO,
             strips: HashMap::new(),
-            moved_strips: Vec::new(),
 
             rows: Vec::new(),
             rows_for: None,
@@ -251,23 +284,122 @@ impl<'a> View<'a> {
         self.cell_ratio = cell_ratio();
     }
 
-    fn send_pictures(&mut self, out: &mut impl Write) -> io::Result<()> {
-        loop {
-            self.lay_out(self.area);
+    fn update(&mut self, out: &mut impl Write) -> io::Result<()> {
+        self.take_done();
+        self.lay_out(self.area);
 
-            let shown = self.rows.iter().skip(self.top).take(self.height);
-            let mut wanted: Vec<Shown> = Vec::new();
+        let wanted = self.wanted();
+        self.album.send(&wanted, out)?;
 
-            for cells in shown.flat_map(|row| &row.pictures) {
-                if !wanted.contains(&cells.shown) {
-                    wanted.push(cells.shown);
+        let jobs = self.jobs(&wanted);
+        self.workers.want(jobs);
+
+        Ok(())
+    }
+
+    fn take_done(&mut self) -> bool {
+        let done = self.workers.take_done();
+        let has_news = !done.is_empty();
+
+        for (job, done) in done {
+            self.keep(&job, done);
+        }
+
+        has_news
+    }
+
+    fn keep(&mut self, job: &Job, done: Option<Done>) {
+        match (job, done) {
+            (Job::Decode(id, origin), done) => {
+                let decoded = match done {
+                    Some(Done::Decoded(decoded)) => decoded,
+                    _ => None,
+                };
+
+                self.album.keep(*id, origin, decoded);
+
+                if self.album.is_broken(*id) {
+                    self.stale.extend(blocks_with(*id, &self.rows));
                 }
             }
+            (Job::Draw(_, tints), _) if *tints != theme::tints() => {}
+            (Job::Draw(block, _), done) => {
+                let drawn = match done {
+                    Some(Done::Drawn(drawn)) => drawn,
+                    _ => Err("it could not be drawn".to_owned()),
+                };
 
-            match self.album.send(&wanted, out)? {
-                Sent::All => return Ok(()),
-                Sent::Broken => self.rows_for = None,
+                self.album.keep_diagram(*block, drawn);
+                self.stale.insert(*block);
             }
+            (Job::Color(block) | Job::Measure(block, _), done) => {
+                if done.is_none() {
+                    give_up(job, &self.blocks);
+                }
+
+                self.stale.insert(*block);
+            }
+        }
+    }
+
+    fn wanted(&self) -> Wanted {
+        let end = self.top + self.height;
+        let pictures = |rows: Range<usize>| {
+            let rows = self.rows.iter().skip(rows.start).take(rows.len());
+            let cells = rows.flat_map(|row| &row.pictures);
+
+            cells.map(|cells| cells.shown)
+        };
+
+        let mut wanted = Wanted::default();
+        pictures(self.top..end).for_each(|shown| wanted.show(shown));
+        pictures(end..end + self.height).for_each(|near| wanted.expect(near));
+
+        let before = self.top.saturating_sub(self.height);
+        pictures(before..self.top).for_each(|near| wanted.expect(near));
+
+        wanted
+    }
+
+    fn jobs(&self, wanted: &Wanted) -> Vec<Job> {
+        let first = self.rows.get(self.top).map_or(0, |row| row.block);
+        let below = self.unfinished.range(first..);
+        let above = self.unfinished.range(..first).rev();
+        let blocks = below.chain(above).flat_map(|&block| self.block_jobs(block));
+
+        let mut jobs = self.album.jobs(&wanted.shown);
+        jobs.extend(blocks.take(BLOCK_JOBS_MAX));
+        jobs.extend(self.album.jobs(&wanted.near));
+
+        jobs
+    }
+
+    fn block_jobs(&self, block: usize) -> Vec<Job> {
+        let tints = theme::tints();
+        let has_pictures = self.album.is_on;
+
+        match &self.blocks[block].content {
+            Content::Code(code) if code.colored.get().is_none() => vec![Job::Color(block)],
+            Content::Diagram(_) if has_pictures && !self.album.has_diagram(block) => {
+                vec![Job::Draw(block, tints)]
+            }
+            Content::Pictures(pictures) | Content::Strip(pictures) if has_pictures => pictures
+                .iter()
+                .map(|picture| picture.source(tints.is_light))
+                .filter(|source| source.found.get().is_none())
+                .map(|source| Job::Measure(block, Arc::clone(source)))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn wait(&self) -> Duration {
+        if self.album.is_behind() {
+            Duration::ZERO
+        } else if self.workers.is_busy() {
+            FRAME
+        } else {
+            REFRESH
         }
     }
 
@@ -302,7 +434,9 @@ impl<'a> View<'a> {
 
     fn draw_pictures(&self, buffer: &mut Buffer, column: Rect, covered: Rect) {
         for (index, area) in self.shown_rows(buffer.area, column) {
-            for cells in &self.rows[index].pictures {
+            let pictures = self.rows[index].pictures.iter();
+
+            for cells in pictures.filter(|cells| self.album.is_ready(cells.shown)) {
                 cells.draw(buffer, area.x, area.y, covered);
             }
         }
@@ -332,7 +466,7 @@ impl<'a> View<'a> {
 
     fn lay_out(&mut self, area: Rect) -> Rect {
         let inner = area.inner(PANE_MARGIN);
-        let column = if self.is_picture {
+        let column = if self.is_alone {
             inner
         } else {
             inner.centered_horizontally(Constraint::Max(TEXT_COLS_MAX))
@@ -346,25 +480,91 @@ impl<'a> View<'a> {
         };
         let rows_for = Some((room, theme::tints()));
 
-        if self.rows_for != rows_for {
-            self.rows = rows(self.blocks, room, &mut self.album, &self.strips);
-            self.moved_strips.clear();
-            self.rows_for = rows_for;
-            self.top = self.place.top(&self.rows);
-            self.find.search(&self.rows);
-        } else {
-            self.rebuild_strips();
-        }
-
         self.height = column.height.into();
         self.first_row = column.y;
+
+        if self.rows_for != rows_for {
+            self.build_rows(room, theme::tints());
+        } else {
+            self.rebuild_stale();
+        }
+
+        self.finish_shown();
         self.top = self.top.min(self.last_top());
 
-        if self.is_picture {
+        if self.is_alone {
             return self.around_picture(column);
         }
 
         column
+    }
+
+    fn build_rows(&mut self, room: Room, tints: Tints) {
+        if self.rows_for.is_none_or(|(_, before)| before != tints) {
+            self.album.forget_diagrams();
+        }
+
+        let blocks = 0..self.blocks.len();
+        self.unfinished = blocks
+            .filter(|&block| !self.block_jobs(block).is_empty())
+            .collect();
+        self.stale.clear();
+
+        self.rows = rows(&self.blocks, room, &mut self.album, &self.strips);
+        self.rows_for = Some((room, tints));
+        self.top = self.place.top(&self.rows).min(self.last_top());
+        self.find.search(&self.rows);
+    }
+
+    fn rebuild_stale(&mut self) {
+        let Some((room, _)) = self.rows_for else {
+            return;
+        };
+
+        if self.stale.is_empty() {
+            return;
+        }
+
+        let is_at_end = self.top > 0 && self.top == self.last_top();
+
+        for block in mem::take(&mut self.stale) {
+            let start = self.strips.get(&block).copied().unwrap_or(0);
+            let fresh = block_rows(&self.blocks, block, room, &mut self.album, start);
+
+            self.rows.splice(rows_of(&self.rows, block), fresh);
+
+            if self.block_jobs(block).is_empty() {
+                self.unfinished.remove(&block);
+            }
+        }
+
+        self.top = if is_at_end {
+            self.last_top()
+        } else {
+            self.place.top(&self.rows).min(self.last_top())
+        };
+        self.find.search(&self.rows);
+    }
+
+    fn finish_shown(&mut self) {
+        while let Some(jobs) = self.shown_jobs() {
+            for job in jobs {
+                let done = self.workers.run(&job);
+                self.keep(&job, done);
+            }
+
+            self.rebuild_stale();
+        }
+    }
+
+    fn shown_jobs(&self) -> Option<Vec<Job>> {
+        let shown = self.rows.iter().skip(self.top).take(self.height);
+
+        shown
+            .map(|row| row.block)
+            .filter(|block| self.unfinished.contains(block))
+            .map(|block| self.block_jobs(block))
+            .find(|jobs| jobs.iter().any(|job| !matches!(job, Job::Color(_))))
     }
 
     fn around_picture(&self, area: Rect) -> Rect {
@@ -408,7 +608,7 @@ impl<'a> View<'a> {
             HELP_HINTS
         } else if self.find.is_typing {
             TYPING_HINTS
-        } else if self.is_picture && self.is_whole() {
+        } else if self.is_alone && self.is_whole() {
             PICTURE_HINTS
         } else if !self.find.query.is_empty() {
             FOUND_HINTS
@@ -628,7 +828,7 @@ impl<'a> View<'a> {
     }
 
     fn step_strip(&mut self, is_right: bool) {
-        self.rebuild_strips();
+        self.rebuild_stale();
 
         if let Some((block, strip)) = self.shown_strip() {
             self.move_strip(block, if is_right { strip.next } else { strip.previous });
@@ -644,31 +844,9 @@ impl<'a> View<'a> {
     fn move_strip(&mut self, block: usize, start: usize) {
         let before = self.strips.insert(block, start).unwrap_or(0);
 
-        if before != start && !self.moved_strips.contains(&block) {
-            self.moved_strips.push(block);
+        if before != start {
+            self.stale.insert(block);
         }
-    }
-
-    fn rebuild_strips(&mut self) {
-        let Some((room, _)) = self.rows_for else {
-            return;
-        };
-
-        if self.moved_strips.is_empty() {
-            return;
-        }
-
-        for block in mem::take(&mut self.moved_strips) {
-            let start = self.strips.get(&block).copied().unwrap_or(0);
-
-            let before = rows_of(&self.rows, block);
-            let moved = block_rows(self.blocks, block, room, &mut self.album, start);
-            assert_eq!(moved.len(), before.len());
-
-            self.rows.splice(before, moved);
-        }
-
-        self.find.search(&self.rows);
     }
 
     fn scroll_down(&mut self, count: usize) {
@@ -683,6 +861,27 @@ impl<'a> View<'a> {
         self.top = top.min(self.last_top());
         self.place = Place::at(self.top, &self.rows);
     }
+}
+
+fn give_up(job: &Job, blocks: &[Block]) {
+    match job {
+        Job::Color(block) => {
+            if let Content::Code(code) = &blocks[*block].content {
+                code.colored.get_or_init(|| code::painted("", &code.source));
+            }
+        }
+        Job::Measure(_, source) => {
+            source.found.get_or_init(|| Found::Nothing);
+        }
+        Job::Draw(..) | Job::Decode(..) => {}
+    }
+}
+
+fn blocks_with(id: u32, rows: &[Row]) -> BTreeSet<usize> {
+    rows.iter()
+        .filter(|row| row.pictures.iter().any(|cells| cells.shown.id == id))
+        .map(|row| row.block)
+        .collect()
 }
 
 fn cell_ratio() -> f64 {
@@ -713,13 +912,15 @@ fn hint_text(hints: &[&str], room: usize) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::{fs, thread};
+
     use ratatui::{Terminal, backend::TestBackend};
 
     use super::*;
     use crate::markdown::blocks;
 
-    fn new_view<'a>(name: &'a str, blocks: &'a [Block]) -> View<'a> {
-        View::new(name, blocks, Album::new("".as_ref(), false), false)
+    fn new_view(name: &str, blocks: Vec<Block>) -> View<'_> {
+        View::new(name, blocks, "".as_ref(), Album::new(false), false)
     }
 
     fn draw(view: &mut View, cols: u16, rows: u16) -> String {
@@ -740,7 +941,7 @@ mod tests {
     #[test]
     fn keys_scroll_and_stop_at_both_ends() {
         let blocks = blocks("one\n\ntwo\n\nthree\n\nfour");
-        let mut view = new_view("a.md", &blocks);
+        let mut view = new_view("a.md", blocks);
         assert!(draw(&mut view, 40, 5).contains("one"));
 
         press(&mut view, "k");
@@ -766,8 +967,7 @@ mod tests {
     #[test]
     fn a_picture_is_in_the_middle_of_the_pane() {
         let blocks = blocks("![](a.png)");
-        let album = Album::new("".as_ref(), false);
-        let mut view = View::new("a.png", &blocks, album, true);
+        let mut view = View::new("a.png", blocks, "".as_ref(), Album::new(false), true);
 
         let screen = draw(&mut view, 40, 7);
         let row = screen.lines().nth(3).expect("a row");
@@ -786,8 +986,7 @@ mod tests {
         let source = format!("```mermaid\nflowchart LR\n{}\n```", steps.join("\n"));
 
         let blocks = blocks(&source);
-        let album = Album::new("".as_ref(), true);
-        let mut view = View::new("a.mmd", &blocks, album, true);
+        let mut view = View::new("a.mmd", blocks, "".as_ref(), Album::new(true), true);
 
         assert!(draw(&mut view, 36, 20).contains("j/k"));
         press(&mut view, "l");
@@ -804,7 +1003,7 @@ mod tests {
         let blocks = blocks(
             "text\n\n```mermaid\nflowchart LR\nA --> B --> C --> D --> E --> F --> G --> H\n```",
         );
-        let mut view = View::new("a.md", &blocks, Album::new("".as_ref(), true), false);
+        let mut view = View::new("a.md", blocks, "".as_ref(), Album::new(true), false);
 
         let screen = draw(&mut view, 200, 30);
         let edge = screen
@@ -840,8 +1039,7 @@ mod tests {
         let text = format!("top\n\n{head}|\n{line}|\n{row}|\n\n{}", "end\n\n".repeat(9));
 
         let blocks = blocks(&text);
-        let album = Album::new(folder.path(), true);
-        let mut view = View::new("a.md", &blocks, album, false);
+        let mut view = View::new("a.md", blocks, folder.path(), Album::new(true), false);
 
         assert!(draw(&mut view, 52, 16).contains(" 1-2/4 ›"));
         press(&mut view, "jl");
@@ -887,7 +1085,7 @@ mod tests {
             "top\n\n{}Needle one\n\nneedle two",
             "x\n\n".repeat(40)
         ));
-        let mut view = new_view("a.md", &blocks);
+        let mut view = new_view("a.md", blocks);
         draw(&mut view, 60, 12);
 
         press(&mut view, "jj/needleq");
@@ -922,7 +1120,7 @@ mod tests {
     #[test]
     fn help_opens_scrolls_and_closes_without_quitting() {
         let blocks = blocks("text");
-        let mut view = new_view("a.md", &blocks);
+        let mut view = new_view("a.md", blocks);
 
         press(&mut view, "?");
         let screen = draw(&mut view, 60, 24);
@@ -939,9 +1137,8 @@ mod tests {
 
     #[test]
     fn the_text_is_in_the_middle_of_a_wide_pane() {
-        let blocks = blocks("***");
         let line_in = |cols| {
-            let screen = draw(&mut new_view("a.md", &blocks), cols, 3);
+            let screen = draw(&mut new_view("a.md", blocks("***")), cols, 3);
             let row = screen.lines().nth(1).expect("a row").trim_matches('"');
             let text = row.trim_matches('│');
 
@@ -961,7 +1158,7 @@ mod tests {
             "start\n\n- a{}\n\nend",
             " long item\n- b".repeat(40)
         ));
-        let mut view = new_view("a.md", &blocks);
+        let mut view = new_view("a.md", blocks);
 
         draw(&mut view, 60, 12);
         press(&mut view, "jjjjjjjjjjj");
@@ -976,10 +1173,10 @@ mod tests {
 
     #[test]
     fn every_size_can_be_drawn() {
-        let blocks = blocks("# a title\n\nsome text ❤️\n\n- a");
+        let text = "# a title\n\nsome text ❤️\n\n- a";
 
         for (cols, rows) in [(1, 1), (2, 2), (4, 3), (5, 4), (300, 80)] {
-            let mut view = new_view("a.md", &blocks);
+            let mut view = new_view("a.md", blocks(text));
             draw(&mut view, cols, rows);
             press(&mut view, "jG");
             draw(&mut view, cols, rows);
@@ -987,8 +1184,123 @@ mod tests {
             draw(&mut view, cols, rows);
         }
 
-        let mut empty = new_view("a.md", &[]);
+        let mut empty = new_view("a.md", Vec::new());
         assert!(draw(&mut empty, 60, 5).contains("this file has no text to show"));
         press(&mut empty, "jGgg");
+    }
+
+    fn updated(view: &mut View) -> String {
+        let started_at = Instant::now();
+        let mut out = Vec::new();
+
+        while view.workers.is_busy() || view.album.is_behind() || out.is_empty() {
+            assert!(started_at.elapsed() < Duration::from_secs(20));
+
+            view.update(&mut out).expect("an update");
+            out.push(b'\n');
+            thread::sleep(Duration::from_millis(1));
+        }
+
+        String::from_utf8(out).expect("escape codes are text")
+    }
+
+    #[test]
+    fn pictures_are_loaded_while_the_page_is_shown() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        for name in ["a.png", "b.png"] {
+            image::DynamicImage::new_rgb8(80, 32)
+                .save(folder.path().join(name))
+                .expect("a saved picture");
+        }
+
+        let far = "x\n\n".repeat(50);
+        let blocks = blocks(&format!("top\n\n![](a.png)\n\n{far}![](b.png)"));
+        let mut view = View::new("a.md", blocks, folder.path(), Album::new(true), false);
+        view.resized(60, 20);
+
+        view.update(&mut Vec::new()).expect("an update");
+        assert!(!draw(&mut view, 60, 20).contains('\u{10eeee}'));
+
+        assert_eq!(updated(&mut view).matches("a=t").count(), 1);
+        assert!(draw(&mut view, 60, 20).contains('\u{10eeee}'));
+
+        press(&mut view, "G");
+        draw(&mut view, 60, 20);
+        assert_eq!(updated(&mut view).matches("a=t").count(), 1);
+        assert!(draw(&mut view, 60, 20).contains('\u{10eeee}'));
+
+        view.resized(50, 20);
+        assert!(!updated(&mut view).contains("a=t"));
+    }
+
+    #[test]
+    fn a_picture_that_breaks_while_loading_becomes_its_text() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let whole = folder.path().join("whole.png");
+        image::DynamicImage::new_rgb8(300, 200)
+            .save(&whole)
+            .expect("a saved picture");
+
+        let bytes = fs::read(&whole).expect("a picture");
+        fs::write(folder.path().join("cut.png"), &bytes[..bytes.len() / 2])
+            .expect("a written file");
+
+        let blocks = blocks("![](cut.png)\n\nend");
+        let mut view = View::new("a.md", blocks, folder.path(), Album::new(true), false);
+        view.resized(60, 20);
+        assert!(!draw(&mut view, 60, 20).contains("[image: cut.png]"));
+
+        updated(&mut view);
+        assert!(draw(&mut view, 60, 20).contains("[image: cut.png]"));
+    }
+
+    #[test]
+    fn what_is_finished_above_never_moves_the_page() {
+        let diagram = "```mermaid\nflowchart TD\nA --> B --> C\n```\n\n".repeat(5);
+        let code = "```rust\nlet a = 1;\n```\n\n".repeat(5);
+        let blocks = blocks(&format!(
+            "{}{diagram}{code}here\n\n{}",
+            "x\n\n".repeat(20),
+            "y\n\n".repeat(20)
+        ));
+        let mut view = View::new("a.md", blocks, "".as_ref(), Album::new(true), false);
+
+        view.resized(60, 20);
+        draw(&mut view, 60, 20);
+        assert_eq!(view.unfinished.len(), 10);
+
+        press(&mut view, "/here");
+        view.on_key(KeyCode::Enter.into());
+        for _ in 0..7 {
+            press(&mut view, "j");
+        }
+
+        let before = draw(&mut view, 60, 20);
+        let count = view.rows.len();
+        updated(&mut view);
+
+        assert!(view.unfinished.is_empty());
+        assert!(view.rows.len() > count);
+
+        let strip = |screen: &str| {
+            screen
+                .lines()
+                .skip(1)
+                .take(18)
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(strip(&draw(&mut view, 60, 20)), strip(&before));
+    }
+
+    #[test]
+    fn code_gets_its_colors_later() {
+        let mut view = new_view("a.md", blocks("```rust\nlet a = 1;\n```"));
+        view.resized(60, 20);
+        draw(&mut view, 60, 20);
+        assert_eq!(view.rows[1].content().len(), 1);
+
+        updated(&mut view);
+        assert!(view.rows[1].content().len() > 1);
     }
 }

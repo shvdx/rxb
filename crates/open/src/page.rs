@@ -1,3 +1,5 @@
+use std::sync::OnceLock;
+
 use pulldown_cmark::{BlockQuoteKind, HeadingLevel};
 use ratatui::{style::Stylize, text::Span};
 
@@ -37,19 +39,20 @@ pub enum Content {
         text: Vec<Span<'static>>,
     },
     Paragraph(Vec<Span<'static>>),
-    Code {
-        language: String,
-        lines: Vec<Vec<Span<'static>>>,
-    },
-    Diagram {
-        source: String,
-        lines: Vec<Vec<Span<'static>>>,
-    },
+    Code(Code),
+    Diagram(String),
     Table(Table),
     Pictures(Vec<Picture>),
     Strip(Vec<Picture>),
     Rule,
     Source(String),
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Code {
+    pub language: String,
+    pub source: String,
+    pub colored: OnceLock<Vec<Vec<Span<'static>>>>,
 }
 
 #[derive(Default)]
@@ -120,23 +123,20 @@ impl Page {
         let language = info.split([' ', '\t', ',', '{']).next().unwrap_or_default();
 
         self.code_size += source.len();
-        let painted_as = if self.code_size <= CODE_COLORED_MAX {
-            language
-        } else {
-            ""
-        };
+        let has_colors = !language.is_empty() && self.code_size <= CODE_COLORED_MAX;
 
-        let lines = code::painted(painted_as, source);
         let content = if language.eq_ignore_ascii_case(DIAGRAM_LANGUAGE) {
-            Content::Diagram {
-                source: source.to_owned(),
-                lines,
-            }
+            Content::Diagram(source.to_owned())
         } else {
-            Content::Code {
+            Content::Code(Code {
                 language: clean(language),
-                lines,
-            }
+                source: source.to_owned(),
+                colored: if has_colors {
+                    OnceLock::new()
+                } else {
+                    code::painted("", source).into()
+                },
+            })
         };
         let gap = Some(self.depth());
 

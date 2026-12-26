@@ -1,92 +1,98 @@
 use std::{
-    collections::HashMap,
-    env, fs,
-    io::{self, Cursor, Write},
-    path::{Path, PathBuf},
+    collections::{BTreeMap, HashMap},
+    env,
+    io::{self, Write},
+    mem,
+    path::Path,
     process,
+    sync::Arc,
 };
-
-use image::{
-    DynamicImage, ImageDecoder, ImageFormat, ImageReader, codecs::png::PngEncoder,
-    metadata::Orientation,
-};
-
-use resvg::usvg::FontdbResolver;
 
 use crate::{
-    diagram::{Drawing, Pen},
-    kitty::{Shown, delete_command, send_command},
-    picture::{Picture, Room, Width},
+    diagram::Drawing,
+    kitty::{Shown, Upload, delete_command},
+    load::{Job, Origin, Sendable, size_of},
+    picture::{Found, Picture, Room, Width},
 };
-
-const FILE_SIZE_MAX: u64 = 64 * 1024 * 1024;
-const SENT_SIZE_MAX: usize = 8 * 1024 * 1024;
-const PNG_SIDE_MAX: u32 = 2400;
-const PNG_WIDTH_AT: usize = 16;
-const SENT_SIDES: [u32; 4] = [1600, 800, 400, 200];
 
 const IMAGES_MAX: usize = 4095;
 const SENT_MAX: usize = 16;
 const SENT_PIXELS_MAX: u64 = 64_000_000;
+const FRAME_SIZE_MAX: usize = 512 * 1024;
 
 pub struct Album {
-    folder: PathBuf,
-    is_on: bool,
+    pub is_on: bool,
 
-    images: Vec<Image>,
-    by_source: HashMap<(String, Option<Width>), usize>,
-    sent: Vec<usize>,
-    free: Vec<usize>,
+    images: BTreeMap<u32, Image>,
+    last_id: u32,
+    by_source: HashMap<(String, Option<Width>), u32>,
+    diagrams: HashMap<usize, Result<u32, String>>,
+
+    sent: Vec<u32>,
     leaving: Vec<u32>,
-
-    pen: Option<Pen>,
-    fonts: FontdbResolver,
-    diagrams: HashMap<String, Result<usize, String>>,
+    upload: Option<Upload>,
+    is_behind: bool,
 }
 
 struct Image {
     origin: Origin,
-    size: Option<(u32, u32)>,
+    size: (u32, u32),
 
+    state: State,
     placed: Option<Shown>,
-    pixels: u64,
 }
 
-enum Origin {
-    File(PathBuf),
-    Diagram(Drawing),
+enum State {
+    Known,
+    Loaded(Sendable),
+    Sent { pixels: u64 },
+    Broken,
 }
 
-impl Origin {
-    fn png(&self, fonts: &FontdbResolver) -> io::Result<Vec<u8>> {
-        let png = match self {
-            Origin::File(file) => png_of(file)?,
-            Origin::Diagram(drawing) => drawing.png(fonts)?,
-        };
+#[derive(Debug, Default)]
+pub struct Wanted {
+    pub shown: Vec<Shown>,
+    pub near: Vec<Shown>,
+}
 
-        if png.len() > SENT_SIZE_MAX {
-            return Err(too_large());
+impl Wanted {
+    pub fn show(&mut self, shown: Shown) {
+        if !self.shown.contains(&shown) {
+            self.shown.push(shown);
         }
+    }
 
-        Ok(png)
+    pub fn expect(&mut self, near: Shown) {
+        let has_room = self.shown.len() + self.near.len() < SENT_MAX;
+
+        if has_room && !self.shown.contains(&near) && !self.near.contains(&near) {
+            self.near.push(near);
+        }
+    }
+
+    fn has(&self, id: u32) -> bool {
+        self.is_shown(id) || self.near.iter().any(|near| near.id == id)
+    }
+
+    fn is_shown(&self, id: u32) -> bool {
+        self.shown.iter().any(|shown| shown.id == id)
     }
 }
 
 impl Album {
-    pub fn new(folder: &Path, is_on: bool) -> Album {
+    pub fn new(is_on: bool) -> Album {
         Album {
-            folder: folder.to_owned(),
             is_on,
 
-            images: Vec::new(),
+            images: BTreeMap::new(),
+            last_id: 0,
             by_source: HashMap::new(),
-            sent: Vec::new(),
-            free: Vec::new(),
-            leaving: Vec::new(),
-
-            pen: None,
-            fonts: FontdbResolver::system(),
             diagrams: HashMap::new(),
+
+            sent: Vec::new(),
+            leaving: Vec::new(),
+            upload: None,
+            is_behind: false,
         }
     }
 
@@ -95,190 +101,297 @@ impl Album {
             return None;
         }
 
-        let source = if theme::tints().is_light {
-            &picture.light
-        } else {
-            &picture.dark
+        let source = picture.source(theme::tints().is_light);
+        let Some(Found::Picture(size)) = source.found.get() else {
+            return None;
         };
 
-        let index = self.index_of(source, picture.width)?;
-        let size = self.images[index].size?;
-        let (cols, rows) = room.fit(size, picture.width);
+        let key = (source.path.clone(), picture.width);
 
-        Some(Shown {
-            id: id_of(index),
-            cols,
-            rows,
-        })
-    }
+        let id = match self.by_source.get(&key) {
+            Some(id) => *id,
+            None => {
+                let id = self.add(Origin::File(Arc::clone(source)), *size)?;
+                self.by_source.insert(key, id);
 
-    fn index_of(&mut self, source: &str, width: Option<Width>) -> Option<usize> {
-        let key = (source.to_owned(), width);
-
-        if let Some(index) = self.by_source.get(&key) {
-            return Some(*index);
-        }
-
-        let file = self.folder.join(source);
-        let size = size_of(&file).ok();
-        let index = self.add(Origin::File(file), size)?;
-
-        self.by_source.insert(key, index);
-
-        Some(index)
-    }
-
-    fn add(&mut self, origin: Origin, size: Option<(u32, u32)>) -> Option<usize> {
-        let image = Image {
-            origin,
-            size,
-
-            placed: None,
-            pixels: 0,
-        };
-
-        if let Some(index) = self.free.pop() {
-            self.images[index] = image;
-
-            return Some(index);
-        }
-
-        if self.images.len() >= IMAGES_MAX {
-            return None;
-        }
-
-        self.images.push(image);
-
-        Some(self.images.len() - 1)
-    }
-
-    pub fn show_diagram(&mut self, source: &str, room: Room) -> Option<Result<Shown, String>> {
-        if !self.is_on {
-            return None;
-        }
-
-        Some(self.diagram_of(source).and_then(|index| {
-            let size = self.images[index].size.ok_or("it could not be drawn")?;
-            let (cols, rows) = room.fit_diagram(size).ok_or("it is too large")?;
-
-            Ok(Shown {
-                id: id_of(index),
-                cols,
-                rows,
-            })
-        }))
-    }
-
-    fn diagram_of(&mut self, source: &str) -> Result<usize, String> {
-        let tints = theme::tints();
-
-        let pen = match self.pen.take() {
-            Some(pen) if pen.tints == tints => pen,
-            _ => {
-                self.free_diagrams();
-                Pen::new(tints)
+                id
             }
         };
-        let pen = self.pen.insert(pen);
 
-        if let Some(known) = self.diagrams.get(source) {
-            return known.clone();
+        if matches!(self.images[&id].state, State::Broken) {
+            return None;
         }
 
-        let drawn = pen.draw(source).and_then(|drawing| {
-            let size = Some(drawing.size);
+        let (cols, rows) = room.fit(*size, picture.width);
 
-            self.add(Origin::Diagram(drawing), size)
+        Some(Shown { id, cols, rows })
+    }
+
+    fn add(&mut self, origin: Origin, size: (u32, u32)) -> Option<u32> {
+        let id = self.free_id()?;
+
+        self.images.insert(
+            id,
+            Image {
+                origin,
+                size,
+
+                state: State::Known,
+                placed: None,
+            },
+        );
+
+        Some(id)
+    }
+
+    fn free_id(&mut self) -> Option<u32> {
+        let own = (process::id() & 0xfff) << 12;
+
+        for _ in 0..IMAGES_MAX {
+            self.last_id = self.last_id % IMAGES_MAX as u32 + 1;
+
+            if !self.images.contains_key(&(own | self.last_id)) {
+                return Some(own | self.last_id);
+            }
+        }
+
+        None
+    }
+
+    pub fn has_diagram(&self, block: usize) -> bool {
+        self.diagrams.contains_key(&block)
+    }
+
+    pub fn keep_diagram(&mut self, block: usize, drawn: Result<Drawing, String>) {
+        let kept = drawn.and_then(|drawing| {
+            let size = drawing.size;
+
+            self.add(Origin::Diagram(Arc::new(drawing)), size)
                 .ok_or_else(|| "this file has too many pictures".to_owned())
         });
-        self.diagrams.insert(source.to_owned(), drawn.clone());
 
-        drawn
+        self.diagrams.insert(block, kept);
     }
 
-    fn free_diagrams(&mut self) {
-        for index in self.diagrams.drain().filter_map(|(_, drawn)| drawn.ok()) {
-            self.images[index].origin = Origin::File(PathBuf::new());
-            self.free.push(index);
+    pub fn show_diagram(&self, block: usize, room: Room) -> Option<Result<Shown, &str>> {
+        let id = match self.diagrams.get(&block)? {
+            Ok(id) => *id,
+            Err(reason) => return Some(Err(reason)),
+        };
 
-            if let Some(at) = self.sent.iter().position(|&sent| sent == index) {
+        let image = &self.images[&id];
+
+        if matches!(image.state, State::Broken) {
+            return Some(Err("it could not be drawn"));
+        }
+
+        let Some((cols, rows)) = room.fit_diagram(image.size) else {
+            return Some(Err("it is too large"));
+        };
+
+        Some(Ok(Shown { id, cols, rows }))
+    }
+
+    pub fn forget_diagrams(&mut self) {
+        for (_, kept) in self.diagrams.drain() {
+            let Ok(id) = kept else {
+                continue;
+            };
+
+            self.images.remove(&id);
+
+            if let Some(at) = self.sent.iter().position(|&sent| sent == id) {
                 self.sent.remove(at);
-                self.leaving.push(id_of(index));
+                self.leaving.push(id);
             }
         }
     }
 
-    pub fn send(&mut self, wanted: &[Shown], out: &mut impl Write) -> io::Result<Sent> {
+    pub fn jobs(&self, wanted: &[Shown]) -> Vec<Job> {
+        let images = wanted
+            .iter()
+            .map(|shown| (shown.id, &self.images[&shown.id]));
+
+        images
+            .filter(|(_, image)| matches!(image.state, State::Known))
+            .map(|(id, image)| Job::Decode(id, image.origin.clone()))
+            .collect()
+    }
+
+    pub fn keep(&mut self, id: u32, origin: &Origin, decoded: Option<Sendable>) {
+        if let Some(image) = self.images.get_mut(&id)
+            && image.origin == *origin
+        {
+            image.state = decoded.map_or(State::Broken, State::Loaded);
+        }
+    }
+
+    pub fn is_broken(&self, id: u32) -> bool {
+        self.images
+            .get(&id)
+            .is_none_or(|image| matches!(image.state, State::Broken))
+    }
+
+    pub fn is_ready(&self, shown: Shown) -> bool {
+        self.images
+            .get(&shown.id)
+            .is_some_and(|image| image.placed == Some(shown))
+    }
+
+    pub fn is_behind(&self) -> bool {
+        self.is_behind
+    }
+
+    pub fn send(&mut self, wanted: &Wanted, out: &mut impl Write) -> io::Result<()> {
+        self.drop_unwanted(wanted);
+        let mut size_left = FRAME_SIZE_MAX;
+        self.is_behind = !self.continue_upload(&mut size_left, out)?;
+
+        if self.is_behind {
+            return out.flush();
+        }
+
         for id in self.leaving.drain(..) {
             out.write_all(delete_command(id).as_bytes())?;
         }
 
-        for &shown in wanted {
-            let index = index_from(shown.id);
+        for &shown in wanted.shown.iter().chain(&wanted.near) {
+            if let State::Loaded(Sendable { pixels, .. }) = self.images[&shown.id].state {
+                if !self.make_room(pixels, shown.id, wanted, out)? {
+                    continue;
+                }
 
-            if self.images[index].placed == Some(shown) {
-                continue;
+                self.start_upload(shown.id);
+                self.is_behind = !self.continue_upload(&mut size_left, out)?;
+
+                if self.is_behind {
+                    break;
+                }
             }
 
-            if !self.sent.contains(&index) {
-                let Ok(png) = self.images[index].origin.png(&self.fonts) else {
-                    self.images[index].size = None;
-                    return Ok(Sent::Broken);
-                };
-
-                let pixels = pixels_of(&png);
-
-                self.make_room(pixels, wanted, out)?;
-                out.write_all(send_command(shown.id, &png).as_bytes())?;
-                self.sent.push(index);
-                self.images[index].pixels = pixels;
-            }
-
-            out.write_all(shown.place_command().as_bytes())?;
-            self.images[index].placed = Some(shown);
+            self.place(shown, out)?;
         }
 
-        out.flush()?;
-
-        Ok(Sent::All)
+        out.flush()
     }
 
-    fn make_room(&mut self, pixels: u64, wanted: &[Shown], out: &mut impl Write) -> io::Result<()> {
-        let is_wanted = |index: usize| wanted.iter().any(|shown| shown.id == id_of(index));
+    fn start_upload(&mut self, id: u32) {
+        let image = self.images.get_mut(&id).expect("a known image");
 
+        if let State::Loaded(Sendable { data, pixels }) =
+            mem::replace(&mut image.state, State::Known)
+        {
+            image.state = State::Sent { pixels };
+
+            self.sent.push(id);
+            self.upload = Some(Upload::new(id, data));
+        }
+    }
+
+    fn continue_upload(&mut self, size_left: &mut usize, out: &mut impl Write) -> io::Result<bool> {
+        let Some(upload) = &mut self.upload else {
+            return Ok(true);
+        };
+
+        let size = upload.write_some(*size_left, out)?;
+        *size_left = size_left.saturating_sub(size);
+
+        if upload.is_done() {
+            self.upload = None;
+        }
+
+        Ok(self.upload.is_none())
+    }
+
+    fn drop_unwanted(&mut self, wanted: &Wanted) {
+        for (id, image) in &mut self.images {
+            if matches!(image.state, State::Loaded(_)) && !wanted.has(*id) {
+                image.state = State::Known;
+            }
+        }
+    }
+
+    fn place(&mut self, shown: Shown, out: &mut impl Write) -> io::Result<()> {
+        let image = self.images.get_mut(&shown.id).expect("a known image");
+        let is_sent = matches!(image.state, State::Sent { .. });
+
+        if is_sent && image.placed != Some(shown) {
+            out.write_all(shown.place_command().as_bytes())?;
+            image.placed = Some(shown);
+        }
+
+        Ok(())
+    }
+
+    fn make_room(
+        &mut self,
+        pixels: u64,
+        id: u32,
+        wanted: &Wanted,
+        out: &mut impl Write,
+    ) -> io::Result<bool> {
+        self.delete_until_room(pixels, |sent| !wanted.has(sent), out)?;
+
+        if !wanted.is_shown(id) {
+            return Ok(self.has_room(pixels));
+        }
+
+        self.delete_until_room(pixels, |sent| !wanted.is_shown(sent), out)?;
+
+        Ok(true)
+    }
+
+    fn delete_until_room(
+        &mut self,
+        pixels: u64,
+        may_leave: impl Fn(u32) -> bool,
+        out: &mut impl Write,
+    ) -> io::Result<()> {
         while !self.has_room(pixels) {
-            let Some(at) = self.sent.iter().position(|&index| !is_wanted(index)) else {
+            let Some(at) = self.sent.iter().position(|&id| may_leave(id)) else {
                 break;
             };
-            let index = self.sent.remove(at);
 
-            self.images[index].placed = None;
-            out.write_all(delete_command(id_of(index)).as_bytes())?;
+            self.delete(at, out)?;
         }
 
         Ok(())
     }
 
     fn has_room(&self, pixels: u64) -> bool {
-        let used: u64 = self.sent.iter().map(|&i| self.images[i].pixels).sum();
+        let used: u64 = self.sent.iter().map(|id| self.pixels_of(*id)).sum();
 
         self.sent.len() < SENT_MAX && used + pixels <= SENT_PIXELS_MAX
     }
 
+    fn pixels_of(&self, id: u32) -> u64 {
+        match self.images[&id].state {
+            State::Sent { pixels } => pixels,
+            _ => 0,
+        }
+    }
+
+    fn delete(&mut self, at: usize, out: &mut impl Write) -> io::Result<()> {
+        let id = self.sent.remove(at);
+        let image = self.images.get_mut(&id).expect("a known image");
+
+        image.state = State::Known;
+        image.placed = None;
+
+        out.write_all(delete_command(id).as_bytes())
+    }
+
     pub fn delete_sent(&mut self, out: &mut impl Write) -> io::Result<()> {
-        for index in self.sent.drain(..) {
-            self.images[index].placed = None;
-            out.write_all(delete_command(id_of(index)).as_bytes())?;
+        if let Some(upload) = self.upload.take() {
+            upload.give_up(out)?;
+        }
+
+        while !self.sent.is_empty() {
+            self.delete(0, out)?;
         }
 
         out.flush()
     }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub enum Sent {
-    All,
-    Broken,
 }
 
 pub fn can_show_pictures() -> bool {
@@ -303,129 +416,6 @@ pub fn check_picture(file: &Path) -> io::Result<()> {
     size_of(file).map(|_| ())
 }
 
-fn id_of(index: usize) -> u32 {
-    assert!(index < IMAGES_MAX);
-
-    (process::id() & 0xfff) << 12 | (index as u32 + 1)
-}
-
-fn index_from(id: u32) -> usize {
-    (id & 0xfff) as usize - 1
-}
-
-struct Opened<D> {
-    decoder: D,
-    format: Option<ImageFormat>,
-    orientation: Orientation,
-}
-
-fn open(file: &Path) -> io::Result<Opened<impl ImageDecoder + use<>>> {
-    let kind = fs::metadata(file)?;
-
-    if !kind.is_file() {
-        return Err(io::Error::other("this is not a regular file"));
-    }
-
-    if kind.len() > FILE_SIZE_MAX {
-        let megabytes = FILE_SIZE_MAX / 1024 / 1024;
-        return Err(io::Error::other(format!("larger than {megabytes} MB")));
-    }
-
-    let reader = ImageReader::open(file)?.with_guessed_format()?;
-    let format = reader.format();
-    let mut decoder = reader.into_decoder().map_err(io::Error::other)?;
-    let orientation = decoder.orientation().map_err(io::Error::other)?;
-
-    Ok(Opened {
-        decoder,
-        format,
-        orientation,
-    })
-}
-
-fn size_of(file: &Path) -> io::Result<(u32, u32)> {
-    let opened = open(file)?;
-    let (width, height) = opened.decoder.dimensions();
-
-    if width == 0 || height == 0 {
-        return Err(io::Error::other("an empty picture"));
-    }
-
-    let is_turned = matches!(
-        opened.orientation,
-        Orientation::Rotate90
-            | Orientation::Rotate270
-            | Orientation::Rotate90FlipH
-            | Orientation::Rotate270FlipH
-    );
-
-    Ok(if is_turned {
-        (height, width)
-    } else {
-        (width, height)
-    })
-}
-
-fn png_of(file: &Path) -> io::Result<Vec<u8>> {
-    let opened = open(file)?;
-    let (width, height) = opened.decoder.dimensions();
-
-    let is_png = opened.format == Some(ImageFormat::Png);
-    let is_small = width.max(height) <= PNG_SIDE_MAX;
-    let is_upright = opened.orientation == Orientation::NoTransforms;
-
-    let mut picture = DynamicImage::from_decoder(opened.decoder).map_err(io::Error::other)?;
-
-    if is_png && is_small && is_upright {
-        let bytes = fs::read(file)?;
-
-        if bytes.len() <= SENT_SIZE_MAX {
-            return Ok(bytes);
-        }
-    }
-
-    picture.apply_orientation(opened.orientation);
-
-    for side in SENT_SIDES {
-        let png = small_png(&picture, side)?;
-
-        if png.len() <= SENT_SIZE_MAX {
-            return Ok(png);
-        }
-    }
-
-    Err(too_large())
-}
-
-fn too_large() -> io::Error {
-    io::Error::other("this picture is too large to send")
-}
-
-fn pixels_of(png: &[u8]) -> u64 {
-    let side = |at: usize| {
-        let bytes = png[at..at + 4].try_into().expect("four bytes");
-
-        u64::from(u32::from_be_bytes(bytes))
-    };
-
-    side(PNG_WIDTH_AT) * side(PNG_WIDTH_AT + 4)
-}
-
-fn small_png(picture: &DynamicImage, side: u32) -> io::Result<Vec<u8>> {
-    let small = if picture.width().max(picture.height()) > side {
-        picture.thumbnail(side, side).into_rgba8()
-    } else {
-        picture.to_rgba8()
-    };
-
-    let mut out = Cursor::new(Vec::new());
-    DynamicImage::from(small)
-        .write_with_encoder(PngEncoder::new(&mut out))
-        .map_err(io::Error::other)?;
-
-    Ok(out.into_inner())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -437,155 +427,189 @@ mod tests {
         cell_ratio: 0.5,
     };
 
-    fn picture(source: &str) -> Picture {
-        Picture {
-            dark: source.to_owned(),
-            light: "gone.png".to_owned(),
+    fn album(count: usize) -> (Album, Vec<Shown>) {
+        let mut album = Album::new(true);
 
-            label: String::new(),
-            width: None,
-            caption: Vec::new(),
+        let shown = (0..count).map(|nth| {
+            let picture = Picture::new(format!("{nth}.png"), String::new(), String::new());
+            _ = picture.dark.found.set(Found::Picture((160, 80)));
+
+            album.show(&picture, ROOM).expect("a picture")
+        });
+        let shown = shown.collect();
+
+        (album, shown)
+    }
+
+    fn load(album: &mut Album, shown: Shown, pixels: u64) {
+        for job in album.jobs(&[shown]) {
+            let Job::Decode(id, origin) = job else {
+                panic!("a picture, not {job:?}");
+            };
+            let data = "AAAA".to_owned();
+
+            album.keep(id, &origin, Some(Sendable { data, pixels }));
         }
     }
 
-    fn sent(album: &mut Album, wanted: &[Shown]) -> String {
+    fn sent(album: &mut Album, shown: &[Shown], near: &[Shown]) -> String {
+        let wanted = Wanted {
+            shown: shown.to_vec(),
+            near: near.to_vec(),
+        };
+
         let mut out = Vec::new();
-        assert_eq!(album.send(wanted, &mut out).ok(), Some(Sent::All));
+        album.send(&wanted, &mut out).expect("sent");
 
         String::from_utf8(out).expect("escape codes are text")
     }
 
     #[test]
     fn a_picture_is_sent_once_and_placed_again_for_a_new_size() {
-        let folder = tempfile::tempdir().expect("a temporary folder");
-        DynamicImage::new_rgb8(160, 80)
-            .save(folder.path().join("a.png"))
-            .expect("a saved picture");
-
-        let mut album = Album::new(folder.path(), true);
-        let shown = album.show(&picture("a.png"), ROOM).expect("a picture");
+        let (mut album, all) = album(1);
+        let shown = all[0];
         assert_eq!((shown.cols, shown.rows), (20, 5));
+        assert_eq!(sent(&mut album, &[shown], &[]), "");
 
-        let first = sent(&mut album, &[shown]);
+        load(&mut album, shown, 1);
+        let first = sent(&mut album, &[shown], &[]);
         assert!(first.contains("a=t"));
         assert!(first.contains(",c=20,r=5,"));
-        assert_eq!(sent(&mut album, &[shown]), "");
+        assert!(album.is_ready(shown));
+        assert_eq!(sent(&mut album, &[shown], &[]), "");
 
         let smaller = Shown {
             cols: 10,
             rows: 3,
             ..shown
         };
-        let again = sent(&mut album, &[smaller]);
+        assert!(!album.is_ready(smaller));
+
+        let again = sent(&mut album, &[smaller], &[]);
         assert!(!again.contains("a=t"));
         assert!(again.contains(",c=10,r=3,"));
-
-        album.delete_sent(&mut Vec::new()).expect("deleted");
-        assert!(sent(&mut album, &[smaller]).contains("a=t"));
+        assert!(album.jobs(&all).is_empty());
     }
 
     #[test]
     fn only_so_many_pictures_stay_in_the_terminal() {
-        let folder = tempfile::tempdir().expect("a temporary folder");
-        let mut album = Album::new(folder.path(), true);
+        let (mut album, all) = album(SENT_MAX + 2);
 
-        for index in 0..SENT_MAX + 2 {
-            let name = format!("{index}.png");
-            DynamicImage::new_rgb8(8, 8)
-                .save(folder.path().join(&name))
-                .expect("a saved picture");
+        for (nth, &shown) in all.iter().enumerate() {
+            load(&mut album, shown, 1);
+            let has_deleted = sent(&mut album, &[shown], &[]).contains("a=d");
 
-            let shown = album.show(&picture(&name), ROOM).expect("a picture");
-            let has_deleted = sent(&mut album, &[shown]).contains("a=d");
-
-            assert_eq!(has_deleted, index >= SENT_MAX);
+            assert_eq!(has_deleted, nth >= SENT_MAX);
             assert!(album.sent.len() <= SENT_MAX);
         }
+
+        assert!(!album.is_ready(all[0]));
+        assert_eq!(album.jobs(&all[..3]).len(), 2);
     }
 
     #[test]
-    fn large_pictures_leave_the_terminal_earlier() {
-        let mut album = Album::new("".as_ref(), true);
+    fn a_picture_near_the_screen_never_replaces_a_shown_one() {
+        let (mut album, all) = album(3);
+        let half = SENT_PIXELS_MAX / 2;
+        all.iter().for_each(|&shown| load(&mut album, shown, half));
+
+        sent(&mut album, &all[..1], &all[1..]);
+        assert_eq!(album.sent, [all[0].id, all[1].id]);
+        assert_eq!(sent(&mut album, &all[..1], &all[1..]), "");
+        assert!(album.jobs(&all).is_empty());
+
+        sent(&mut album, &[all[0], all[2]], &all[1..2]);
+        assert_eq!(album.sent, [all[0].id, all[2].id]);
+
+        sent(&mut album, &all, &[]);
+        assert_eq!(album.jobs(&all).len(), 1);
+    }
+
+    #[test]
+    fn a_large_picture_is_sent_over_several_frames() {
+        let (mut album, all) = album(3);
+
+        for job in album.jobs(&all[..2]) {
+            if let Job::Decode(id, origin) = job {
+                let data = "A".repeat(FRAME_SIZE_MAX * 5 / 4);
+                album.keep(id, &origin, Some(Sendable { data, pixels: 1 }));
+            }
+        }
+
+        let first = sent(&mut album, &all, &[]);
+        assert!(album.is_behind());
+        assert!(!album.is_ready(all[0]));
+        assert!(first.contains(&format!("a=t,f=100,t=d,i={}", all[0].id)));
+
+        album.leaving.push(1234);
+        let second = sent(&mut album, &all[1..], &[]);
+        assert!(!album.is_ready(all[0]));
+        assert!(second.contains("m=0;"));
+        assert!(second.find("m=0;") < second.find("a=d,d=I,i=1234"));
+
         let mut out = Vec::new();
+        album.delete_sent(&mut out).expect("deleted");
+        let out = String::from_utf8(out).expect("escape codes are text");
 
-        for index in 0..3 {
-            album.add(Origin::File(PathBuf::new()), None);
-            album.images[index].pixels = SENT_PIXELS_MAX / 4;
-            album.sent.push(index);
-        }
+        assert!(out.starts_with("\x1b_Gq=2,m=0;\x1b\\"));
+        assert_eq!(out.matches("a=d").count(), 2);
+        assert!(album.sent.is_empty());
+    }
 
-        let kept = Shown {
-            id: id_of(0),
-            cols: 1,
-            rows: 1,
+    #[test]
+    fn what_is_no_longer_wanted_is_not_kept() {
+        let (mut album, all) = album(2);
+        load(&mut album, all[0], 1);
+
+        sent(&mut album, &all[1..], &[]);
+        assert_eq!(album.jobs(&all).len(), 2);
+
+        let other = Picture::new("x.png".to_owned(), String::new(), String::new());
+        let gone = Origin::File(other.dark);
+        album.keep(all[0].id, &gone, None);
+        assert!(!album.is_broken(all[0].id));
+    }
+
+    #[test]
+    fn diagrams_in_old_colors_are_freed() {
+        let drawing = |svg: &str| Drawing {
+            svg: svg.to_owned(),
+            size: (160, 80),
         };
-        let quarter = SENT_PIXELS_MAX / 4;
 
-        album.make_room(quarter, &[kept], &mut out).expect("room");
-        assert_eq!(album.sent, [0, 1, 2]);
+        let mut album = Album::new(true);
+        album.keep_diagram(7, Ok(drawing("old")));
+        assert!(album.show_diagram(1, ROOM).is_none());
 
-        album
-            .make_room(3 * quarter, &[kept], &mut out)
-            .expect("room");
-        assert_eq!(album.sent, [0]);
-    }
+        let shown = album.show_diagram(7, ROOM).expect("known").expect("drawn");
+        load(&mut album, shown, 1);
+        sent(&mut album, &[shown], &[]);
 
-    #[test]
-    fn diagrams_are_drawn_once_and_sent_like_pictures() {
-        let mut album = Album::new("".as_ref(), true);
-        let mut show = |source| album.show_diagram(source, ROOM).expect("it is on");
-
-        let first = show("flowchart LR\n A --> B").expect("a diagram");
-        assert_eq!(show("flowchart LR\n A --> B"), Ok(first));
-        assert!(show("nothing").is_err());
-
+        album.forget_diagrams();
+        album.keep_diagram(7, Ok(drawing("new")));
         assert_eq!(album.images.len(), 1);
-        assert!(sent(&mut album, &[first]).contains("a=t"));
 
-        let mut off = Album::new("".as_ref(), false);
-        assert_eq!(off.show_diagram("flowchart LR\n A --> B", ROOM), None);
+        let fresh = album.show_diagram(7, ROOM).expect("known").expect("drawn");
+        assert_ne!(fresh.id, shown.id);
+        assert!(sent(&mut album, &[fresh], &[]).contains(&format!("a=d,d=I,i={}", shown.id)));
+
+        album.keep(fresh.id, &Origin::Diagram(Arc::new(drawing("old"))), None);
+        assert!(!album.is_broken(fresh.id));
     }
 
     #[test]
-    fn files_that_are_no_pictures_are_not_shown() {
-        let folder = tempfile::tempdir().expect("a temporary folder");
-        fs::write(folder.path().join("a.png"), "text").expect("a written file");
+    fn a_broken_picture_has_no_cells() {
+        let (mut album, all) = album(1);
+        let jobs = album.jobs(&all);
+        let [Job::Decode(id, origin)] = jobs.as_slice() else {
+            panic!("one picture, not {jobs:?}");
+        };
 
-        let mut album = Album::new(folder.path(), true);
-        for source in ["a.png", "gone.png", "."] {
-            assert_eq!(album.show(&picture(source), ROOM), None);
-        }
+        album.keep(*id, origin, None);
+        assert!(album.is_broken(*id));
 
-        let whole = folder.path().join("whole.png");
-        DynamicImage::new_rgb8(300, 200)
-            .save(&whole)
-            .expect("a saved picture");
-        let bytes = fs::read(&whole).expect("a picture");
-        fs::write(folder.path().join("cut.png"), &bytes[..bytes.len() / 2])
-            .expect("a written file");
-
-        let shown = album.show(&picture("cut.png"), ROOM).expect("a header");
-        let result = album.send(&[shown], &mut Vec::new());
-
-        assert_eq!(result.ok(), Some(Sent::Broken));
-        assert_eq!(album.show(&picture("cut.png"), ROOM), None);
-    }
-
-    #[test]
-    fn other_formats_and_large_pictures_become_a_small_png() {
-        let folder = tempfile::tempdir().expect("a temporary folder");
-
-        for name in ["a.jpg", "a.gif", "a.webp", "a.png"] {
-            let file = folder.path().join(name);
-            DynamicImage::new_rgb8(2500, 100)
-                .save(&file)
-                .expect("a saved picture");
-
-            let png = png_of(&file).expect("a png");
-            let read = image::load_from_memory(&png).expect("a picture");
-
-            assert!(png.starts_with(b"\x89PNG"));
-            assert_eq!((read.width(), read.height()), (1600, 64));
-        }
+        let picture = Picture::new("0.png".to_owned(), String::new(), String::new());
+        _ = picture.dark.found.set(Found::Picture((160, 80)));
+        assert_eq!(album.show(&picture, ROOM), None);
     }
 }

@@ -123,12 +123,8 @@ impl Inline {
 
         let kind = match (local(dark), local(light)) {
             (Some(dark), Some(light)) => Kind::Picture(Picture {
-                dark,
-                light,
-
-                label: label.clone(),
                 width,
-                caption: Vec::new(),
+                ..Picture::new(dark, light, label.clone())
             }),
             _ => Kind::OtherImage,
         };
@@ -409,11 +405,11 @@ mod tests {
             "<p><picture>\n<source media='(prefers-color-scheme: light)' srcset='l.png 2x, x'>\n\
              <img src=d.png width=49%></picture></p>",
         );
-        assert_eq!((&*both.dark, &*both.light), ("d.png", "l.png"));
+        assert_eq!((&*both.dark.path, &*both.light.path), ("d.png", "l.png"));
         assert_eq!(both.width, Some(Width::Percent(49)));
 
         let plain = picture("<p><picture><source srcset=x.webp><img src=d.png></picture></p>");
-        assert_eq!((&*plain.dark, &*plain.light), ("d.png", "d.png"));
+        assert_eq!((&*plain.dark.path, &*plain.light.path), ("d.png", "d.png"));
     }
 
     #[test]
@@ -424,7 +420,7 @@ mod tests {
                 .map(|block| match &block.content {
                     Content::Pictures(pictures) => {
                         let sources: Vec<&str> =
-                            pictures.iter().map(|picture| &*picture.dark).collect();
+                            pictures.iter().map(|picture| &*picture.dark.path).collect();
                         format!("+{}", sources.join("+"))
                     }
                     Content::Heading { text, .. } | Content::Paragraph(text) => {

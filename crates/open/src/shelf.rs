@@ -388,6 +388,7 @@ fn side_by_side(shelf: &[Framed]) -> Vec<Part> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::picture::Found;
 
     const ROOM: Room = Room {
         cols: 17,
@@ -397,24 +398,18 @@ mod tests {
     };
 
     fn strip(widths: &[u32], start: usize) -> Vec<Part> {
-        let folder = tempfile::tempdir().expect("a temporary folder");
-        let mut album = Album::new(folder.path(), true);
+        let mut album = Album::new(true);
         let mut pictures = Vec::new();
 
         for (nth, cols) in widths.iter().enumerate() {
             let name = format!("{nth}.png");
-            image::DynamicImage::new_rgb8(cols * 8, 16)
-                .save(folder.path().join(&name))
-                .expect("a saved picture");
-
-            pictures.push(Picture {
-                dark: name.clone(),
-                light: name,
-
-                label: String::new(),
-                width: None,
+            let picture = Picture {
                 caption: vec![Span::raw(format!("p{nth}"))],
-            });
+                ..Picture::new(name.clone(), name, String::new())
+            };
+
+            _ = picture.dark.found.set(Found::Picture((cols * 8, 16)));
+            pictures.push(picture);
         }
 
         strip_parts(&pictures, start, ROOM, &mut album)

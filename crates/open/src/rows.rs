@@ -8,9 +8,10 @@ use ratatui::{
 
 use crate::{
     album::Album,
+    code,
     inline::MUTED,
-    kitty::{Cells, Shown},
-    page::{Block, Content, DIAGRAM_LANGUAGE, Lead},
+    kitty::Cells,
+    page::{Block, Code, Content, DIAGRAM_LANGUAGE, Lead},
     picture::Room,
     shelf::{diagram_parts, in_frame, shelf_parts, strip_parts},
 };
@@ -103,35 +104,15 @@ pub fn block_rows(
         ..room
     };
 
-    let parts = content_parts(&block.content, strip_start, room, album);
+    let parts = match &block.content {
+        Content::Diagram(source) => drawn_parts(source, index, strip_start, room, album),
+        content => content_parts(content, strip_start, room, album),
+    };
     assert!(!parts.is_empty());
 
-    let mut out: Vec<Row> = parts
-        .into_iter()
-        .enumerate()
-        .map(|(nth, part)| {
-            let lead = if part.wide.is_some() { &[] } else { lead };
-            let lead_cols = if part.wide.is_some() { 0 } else { lead_cols };
-
-            Row {
-                block: index,
-                joint: part.joint,
-
-                lead: lead.len(),
-                line: with_lead(lead, nth == 0, part.line),
-
-                pictures: part
-                    .pictures
-                    .into_iter()
-                    .map(|cells| Cells {
-                        at: cells.at + lead_cols,
-                        ..cells
-                    })
-                    .collect(),
-                strip: part.strip,
-                wide: part.wide,
-            }
-        })
+    let rows = parts.into_iter().enumerate();
+    let mut out: Vec<Row> = rows
+        .map(|(nth, part)| row(index, lead, nth == 0, part))
         .collect();
 
     if let Some(depth) = block.gap
@@ -148,6 +129,28 @@ pub fn block_rows(
     }
 
     out
+}
+
+fn row(block: usize, lead: &[Lead], is_first: bool, part: Part) -> Row {
+    let lead = if part.wide.is_some() { &[] } else { lead };
+    let lead_cols: usize = lead.iter().map(cols_of).sum();
+
+    let moved = |cells: Cells| Cells {
+        at: cells.at + lead_cols,
+        ..cells
+    };
+
+    Row {
+        block,
+        joint: part.joint,
+
+        lead: lead.len(),
+        line: with_lead(lead, is_first, part.line),
+
+        pictures: part.pictures.into_iter().map(moved).collect(),
+        strip: part.strip,
+        wide: part.wide,
+    }
 }
 
 impl Row {
@@ -219,17 +222,8 @@ fn content_parts(
     match content {
         Content::Heading { level, text } => heading(*level, text, cols),
         Content::Paragraph(text) => wrap(text, cols),
-        Content::Code { language, lines } => code(language, lines, cols),
-        Content::Diagram { source, lines } => match diagram_shown(source, room, album) {
-            Some(Ok(shown)) => diagram_parts(shown, strip_start, room),
-            Some(Err(reason)) => {
-                let mut parts = wrap(&[reason], cols);
-                parts.extend(code(DIAGRAM_LANGUAGE, lines, cols));
-
-                parts
-            }
-            None => code(DIAGRAM_LANGUAGE, lines, cols),
-        },
+        Content::Code(code) => code_parts(code, cols),
+        Content::Diagram(source) => plain_code(DIAGRAM_LANGUAGE, source, cols),
         Content::Table(table) => match table.lines(cols) {
             Some(lines) => lines.into_iter().map(Part::new_line).collect(),
             None => source_parts(&table.source, cols),
@@ -241,26 +235,39 @@ fn content_parts(
     }
 }
 
-fn diagram_shown(
+fn drawn_parts(
     source: &str,
+    block: usize,
+    strip_start: usize,
     room: Room,
-    album: &mut Album,
-) -> Option<Result<Shown, Span<'static>>> {
-    if room.cols < DIAGRAM_COLS_MIN {
-        return None;
+    album: &Album,
+) -> Vec<Part> {
+    if !album.is_on || room.cols < DIAGRAM_COLS_MIN {
+        return plain_code(DIAGRAM_LANGUAGE, source, room.cols);
     }
 
     let inner = Room {
         rows: room.rows.saturating_sub(DIAGRAM_FRAME_ROWS).max(1),
         ..in_frame(room)
     };
-    let shown = album.show_diagram(source, inner)?;
 
-    Some(shown.map_err(|reason| {
-        let reason = format!("can't draw this diagram, {reason}");
+    match album.show_diagram(block, inner) {
+        Some(Ok(shown)) => diagram_parts(shown, strip_start, room),
+        Some(Err(reason)) => {
+            let reason = format!("can't draw this diagram, {reason}");
+            let reason = Span::raw(text::printable(&reason, 0).into_owned()).red();
 
-        Span::raw(text::printable(&reason, 0).into_owned()).red()
-    }))
+            let mut parts = wrap(&[reason], room.cols);
+            parts.extend(plain_code(DIAGRAM_LANGUAGE, source, room.cols));
+
+            parts
+        }
+        None => source
+            .lines()
+            .chain([""])
+            .map(|_| Part::default())
+            .collect(),
+    }
 }
 
 fn heading(level: HeadingLevel, text: &[Span<'static>], cols: usize) -> Vec<Part> {
@@ -290,7 +297,18 @@ fn heading(level: HeadingLevel, text: &[Span<'static>], cols: usize) -> Vec<Part
     parts
 }
 
-fn code(language: &str, lines: &[Vec<Span<'static>>], cols: usize) -> Vec<Part> {
+fn code_parts(code: &Code, cols: usize) -> Vec<Part> {
+    match code.colored.get() {
+        Some(lines) => code_lines(&code.language, lines, cols),
+        None => plain_code(&code.language, &code.source, cols),
+    }
+}
+
+fn plain_code(language: &str, source: &str, cols: usize) -> Vec<Part> {
+    code_lines(language, &code::painted("", source), cols)
+}
+
+fn code_lines(language: &str, lines: &[Vec<Span<'static>>], cols: usize) -> Vec<Part> {
     let mut out = Vec::new();
 
     if !language.is_empty() {
@@ -472,7 +490,7 @@ pub fn text_rows(blocks: &[Block], cols: usize) -> Vec<Row> {
         cell_ratio: 0.5,
     };
 
-    let mut album = Album::new("".as_ref(), false);
+    let mut album = Album::new(false);
 
     rows(blocks, room, &mut album, &HashMap::new())
 }
@@ -482,7 +500,7 @@ mod tests {
     use ratatui::style::Stylize;
 
     use super::*;
-    use crate::markdown::blocks;
+    use crate::{diagram::Pen, load::measure, markdown::blocks};
 
     fn shown(source: &str, cols: usize) -> Vec<String> {
         text_rows(&blocks(source), cols)
@@ -589,7 +607,8 @@ mod tests {
     #[test]
     fn a_broken_diagram_has_its_reason_above_its_code() {
         let blocks = blocks("```Mermaid\npie\n x y\n```");
-        let mut album = Album::new("".as_ref(), true);
+        let mut album = Album::new(true);
+        album.keep_diagram(0, Err("line 2: nothing".to_owned()));
         let room = Room {
             cols: 80,
             wide_cols: 80,
@@ -600,14 +619,16 @@ mod tests {
         let rows = rows(&blocks, room, &mut album, &HashMap::new());
         let lines: Vec<String> = rows.iter().map(|row| row.line.to_string()).collect();
 
-        assert!(lines[0].starts_with("  can't draw this diagram, "));
+        assert_eq!(lines[0], "  can't draw this diagram, line 2: nothing");
         assert_eq!(lines[1..], ["  mermaid", "  pie", "   x y"]);
     }
 
     #[test]
     fn a_wide_diagram_uses_the_pane_but_never_hides_a_bar() {
         let diagram = "```mermaid\nflowchart LR\nA --> B --> C --> D --> E\n```";
-        let mut album = Album::new("".as_ref(), true);
+        let drawn = Pen::new(theme::tints()).draw("flowchart LR\nA --> B --> C --> D --> E");
+        let mut album = Album::new(true);
+        album.keep_diagram(0, drawn);
         let room = Room {
             cols: 40,
             wide_cols: 150,
@@ -644,7 +665,8 @@ mod tests {
         }
 
         let blocks = blocks("| one | two |\n|---|---|\n| ![](a.png) | ![](b.png) |");
-        let mut album = Album::new(folder.path(), true);
+        measure(&blocks, folder.path());
+        let mut album = Album::new(true);
         let mut rows_in = |cols| {
             let room = Room {
                 cols,

@@ -1,3 +1,5 @@
+use std::sync::{Arc, OnceLock};
+
 use ratatui::text::Span;
 
 use crate::kitty::SIDE_CELLS_MAX;
@@ -8,12 +10,24 @@ const CELLS_SHRINK_MIN: f64 = 0.5;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Picture {
-    pub dark: String,
-    pub light: String,
+    pub dark: Arc<Source>,
+    pub light: Arc<Source>,
 
     pub label: String,
     pub width: Option<Width>,
     pub caption: Vec<Span<'static>>,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Source {
+    pub path: String,
+    pub found: OnceLock<Found>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Found {
+    Picture((u32, u32)),
+    Nothing,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -28,6 +42,37 @@ pub struct Room {
     pub wide_cols: usize,
     pub rows: usize,
     pub cell_ratio: f64,
+}
+
+impl Picture {
+    pub fn new(dark: String, light: String, label: String) -> Picture {
+        let source = |path| {
+            Arc::new(Source {
+                path,
+                found: OnceLock::new(),
+            })
+        };
+
+        let is_one = dark == light;
+        let dark = source(dark);
+
+        Picture {
+            light: if is_one {
+                Arc::clone(&dark)
+            } else {
+                source(light)
+            },
+            dark,
+
+            label,
+            width: None,
+            caption: Vec::new(),
+        }
+    }
+
+    pub fn source(&self, is_light: bool) -> &Arc<Source> {
+        if is_light { &self.light } else { &self.dark }
+    }
 }
 
 impl Width {

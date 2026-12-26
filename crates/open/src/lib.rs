@@ -13,6 +13,7 @@ mod html;
 mod html_blocks;
 mod inline;
 mod kitty;
+mod load;
 mod markdown;
 mod page;
 mod picture;
@@ -20,8 +21,9 @@ mod rows;
 mod shelf;
 mod table;
 mod view;
+mod workers;
 
-use album::{Album, can_show_pictures, check_picture};
+use album::check_picture;
 use page::{Block, Content};
 use picture::Picture;
 
@@ -48,14 +50,9 @@ pub fn run(file: &Path) -> io::Result<()> {
     let name = name.to_string_lossy();
 
     let folder = file.parent().unwrap_or(Path::new(""));
-    let album = Album::new(folder, can_show_pictures());
+    let is_alone = kind != Kind::Markdown;
 
-    view::run(
-        &text::printable(&name, 0),
-        &blocks,
-        album,
-        kind != Kind::Markdown,
-    )
+    view::run(&text::printable(&name, 0), blocks, folder, is_alone)
 }
 
 fn blocks(file: &Path) -> io::Result<(Kind, Vec<Block>)> {
@@ -77,10 +74,7 @@ fn blocks(file: &Path) -> io::Result<(Kind, Vec<Block>)> {
 fn diagram_block(source: String) -> Block {
     Block {
         lead: Vec::new(),
-        content: Content::Diagram {
-            lines: code::painted("", &source),
-            source,
-        },
+        content: Content::Diagram(source),
         gap: None,
     }
 }
@@ -89,14 +83,8 @@ fn picture_block(file: &Path) -> Block {
     let name = file.file_name().unwrap_or(file.as_os_str());
     let name = name.to_string_lossy().into_owned();
 
-    let picture = Picture {
-        label: format!("[image: {}]", text::printable(&name, 0)),
-        dark: name.clone(),
-        light: name,
-
-        width: None,
-        caption: Vec::new(),
-    };
+    let label = format!("[image: {}]", text::printable(&name, 0));
+    let picture = Picture::new(name.clone(), name, label);
 
     Block {
         lead: Vec::new(),

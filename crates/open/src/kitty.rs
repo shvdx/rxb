@@ -1,4 +1,9 @@
-use std::{num::NonZeroU16, ops::Range, sync::OnceLock};
+use std::{
+    io::{self, Write},
+    num::NonZeroU16,
+    ops::Range,
+    sync::OnceLock,
+};
 
 use ratatui::{
     buffer::{Buffer, CellDiffOption},
@@ -186,32 +191,56 @@ fn position_letters() -> &'static [char] {
     })
 }
 
-pub fn send_command(id: u32, png: &[u8]) -> String {
-    let data = base64(png);
-    let count = data.len().div_ceil(CHUNK_SIZE);
-    let mut out = String::with_capacity(data.len() + 64 * count);
+pub struct Upload {
+    id: u32,
+    data: String,
+    at: usize,
+}
 
-    for (nth, start) in (0..data.len()).step_by(CHUNK_SIZE).enumerate() {
-        let part = &data[start..data.len().min(start + CHUNK_SIZE)];
-        let more = u8::from(nth + 1 < count);
-
-        if nth == 0 {
-            out.push_str(&format!(
-                "\x1b_Ga=t,f=100,t=d,i={id},q=2,m={more};{part}\x1b\\"
-            ));
-        } else {
-            out.push_str(&format!("\x1b_Gq=2,m={more};{part}\x1b\\"));
-        }
+impl Upload {
+    pub fn new(id: u32, data: String) -> Upload {
+        Upload { id, data, at: 0 }
     }
 
-    out
+    pub fn is_done(&self) -> bool {
+        self.at > 0 && self.at == self.data.len()
+    }
+
+    pub fn write_some(&mut self, size_max: usize, out: &mut impl Write) -> io::Result<usize> {
+        let start = self.at;
+        let stop = start + size_max;
+
+        while !self.is_done() && self.at < stop {
+            let end = self.data.len().min(self.at + CHUNK_SIZE);
+            let part = &self.data[self.at..end];
+            let more = u8::from(end < self.data.len());
+
+            if self.at == 0 {
+                write!(
+                    out,
+                    "\x1b_Ga=t,f=100,t=d,i={},q=2,m={more};{part}\x1b\\",
+                    self.id
+                )?;
+            } else {
+                write!(out, "\x1b_Gq=2,m={more};{part}\x1b\\")?;
+            }
+
+            self.at = end;
+        }
+
+        Ok(self.at - start)
+    }
+
+    pub fn give_up(self, out: &mut impl Write) -> io::Result<()> {
+        out.write_all(b"\x1b_Gq=2,m=0;\x1b\\")
+    }
 }
 
 pub fn delete_command(id: u32) -> String {
     format!("\x1b_Ga=d,d=I,i={id},q=2\x1b\\")
 }
 
-fn base64(bytes: &[u8]) -> String {
+pub fn base64(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
 
     for group in bytes.chunks(3) {
@@ -285,11 +314,23 @@ mod tests {
         assert_eq!(base64(b"any carnal pleas"), "YW55IGNhcm5hbCBwbGVhcw==");
         assert_eq!(base64(b"abc"), "YWJj");
 
-        let command = send_command(7, &[0; 3073]);
+        let mut upload = Upload::new(7, base64(&[0; 6145]));
+        let mut out = Vec::new();
+
+        upload.write_some(1, &mut out).expect("one part");
+        assert!(!upload.is_done());
+
+        upload
+            .write_some(usize::MAX / 2, &mut out)
+            .expect("the rest");
+        assert!(upload.is_done());
+
+        let command = String::from_utf8(out).expect("escape codes are text");
         let parts: Vec<&str> = command.split_terminator("\x1b\\").collect();
 
-        assert_eq!(parts.len(), 2);
+        assert_eq!(parts.len(), 3);
         assert!(parts[0].starts_with("\x1b_Ga=t,f=100,t=d,i=7,q=2,m=1;AAAA"));
-        assert_eq!(parts[1], "\x1b_Gq=2,m=0;AA==");
+        assert!(parts[1].starts_with("\x1b_Gq=2,m=1;AAAA"));
+        assert_eq!(parts[2], "\x1b_Gq=2,m=0;AA==");
     }
 }
