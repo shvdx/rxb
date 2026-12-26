@@ -3,8 +3,8 @@ use ratatui::text::Span;
 use crate::kitty::SIDE_CELLS_MAX;
 
 const PX_PER_COL: u32 = 8;
-const DIAGRAM_SHRINK_MAX: f64 = 0.5;
-const READABLE_SHRINK_MAX: f64 = 0.75;
+const SHRINK_MIN: f64 = 0.75;
+const CELLS_SHRINK_MIN: f64 = 0.5;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Picture {
@@ -25,6 +25,7 @@ pub enum Width {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Room {
     pub cols: usize,
+    pub wide_cols: usize,
     pub rows: usize,
     pub cell_ratio: f64,
 }
@@ -74,22 +75,33 @@ impl Room {
         let cols = f64::from(width) / f64::from(PX_PER_COL);
         let rows = cols * f64::from(height) / f64::from(width) * self.cell_ratio;
 
-        if cols.max(rows) * DIAGRAM_SHRINK_MAX > SIDE_CELLS_MAX as f64 {
+        if cols.max(rows) * CELLS_SHRINK_MIN > SIDE_CELLS_MAX as f64 {
             return None;
         }
 
-        let is_readable = cols * READABLE_SHRINK_MAX <= self.cols as f64;
+        let room_cols = if cols <= self.cols as f64 {
+            self.cols
+        } else {
+            self.wide_cols
+        };
+
+        let by_width = (room_cols as f64 / cols).min(1.0);
+        let by_both = by_width.min(self.rows as f64 / rows);
+        let shrink = [by_both, by_width]
+            .into_iter()
+            .find(|&shrink| shrink >= SHRINK_MIN);
+
+        let wish = match shrink {
+            Some(shrink) if shrink < 1.0 => (cols * shrink).floor() as u32 * PX_PER_COL,
+            _ => width,
+        };
         let room = Room {
-            cols: if is_readable {
-                self.cols
-            } else {
-                SIDE_CELLS_MAX
-            },
+            cols: SIDE_CELLS_MAX,
             rows: SIDE_CELLS_MAX,
             ..self
         };
 
-        Some(room.fit((width, height), None))
+        Some(room.fit((width, height), Some(Width::Pixels(wish))))
     }
 }
 
@@ -130,6 +142,7 @@ mod tests {
 
     const ROOM: Room = Room {
         cols: 100,
+        wide_cols: 200,
         rows: 40,
         cell_ratio: 0.5,
     };
@@ -151,6 +164,7 @@ mod tests {
 
         let large = Room {
             cols: 900,
+            wide_cols: 900,
             rows: 900,
             cell_ratio: 0.5,
         };
@@ -158,11 +172,16 @@ mod tests {
     }
 
     #[test]
-    fn diagrams_stay_readable() {
+    fn diagrams_fit_the_pane_as_long_as_they_stay_readable() {
         assert_eq!(ROOM.fit_diagram((400, 160)), Some((50, 10)));
-        assert_eq!(ROOM.fit_diagram((1000, 2000)), Some((100, 100)));
-        assert_eq!(ROOM.fit_diagram((1040, 400)), Some((100, 19)));
         assert_eq!(ROOM.fit_diagram((1200, 400)), Some((150, 25)));
+
+        assert_eq!(ROOM.fit_diagram((2000, 400)), Some((200, 20)));
+        assert_eq!(ROOM.fit_diagram((1600, 800)), Some((160, 40)));
+        assert_eq!(ROOM.fit_diagram((2000, 2000)), Some((200, 100)));
+
+        assert_eq!(ROOM.fit_diagram((800, 2000)), Some((100, 125)));
+        assert_eq!(ROOM.fit_diagram((2200, 400)), Some((275, 25)));
         assert_eq!(ROOM.fit_diagram((4000, 1600)), Some((297, 59)));
 
         assert_eq!(ROOM.fit_diagram((5000, 100)), None);

@@ -41,6 +41,7 @@ const WHEEL_ROWS: usize = 1;
 const WHEEL_COLS: usize = 2;
 const MOUSE_WHEEL: &str = "\x1b[?1000h\x1b[?1006h";
 
+const PANE_MARGIN: Margin = Margin::new(2, 1);
 const TEXT_COLS_MAX: u16 = 100;
 const CELL_RATIO: f64 = 0.5;
 const HINTS_KEPT: usize = 2;
@@ -232,7 +233,10 @@ impl<'a> View<'a> {
         let lines: Vec<Line> = shown
             .skip(self.top)
             .take(self.height)
-            .map(|(index, row)| self.find.painted(index, row))
+            .map(|(index, row)| match row.wide {
+                Some(_) => Line::default(),
+                None => self.find.painted(index, row),
+            })
             .collect();
 
         frame.render_widget(self.border(area.width.into()), area);
@@ -242,6 +246,7 @@ impl<'a> View<'a> {
             frame.render_widget(note, column);
         } else {
             frame.render_widget(Paragraph::new(lines), column);
+            self.draw_wide(frame, column);
         }
 
         if let Some(top) = &mut self.help {
@@ -251,8 +256,28 @@ impl<'a> View<'a> {
         shorten_placeholders(frame.buffer_mut());
     }
 
+    fn draw_wide(&self, frame: &mut Frame, column: Rect) {
+        let pane = frame.area().inner(PANE_MARGIN);
+        let shown = self.rows.iter().skip(self.top);
+
+        for (row, y) in shown.zip(column.top()..column.bottom()) {
+            let Some(cols) = row.wide else {
+                continue;
+            };
+
+            let cols = u16::try_from(cols).unwrap_or(u16::MAX);
+            let area = Rect {
+                y,
+                height: 1,
+                ..pane.centered_horizontally(Constraint::Length(cols))
+            };
+
+            frame.render_widget(&row.line, area);
+        }
+    }
+
     fn lay_out(&mut self, area: Rect) -> Rect {
-        let inner = area.inner(Margin::new(2, 1));
+        let inner = area.inner(PANE_MARGIN);
         let column = if self.is_picture {
             inner
         } else {
@@ -261,6 +286,7 @@ impl<'a> View<'a> {
 
         let room = Room {
             cols: column.width.max(1).into(),
+            wide_cols: inner.width.max(1).into(),
             rows: column.height.max(1).into(),
             cell_ratio: self.cell_ratio,
         };
@@ -717,6 +743,34 @@ mod tests {
         press(&mut view, "G");
         assert!(draw(&mut view, 36, 20).contains("‹ "));
         assert!(view.top > 0);
+    }
+
+    #[test]
+    fn a_wide_diagram_is_in_the_middle_of_the_pane() {
+        let blocks = blocks(
+            "text\n\n```mermaid\nflowchart LR\nA --> B --> C --> D --> E --> F --> G --> H\n```",
+        );
+        let mut view = View::new("a.md", &blocks, Album::new("".as_ref(), true), false);
+
+        let screen = draw(&mut view, 200, 30);
+        let edge = screen
+            .lines()
+            .find(|line| line.contains('╮') && !line.contains("a.md"));
+        let edge = edge.expect("a border").trim_matches('"');
+
+        let cells: Vec<char> = edge.chars().collect();
+        let left = cells
+            .iter()
+            .position(|&cell| cell == '╭')
+            .expect("a left edge");
+        let right = cells
+            .iter()
+            .rev()
+            .position(|&cell| cell == '╮')
+            .expect("a right edge");
+
+        assert!(left < 50);
+        assert!(left.abs_diff(right) <= 1);
     }
 
     #[test]

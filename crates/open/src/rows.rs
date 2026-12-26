@@ -17,6 +17,7 @@ use crate::{
 
 const BAR: &str = "▎ ";
 const DIAGRAM_COLS_MIN: usize = 20;
+const DIAGRAM_FRAME_ROWS: usize = 2;
 
 #[derive(Debug)]
 pub struct Row {
@@ -27,6 +28,7 @@ pub struct Row {
     pub line: Line<'static>,
     pub pictures: Vec<Shown>,
     pub strip: Option<Strip>,
+    pub wide: Option<usize>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +53,7 @@ pub struct Part {
     pub line: Line<'static>,
     pub pictures: Vec<Shown>,
     pub strip: Option<Strip>,
+    pub wide: Option<usize>,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -90,8 +93,12 @@ pub fn block_rows(
     let lead = &block.lead[hidden..];
 
     let lead_cols: usize = lead.iter().map(cols_of).sum();
+    let has_marks = lead.iter().any(|lead| !matches!(lead, Lead::Space(_)));
+
+    let cols = cols - lead_cols;
     let room = Room {
-        cols: cols - lead_cols,
+        cols,
+        wide_cols: if has_marks { cols } else { room.wide_cols },
         ..room
     };
 
@@ -101,15 +108,20 @@ pub fn block_rows(
     let mut out: Vec<Row> = parts
         .into_iter()
         .enumerate()
-        .map(|(nth, part)| Row {
-            block: index,
-            joint: part.joint,
+        .map(|(nth, part)| {
+            let lead = if part.wide.is_some() { &[] } else { lead };
 
-            lead: lead.len(),
-            line: with_lead(lead, nth == 0, part.line),
+            Row {
+                block: index,
+                joint: part.joint,
 
-            pictures: part.pictures,
-            strip: part.strip,
+                lead: lead.len(),
+                line: with_lead(lead, nth == 0, part.line),
+
+                pictures: part.pictures,
+                strip: part.strip,
+                wide: part.wide,
+            }
         })
         .collect();
 
@@ -127,6 +139,7 @@ pub fn block_rows(
 
             pictures: Vec::new(),
             strip: None,
+            wide: None,
         });
     }
 
@@ -146,6 +159,7 @@ impl Part {
             line,
             pictures: Vec::new(),
             strip: None,
+            wide: None,
         }
     }
 }
@@ -229,7 +243,11 @@ fn diagram_shown(
         return None;
     }
 
-    let shown = album.show_diagram(source, in_frame(room))?;
+    let inner = Room {
+        rows: room.rows.saturating_sub(DIAGRAM_FRAME_ROWS).max(1),
+        ..in_frame(room)
+    };
+    let shown = album.show_diagram(source, inner)?;
 
     Some(shown.map_err(|reason| {
         let reason = format!("can't draw this diagram, {reason}");
@@ -389,6 +407,7 @@ fn cut(spans: &[Span<'static>], text: &str, rows: &[Range<usize>]) -> Vec<Part> 
             line: Line::from(line),
             pictures: Vec::new(),
             strip: None,
+            wide: None,
         });
 
         if let Some(next) = rows.get(nth + 1) {
@@ -443,6 +462,7 @@ pub fn rows_of(rows: &[Row], block: usize) -> Range<usize> {
 pub fn text_rows(blocks: &[Block], cols: usize) -> Vec<Row> {
     let room = Room {
         cols,
+        wide_cols: cols,
         rows: 40,
         cell_ratio: 0.5,
     };
@@ -567,6 +587,7 @@ mod tests {
         let mut album = Album::new("".as_ref(), true);
         let room = Room {
             cols: 80,
+            wide_cols: 80,
             rows: 40,
             cell_ratio: 0.5,
         };
@@ -576,6 +597,29 @@ mod tests {
 
         assert!(lines[0].starts_with("  can't draw this diagram, "));
         assert_eq!(lines[1..], ["  mermaid", "  pie", "   x y"]);
+    }
+
+    #[test]
+    fn a_wide_diagram_uses_the_pane_but_never_hides_a_bar() {
+        let diagram = "```mermaid\nflowchart LR\nA --> B --> C --> D --> E\n```";
+        let mut album = Album::new("".as_ref(), true);
+        let room = Room {
+            cols: 40,
+            wide_cols: 150,
+            rows: 40,
+            cell_ratio: 0.5,
+        };
+        let mut first = |source: &str| rows(&blocks(source), room, &mut album, &HashMap::new());
+
+        let alone = first(diagram).swap_remove(1);
+        assert_eq!(alone.wide, Some(alone.line.width()));
+        assert!(alone.line.width() > 40);
+        assert_eq!(alone.lead, 0);
+
+        let quoted = first(&format!("> {}", diagram.replace('\n', "\n> "))).swap_remove(1);
+        assert_eq!(quoted.wide, None);
+        assert_eq!(quoted.line.width(), 40);
+        assert!(quoted.line.to_string().starts_with(BAR));
     }
 
     #[test]
@@ -599,6 +643,7 @@ mod tests {
         let mut rows_in = |cols| {
             let room = Room {
                 cols,
+                wide_cols: cols,
                 rows: 40,
                 cell_ratio: 0.5,
             };

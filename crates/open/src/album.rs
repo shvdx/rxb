@@ -413,6 +413,7 @@ mod tests {
 
     const ROOM: Room = Room {
         cols: 80,
+        wide_cols: 80,
         rows: 40,
         cell_ratio: 0.5,
     };

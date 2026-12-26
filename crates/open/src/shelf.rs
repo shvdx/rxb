@@ -48,6 +48,7 @@ pub fn shelf_parts(pictures: &[Picture], room: Room, album: &mut Album) -> Vec<P
 pub fn in_frame(room: Room) -> Room {
     Room {
         cols: room.cols.saturating_sub(COLUMN_FRAME + 1).max(1),
+        wide_cols: room.wide_cols.saturating_sub(COLUMN_FRAME + 1).max(1),
         ..room
     }
 }
@@ -106,9 +107,15 @@ pub fn diagram_parts(shown: Shown, start: usize, room: Room) -> Vec<Part> {
         return in_borders(&shelf, 0..1);
     }
 
-    let start_max = cols - room.cols;
+    let room_cols = room.wide_cols;
+
+    if cols <= room_cols {
+        return wide(in_borders(&shelf, 0..1), cols);
+    }
+
+    let start_max = cols - room_cols;
     let start = start.min(start_max);
-    let step = room.cols / 2;
+    let step = room_cols / 2;
 
     let strip = Strip {
         start,
@@ -118,9 +125,22 @@ pub fn diagram_parts(shown: Shown, start: usize, room: Room) -> Vec<Part> {
         next: (start + step).min(start_max),
     };
 
-    let seen = format!("{}%", (start + room.cols) * 100 / cols);
+    let seen = format!("{}%", (start + room_cols) * 100 / cols);
+    let parts = moved_parts(&shelf, &spots, strip, &seen, room_cols);
 
-    moved_parts(&shelf, &spots, strip, &seen, room.cols)
+    if room_cols > room.cols {
+        return wide(parts, room_cols);
+    }
+
+    parts
+}
+
+fn wide(mut parts: Vec<Part>, cols: usize) -> Vec<Part> {
+    for part in &mut parts {
+        part.wide = Some(cols);
+    }
+
+    parts
 }
 
 fn moved_parts(
@@ -355,6 +375,7 @@ mod tests {
 
     const ROOM: Room = Room {
         cols: 17,
+        wide_cols: 17,
         rows: 40,
         cell_ratio: 0.5,
     };
