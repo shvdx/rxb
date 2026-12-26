@@ -1,17 +1,43 @@
+use std::sync::{Arc, OnceLock};
+
 use ratatui::text::Span;
 
-use crate::kitty::SIDE_CELLS_MAX;
+use crate::{kitty::SIDE_CELLS_MAX, web::is_address};
 
 const PX_PER_COL: u32 = 8;
+const SHRINK_MIN: f64 = 0.8;
+const CELLS_SHRINK_MIN: f64 = 0.5;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Picture {
-    pub dark: String,
-    pub light: String,
+    pub dark: Arc<Source>,
+    pub light: Arc<Source>,
 
     pub label: String,
     pub width: Option<Width>,
     pub caption: Vec<Span<'static>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Source {
+    pub address: Address,
+    pub found: OnceLock<Found>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Address {
+    File(String),
+    Web(String),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Found {
+    Picture {
+        size: (u32, u32),
+        fetched: Option<Vec<u8>>,
+    },
+    Nothing,
+    Failed(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -23,8 +49,40 @@ pub enum Width {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Room {
     pub cols: usize,
+    pub wide_cols: usize,
     pub rows: usize,
     pub cell_ratio: f64,
+}
+
+impl Picture {
+    pub fn new(dark: Address, light: Address, label: String) -> Picture {
+        let source = |address| {
+            Arc::new(Source {
+                address,
+                found: OnceLock::new(),
+            })
+        };
+
+        let is_one = dark == light;
+        let dark = source(dark);
+
+        Picture {
+            light: if is_one {
+                Arc::clone(&dark)
+            } else {
+                source(light)
+            },
+            dark,
+
+            label,
+            width: None,
+            caption: Vec::new(),
+        }
+    }
+
+    pub fn source(&self, is_light: bool) -> &Arc<Source> {
+        if is_light { &self.light } else { &self.dark }
+    }
 }
 
 impl Width {
@@ -67,19 +125,55 @@ impl Room {
 
         (cells(cols, cols_max), cells(rows, rows_max))
     }
+
+    pub fn fit_diagram(self, (width, height): (u32, u32)) -> Option<(u16, u16)> {
+        let cols = f64::from(width) / f64::from(PX_PER_COL);
+        let rows = cols * f64::from(height) / f64::from(width) * self.cell_ratio;
+
+        if cols.max(rows) * CELLS_SHRINK_MIN > SIDE_CELLS_MAX as f64 {
+            return None;
+        }
+
+        let room_cols = if cols <= self.cols as f64 {
+            self.cols
+        } else {
+            self.wide_cols
+        };
+
+        let shrink = (room_cols as f64 / cols)
+            .min(self.rows as f64 / rows)
+            .clamp(SHRINK_MIN, 1.0);
+
+        let wish = if shrink < 1.0 {
+            (cols * shrink).floor() as u32 * PX_PER_COL
+        } else {
+            width
+        };
+        let room = Room {
+            cols: SIDE_CELLS_MAX,
+            rows: SIDE_CELLS_MAX,
+            ..self
+        };
+
+        Some(room.fit((width, height), Some(Width::Pixels(wish))))
+    }
 }
 
-pub fn local_source(source: &str) -> Option<String> {
+pub fn address_of(source: &str) -> Option<Address> {
     let path = source.split(['?', '#']).next().unwrap_or_default();
     let is_remote = source.contains("://") || source.starts_with("//");
     let is_data = source.starts_with("data:");
     let is_svg = path.to_ascii_lowercase().ends_with(".svg");
 
-    if path.is_empty() || is_remote || is_data || is_svg {
+    if path.is_empty() || is_data || is_svg {
         return None;
     }
 
-    Some(without_percents(path))
+    if is_remote {
+        return is_address(source).then(|| Address::Web(source.to_owned()));
+    }
+
+    Some(Address::File(without_percents(path)))
 }
 
 fn without_percents(path: &str) -> String {
@@ -106,6 +200,7 @@ mod tests {
 
     const ROOM: Room = Room {
         cols: 100,
+        wide_cols: 200,
         rows: 40,
         cell_ratio: 0.5,
     };
@@ -127,10 +222,28 @@ mod tests {
 
         let large = Room {
             cols: 900,
+            wide_cols: 900,
             rows: 900,
             cell_ratio: 0.5,
         };
         assert_eq!(large.fit((90_000, 90_000), None), (297, 149));
+    }
+
+    #[test]
+    fn diagrams_fit_the_pane_as_long_as_they_stay_readable() {
+        assert_eq!(ROOM.fit_diagram((400, 160)), Some((50, 10)));
+        assert_eq!(ROOM.fit_diagram((1200, 400)), Some((150, 25)));
+
+        assert_eq!(ROOM.fit_diagram((2000, 400)), Some((200, 20)));
+        assert_eq!(ROOM.fit_diagram((1600, 800)), Some((160, 40)));
+        assert_eq!(ROOM.fit_diagram((1600, 1700)), Some((160, 85)));
+
+        assert_eq!(ROOM.fit_diagram((800, 2000)), Some((80, 100)));
+        assert_eq!(ROOM.fit_diagram((2200, 400)), Some((220, 20)));
+        assert_eq!(ROOM.fit_diagram((4000, 1600)), Some((297, 59)));
+
+        assert_eq!(ROOM.fit_diagram((5000, 100)), None);
+        assert_eq!(ROOM.fit_diagram((100, 10_000)), None);
     }
 
     #[test]
@@ -143,22 +256,26 @@ mod tests {
     }
 
     #[test]
-    fn only_files_on_this_machine_are_pictures() {
-        let local = |source| local_source(source);
+    fn files_and_https_addresses_can_be_pictures() {
+        let file = |name: &str| Some(Address::File(name.to_owned()));
 
-        assert_eq!(local("a/b%20c.png?raw=true").as_deref(), Some("a/b c.png"));
-        assert_eq!(local("100%.png").as_deref(), Some("100%.png"));
-        assert_eq!(local("%C3%A9%2.png").as_deref(), Some("é%2.png"));
+        assert_eq!(address_of("a/b%20c.png?raw=true"), file("a/b c.png"));
+        assert_eq!(address_of("100%.png"), file("100%.png"));
+        assert_eq!(address_of("%C3%A9%2.png"), file("é%2.png"));
+
+        let web = "https://a.b/c%20d.png?raw=true";
+        assert_eq!(address_of(web), Some(Address::Web(web.to_owned())));
 
         for source in [
             "",
             "#a",
-            "https://a.b/c.png",
+            "http://a.b/c.png",
             "//a.b/c.png",
+            "https://a.b/c.svg?d",
             "data:image/png,a",
             "a.SVG",
         ] {
-            assert_eq!(local(source), None);
+            assert_eq!(address_of(source), None);
         }
     }
 }

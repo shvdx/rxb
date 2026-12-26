@@ -1,6 +1,6 @@
 use ratatui::{
     Frame,
-    layout::{Constraint, Margin},
+    layout::{Constraint, Margin, Rect},
     style::Stylize,
     text::{Line, Span},
     widgets::{Block as Border, BorderType, Clear, Paragraph},
@@ -15,7 +15,7 @@ const KEYS: [(&str, &[(&str, &str)]); 4] = [
             ("gg / G", "top / bottom"),
             (
                 "h / l",
-                "previous / next picture of a strip; the arrows too",
+                "move pictures or a wide diagram sideways; the arrows too",
             ),
         ],
     ),
@@ -31,14 +31,21 @@ const KEYS: [(&str, &[(&str, &str)]); 4] = [
     (
         "mouse",
         &[
-            ("wheel", "scroll; sideways moves a strip"),
+            ("wheel", "scroll; sideways moves pictures and diagrams"),
             ("shift drag", "select text"),
         ],
     ),
-    ("other", &[("?", "this help"), ("q", "quit")]),
+    (
+        "other",
+        &[
+            ("i", "load pictures from the web when you get to them"),
+            ("?", "this help"),
+            ("q", "quit"),
+        ],
+    ),
 ];
 
-pub fn draw_help(frame: &mut Frame, top: &mut usize) {
+pub fn draw_help(frame: &mut Frame, top: &mut usize) -> Rect {
     let lines = lines();
     let widest = lines.iter().map(Line::width).max().unwrap_or(0);
 
@@ -59,6 +66,8 @@ pub fn draw_help(frame: &mut Frame, top: &mut usize) {
     frame.render_widget(Clear, popup);
     frame.render_widget(border, popup);
     frame.render_widget(Paragraph::new(shown), inner);
+
+    popup
 }
 
 fn lines() -> Vec<Line<'static>> {

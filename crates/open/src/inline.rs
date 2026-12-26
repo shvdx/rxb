@@ -7,7 +7,7 @@ use ratatui::{
 
 use crate::{
     html::{Tag, Token, decoded},
-    picture::{Picture, Width, local_source},
+    picture::{Picture, Width, address_of},
 };
 
 pub const MUTED: Color = Color::Indexed(text::COMMENT);
@@ -118,17 +118,13 @@ impl Inline {
     pub fn image(&mut self, alt: &str, source: &str, width: Option<Width>) {
         let label = clean(&image_label(alt, source));
         let ByScheme { dark, light } = mem::take(&mut self.by_scheme);
-        let local =
-            |by_scheme: Option<String>| local_source(by_scheme.as_deref().unwrap_or(source));
+        let address =
+            |by_scheme: Option<String>| address_of(by_scheme.as_deref().unwrap_or(source));
 
-        let kind = match (local(dark), local(light)) {
+        let kind = match (address(dark), address(light)) {
             (Some(dark), Some(light)) => Kind::Picture(Picture {
-                dark,
-                light,
-
-                label: label.clone(),
                 width,
-                caption: Vec::new(),
+                ..Picture::new(dark, light, label.clone())
             }),
             _ => Kind::OtherImage,
         };
@@ -324,6 +320,7 @@ mod tests {
     use crate::{
         markdown::blocks,
         page::{Block, Content},
+        picture::Address,
     };
 
     fn spans(source: &str) -> Vec<Span<'static>> {
@@ -391,6 +388,12 @@ mod tests {
         assert_eq!(label("*<img src='data:image/png;base64,a/b'>*"), "[image]");
     }
 
+    fn file_names(picture: &Picture) -> [String; 2] {
+        [&picture.dark, &picture.light].map(|source| match &source.address {
+            Address::File(name) | Address::Web(name) => name.clone(),
+        })
+    }
+
     #[test]
     fn a_picture_has_a_file_for_light_and_dark() {
         let picture = |source: &str| -> Picture {
@@ -409,22 +412,24 @@ mod tests {
             "<p><picture>\n<source media='(prefers-color-scheme: light)' srcset='l.png 2x, x'>\n\
              <img src=d.png width=49%></picture></p>",
         );
-        assert_eq!((&*both.dark, &*both.light), ("d.png", "l.png"));
+        assert_eq!(file_names(&both), ["d.png", "l.png"]);
         assert_eq!(both.width, Some(Width::Percent(49)));
 
         let plain = picture("<p><picture><source srcset=x.webp><img src=d.png></picture></p>");
-        assert_eq!((&*plain.dark, &*plain.light), ("d.png", "d.png"));
+        assert_eq!(file_names(&plain), ["d.png", "d.png"]);
     }
 
     #[test]
-    fn lines_of_only_local_images_are_pictures() {
+    fn lines_of_only_images_are_pictures() {
         let parts = |source: &str| -> Vec<String> {
             blocks(source)
                 .iter()
                 .map(|block| match &block.content {
                     Content::Pictures(pictures) => {
-                        let sources: Vec<&str> =
-                            pictures.iter().map(|picture| &*picture.dark).collect();
+                        let sources: Vec<String> = pictures
+                            .iter()
+                            .map(|picture| file_names(picture)[0].clone())
+                            .collect();
                         format!("+{}", sources.join("+"))
                     }
                     Content::Heading { text, .. } | Content::Paragraph(text) => {

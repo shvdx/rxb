@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use ratatui::{
-    style::Style,
+    style::{Style, Stylize},
     text::{Line, Span},
 };
 use unicode_segmentation::UnicodeSegmentation;
@@ -9,10 +9,10 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::{
     album::Album,
     inline::MUTED,
-    kitty::Shown,
-    picture::{Picture, Room},
+    kitty::{Cells, Shown},
+    picture::{Found, Picture, Room},
     rows::{Part, Strip, wrap},
-    table::{COLUMN_FRAME, border, cols_of},
+    table::{COLUMN_FRAME, border, spans_cols},
 };
 
 const PICTURE_GAP: usize = 2;
@@ -45,11 +45,16 @@ pub fn shelf_parts(pictures: &[Picture], room: Room, album: &mut Album) -> Vec<P
     out
 }
 
-pub fn strip_parts(pictures: &[Picture], start: usize, room: Room, album: &mut Album) -> Vec<Part> {
-    let inner = Room {
+pub fn in_frame(room: Room) -> Room {
+    Room {
         cols: room.cols.saturating_sub(COLUMN_FRAME + 1).max(1),
+        wide_cols: room.wide_cols.saturating_sub(COLUMN_FRAME + 1).max(1),
         ..room
-    };
+    }
+}
+
+pub fn strip_parts(pictures: &[Picture], start: usize, room: Room, album: &mut Album) -> Vec<Part> {
+    let inner = in_frame(room);
     let shelf: Vec<Framed> = pictures
         .iter()
         .map(|picture| framed(picture, inner, album))
@@ -70,7 +75,6 @@ pub fn strip_parts(pictures: &[Picture], start: usize, room: Room, album: &mut A
 
     let start_max = cols - room.cols;
     let start = start.min(start_max);
-    let shown = start..start + room.cols;
 
     let before = spots.partition_point(|spot| spot.start < start);
     let after = spots.partition_point(|spot| spot.start <= start);
@@ -84,16 +88,94 @@ pub fn strip_parts(pictures: &[Picture], start: usize, room: Room, album: &mut A
             .map_or(start_max, |spot| spot.start.min(start_max)),
     };
 
-    let seen = spots.partition_point(|spot| spot.end <= shown.start + 1);
-    let seen_end = spots.partition_point(|spot| spot.start < shown.end);
+    let place = shown_place(&spots, &(start..start + room.cols));
 
-    let mut parts = in_borders(&shelf, seen..seen_end);
+    moved_parts(&shelf, &spots, strip, &place, room.cols)
+}
 
-    for part in &mut parts {
-        part.line = cut_cols(&part.line, start - spots[seen].start, room.cols);
+pub fn diagram_parts(shown: Shown, start: usize, room: Room) -> Vec<Part> {
+    let shelf = [Framed {
+        lines: vec![Line::default(); shown.rows.into()],
+        shown: Some(shown),
+        cols: shown.cols.into(),
+    }];
+
+    let spots = spots_of(&shelf);
+    let cols = spots[0].end;
+
+    if cols <= room.cols {
+        return in_borders(&shelf, 0..1);
     }
 
-    parts.push(Part::new_line(position(&spots, &shown)));
+    let room_cols = room.wide_cols;
+
+    if cols <= room_cols {
+        return wide(in_borders(&shelf, 0..1), cols);
+    }
+
+    let start_max = cols - room_cols;
+    let start = start.min(start_max);
+    let step = room_cols / 2;
+
+    let strip = Strip {
+        start,
+        start_max,
+
+        previous: start.saturating_sub(step),
+        next: (start + step).min(start_max),
+    };
+
+    let seen = format!("{}%", (start + room_cols) * 100 / cols);
+    let parts = moved_parts(&shelf, &spots, strip, &seen, room_cols);
+
+    if room_cols > room.cols {
+        return wide(parts, room_cols);
+    }
+
+    parts
+}
+
+fn wide(mut parts: Vec<Part>, cols: usize) -> Vec<Part> {
+    for part in &mut parts {
+        part.wide = Some(cols);
+    }
+
+    parts
+}
+
+fn moved_parts(
+    shelf: &[Framed],
+    spots: &[Range<usize>],
+    strip: Strip,
+    place: &str,
+    cols: usize,
+) -> Vec<Part> {
+    let Strip {
+        start, start_max, ..
+    } = strip;
+
+    let seen = spots.partition_point(|spot| spot.end <= start + 1);
+    let seen_end = spots.partition_point(|spot| spot.start < start + cols);
+
+    let mut parts = in_borders(shelf, seen..seen_end);
+
+    let seen_start = start - spots[seen].start;
+    let seen_cols = seen_start..seen_start + cols;
+
+    for part in &mut parts {
+        part.line = cut_cols(&part.line, &seen_cols);
+        part.pictures = part
+            .pictures
+            .iter()
+            .filter_map(|cells| cells.cut(&seen_cols))
+            .collect();
+    }
+
+    let left = if start > 0 { "‹" } else { " " };
+    let right = if start < start_max { "›" } else { " " };
+    let place = Span::styled(format!("{left} {place} {right}"), theme::muted());
+
+    parts.push(Part::new_line(Line::from(place)));
 
     for part in &mut parts {
         part.strip = Some(strip);
@@ -117,12 +199,15 @@ fn spots_of(shelf: &[Framed]) -> Vec<Range<usize>> {
 }
 
 fn in_borders(shelf: &[Framed], seen: Range<usize>) -> Vec<Part> {
-    let height = shelf.iter().map(|framed| framed.height).max().unwrap_or(0);
+    let height = shelf
+        .iter()
+        .map(|framed| framed.lines.len())
+        .max()
+        .unwrap_or(0);
     let is_whole = (seen.start == 0, seen.end == shelf.len());
 
     let cells = &shelf[seen];
     let widths: Vec<usize> = cells.iter().map(|framed| framed.cols).collect();
-    let lines: Vec<Vec<Line>> = cells.iter().map(Framed::lines).collect();
 
     let edge = |left, cross, right| {
         let left = if is_whole.0 { left } else { cross };
@@ -136,17 +221,19 @@ fn in_borders(shelf: &[Framed], seen: Range<usize>) -> Vec<Part> {
     parts.extend((0..height).map(|nth| {
         let mut spans = vec![Span::styled("│", theme::rule())];
         let mut pictures = Vec::new();
+        let mut at = COLUMN_FRAME - 1;
 
-        for (framed, lines) in cells.iter().zip(&lines) {
-            let line = lines.get(nth).map_or(&[][..], |line| &line.spans);
-            let free = framed.cols.saturating_sub(cols_of(line));
+        for framed in cells {
+            let line = framed.lines.get(nth).map_or(&[][..], |line| &line.spans);
+            let free = framed.cols.saturating_sub(spans_cols(line));
 
             spans.push(Span::raw(" "));
             spans.extend_from_slice(line);
             spans.push(Span::raw(" ".repeat(free + 1)));
             spans.push(Span::styled("│", theme::rule()));
 
-            pictures.extend(framed.shown.filter(|shown| nth < shown.rows.into()));
+            pictures.extend(framed.cells(nth, at));
+            at += framed.cols + COLUMN_FRAME;
         }
 
         Part {
@@ -160,25 +247,19 @@ fn in_borders(shelf: &[Framed], seen: Range<usize>) -> Vec<Part> {
     parts
 }
 
-fn position(spots: &[Range<usize>], shown: &Range<usize>) -> Line<'static> {
+fn shown_place(spots: &[Range<usize>], shown: &Range<usize>) -> String {
     let first = spots.partition_point(|spot| spot.start < shown.start);
     let last = spots.partition_point(|spot| spot.end <= shown.end);
     let count = spots.len();
 
-    let left = if shown.start > 0 { "‹" } else { " " };
-    let right = if last < count { "›" } else { " " };
-
-    let text = if first + 1 < last {
-        format!("{left} {}-{last}/{count} {right}", first + 1)
+    if first + 1 < last {
+        format!("{}-{last}/{count}", first + 1)
     } else {
-        format!("{left} {last}/{count} {right}")
-    };
-
-    Line::from(Span::styled(text, theme::muted()))
+        format!("{last}/{count}")
+    }
 }
 
-fn cut_cols(line: &Line, start: usize, cols: usize) -> Line<'static> {
-    let shown = start..start + cols;
+fn cut_cols(line: &Line, shown: &Range<usize>) -> Line<'static> {
     let mut at = 0;
     let mut spans = Vec::new();
 
@@ -206,52 +287,53 @@ fn cut_cols(line: &Line, start: usize, cols: usize) -> Line<'static> {
     Line::from(spans)
 }
 
-struct Framed<'a> {
-    picture: &'a Picture,
+struct Framed {
+    lines: Vec<Line<'static>>,
     shown: Option<Shown>,
-
     cols: usize,
-    height: usize,
 }
 
-fn framed<'a>(picture: &'a Picture, room: Room, album: &mut Album) -> Framed<'a> {
+impl Framed {
+    fn cells(&self, row: usize, at: usize) -> Option<Cells> {
+        let shown = self.shown.filter(|shown| row < shown.rows.into())?;
+
+        Some(Cells {
+            shown,
+            row,
+            cols: 0..shown.cols.into(),
+            at,
+        })
+    }
+}
+
+fn framed(picture: &Picture, room: Room, album: &mut Album) -> Framed {
     let shown = album.show(picture, room);
+    let label = label(picture);
 
     let cols = match shown {
         Some(shown) => shown.cols.into(),
-        None => text::text_cols(&picture.label).clamp(1, room.cols),
+        None => spans_cols(&label).clamp(1, room.cols),
     };
-    let picture_height = match shown {
-        Some(shown) => shown.rows.into(),
-        None => label_lines(picture, cols).len(),
+    let mut lines = match shown {
+        Some(shown) => vec![Line::default(); shown.rows.into()],
+        None => lines_of(&label, cols),
     };
 
-    Framed {
-        picture,
-        shown,
+    lines.extend(caption_lines(picture, cols));
 
-        cols,
-        height: picture_height + caption_lines(picture, cols).len(),
-    }
+    Framed { lines, shown, cols }
 }
 
-impl Framed<'_> {
-    fn lines(&self) -> Vec<Line<'static>> {
-        let mut lines = match self.shown {
-            Some(shown) => shown.lines(),
-            None => label_lines(self.picture, self.cols),
-        };
+fn label(picture: &Picture) -> Vec<Span<'static>> {
+    let mut label = vec![Span::styled(picture.label.clone(), Style::new().fg(MUTED))];
 
-        lines.extend(caption_lines(self.picture, self.cols));
+    let source = picture.source(theme::tints().is_light);
 
-        lines
+    if let Some(Found::Failed(reason)) = source.found.get() {
+        label.push(Span::raw(format!(" {reason}")).red());
     }
-}
 
-fn label_lines(picture: &Picture, cols: usize) -> Vec<Line<'static>> {
-    let label = Span::styled(picture.label.clone(), Style::new().fg(MUTED));
-
-    lines_of(&[label], cols)
+    label
 }
 
 fn caption_lines(picture: &Picture, cols: usize) -> Vec<Line<'static>> {
@@ -270,18 +352,18 @@ fn lines_of(spans: &[Span<'static>], cols: usize) -> Vec<Line<'static>> {
 }
 
 fn side_by_side(shelf: &[Framed]) -> Vec<Part> {
-    let lines: Vec<Vec<Line>> = shelf.iter().map(Framed::lines).collect();
-    let height = shelf.iter().map(|framed| framed.height).max();
+    let height = shelf.iter().map(|framed| framed.lines.len()).max();
 
     (0..height.unwrap_or(0))
         .map(|nth| {
             let mut spans = Vec::new();
             let mut pictures = Vec::new();
             let mut blank = 0;
+            let mut at = 0;
 
-            for (framed, lines) in shelf.iter().zip(&lines) {
-                let line = lines.get(nth).map_or(&[][..], |line| &line.spans);
-                let used: usize = line.iter().map(|span| text::text_cols(&span.content)).sum();
+            for framed in shelf {
+                let line = framed.lines.get(nth).map_or(&[][..], |line| &line.spans);
+                let used = spans_cols(line);
 
                 if used > 0 {
                     spans.push(Span::raw(" ".repeat(blank)));
@@ -291,7 +373,8 @@ fn side_by_side(shelf: &[Framed]) -> Vec<Part> {
 
                 blank += framed.cols.saturating_sub(used) + PICTURE_GAP;
 
-                pictures.extend(framed.shown.filter(|shown| nth < shown.rows.into()));
+                pictures.extend(framed.cells(nth, at));
+                at += framed.cols + PICTURE_GAP;
             }
 
             Part {
@@ -305,32 +388,31 @@ fn side_by_side(shelf: &[Framed]) -> Vec<Part> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::picture::Address;
 
     const ROOM: Room = Room {
         cols: 17,
+        wide_cols: 17,
         rows: 40,
         cell_ratio: 0.5,
     };
 
     fn strip(widths: &[u32], start: usize) -> Vec<Part> {
-        let folder = tempfile::tempdir().expect("a temporary folder");
-        let mut album = Album::new(folder.path(), true);
+        let mut album = Album::new(true);
         let mut pictures = Vec::new();
 
         for (nth, cols) in widths.iter().enumerate() {
-            let name = format!("{nth}.png");
-            image::DynamicImage::new_rgb8(cols * 8, 16)
-                .save(folder.path().join(&name))
-                .expect("a saved picture");
-
-            pictures.push(Picture {
-                dark: name.clone(),
-                light: name,
-
-                label: String::new(),
-                width: None,
+            let name = Address::File(format!("{nth}.png"));
+            let picture = Picture {
                 caption: vec![Span::raw(format!("p{nth}"))],
+                ..Picture::new(name.clone(), name, String::new())
+            };
+
+            _ = picture.dark.found.set(Found::Picture {
+                size: (cols * 8, 16),
+                fetched: None,
             });
+            pictures.push(picture);
         }
 
         strip_parts(&pictures, start, ROOM, &mut album)
@@ -412,11 +494,40 @@ mod tests {
     }
 
     #[test]
+    fn a_wide_diagram_moves_by_half_the_room() {
+        let shown = |cols| Shown {
+            id: 1,
+            cols,
+            rows: 2,
+        };
+
+        let whole = diagram_parts(shown(13), 5, ROOM);
+        assert_eq!(whole.len(), 4);
+        assert!(whole.iter().all(|part| part.strip.is_none()));
+
+        for (start, line, edge) in [
+            (0, "  56% ›", "╭────────────────"),
+            (8, "‹ 83% ›", "─────────────────"),
+            (99, "‹ 100%  ", "────────────────╮"),
+        ] {
+            let parts = diagram_parts(shown(26), start, ROOM);
+            let strip = parts[0].strip.expect("a strip");
+
+            assert_eq!(parts[0].line.to_string(), edge);
+            assert_eq!(parts[4].line.to_string(), line);
+            assert_eq!((strip.start, strip.start_max), (start.min(13), 13));
+
+            assert_eq!(strip.previous, strip.start.saturating_sub(8));
+            assert_eq!(strip.next, (strip.start + 8).min(13));
+        }
+    }
+
+    #[test]
     fn wide_symbols_are_never_cut_in_half() {
         let line = Line::from("a漢字b");
 
-        assert_eq!(cut_cols(&line, 0, 9).to_string(), "a漢字b");
-        assert_eq!(cut_cols(&line, 2, 3).to_string(), " 字");
-        assert_eq!(cut_cols(&line, 0, 4).to_string(), "a漢 ");
+        assert_eq!(cut_cols(&line, &(0..9)).to_string(), "a漢字b");
+        assert_eq!(cut_cols(&line, &(2..5)).to_string(), " 字");
+        assert_eq!(cut_cols(&line, &(0..4)).to_string(), "a漢 ");
     }
 }

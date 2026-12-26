@@ -6,28 +6,35 @@ use std::{
 
 mod album;
 mod code;
+mod diagram;
 mod find;
 mod help;
 mod html;
 mod html_blocks;
 mod inline;
 mod kitty;
+mod load;
 mod markdown;
 mod page;
 mod picture;
 mod rows;
+mod sheet;
 mod shelf;
+mod shrink;
 mod table;
 mod view;
+mod web;
+mod workers;
 
-use album::{Album, can_show_pictures, check_picture};
+use album::check_picture;
 use page::{Block, Content};
-use picture::Picture;
+use picture::{Address, Picture};
 
 const FILE_SIZE_MAX: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
+    Diagram,
     Markdown,
     Picture,
 }
@@ -46,20 +53,16 @@ pub fn run(file: &Path) -> io::Result<()> {
     let name = name.to_string_lossy();
 
     let folder = file.parent().unwrap_or(Path::new(""));
-    let album = Album::new(folder, can_show_pictures());
+    let is_alone = kind != Kind::Markdown;
 
-    view::run(
-        &text::printable(&name, 0),
-        &blocks,
-        album,
-        kind == Kind::Picture,
-    )
+    view::run(&text::printable(&name, 0), blocks, folder, is_alone)
 }
 
 fn blocks(file: &Path) -> io::Result<(Kind, Vec<Block>)> {
     let kind = kind_of(file)?;
 
     let blocks = match kind {
+        Kind::Diagram => vec![diagram_block(read(file)?)],
         Kind::Markdown => markdown::blocks(&read(file)?),
         Kind::Picture => {
             check_picture(file)?;
@@ -71,18 +74,21 @@ fn blocks(file: &Path) -> io::Result<(Kind, Vec<Block>)> {
     Ok((kind, blocks))
 }
 
+fn diagram_block(source: String) -> Block {
+    Block {
+        lead: Vec::new(),
+        content: Content::Diagram(source),
+        gap: None,
+    }
+}
+
 fn picture_block(file: &Path) -> Block {
     let name = file.file_name().unwrap_or(file.as_os_str());
     let name = name.to_string_lossy().into_owned();
 
-    let picture = Picture {
-        label: format!("[image: {}]", text::printable(&name, 0)),
-        dark: name.clone(),
-        light: name,
-
-        width: None,
-        caption: Vec::new(),
-    };
+    let label = format!("[image: {}]", text::printable(&name, 0));
+    let file = Address::File(name);
+    let picture = Picture::new(file.clone(), file, label);
 
     Block {
         lead: Vec::new(),
@@ -130,6 +136,7 @@ fn kind_of(file: &Path) -> io::Result<Kind> {
 
     match ending.as_str() {
         "md" | "markdown" => Ok(Kind::Markdown),
+        "mermaid" | "mmd" => Ok(Kind::Diagram),
         "gif" | "jpeg" | "jpg" | "png" | "webp" => Ok(Kind::Picture),
         _ => Err(io::Error::other(format!(
             "can't show .{} files yet",
@@ -174,6 +181,7 @@ mod tests {
 
         assert_eq!(kind("a.MD"), Ok(Kind::Markdown));
         assert_eq!(kind("a.PNG"), Ok(Kind::Picture));
+        assert_eq!(kind("a.mmd"), Ok(Kind::Diagram));
         assert_eq!(kind("a.svg"), Err("can't show .svg files yet".to_owned()));
         assert_eq!(
             kind("a"),

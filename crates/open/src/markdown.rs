@@ -269,14 +269,14 @@ mod tests {
             let [block] = blocks.as_slice() else {
                 panic!("one block, not {blocks:?}");
             };
-            let Content::Code { language, lines } = &block.content else {
+            let Content::Code(code) = &block.content else {
                 panic!("code, not {block:?}");
             };
 
             assert_eq!(block.lead, [Lead::Space(CODE_INDENT)]);
-            assert_eq!(lines.len(), 2);
+            assert_eq!(code.source.lines().count(), 2);
 
-            language.clone()
+            code.language.clone()
         };
 
         assert_eq!(language_of("```rust,ignore\na\nb\n```"), "rust");
@@ -291,13 +291,13 @@ mod tests {
         let large = "a\n".repeat(CODE_COLORED_MAX / 2);
         let blocks = blocks(&format!("{small}\n```none\n{large}```\n{small}"));
 
-        let spans_in = |block: &Block| match &block.content {
-            Content::Code { lines, .. } => lines[0].len(),
+        let is_plain = |block: &Block| match &block.content {
+            Content::Code(code) => code.colored.get().is_some(),
             _ => panic!("code, not {block:?}"),
         };
 
-        assert!(spans_in(&blocks[0]) > 1);
-        assert_eq!(spans_in(&blocks[2]), 1);
+        assert!(!is_plain(&blocks[0]));
+        assert!(is_plain(&blocks[2]));
     }
 
     #[test]
