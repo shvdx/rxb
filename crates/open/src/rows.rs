@@ -1,37 +1,26 @@
-use std::{borrow::Cow, collections::HashMap, iter, ops::Range, slice, sync::Arc};
+use std::{borrow::Cow, collections::HashMap, iter, ops::Range, sync::Arc};
 
-use pulldown_cmark::HeadingLevel;
-use ratatui::{
-    style::{Style, Stylize},
-    text::{Line, Span},
-};
+use ratatui::text::{Line, Span};
 
 use crate::{
+    diagram::layout::shown_diagram,
     folds::Folds,
-    img::{
-        album::Album,
-        kitty::Cells,
-        picture::Room,
-        shelf::{diagram_parts, in_frame, shelf_parts, strip_parts},
-    },
+    img::{album::Album, kitty::Cells, picture::Room},
     link::{LinkCells, Target},
     markdown::{
-        code,
-        frame::{Edge, Frame},
-        inline::{MUTED, Text},
-        laid::{Laid, laid},
+        frame::Frame,
+        inline::MUTED,
+        laid::Laid,
+        parts::{code_parts, content_parts, plain_code},
         table::spans_cols,
     },
-    page::{Block, CODE_INDENT, Code, Content, DIAGRAM_LANGUAGE, Lead},
+    page::{Block, CODE_INDENT, Content, DIAGRAM_LANGUAGE, Lead},
 };
 
 const BAR: &str = "▎ ";
 const OPEN: &str = "▼ ";
 const CLOSED: &str = "▶ ";
 const FOLD_COLS: usize = 2;
-
-const DIAGRAM_COLS_MIN: usize = 20;
-const DIAGRAM_FRAME_ROWS: usize = 2;
 const CODE_COLS_MIN: usize = 10;
 
 #[derive(Debug, Default)]
@@ -317,197 +306,6 @@ fn with_lead(leads: &[Lead], is_first: bool, line: Line<'static>) -> Line<'stati
     Line::from(spans)
 }
 
-fn content_parts(
-    content: &Content,
-    strip_start: usize,
-    room: Room,
-    album: &mut Album,
-) -> Vec<Part> {
-    let cols = room.cols;
-
-    match content {
-        Content::Heading { level, text } => heading(*level, text, room, album),
-        Content::Paragraph(text) | Content::Summary { text, .. } => text_parts(text, room, album),
-        Content::Table(table) => table
-            .parts(room, album)
-            .unwrap_or_else(|| source_parts(&table.source, cols)),
-        Content::Facts(facts) => facts
-            .parts(room, album)
-            .unwrap_or_else(|| source_parts(&facts.source, cols)),
-        Content::Pictures(pictures) => shelf_parts(pictures, room, album),
-        Content::Strip(pictures) => strip_parts(pictures, strip_start, room, album),
-        Content::Rule => vec![rule(cols, theme::rule())],
-        Content::Source(source) => source_parts(source, cols),
-        Content::Code(_) | Content::Diagram(_) => unreachable!("these have a frame"),
-    }
-}
-
-fn shown_diagram(
-    source: &str,
-    block: usize,
-    strip_start: usize,
-    room: Room,
-    album: &Album,
-) -> Result<Vec<Part>, Option<Span<'static>>> {
-    if !album.is_on || room.cols < DIAGRAM_COLS_MIN {
-        return Err(None);
-    }
-
-    let inner = Room {
-        rows: room.rows.saturating_sub(DIAGRAM_FRAME_ROWS).max(1),
-        ..in_frame(room)
-    };
-
-    match album.show_diagram(block, inner) {
-        Some(Ok(shown)) => Ok(diagram_parts(shown, strip_start, room)),
-        Some(Err(reason)) => {
-            let reason = format!("can't draw this diagram, {reason}");
-            let reason = text::printable(&reason, 0).into_owned();
-
-            Err(Some(Span::raw(reason).red()))
-        }
-        None => Ok(source
-            .lines()
-            .chain([""])
-            .map(|_| Part::default())
-            .collect()),
-    }
-}
-
-fn text_parts(text: &Text, room: Room, album: &mut Album) -> Vec<Part> {
-    if text.pictures.is_empty() {
-        return wrap_laid(&laid(text, room, album), room.cols);
-    }
-
-    let mut out = Vec::new();
-    let mut start = 0;
-
-    let add_text = |out: &mut Vec<Part>, album: &mut Album, range| {
-        let text = text.part(range);
-
-        if !text.spans.is_empty() {
-            out.extend(wrap_laid(&laid(&text, room, album), room.cols));
-        }
-    };
-
-    for (at, picture) in &text.pictures {
-        if album.is_tall(picture, room) {
-            add_text(&mut out, album, start..*at);
-            out.extend(shelf_parts(slice::from_ref(picture), room, album));
-
-            start = at + 1;
-        }
-    }
-
-    add_text(&mut out, album, start..text.spans.len());
-
-    out
-}
-
-fn heading(level: HeadingLevel, text: &Text, room: Room, album: &mut Album) -> Vec<Part> {
-    let style = match level {
-        HeadingLevel::H1 | HeadingLevel::H2 => Style::new().bold().magenta(),
-        HeadingLevel::H3 => Style::new().bold().blue(),
-        HeadingLevel::H4 => Style::new().bold(),
-        HeadingLevel::H5 | HeadingLevel::H6 => theme::muted().bold(),
-    };
-
-    let spans = text.spans.iter().map(|span| {
-        let own = Style {
-            fg: None,
-            ..span.style
-        };
-
-        Span::styled(span.content.clone(), style.patch(own))
-    });
-
-    let text = Text {
-        spans: spans.collect(),
-        ..text.clone()
-    };
-    let mut parts = text_parts(&text, room, album);
-
-    match level {
-        HeadingLevel::H1 => parts.push(rule(room.cols, theme::muted())),
-        HeadingLevel::H2 => parts.push(rule(room.cols, theme::rule())),
-        _ => {}
-    }
-
-    parts
-}
-
-fn code_parts(code: &Code, cols: usize, has_frame: bool) -> Vec<Part> {
-    match code.colored.get() {
-        Some(lines) => code_lines(&code.language, lines, cols, has_frame),
-        None => plain_code(&code.language, &code.source, cols, has_frame),
-    }
-}
-
-fn plain_code(language: &str, source: &str, cols: usize, has_frame: bool) -> Vec<Part> {
-    code_lines(language, &code::painted("", source), cols, has_frame)
-}
-
-fn code_lines(
-    language: &str,
-    lines: &[Vec<Span<'static>>],
-    cols: usize,
-    has_frame: bool,
-) -> Vec<Part> {
-    let text_cols = if has_frame { cols - CODE_INDENT } else { cols };
-    let label = Span::styled(text::clip(language, text_cols).to_owned(), theme::muted());
-
-    let code = lines.iter().flat_map(|line| {
-        let source: String = line.iter().map(|span| span.content.as_ref()).collect();
-
-        cut(&line[..].into(), &source, &text::breaks(&source, text_cols))
-    });
-
-    if !has_frame {
-        let label = (!language.is_empty()).then(|| Part::new_line(label.into()));
-
-        return label.into_iter().chain(code).collect();
-    }
-
-    let framed = |edge, part| Part {
-        frame: Some(Frame {
-            edge,
-            at: 0,
-            cols: cols + CODE_INDENT,
-        }),
-        ..part
-    };
-
-    let top = if language.is_empty() {
-        Line::default()
-    } else {
-        label.into()
-    };
-    let mut parts = vec![framed(Edge::Top, Part::new_line(top))];
-
-    parts.extend(code.map(|part| framed(Edge::Side, part)));
-    parts.push(framed(Edge::Bottom, Part::default()));
-
-    parts
-}
-
-fn rule(cols: usize, style: Style) -> Part {
-    let line = Span::styled("─".repeat(cols), style);
-
-    Part::new_line(Line::from(line))
-}
-
-fn source_parts(source: &str, cols: usize) -> Vec<Part> {
-    source
-        .split('\n')
-        .flat_map(|line| {
-            let line = text::printable(line, 0).into_owned();
-            let breaks = text::breaks(&line, cols);
-
-            cut(&[Span::raw(line.clone())][..].into(), &line, &breaks)
-        })
-        .collect()
-}
-
 pub fn wrap(spans: &[Span<'static>], cols: usize) -> Vec<Part> {
     wrap_laid(&spans.into(), cols)
 }
@@ -565,7 +363,7 @@ fn word_rows(text: &str, cols: usize) -> Vec<Range<usize>> {
     out
 }
 
-fn cut(laid: &Laid, text: &str, rows: &[Range<usize>]) -> Vec<Part> {
+pub fn cut(laid: &Laid, text: &str, rows: &[Range<usize>]) -> Vec<Part> {
     let mut spans = laid.spans.iter().enumerate().peekable();
     let mut span_start = 0;
     let mut joint = Joint::NewLine;
@@ -707,7 +505,7 @@ mod tests {
     use ratatui::style::Stylize;
 
     use super::*;
-    use crate::{diagram::Pen, load::measure, markdown::blocks};
+    use crate::{img::decode::measure, markdown::blocks};
 
     fn shown(source: &str, cols: usize) -> Vec<String> {
         text_rows(&blocks(source), cols)
@@ -784,103 +582,6 @@ mod tests {
         ];
 
         assert_eq!(shown(source, 8), expected);
-    }
-
-    #[test]
-    fn code_wraps_under_its_language() {
-        assert_eq!(
-            shown("- a\n\n  ```sh\n  ls -la b\n\n  c\n  ```\n\nend", 10),
-            [
-                "• a",
-                "  ",
-                "    sh",
-                "    ls -la",
-                "     b",
-                "    ",
-                "    c",
-                "",
-                "end"
-            ]
-        );
-    }
-
-    #[test]
-    fn code_has_a_frame_where_there_is_room() {
-        let rows = text_rows(&blocks("> ```sh\n> echo 12345678\n> ```\n\nend"), 16);
-        let found: Vec<(String, Option<Edge>)> = rows
-            .iter()
-            .map(|row| (row.line.to_string(), row.frame.map(|frame| frame.edge)))
-            .collect();
-
-        let expected = [
-            ("▎   sh", Some(Edge::Top)),
-            ("▎   echo 12345", Some(Edge::Side)),
-            ("▎   678", Some(Edge::Side)),
-            ("▎   ", Some(Edge::Bottom)),
-            ("", None),
-            ("end", None),
-        ];
-        let expected = expected.map(|(line, edge)| (line.to_owned(), edge));
-
-        assert_eq!(found, expected);
-
-        let frame = rows[0].frame.expect("a frame");
-        assert_eq!((frame.at, frame.cols), (2, 14));
-        assert_eq!(rows[2].joint, Joint::None);
-
-        let narrow = text_rows(&blocks("```sh\nls\n```"), 11);
-        assert!(narrow.iter().all(|row| row.frame.is_none()));
-    }
-
-    #[test]
-    fn diagrams_are_code_where_pictures_are_not_shown() {
-        let expected = ["  mermaid", "  pie", "  \"a\": 1", "  "];
-
-        assert_eq!(shown("```mermaid\npie\n\"a\": 1\n```", 40), expected);
-    }
-
-    #[test]
-    fn a_broken_diagram_has_its_reason_above_its_code() {
-        let blocks = blocks("```Mermaid\npie\n x y\n```");
-        let mut album = Album::new(true);
-        album.keep_diagram(0, Err("line 2: nothing".to_owned()));
-        let room = Room {
-            cols: 80,
-            wide_cols: 80,
-            rows: 40,
-            cell_ratio: 0.5,
-        };
-
-        let rows = all_rows(&blocks, room, &mut album);
-        let lines: Vec<String> = rows.iter().map(|row| row.line.to_string()).collect();
-
-        assert_eq!(lines[0], "  can't draw this diagram, line 2: nothing");
-        assert_eq!(lines[1..], ["  mermaid", "  pie", "   x y", "  "]);
-    }
-
-    #[test]
-    fn a_wide_diagram_uses_the_pane_but_never_hides_a_bar() {
-        let diagram = "```mermaid\nflowchart LR\nA --> B --> C --> D --> E\n```";
-        let drawn = Pen::new(theme::tints()).draw("flowchart LR\nA --> B --> C --> D --> E");
-        let mut album = Album::new(true);
-        album.keep_diagram(0, drawn);
-        let room = Room {
-            cols: 40,
-            wide_cols: 150,
-            rows: 40,
-            cell_ratio: 0.5,
-        };
-        let mut first = |source: &str| all_rows(&blocks(source), room, &mut album);
-
-        let alone = first(diagram).swap_remove(1);
-        assert_eq!(alone.wide, Some(alone.line.width()));
-        assert!(alone.line.width() > 40);
-        assert_eq!(alone.lead, 0);
-
-        let quoted = first(&format!("> {}", diagram.replace('\n', "\n> "))).swap_remove(1);
-        assert_eq!(quoted.wide, None);
-        assert_eq!(quoted.line.width(), 40);
-        assert!(quoted.line.to_string().starts_with(BAR));
     }
 
     #[test]

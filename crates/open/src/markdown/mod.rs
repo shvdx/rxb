@@ -14,6 +14,7 @@ pub mod inline;
 pub mod laid;
 mod letters;
 mod notes;
+pub mod parts;
 pub mod table;
 
 use crate::{

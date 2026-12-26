@@ -8,9 +8,7 @@ use crate::{
     view::TEXT_COLS_MAX,
 };
 
-const PX_PER_COL: u32 = 8;
-const SHRINK_MIN: f64 = 0.8;
-const CELLS_SHRINK_MIN: f64 = 0.5;
+pub const PX_PER_COL: u32 = 8;
 const SECOND_ROW_MIN: f64 = 1.5;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -164,38 +162,6 @@ impl Room {
 
         (cells(cols, cols_max), cells(rows, rows_max))
     }
-
-    pub fn fit_diagram(self, (width, height): (u32, u32)) -> Option<(u16, u16)> {
-        let cols = f64::from(width) / f64::from(PX_PER_COL);
-        let rows = cols * f64::from(height) / f64::from(width) * self.cell_ratio;
-
-        if cols.max(rows) * CELLS_SHRINK_MIN > SIDE_CELLS_MAX as f64 {
-            return None;
-        }
-
-        let room_cols = if cols <= self.cols as f64 {
-            self.cols
-        } else {
-            self.wide_cols
-        };
-
-        let shrink = (room_cols as f64 / cols)
-            .min(self.rows as f64 / rows)
-            .clamp(SHRINK_MIN, 1.0);
-
-        let wish = if shrink < 1.0 {
-            (cols * shrink).floor() as u32 * PX_PER_COL
-        } else {
-            width
-        };
-        let room = Room {
-            cols: SIDE_CELLS_MAX,
-            rows: SIDE_CELLS_MAX,
-            ..self
-        };
-
-        Some(room.fit((width, height), Some(Width::Pixels(wish))))
-    }
 }
 
 pub fn address_of(source: &str) -> Address {
@@ -287,23 +253,6 @@ mod tests {
             cell_ratio: 0.5,
         };
         assert_eq!(large.fit((90_000, 90_000), None), (297, 149));
-    }
-
-    #[test]
-    fn diagrams_fit_the_pane_as_long_as_they_stay_readable() {
-        assert_eq!(ROOM.fit_diagram((400, 160)), Some((50, 10)));
-        assert_eq!(ROOM.fit_diagram((1200, 400)), Some((150, 25)));
-
-        assert_eq!(ROOM.fit_diagram((2000, 400)), Some((200, 20)));
-        assert_eq!(ROOM.fit_diagram((1600, 800)), Some((160, 40)));
-        assert_eq!(ROOM.fit_diagram((1600, 1700)), Some((160, 85)));
-
-        assert_eq!(ROOM.fit_diagram((800, 2000)), Some((80, 100)));
-        assert_eq!(ROOM.fit_diagram((2200, 400)), Some((220, 20)));
-        assert_eq!(ROOM.fit_diagram((4000, 1600)), Some((297, 59)));
-
-        assert_eq!(ROOM.fit_diagram((5000, 100)), None);
-        assert_eq!(ROOM.fit_diagram((100, 10_000)), None);
     }
 
     #[test]

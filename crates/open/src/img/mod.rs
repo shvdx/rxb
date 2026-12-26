@@ -1,7 +1,8 @@
 pub mod album;
+pub mod decode;
 pub mod kitty;
 pub mod picture;
 pub mod shelf;
-pub mod shrink;
+mod shrink;
 pub mod svg;
-pub mod web;
+mod web;

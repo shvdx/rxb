@@ -96,8 +96,8 @@ impl Laid<'_> {
 #[cfg(test)]
 mod tests {
     use crate::{
+        img::decode::measure,
         img::{album::Album, picture::Room},
-        load::measure,
         markdown::blocks,
         rows::{Row, all_rows},
     };

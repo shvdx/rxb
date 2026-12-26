@@ -98,58 +98,7 @@ pub fn strip_parts(pictures: &[Picture], start: usize, room: Room, album: &mut A
     moved_parts(&shelf, &spots, strip, &place, room.cols)
 }
 
-pub fn diagram_parts(shown: Shown, start: usize, room: Room) -> Vec<Part> {
-    let shelf = [Framed {
-        lines: vec![Line::default(); shown.rows.into()],
-        shown: Some(shown),
-        cols: shown.cols.into(),
-        link: None,
-    }];
-
-    let spots = spots_of(&shelf);
-    let cols = spots[0].end;
-
-    if cols <= room.cols {
-        return in_borders(&shelf, 0..1);
-    }
-
-    let room_cols = room.wide_cols;
-
-    if cols <= room_cols {
-        return wide(in_borders(&shelf, 0..1), cols);
-    }
-
-    let start_max = cols - room_cols;
-    let start = start.min(start_max);
-    let step = room_cols / 2;
-
-    let strip = Strip {
-        start,
-        start_max,
-
-        previous: start.saturating_sub(step),
-        next: (start + step).min(start_max),
-    };
-
-    let seen = format!("{}%", (start + room_cols) * 100 / cols);
-    let parts = moved_parts(&shelf, &spots, strip, &seen, room_cols);
-
-    if room_cols > room.cols {
-        return wide(parts, room_cols);
-    }
-
-    parts
-}
-
-fn wide(mut parts: Vec<Part>, cols: usize) -> Vec<Part> {
-    for part in &mut parts {
-        part.wide = Some(cols);
-    }
-
-    parts
-}
-
-fn moved_parts(
+pub fn moved_parts(
     shelf: &[Framed],
     spots: &[Range<usize>],
     strip: Strip,
@@ -195,7 +144,7 @@ fn moved_parts(
     parts
 }
 
-fn spots_of(shelf: &[Framed]) -> Vec<Range<usize>> {
+pub fn spots_of(shelf: &[Framed]) -> Vec<Range<usize>> {
     let mut start = 0;
 
     shelf
@@ -209,7 +158,7 @@ fn spots_of(shelf: &[Framed]) -> Vec<Range<usize>> {
         .collect()
 }
 
-fn in_borders(shelf: &[Framed], seen: Range<usize>) -> Vec<Part> {
+pub fn in_borders(shelf: &[Framed], seen: Range<usize>) -> Vec<Part> {
     let height = shelf
         .iter()
         .map(|framed| framed.lines.len())
@@ -301,11 +250,11 @@ fn cut_cols(line: &Line, shown: &Range<usize>) -> Line<'static> {
     Line::from(spans)
 }
 
-struct Framed {
-    lines: Vec<Line<'static>>,
-    shown: Option<Shown>,
-    cols: usize,
-    link: Option<Arc<Target>>,
+pub struct Framed {
+    pub lines: Vec<Line<'static>>,
+    pub shown: Option<Shown>,
+    pub cols: usize,
+    pub link: Option<Arc<Target>>,
 }
 
 impl Framed {
@@ -524,35 +473,6 @@ mod tests {
         assert_eq!(parts[0].line.to_string(), "╭───────┬───────╮");
         assert_eq!(below(&parts), ["│ p0    │ p1    │", "╰───────┴───────╯"]);
         assert!(parts.iter().all(|part| part.strip.is_none()));
-    }
-
-    #[test]
-    fn a_wide_diagram_moves_by_half_the_room() {
-        let shown = |cols| Shown {
-            id: 1,
-            cols,
-            rows: 2,
-        };
-
-        let whole = diagram_parts(shown(13), 5, ROOM);
-        assert_eq!(whole.len(), 4);
-        assert!(whole.iter().all(|part| part.strip.is_none()));
-
-        for (start, line, edge) in [
-            (0, "  56% ›", "╭────────────────"),
-            (8, "‹ 83% ›", "─────────────────"),
-            (99, "‹ 100%  ", "────────────────╮"),
-        ] {
-            let parts = diagram_parts(shown(26), start, ROOM);
-            let strip = parts[0].strip.expect("a strip");
-
-            assert_eq!(parts[0].line.to_string(), edge);
-            assert_eq!(parts[4].line.to_string(), line);
-            assert_eq!((strip.start, strip.start_max), (start.min(13), 13));
-
-            assert_eq!(strip.previous, strip.start.saturating_sub(8));
-            assert_eq!(strip.next, (strip.start + 8).min(13));
-        }
     }
 
     #[test]
