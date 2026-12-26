@@ -19,8 +19,8 @@ use crate::{
 };
 
 pub const BAR: &str = "▎ ";
-const OPEN: &str = "▼ ";
-const CLOSED: &str = "▶ ";
+pub const OPEN: &str = "▼ ";
+pub const CLOSED: &str = "▶ ";
 const FOLD_COLS: usize = 2;
 const CODE_COLS_MIN: usize = 10;
 
@@ -384,7 +384,7 @@ pub fn wrap_laid(laid: &Laid, cols: usize) -> Vec<Part> {
     cut(laid, &text, &word_rows(&text, cols))
 }
 
-fn word_rows(text: &str, cols: usize) -> Vec<Range<usize>> {
+pub fn word_rows(text: &str, cols: usize) -> Vec<Range<usize>> {
     assert!(cols > 0);
 
     let mut out = Vec::new();

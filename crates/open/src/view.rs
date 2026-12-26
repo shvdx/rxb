@@ -19,29 +19,30 @@ use ratatui::{
 };
 
 use crate::{
-    Document,
+    Contents, Document,
     border::{Labels, border},
-    browser,
     find::Find,
     folds::Folds,
-    help::draw_help,
+    help::{PAGE_KEYS, draw_help, help_key},
     img::album::{Album, can_show_pictures},
     link::{Target, cols_of, draw_address, file_in, target_of},
     markdown::frame::{COPIED, COPY, draw_frame, is_on_button},
     notices::Notices,
     outline::Outline,
+    page::Block,
     rows::{Place, Row},
-    screen::Go,
+    screen::{Go, Opened, Screen},
     select::{Selection, Spot},
     sheet::Sheet,
 };
 
 const JUMPS_MAX: usize = 100;
 
-const WHEEL_ROWS: usize = 1;
+pub const WHEEL_ROWS: usize = 1;
 const DRAG_SCROLL: Duration = Duration::from_millis(50);
 
-const PANE_MARGIN: Margin = Margin::new(2, 1);
+pub const NOTHING: &str = "this file has no text to show";
+pub const PANE_MARGIN: Margin = Margin::new(2, 1);
 pub const TEXT_COLS_MAX: u16 = 100;
 
 const HINTS: &[&str] = &["j/k", "^d/^u", "gg/G", "/ find", "? help", "q quit"];
@@ -76,10 +77,10 @@ pub struct View {
     file: PathBuf,
     name: String,
     is_alone: bool,
-    pub sheet: Sheet,
+    sheet: Sheet,
     outline: Outline,
 
-    pub area: Rect,
+    area: Rect,
     pane: Rect,
     column: Rect,
     pending_g: bool,
@@ -87,10 +88,10 @@ pub struct View {
     find: Find,
     before: Option<Before>,
     jumps: Vec<Place>,
-    is_first: bool,
+    pub is_first: bool,
 
     help: Option<usize>,
-    pub notices: Notices,
+    notices: Notices,
 
     press: Option<Press>,
     selection: Option<Selection>,
@@ -111,13 +112,7 @@ struct Before {
 }
 
 impl View {
-    pub fn of(document: Document) -> View {
-        let Document {
-            file,
-            blocks,
-            is_alone,
-        } = document;
-
+    pub fn of(file: PathBuf, blocks: Vec<Block>, is_alone: bool) -> View {
         let name = file.file_name().unwrap_or(file.as_os_str());
         let name = text::printable(&name.to_string_lossy(), 0).into_owned();
         let folder = file.parent().unwrap_or(Path::new(""));
@@ -156,46 +151,6 @@ impl View {
             press: None,
             selection: None,
         }
-    }
-
-    pub fn resized(&mut self, cols: u16, rows: u16) {
-        self.area = Rect::new(0, 0, cols, rows);
-        self.sheet.measure_cells();
-
-        self.press = None;
-        self.selection = None;
-    }
-
-    pub fn update(&mut self, out: &mut impl Write) -> io::Result<()> {
-        self.sheet.take_done();
-        self.lay_out(self.area);
-
-        self.sheet.load(out)
-    }
-
-    pub fn draw(&mut self, frame: &mut Frame) {
-        let area = frame.area();
-        let column = self.lay_out(area);
-
-        let cols = area.width.into();
-        frame.render_widget(border(self.labels(cols), cols), area);
-
-        if self.sheet.rows.is_empty() {
-            let note = Line::styled("this file has no text to show", theme::muted());
-            frame.render_widget(note, column);
-        }
-
-        self.outline.draw(frame.buffer_mut());
-        self.draw_text(frame.buffer_mut(), column);
-        self.draw_selection(frame.buffer_mut(), column);
-
-        let covered = match &mut self.help {
-            Some(top) => draw_help(frame, top),
-            None => Rect::default(),
-        };
-
-        self.draw_pictures(frame.buffer_mut(), column, covered);
-        self.draw_links(frame.buffer_mut(), column, covered);
     }
 
     fn draw_links(&self, buffer: &mut Buffer, column: Rect, covered: Rect) {
@@ -348,24 +303,6 @@ impl View {
         (seen * 100).checked_div(count).unwrap_or(100)
     }
 
-    pub fn handle(&mut self, event: Event) -> Go {
-        match self.on_event(event) {
-            After::Nothing => Go::Nowhere,
-            After::Copy(block) => {
-                self.copy(block);
-                Go::Nowhere
-            }
-            After::CopySelected => {
-                self.copy_selected();
-                Go::Nowhere
-            }
-            After::Follow(target) => self.follow(&target),
-            After::Back => Go::Back,
-            After::Reload => self.reload(),
-            After::Quit => Go::Quit,
-        }
-    }
-
     fn copy(&mut self, block: usize) {
         let code = self.sheet.code_in(block);
         let what = lines_in(code);
@@ -408,13 +345,6 @@ impl View {
         Go::Nowhere
     }
 
-    pub fn browse(&mut self, address: &str) {
-        self.notices.say(match browser::open(address) {
-            Ok(()) => format!("opened {address}").green(),
-            Err(err) => format!("can't open {address}: {err}").red(),
-        });
-    }
-
     fn go_to_file(&mut self, file: &Path, heading: Option<&str>) -> Go {
         let document = match Document::open(file) {
             Ok(document) => document,
@@ -427,18 +357,16 @@ impl View {
             }
         };
 
-        let mut view = View::of(document);
-        view.is_first = false;
+        let mut opened = Opened::new(document);
+        opened.arrive(false, self.area);
 
-        view.resized(self.area.width, self.area.height);
-        view.lay_out(view.area);
-
-        if let Some(heading) = heading {
+        if let (Opened::Page(view), Some(heading)) = (&mut opened, heading) {
+            view.lay_out(view.area);
             view.jump_to(heading);
             view.jumps.clear();
         }
 
-        Go::To(Box::new(view))
+        Go::To(opened)
     }
 
     fn reload(&mut self) -> Go {
@@ -450,19 +378,30 @@ impl View {
             }
         };
 
-        let mut view = View::of(document);
+        let mut opened = match document.contents {
+            Contents::Page { blocks, is_alone } => {
+                let view = self.followed(View::of(document.file, blocks, is_alone));
+
+                Opened::Page(Box::new(view))
+            }
+            Contents::Json(_) => Opened::new(document),
+        };
+
+        opened.arrive(self.is_first, self.area);
+        opened.screen().notices().say("reloaded".green());
+
+        Go::Again(opened)
+    }
+
+    fn followed(&mut self, mut view: View) -> View {
         let moves = view.sheet.follow(&self.sheet);
         let jumps = self.jumps.iter();
 
-        view.is_first = self.is_first;
         view.jumps = jumps.map(|place| place.moved(&moves)).collect();
         view.find = mem::take(&mut self.find);
         view.outline.keep_wish(&self.outline);
 
-        view.resized(self.area.width, self.area.height);
-        view.notices.say("reloaded".green());
-
-        Go::Again(Box::new(view))
+        view
     }
 
     fn jump_to(&mut self, name: &str) {
@@ -583,13 +522,11 @@ impl View {
     fn help_key(&mut self, key: KeyEvent, top: usize) -> After {
         let is_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
 
-        match key.code {
-            KeyCode::Char('c') if is_ctrl => return After::Quit,
-            KeyCode::Char('j') | KeyCode::Down => self.help = Some(top + 1),
-            KeyCode::Char('k') | KeyCode::Up => self.help = Some(top.saturating_sub(1)),
-            KeyCode::Char('?' | 'q') | KeyCode::Esc => self.help = None,
-            _ => {}
+        if is_ctrl && key.code == KeyCode::Char('c') {
+            return After::Quit;
         }
+
+        self.help = help_key(key, top);
 
         After::Nothing
     }
@@ -802,7 +739,7 @@ impl View {
         Some(Spot::at(rows, index, col))
     }
 
-    pub fn drag_wait(&self) -> Duration {
+    fn drag_wait(&self) -> Duration {
         let press = self.press.as_ref();
         let outside = press.filter(|press| self.scroll_of(press.pointer).is_some());
 
@@ -823,7 +760,7 @@ impl View {
         }
     }
 
-    pub fn scroll_drag(&mut self) -> bool {
+    fn scroll_drag(&mut self) -> bool {
         if self.drag_wait() > Duration::ZERO {
             return false;
         }
@@ -911,6 +848,92 @@ impl View {
     }
 }
 
+impl Screen for View {
+    fn area(&self) -> Rect {
+        self.area
+    }
+
+    fn resized(&mut self, cols: u16, rows: u16) {
+        self.area = Rect::new(0, 0, cols, rows);
+        self.sheet.measure_cells();
+
+        self.press = None;
+        self.selection = None;
+    }
+
+    fn update(&mut self, mut out: &mut dyn Write) -> io::Result<()> {
+        self.sheet.take_done();
+        self.lay_out(self.area);
+
+        self.sheet.load(&mut out)
+    }
+
+    fn draw(&mut self, frame: &mut Frame) {
+        let area = frame.area();
+        let column = self.lay_out(area);
+
+        let cols = area.width.into();
+        frame.render_widget(border(self.labels(cols), cols), area);
+
+        if self.sheet.rows.is_empty() {
+            let note = Line::styled(NOTHING, theme::muted());
+            frame.render_widget(note, column);
+        }
+
+        self.outline.draw(frame.buffer_mut());
+        self.draw_text(frame.buffer_mut(), column);
+        self.draw_selection(frame.buffer_mut(), column);
+
+        let covered = match &mut self.help {
+            Some(top) => draw_help(frame, PAGE_KEYS, top),
+            None => Rect::default(),
+        };
+
+        self.draw_pictures(frame.buffer_mut(), column, covered);
+        self.draw_links(frame.buffer_mut(), column, covered);
+    }
+
+    fn handle(&mut self, event: Event) -> Go {
+        match self.on_event(event) {
+            After::Nothing => Go::Nowhere,
+            After::Copy(block) => {
+                self.copy(block);
+                Go::Nowhere
+            }
+            After::CopySelected => {
+                self.copy_selected();
+                Go::Nowhere
+            }
+            After::Follow(target) => self.follow(&target),
+            After::Back => Go::Back,
+            After::Reload => self.reload(),
+            After::Quit => Go::Quit,
+        }
+    }
+
+    fn wait(&self) -> Duration {
+        self.sheet
+            .wait()
+            .min(self.notices.time_left())
+            .min(self.drag_wait())
+    }
+
+    fn take_news(&mut self) -> bool {
+        let has_news = self.sheet.take_done() || self.sheet.album.is_behind();
+        let has_news = self.notices.drop_old() || has_news;
+
+        self.scroll_drag() || has_news
+    }
+
+    fn notices(&mut self) -> &mut Notices {
+        &mut self.notices
+    }
+
+    fn leave(&mut self, mut out: &mut dyn Write) -> io::Result<()> {
+        self.sheet.leave(&mut out)
+    }
+}
+
 fn lines_in(text: &str) -> String {
     let count = text.split('\n').count();
 
@@ -924,7 +947,7 @@ mod tests {
     use ratatui::{Terminal, backend::TestBackend, text::Span};
 
     use super::*;
-    use crate::{markdown::blocks, page::Block};
+    use crate::markdown::blocks;
 
     fn view_of(name: &str, sheet: Sheet, is_alone: bool) -> View {
         View::new(name, sheet, Outline::new(&[]), is_alone)
@@ -1519,7 +1542,10 @@ mod tests {
         let section = "<details><summary>one</summary>\n\napple\n\n</details>\n\n";
         write(&format!("top\n\n{section}# two\n\n{ends}"));
 
-        let mut view = View::of(Document::open(&file).expect("a document"));
+        let document = Document::open(&file).expect("a document");
+        let Opened::Page(mut view) = Opened::new(document) else {
+            panic!("a page");
+        };
         draw(&mut view, 40, 12);
         click_on(&mut view, "one");
         press(&mut view, "]/end");
@@ -1528,7 +1554,7 @@ mod tests {
         assert!(before.contains("two") && !before.contains("apple"));
 
         write(&format!("new\n\ntop\n\nnew\n\n{section}# two\n\n{ends}"));
-        let Go::Again(mut again) = view.reload() else {
+        let Go::Again(Opened::Page(mut again)) = view.reload() else {
             panic!("a new view");
         };
 
@@ -1560,7 +1586,7 @@ mod tests {
         view.area = Rect::new(0, 0, 60, 20);
 
         let target = |source: &str| crate::link::target_of(source).expect("a link");
-        let Go::To(mut other) = view.follow(&target("b.md#second")) else {
+        let Go::To(Opened::Page(mut other)) = view.follow(&target("b.md#second")) else {
             panic!("another file");
         };
 

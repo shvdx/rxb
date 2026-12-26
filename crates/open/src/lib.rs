@@ -15,6 +15,7 @@ mod find;
 mod folds;
 mod help;
 mod img;
+mod json;
 mod lines;
 mod link;
 mod load;
@@ -34,6 +35,7 @@ use img::{
     album::check_picture,
     picture::{Address, Picture},
 };
+use json::{mistake::page_of, tree::Tree};
 use page::{Block, Content};
 
 pub use lines::markdown_lines;
@@ -44,14 +46,19 @@ const FILE_SIZE_MAX: u64 = 16 * 1024 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Diagram,
+    Json,
     Markdown,
     Picture,
 }
 
 struct Document {
     file: PathBuf,
-    blocks: Vec<Block>,
-    is_alone: bool,
+    contents: Contents,
+}
+
+enum Contents {
+    Page { blocks: Vec<Block>, is_alone: bool },
+    Json(Tree),
 }
 
 pub fn run(file: &Path, side: Option<Side>) -> io::Result<()> {
@@ -99,21 +106,42 @@ impl Document {
     fn open(file: &Path) -> io::Result<Document> {
         let kind = kind_of(file)?;
 
-        let blocks = match kind {
-            Kind::Diagram => vec![diagram_block(read(file)?)],
-            Kind::Markdown => markdown::blocks(&read(file)?),
+        let alone = |block| Contents::Page {
+            blocks: vec![block],
+            is_alone: true,
+        };
+
+        let contents = match kind {
+            Kind::Diagram => alone(diagram_block(read(file)?)),
+            Kind::Json => json_contents(&read(file)?),
+            Kind::Markdown => Contents::page(markdown::blocks(&read(file)?)),
             Kind::Picture => {
                 check_picture(file)?;
 
-                vec![picture_block(file)]
+                alone(picture_block(file))
             }
         };
 
         Ok(Document {
             file: file.to_owned(),
-            blocks,
-            is_alone: kind != Kind::Markdown,
+            contents,
         })
+    }
+}
+
+impl Contents {
+    fn page(blocks: Vec<Block>) -> Contents {
+        Contents::Page {
+            blocks,
+            is_alone: false,
+        }
+    }
+}
+
+fn json_contents(source: &str) -> Contents {
+    match Tree::read(source.to_owned()) {
+        Ok(tree) => Contents::Json(tree),
+        Err(mistake) => Contents::page(page_of(source, mistake)),
     }
 }
 
@@ -182,6 +210,7 @@ fn kind_of(file: &Path) -> io::Result<Kind> {
     let ending = ending.to_string_lossy().to_lowercase();
 
     match ending.as_str() {
+        "json" | "jsonc" | "jsonl" | "ndjson" => Ok(Kind::Json),
         "md" | "markdown" => Ok(Kind::Markdown),
         "mermaid" | "mmd" => Ok(Kind::Diagram),
         "gif" | "jpeg" | "jpg" | "png" | "svg" | "webp" => Ok(Kind::Picture),
@@ -229,6 +258,7 @@ mod tests {
         assert_eq!(kind("a.MD"), Ok(Kind::Markdown));
         assert_eq!(kind("a.PNG"), Ok(Kind::Picture));
         assert_eq!(kind("a.mmd"), Ok(Kind::Diagram));
+        assert_eq!(kind("a.jsonl"), Ok(Kind::Json));
         assert_eq!(kind("a.svg"), Ok(Kind::Picture));
         assert_eq!(kind("a.pdf"), Err("can't show .pdf files yet".to_owned()));
         assert_eq!(

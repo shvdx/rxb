@@ -1,7 +1,11 @@
-use std::{io, mem, panic, time::Instant};
+use std::{
+    io::{self, Write},
+    mem, panic,
+    time::{Duration, Instant},
+};
 
 use ratatui::{
-    DefaultTerminal, Terminal, TerminalOptions, Viewport,
+    DefaultTerminal, Frame, Terminal, TerminalOptions, Viewport,
     backend::CrosstermBackend,
     crossterm::{
         cursor::MoveTo,
@@ -14,11 +18,14 @@ use ratatui::{
         terminal::{BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate, size},
     },
     layout::Rect,
+    style::Stylize,
 };
 use theme::Events;
 
 use crate::{
-    Document,
+    Contents, Document, browser,
+    json::view::View as JsonView,
+    notices::Notices,
     sheet::{FRAME, REFRESH},
     view::View,
     workers::is_working,
@@ -30,15 +37,64 @@ const MOUSE_EVENTS: &str = "\x1b[?1002h\x1b[?1006h";
 
 pub enum Go {
     Nowhere,
-    To(Box<View>),
-    Again(Box<View>),
+    To(Opened),
+    Again(Opened),
     Browse(String),
     Back,
     Quit,
 }
 
+pub enum Opened {
+    Page(Box<View>),
+    Json(Box<JsonView>),
+}
+
+pub trait Screen {
+    fn area(&self) -> Rect;
+    fn resized(&mut self, cols: u16, rows: u16);
+
+    fn update(&mut self, out: &mut dyn Write) -> io::Result<()>;
+    fn draw(&mut self, frame: &mut Frame);
+    fn handle(&mut self, event: Event) -> Go;
+
+    fn wait(&self) -> Duration;
+    fn take_news(&mut self) -> bool;
+    fn notices(&mut self) -> &mut Notices;
+
+    fn leave(&mut self, out: &mut dyn Write) -> io::Result<()>;
+}
+
+impl Opened {
+    pub fn new(document: Document) -> Opened {
+        let Document { file, contents } = document;
+
+        match contents {
+            Contents::Page { blocks, is_alone } => {
+                Opened::Page(Box::new(View::of(file, blocks, is_alone)))
+            }
+            Contents::Json(tree) => Opened::Json(Box::new(JsonView::new(&file, tree))),
+        }
+    }
+
+    pub fn arrive(&mut self, is_first: bool, area: Rect) {
+        match self {
+            Opened::Page(view) => view.is_first = is_first,
+            Opened::Json(view) => view.is_first = is_first,
+        }
+
+        self.screen().resized(area.width, area.height);
+    }
+
+    pub fn screen(&mut self) -> &mut dyn Screen {
+        match self {
+            Opened::Page(view) => view.as_mut(),
+            Opened::Json(view) => view.as_mut(),
+        }
+    }
+}
+
 pub fn run(document: Document) -> io::Result<()> {
-    let mut view = View::of(document);
+    let mut opened = Opened::new(document);
 
     theme::watch_end();
     ratatui::try_init()?;
@@ -46,9 +102,9 @@ pub fn run(document: Document) -> io::Result<()> {
 
     let result = execute!(io::stdout(), Clear(ClearType::All), EnableBracketedPaste)
         .and_then(|()| take_mouse())
-        .and_then(|()| event_loop(&mut view));
+        .and_then(|()| event_loop(&mut opened));
 
-    let deleted = view.sheet.leave(&mut io::stdout());
+    let deleted = opened.screen().leave(&mut io::stdout());
     let released = let_go();
     let restored = ratatui::try_restore();
 
@@ -80,15 +136,17 @@ fn let_go_on_panic() {
     }));
 }
 
-fn event_loop(view: &mut View) -> io::Result<()> {
+fn event_loop(opened: &mut Opened) -> io::Result<()> {
     let mut events = Events::start()?;
 
     let (cols, rows) = size()?;
-    view.resized(cols, rows);
-    let mut terminal = empty_terminal(view.area)?;
-    let mut behind: Vec<View> = Vec::new();
+    opened.screen().resized(cols, rows);
+
+    let mut terminal = empty_terminal(opened.screen().area())?;
+    let mut behind: Vec<Opened> = Vec::new();
 
     while !theme::is_asked_to_end() {
+        let view = opened.screen();
         view.update(&mut io::stdout())?;
         draw_at_once(&mut terminal, view)?;
 
@@ -114,25 +172,26 @@ fn event_loop(view: &mut View) -> io::Result<()> {
         match go {
             Go::Nowhere => {}
             Go::To(next) => {
-                view.sheet.leave(&mut io::stdout())?;
+                view.leave(&mut io::stdout())?;
 
                 if behind.len() == BEHIND_MAX {
                     behind.remove(0);
                 }
 
-                behind.push(mem::replace(view, *next));
+                behind.push(mem::replace(opened, next));
             }
             Go::Again(next) => {
-                view.sheet.leave(&mut io::stdout())?;
-                *view = *next;
+                view.leave(&mut io::stdout())?;
+                *opened = next;
             }
-            Go::Browse(address) => view.browse(&address),
+            Go::Browse(address) => browse(&address, view.notices()),
             Go::Back => {
                 if let Some(mut previous) = behind.pop() {
-                    view.sheet.leave(&mut io::stdout())?;
+                    view.leave(&mut io::stdout())?;
 
-                    previous.resized(view.area.width, view.area.height);
-                    *view = previous;
+                    let area = view.area();
+                    previous.screen().resized(area.width, area.height);
+                    *opened = previous;
                 }
             }
             Go::Quit => break,
@@ -140,6 +199,13 @@ fn event_loop(view: &mut View) -> io::Result<()> {
     }
 
     events.settle()
+}
+
+fn browse(address: &str, notices: &mut Notices) {
+    notices.say(match browser::open(address) {
+        Ok(()) => format!("opened {address}").green(),
+        Err(err) => format!("can't open {address}: {err}").red(),
+    });
 }
 
 fn empty_terminal(area: Rect) -> io::Result<DefaultTerminal> {
@@ -153,25 +219,17 @@ fn empty_terminal(area: Rect) -> io::Result<DefaultTerminal> {
     )
 }
 
-fn next_event(events: &mut Events, view: &mut View) -> io::Result<Option<Event>> {
+fn next_event(events: &mut Events, view: &mut dyn Screen) -> io::Result<Option<Event>> {
     let drawn_in = theme::tints();
 
     while !theme::is_asked_to_end() {
-        let wait = view
-            .sheet
-            .wait()
-            .min(view.notices.time_left())
-            .min(view.drag_wait());
+        let wait = view.wait();
 
         if let Some(event) = events.next(wait)? {
             return Ok(Some(event));
         }
 
-        let has_news = view.sheet.take_done() || view.sheet.album.is_behind();
-        let has_news = view.notices.drop_old() || has_news;
-        let has_news = view.scroll_drag() || has_news;
-
-        if has_news || theme::tints() != drawn_in {
+        if view.take_news() || theme::tints() != drawn_in {
             break;
         }
 
@@ -183,7 +241,7 @@ fn next_event(events: &mut Events, view: &mut View) -> io::Result<Option<Event>>
     Ok(None)
 }
 
-fn draw_at_once(terminal: &mut DefaultTerminal, view: &mut View) -> io::Result<()> {
+fn draw_at_once(terminal: &mut DefaultTerminal, view: &mut dyn Screen) -> io::Result<()> {
     execute!(io::stdout(), BeginSynchronizedUpdate)?;
 
     let drawn = draw(terminal, view);
@@ -192,9 +250,9 @@ fn draw_at_once(terminal: &mut DefaultTerminal, view: &mut View) -> io::Result<(
     drawn.and(shown)
 }
 
-fn draw(terminal: &mut DefaultTerminal, view: &mut View) -> io::Result<()> {
-    if terminal.get_frame().area() != view.area {
-        *terminal = empty_terminal(view.area)?;
+fn draw(terminal: &mut DefaultTerminal, view: &mut dyn Screen) -> io::Result<()> {
+    if terminal.get_frame().area() != view.area() {
+        *terminal = empty_terminal(view.area())?;
     }
 
     terminal.draw(|frame| view.draw(frame)).map(|_| ())

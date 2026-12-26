@@ -1,12 +1,15 @@
 use ratatui::{
     Frame,
+    crossterm::event::{KeyCode, KeyEvent},
     layout::{Constraint, Margin, Rect},
     style::Stylize,
     text::{Line, Span},
     widgets::{Block as Border, BorderType, Clear, Paragraph},
 };
 
-const KEYS: &[(&str, &[(&str, &str)])] = &[
+pub type Keys = [(&'static str, &'static [(&'static str, &'static str)])];
+
+pub const PAGE_KEYS: &Keys = &[
     (
         "move",
         &[
@@ -50,8 +53,17 @@ const KEYS: &[(&str, &[(&str, &str)])] = &[
     ),
 ];
 
-pub fn draw_help(frame: &mut Frame, top: &mut usize) -> Rect {
-    let lines = lines();
+pub fn help_key(key: KeyEvent, top: usize) -> Option<usize> {
+    match key.code {
+        KeyCode::Char('j') | KeyCode::Down => Some(top + 1),
+        KeyCode::Char('k') | KeyCode::Up => Some(top.saturating_sub(1)),
+        KeyCode::Char('?' | 'q') | KeyCode::Esc => None,
+        _ => Some(top),
+    }
+}
+
+pub fn draw_help(frame: &mut Frame, keys: &Keys, top: &mut usize) -> Rect {
+    let lines = lines(keys);
     let widest = lines.iter().map(Line::width).max().unwrap_or(0);
 
     let popup = frame.area().inner(Margin::new(2, 1)).centered(
@@ -75,10 +87,10 @@ pub fn draw_help(frame: &mut Frame, top: &mut usize) -> Rect {
     popup
 }
 
-fn lines() -> Vec<Line<'static>> {
+fn lines(keys: &Keys) -> Vec<Line<'static>> {
     let mut out = Vec::new();
 
-    for (section, keys) in KEYS {
+    for (section, keys) in keys {
         if !out.is_empty() {
             out.push(Line::default());
         }
