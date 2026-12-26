@@ -1,7 +1,7 @@
 use ratatui::{
     buffer::Buffer,
     layout::{Position, Rect},
-    style::{Color, Style},
+    style::Style,
     text::Line,
 };
 
@@ -102,15 +102,12 @@ fn draw_edge(buffer: &mut Buffer, area: Rect, line_start: u16, [left, line, righ
 }
 
 fn draw_side(buffer: &mut Buffer, area: Rect) {
-    let raised = theme::tints().raised;
-
-    for x in area.left()..area.right() {
-        let cell = &mut buffer[(x, area.y)];
-
-        if x == area.left() || x + 1 == area.right() {
+    for x in [Some(area.left()), area.right().checked_sub(1)]
+        .into_iter()
+        .flatten()
+    {
+        if let Some(cell) = buffer.cell_mut((x, area.y)) {
             cell.set_symbol("│").set_style(theme::rule());
-        } else if cell.bg == Color::Reset {
-            cell.set_bg(raised);
         }
     }
 }
