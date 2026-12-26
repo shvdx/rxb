@@ -6,7 +6,7 @@ use ratatui::{
     widgets::{Block as Border, BorderType, Clear, Paragraph},
 };
 
-const KEYS: [(&str, &[(&str, &str)]); 3] = [
+const KEYS: [(&str, &[(&str, &str)]); 4] = [
     (
         "move",
         &[
@@ -26,6 +26,13 @@ const KEYS: [(&str, &[(&str, &str)]); 3] = [
             ("enter", "keep the search"),
             ("n / N", "next / previous match"),
             ("esc", "clear the search"),
+        ],
+    ),
+    (
+        "mouse",
+        &[
+            ("wheel", "scroll; sideways moves a strip"),
+            ("shift drag", "select text"),
         ],
     ),
     ("other", &[("?", "this help"), ("q", "quit")]),
@@ -65,7 +72,7 @@ fn lines() -> Vec<Line<'static>> {
         out.push(Line::from(format!(" {section}")).bold());
         out.extend(keys.iter().map(|(key, what)| {
             Line::from(vec![
-                Span::from(format!("   {key:<7}")).blue(),
+                Span::from(format!("   {key:<10}")).blue(),
                 Span::from(format!("  {what}")),
             ])
         }));

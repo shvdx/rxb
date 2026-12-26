@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     io::{self, Write},
-    mem,
+    mem, panic,
     time::{Duration, Instant},
 };
 
@@ -9,10 +9,11 @@ use ratatui::{
     DefaultTerminal, Frame,
     crossterm::{
         event::{
-            DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
-            KeyModifiers,
+            DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+            Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind,
         },
         execute,
+        style::Print,
         terminal::{Clear, ClearType, window_size},
     },
     layout::{Constraint, Margin, Rect},
@@ -29,12 +30,16 @@ use crate::{
     kitty::{Shown, shorten_placeholders},
     page::Block,
     picture::Room,
-    rows::{Place, Row, Strip, rows},
+    rows::{Place, Row, Strip, block_rows, rows, rows_of},
 };
 
 const REFRESH: Duration = Duration::from_secs(1);
 const FRAME: Duration = Duration::from_millis(16);
 const FRAME_EVENTS_MAX: usize = 1000;
+
+const WHEEL_ROWS: usize = 3;
+const WHEEL_COLS: usize = 4;
+const MOUSE_WHEEL: &str = "\x1b[?1000h\x1b[?1006h";
 
 const TEXT_COLS_MAX: u16 = 100;
 const CELL_RATIO: f64 = 0.5;
@@ -62,6 +67,7 @@ struct View<'a> {
     album: Album,
     cell_ratio: f64,
     strips: HashMap<usize, usize>,
+    moved_strips: Vec<usize>,
 
     rows: Vec<Row>,
     rows_for: Option<(Room, Tints)>,
@@ -69,6 +75,7 @@ struct View<'a> {
     top: usize,
     place: Place,
     height: usize,
+    first_row: u16,
     pending_g: bool,
 
     find: Find,
@@ -86,15 +93,38 @@ pub fn run(name: &str, blocks: &[Block], album: Album, is_picture: bool) -> io::
 
     theme::watch_end();
     let mut terminal = ratatui::try_init()?;
+    let_go_on_panic();
 
     let result = execute!(io::stdout(), Clear(ClearType::All), EnableBracketedPaste)
+        .and_then(|()| take_wheel())
         .and_then(|()| event_loop(&mut terminal, &mut view));
 
     let deleted = view.album.delete_sent(&mut io::stdout());
-    let pasting = execute!(io::stdout(), DisableBracketedPaste);
+    let released = let_go();
     let restored = ratatui::try_restore();
 
-    result.and(deleted).and(pasting).and(restored)
+    result.and(deleted).and(released).and(restored)
+}
+
+fn take_wheel() -> io::Result<()> {
+    if cfg!(windows) {
+        execute!(io::stdout(), EnableMouseCapture)
+    } else {
+        execute!(io::stdout(), Print(MOUSE_WHEEL))
+    }
+}
+
+fn let_go() -> io::Result<()> {
+    execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste)
+}
+
+fn let_go_on_panic() {
+    let hook = panic::take_hook();
+
+    panic::set_hook(Box::new(move |info| {
+        _ = let_go();
+        hook(info);
+    }));
 }
 
 fn event_loop(terminal: &mut DefaultTerminal, view: &mut View) -> io::Result<()> {
@@ -143,6 +173,7 @@ impl<'a> View<'a> {
             album,
             cell_ratio: cell_ratio(),
             strips: HashMap::new(),
+            moved_strips: Vec::new(),
 
             rows: Vec::new(),
             rows_for: None,
@@ -150,6 +181,7 @@ impl<'a> View<'a> {
             top: 0,
             place: Place::default(),
             height: 0,
+            first_row: 0,
             pending_g: false,
 
             find: Find::default(),
@@ -227,12 +259,16 @@ impl<'a> View<'a> {
 
         if self.rows_for != rows_for {
             self.rows = rows(self.blocks, room, &mut self.album, &self.strips);
+            self.moved_strips.clear();
             self.rows_for = rows_for;
             self.top = self.place.top(&self.rows);
             self.find.search(&self.rows);
+        } else {
+            self.rebuild_strips();
         }
 
         self.height = column.height.into();
+        self.first_row = column.y;
         self.top = self.top.min(self.last_top());
 
         if self.is_picture {
@@ -309,6 +345,7 @@ impl<'a> View<'a> {
         match event {
             Event::Paste(text) => self.paste(&text),
             Event::Resize(..) => self.resized(),
+            Event::Mouse(mouse) => self.on_mouse(mouse),
             Event::Key(key) if key.kind != KeyEventKind::Release => return self.on_key(key),
             _ => {}
         }
@@ -346,8 +383,8 @@ impl<'a> View<'a> {
             KeyCode::Char('g') if !after_g => self.pending_g = true,
             KeyCode::Char('g') | KeyCode::Home => self.scroll_to(0),
             KeyCode::Char('G') | KeyCode::End => self.scroll_to(self.last_top()),
-            KeyCode::Char('l') | KeyCode::Right => self.move_strip(true),
-            KeyCode::Char('h') | KeyCode::Left => self.move_strip(false),
+            KeyCode::Char('l') | KeyCode::Right => self.step_strip(true),
+            KeyCode::Char('h') | KeyCode::Left => self.step_strip(false),
             KeyCode::Char('/') => self.start_find(),
             KeyCode::Char('?') => self.help = Some(0),
             KeyCode::Char('n') => {
@@ -454,28 +491,91 @@ impl<'a> View<'a> {
         }
     }
 
+    fn on_mouse(&mut self, mouse: MouseEvent) {
+        let is_sideways = mouse.modifiers.contains(KeyModifiers::SHIFT);
+
+        match mouse.kind {
+            MouseEventKind::ScrollRight => self.swipe(mouse.row, true),
+            MouseEventKind::ScrollLeft => self.swipe(mouse.row, false),
+            MouseEventKind::ScrollDown if is_sideways => self.swipe(mouse.row, true),
+            MouseEventKind::ScrollUp if is_sideways => self.swipe(mouse.row, false),
+            MouseEventKind::ScrollDown => self.wheel(true),
+            MouseEventKind::ScrollUp => self.wheel(false),
+            _ => {}
+        }
+    }
+
+    fn wheel(&mut self, is_down: bool) {
+        match (&mut self.help, is_down) {
+            (Some(top), true) => *top += WHEEL_ROWS,
+            (Some(top), false) => *top = top.saturating_sub(WHEEL_ROWS),
+            (None, true) => self.scroll_down(WHEEL_ROWS),
+            (None, false) => self.scroll_up(WHEEL_ROWS),
+        }
+    }
+
+    fn swipe(&mut self, screen_row: u16, is_right: bool) {
+        let pointed = screen_row
+            .checked_sub(self.first_row)
+            .and_then(|row| self.rows.get(self.top + usize::from(row)))
+            .and_then(|row| Some((row.block, row.strip?)));
+
+        let Some((block, strip)) = pointed.or_else(|| self.shown_strip()) else {
+            return;
+        };
+
+        let before = self.strips.get(&block).copied().unwrap_or(0);
+        let start = if is_right {
+            before + WHEEL_COLS
+        } else {
+            before.min(strip.start_max).saturating_sub(WHEEL_COLS)
+        };
+
+        self.move_strip(block, start.min(strip.start_max));
+    }
+
+    fn step_strip(&mut self, is_right: bool) {
+        self.rebuild_strips();
+
+        if let Some((block, strip)) = self.shown_strip() {
+            self.move_strip(block, if is_right { strip.next } else { strip.previous });
+        }
+    }
+
     fn shown_strip(&self) -> Option<(usize, Strip)> {
         let mut shown = self.rows.iter().skip(self.top).take(self.height);
 
         shown.find_map(|row| Some((row.block, row.strip?)))
     }
 
-    fn move_strip(&mut self, is_right: bool) {
-        let Some((block, strip)) = self.shown_strip() else {
+    fn move_strip(&mut self, block: usize, start: usize) {
+        let before = self.strips.insert(block, start).unwrap_or(0);
+
+        if before != start && !self.moved_strips.contains(&block) {
+            self.moved_strips.push(block);
+        }
+    }
+
+    fn rebuild_strips(&mut self) {
+        let Some((room, _)) = self.rows_for else {
             return;
         };
 
-        let before = self.strips.get(&block).copied().unwrap_or(0);
-        let first = if is_right {
-            (before + 1).min(strip.first_max)
-        } else {
-            before.min(strip.first_max).saturating_sub(1)
-        };
-
-        if first != before {
-            self.strips.insert(block, first);
-            self.rows_for = None;
+        if self.moved_strips.is_empty() {
+            return;
         }
+
+        for block in mem::take(&mut self.moved_strips) {
+            let start = self.strips.get(&block).copied().unwrap_or(0);
+
+            let before = rows_of(&self.rows, block);
+            let moved = block_rows(self.blocks, block, room, &mut self.album, start);
+            assert_eq!(moved.len(), before.len());
+
+            self.rows.splice(before, moved);
+        }
+
+        self.find.search(&self.rows);
     }
 
     fn scroll_down(&mut self, count: usize) {
@@ -614,6 +714,28 @@ mod tests {
         let screen = draw(&mut view, 50, 14);
         assert!(screen.contains("h/l pictures"));
         assert_eq!(view.top, 1);
+
+        let wheel = |kind, modifiers| {
+            Event::Mouse(MouseEvent {
+                kind,
+                column: 5,
+                row: 5,
+                modifiers,
+            })
+        };
+
+        view.on_event(wheel(MouseEventKind::ScrollRight, KeyModifiers::NONE));
+        assert_eq!(view.strips.values().copied().max(), Some(WHEEL_COLS));
+        assert!(draw(&mut view, 50, 14).contains("‹ 2/4 ›"));
+
+        for _ in 0..50 {
+            view.on_event(wheel(MouseEventKind::ScrollDown, KeyModifiers::SHIFT));
+        }
+        assert!(draw(&mut view, 50, 14).contains("‹ 3-4/4"));
+        assert_eq!(view.top, 1);
+
+        view.on_event(wheel(MouseEventKind::ScrollDown, KeyModifiers::NONE));
+        assert_eq!(view.top, 1 + WHEEL_ROWS);
 
         press(&mut view, "Gl");
         assert!(!draw(&mut view, 50, 14).contains("h/l pictures"));

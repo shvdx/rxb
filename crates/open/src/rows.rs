@@ -30,8 +30,11 @@ pub struct Row {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Strip {
-    pub first: usize,
-    pub first_max: usize,
+    pub start: usize,
+    pub start_max: usize,
+
+    pub previous: usize,
+    pub next: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,55 +65,72 @@ pub fn rows(
     album: &mut Album,
     strips: &HashMap<usize, usize>,
 ) -> Vec<Row> {
+    (0..blocks.len())
+        .flat_map(|index| {
+            let start = strips.get(&index).copied().unwrap_or(0);
+
+            block_rows(blocks, index, room, album, start)
+        })
+        .collect()
+}
+
+pub fn block_rows(
+    blocks: &[Block],
+    index: usize,
+    room: Room,
+    album: &mut Album,
+    strip_start: usize,
+) -> Vec<Row> {
     let cols = room.cols;
     assert!(cols > 0);
 
-    let mut out = Vec::new();
+    let block = &blocks[index];
+    let hidden = hidden_leads(&block.lead, cols);
+    let lead = &block.lead[hidden..];
 
-    for (index, block) in blocks.iter().enumerate() {
-        let hidden = hidden_leads(&block.lead, cols);
-        let lead = &block.lead[hidden..];
+    let lead_cols: usize = lead.iter().map(cols_of).sum();
+    let room = Room {
+        cols: cols - lead_cols,
+        ..room
+    };
 
-        let lead_cols: usize = lead.iter().map(cols_of).sum();
-        let room = Room {
-            cols: cols - lead_cols,
-            ..room
-        };
-        let parts = match &block.content {
-            Content::Strip(pictures) => {
-                let first = strips.get(&index).copied().unwrap_or(0);
-                strip_parts(pictures, first, room, album)
-            }
-            content => content_parts(content, room, album),
-        };
+    let parts = match &block.content {
+        Content::Strip(pictures) => strip_parts(pictures, strip_start, room, album),
+        content => content_parts(content, room, album),
+    };
 
-        assert!(!parts.is_empty());
+    assert!(!parts.is_empty());
 
-        out.extend(parts.into_iter().enumerate().map(|(nth, part)| Row {
+    let mut out: Vec<Row> = parts
+        .into_iter()
+        .enumerate()
+        .map(|(nth, part)| Row {
             block: index,
             joint: part.joint,
 
             lead: lead.len(),
             line: with_lead(lead, nth == 0, part.line),
+
             pictures: part.pictures,
             strip: part.strip,
-        }));
+        })
+        .collect();
 
-        if let Some(depth) = block.gap
-            && index + 1 < blocks.len()
-        {
-            let lead = &block.lead[hidden.min(depth)..depth];
+    if let Some(depth) = block.gap
+        && index + 1 < blocks.len()
+    {
+        let lead = &block.lead[hidden.min(depth)..depth];
 
-            out.push(Row {
-                block: index,
-                joint: Joint::NewLine,
+        out.push(Row {
+            block: index,
+            joint: Joint::NewLine,
 
-                lead: lead.len(),
-                line: with_lead(lead, false, Line::default()),
-                pictures: Vec::new(),
-                strip: None,
-            });
-        }
+            lead: lead.len(),
+            line: with_lead(lead, false, Line::default()),
+
+            pictures: Vec::new(),
+            strip: None,
+        });
     }
 
     out
@@ -383,7 +403,7 @@ impl Place {
     }
 }
 
-fn rows_of(rows: &[Row], block: usize) -> Range<usize> {
+pub fn rows_of(rows: &[Row], block: usize) -> Range<usize> {
     let start = rows.partition_point(|row| row.block < block);
     let end = rows.partition_point(|row| row.block <= block);
 

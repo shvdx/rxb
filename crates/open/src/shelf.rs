@@ -44,7 +44,7 @@ pub fn shelf_parts(pictures: &[Picture], room: Room, album: &mut Album) -> Vec<P
     out
 }
 
-pub fn strip_parts(pictures: &[Picture], first: usize, room: Room, album: &mut Album) -> Vec<Part> {
+pub fn strip_parts(pictures: &[Picture], start: usize, room: Room, album: &mut Album) -> Vec<Part> {
     let shelf: Vec<Framed> = pictures
         .iter()
         .map(|picture| framed(picture, room, album))
@@ -59,11 +59,20 @@ pub fn strip_parts(pictures: &[Picture], first: usize, room: Room, album: &mut A
     }
 
     let start_max = cols - room.cols;
-    let first_max = spots.partition_point(|spot| spot.start < start_max);
-    let first = first.min(first_max);
-
-    let start = spots[first].start.min(start_max);
+    let start = start.min(start_max);
     let shown = start..start + room.cols;
+
+    let before = spots.partition_point(|spot| spot.start < start);
+    let after = spots.partition_point(|spot| spot.start <= start);
+    let strip = Strip {
+        start,
+        start_max,
+
+        previous: spots[before.saturating_sub(1)].start.min(start),
+        next: spots
+            .get(after)
+            .map_or(start_max, |spot| spot.start.min(start_max)),
+    };
 
     let seen = spots.partition_point(|spot| spot.end <= shown.start);
     let count = spots[seen..].partition_point(|spot| spot.start < shown.end);
@@ -71,7 +80,7 @@ pub fn strip_parts(pictures: &[Picture], first: usize, room: Room, album: &mut A
     let indent = spots[seen].start.saturating_sub(shown.start);
 
     let mut parts = side_by_side(&shelf[seen..seen + count]);
-    let height = shelf.iter().map(|framed| framed.lines.len()).max();
+    let height = shelf.iter().map(|framed| framed.height).max();
     parts.resize_with(height.unwrap_or(0), || Part::new_line(Line::default()));
 
     for part in &mut parts {
@@ -82,7 +91,7 @@ pub fn strip_parts(pictures: &[Picture], first: usize, room: Room, album: &mut A
     parts.push(Part::new_line(position(&spots, &shown)));
 
     for part in &mut parts {
-        part.strip = Some(Strip { first, first_max });
+        part.strip = Some(strip);
     }
 
     parts
@@ -148,30 +157,60 @@ fn cut_cols(line: &Line, start: usize, cols: usize) -> Line<'static> {
     Line::from(spans)
 }
 
-struct Framed {
-    cols: usize,
+struct Framed<'a> {
+    picture: &'a Picture,
     shown: Option<Shown>,
-    lines: Vec<Line<'static>>,
+
+    cols: usize,
+    height: usize,
 }
 
-fn framed(picture: &Picture, room: Room, album: &mut Album) -> Framed {
+fn framed<'a>(picture: &'a Picture, room: Room, album: &mut Album) -> Framed<'a> {
     let shown = album.show(picture, room);
 
-    let (cols, mut lines) = match shown {
-        Some(shown) => (shown.cols.into(), shown.lines()),
-        None => {
-            let label = Span::styled(picture.label.clone(), Style::new().fg(MUTED));
-            let cols = text::text_cols(&label.content).clamp(1, room.cols);
-
-            (cols, lines_of(&[label], cols))
-        }
+    let cols = match shown {
+        Some(shown) => shown.cols.into(),
+        None => text::text_cols(&picture.label).clamp(1, room.cols),
+    };
+    let picture_height = match shown {
+        Some(shown) => shown.rows.into(),
+        None => label_lines(picture, cols).len(),
     };
 
-    if !picture.caption.is_empty() {
-        lines.extend(lines_of(&picture.caption, cols));
+    Framed {
+        picture,
+        shown,
+
+        cols,
+        height: picture_height + caption_lines(picture, cols).len(),
+    }
+}
+
+impl Framed<'_> {
+    fn lines(&self) -> Vec<Line<'static>> {
+        let mut lines = match self.shown {
+            Some(shown) => shown.lines(),
+            None => label_lines(self.picture, self.cols),
+        };
+
+        lines.extend(caption_lines(self.picture, self.cols));
+
+        lines
+    }
+}
+
+fn label_lines(picture: &Picture, cols: usize) -> Vec<Line<'static>> {
+    let label = Span::styled(picture.label.clone(), Style::new().fg(MUTED));
+
+    lines_of(&[label], cols)
+}
+
+fn caption_lines(picture: &Picture, cols: usize) -> Vec<Line<'static>> {
+    if picture.caption.is_empty() {
+        return Vec::new();
     }
 
-    Framed { cols, shown, lines }
+    lines_of(&picture.caption, cols)
 }
 
 fn lines_of(spans: &[Span<'static>], cols: usize) -> Vec<Line<'static>> {
@@ -182,7 +221,8 @@ fn lines_of(spans: &[Span<'static>], cols: usize) -> Vec<Line<'static>> {
 }
 
 fn side_by_side(shelf: &[Framed]) -> Vec<Part> {
-    let height = shelf.iter().map(|framed| framed.lines.len()).max();
+    let lines: Vec<Vec<Line>> = shelf.iter().map(Framed::lines).collect();
+    let height = shelf.iter().map(|framed| framed.height).max();
 
     (0..height.unwrap_or(0))
         .map(|nth| {
@@ -190,8 +230,8 @@ fn side_by_side(shelf: &[Framed]) -> Vec<Part> {
             let mut pictures = Vec::new();
             let mut blank = 0;
 
-            for framed in shelf {
-                let line = framed.lines.get(nth).map_or(&[][..], |line| &line.spans);
+            for (framed, lines) in shelf.iter().zip(&lines) {
+                let line = lines.get(nth).map_or(&[][..], |line| &line.spans);
                 let used: usize = line.iter().map(|span| text::text_cols(&span.content)).sum();
 
                 if used > 0 {
@@ -223,7 +263,7 @@ mod tests {
         cell_ratio: 0.5,
     };
 
-    fn strip(widths: &[u32], first: usize) -> Vec<Part> {
+    fn strip(widths: &[u32], start: usize) -> Vec<Part> {
         let folder = tempfile::tempdir().expect("a temporary folder");
         let mut album = Album::new(folder.path(), true);
         let mut pictures = Vec::new();
@@ -244,7 +284,7 @@ mod tests {
             });
         }
 
-        strip_parts(&pictures, first, ROOM, &mut album)
+        strip_parts(&pictures, start, ROOM, &mut album)
     }
 
     fn below(parts: &[Part]) -> Vec<String> {
@@ -255,26 +295,25 @@ mod tests {
     }
 
     #[test]
-    fn a_strip_moves_by_one_picture_and_stops_at_its_end() {
+    fn a_strip_knows_its_neighbors_and_stops_at_its_end() {
         let widths = [5, 5, 5, 5];
+        let steps = |start| {
+            let strip = strip(&widths, start)[0].strip.expect("a strip");
+            (strip.start, strip.previous, strip.next)
+        };
 
         let start = strip(&widths, 0);
         assert_eq!(below(&start), ["p0     p1", "  1-2/4 ›"]);
         assert_eq!(start[0].pictures.len(), 2);
+        assert_eq!(steps(0), (0, 0, 7));
 
-        assert_eq!(below(&strip(&widths, 1)), ["p1     p2", "‹ 2-3/4 ›"]);
+        assert_eq!(below(&strip(&widths, 7)), ["p1     p2", "‹ 2-3/4 ›"]);
+        assert_eq!(steps(7), (7, 0, 14));
+        assert_eq!(steps(9), (9, 7, 14));
 
-        for first in [2, 3, 99] {
-            let end = strip(&widths, first);
-
-            assert_eq!(below(&end), ["p2     p3", "‹ 3-4/4"]);
-            assert_eq!(
-                end[0].strip,
-                Some(Strip {
-                    first: 2,
-                    first_max: 2
-                })
-            );
+        for start in [14, 15, 99] {
+            assert_eq!(below(&strip(&widths, start)), ["p2     p3", "‹ 3-4/4"]);
+            assert_eq!(steps(start), (14, 7, 14));
         }
     }
 
@@ -287,7 +326,10 @@ mod tests {
         assert_eq!(start[0].pictures.len(), 2);
         assert_eq!(start[0].line.width(), 12);
 
-        let end = strip(&widths, 2);
+        let middle = strip(&widths, 1);
+        assert_eq!(below(&middle), ["0         p1", "‹ 1/3 ›"]);
+
+        let end = strip(&widths, 99);
         assert_eq!(below(&end), ["   p2", "‹ 3/3"]);
         assert_eq!(end[0].pictures.len(), 2);
         assert_eq!(end[0].line.width(), 12);
@@ -295,7 +337,7 @@ mod tests {
 
     #[test]
     fn pictures_that_fit_are_no_strip() {
-        let parts = strip(&[5, 5], 1);
+        let parts = strip(&[5, 5], 3);
 
         assert_eq!(below(&parts), ["p0     p1"]);
         assert!(parts.iter().all(|part| part.strip.is_none()));
