@@ -14,6 +14,7 @@ mod html;
 mod html_blocks;
 mod inline;
 mod kitty;
+mod laid;
 mod load;
 mod markdown;
 mod outline;

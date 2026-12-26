@@ -19,19 +19,27 @@ const IMAGES_MAX: usize = 4095;
 const SENT_MAX: usize = 16;
 const SENT_PIXELS_MAX: u64 = 64_000_000;
 const FRAME_SIZE_MAX: usize = 512 * 1024;
+const LINE_ROWS_MAX: u16 = 3;
 
 pub struct Album {
     pub is_on: bool,
 
     images: BTreeMap<u32, Image>,
     last_id: u32,
-    by_source: HashMap<(Address, Option<Width>), u32>,
+    by_source: HashMap<Key, u32>,
     diagrams: HashMap<usize, Result<u32, String>>,
 
     sent: Vec<u32>,
     leaving: Vec<u32>,
     upload: Option<Upload>,
     is_behind: bool,
+}
+
+#[derive(PartialEq, Eq, Hash)]
+struct Key {
+    address: Address,
+    width: Option<Width>,
+    is_in_line: bool,
 }
 
 struct Image {
@@ -97,6 +105,29 @@ impl Album {
     }
 
     pub fn show(&mut self, picture: &Picture, room: Room) -> Option<Shown> {
+        self.show_as(picture, room, false)
+    }
+
+    pub fn show_in_line(&mut self, picture: &Picture, room: Room) -> Option<Shown> {
+        if self.is_tall(picture, room) {
+            return None;
+        }
+
+        self.show_as(picture, Room { rows: 1, ..room }, true)
+    }
+
+    pub fn is_tall(&self, picture: &Picture, room: Room) -> bool {
+        let source = picture.source(theme::tints().is_light);
+
+        match source.found.get() {
+            Some(Found::Picture { size, .. }) => {
+                self.is_on && room.fit(*size, picture.width).1 > LINE_ROWS_MAX
+            }
+            _ => false,
+        }
+    }
+
+    fn show_as(&mut self, picture: &Picture, room: Room, is_in_line: bool) -> Option<Shown> {
         if !self.is_on {
             return None;
         }
@@ -106,7 +137,11 @@ impl Album {
             return None;
         };
 
-        let key = (source.address.clone(), picture.width);
+        let key = Key {
+            address: source.address.clone(),
+            width: picture.width,
+            is_in_line,
+        };
 
         let id = match self.by_source.get(&key) {
             Some(id) => *id,

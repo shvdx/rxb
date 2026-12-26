@@ -5,7 +5,7 @@ use ratatui::{style::Stylize, text::Span};
 
 use crate::{
     code,
-    inline::{Part, clean},
+    inline::{Part, Text, clean},
     picture::Picture,
     table::Table,
 };
@@ -34,11 +34,8 @@ pub enum Lead {
 
 #[derive(Debug, PartialEq)]
 pub enum Content {
-    Heading {
-        level: HeadingLevel,
-        text: Vec<Span<'static>>,
-    },
-    Paragraph(Vec<Span<'static>>),
+    Heading { level: HeadingLevel, text: Text },
+    Paragraph(Text),
     Code(Code),
     Diagram(String),
     Table(Table),
@@ -46,6 +43,21 @@ pub enum Content {
     Strip(Vec<Picture>),
     Rule,
     Source(String),
+}
+
+impl Content {
+    pub fn pictures(&self) -> Vec<&Picture> {
+        match self {
+            Content::Heading { text, .. } | Content::Paragraph(text) => pictures_in(text).collect(),
+            Content::Table(table) => table.rows.iter().flatten().flat_map(pictures_in).collect(),
+            Content::Pictures(pictures) | Content::Strip(pictures) => pictures.iter().collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+fn pictures_in(text: &Text) -> impl Iterator<Item = &Picture> {
+    text.pictures.iter().map(|(_, picture)| picture)
 }
 
 #[derive(Debug, PartialEq)]
@@ -93,7 +105,7 @@ impl Page {
     }
 
     pub fn add_tight(&mut self, text: Vec<Span<'static>>) {
-        self.push(Content::Paragraph(text), None);
+        self.push(Content::Paragraph(text.into()), None);
     }
 
     pub fn add_strips(&mut self, rows: Vec<Vec<Picture>>) {

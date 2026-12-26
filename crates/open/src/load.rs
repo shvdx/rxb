@@ -371,21 +371,18 @@ fn png_of(picture: &DynamicImage) -> io::Result<Vec<u8>> {
 #[cfg(test)]
 pub fn measure(blocks: &[Block], folder: &Path) {
     for block in blocks {
-        if let Content::Pictures(pictures) | Content::Strip(pictures) = &block.content {
-            for source in pictures
-                .iter()
-                .flat_map(|picture| [&picture.dark, &picture.light])
-            {
-                let Address::File(name) = &source.address else {
-                    continue;
-                };
+        let pictures = block.content.pictures().into_iter();
 
-                let size = size_of(&folder.join(name)).expect("a picture");
-                _ = source.found.set(Found::Picture {
-                    size,
-                    fetched: None,
-                });
-            }
+        for source in pictures.flat_map(|picture| [&picture.dark, &picture.light]) {
+            let Address::File(name) = &source.address else {
+                continue;
+            };
+
+            let size = size_of(&folder.join(name)).expect("a picture");
+            _ = source.found.set(Found::Picture {
+                size,
+                fetched: None,
+            });
         }
     }
 }

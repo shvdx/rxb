@@ -203,7 +203,10 @@ mod tests {
     use ratatui::style::Stylize;
 
     use super::*;
-    use crate::page::{CODE_COLORED_MAX, CODE_INDENT, LEADS_MAX, Lead};
+    use crate::{
+        inline::Text,
+        page::{CODE_COLORED_MAX, CODE_INDENT, LEADS_MAX, Lead},
+    };
 
     fn apart(content: Content) -> Block {
         Block {
@@ -221,9 +224,9 @@ mod tests {
         let expected = [
             Content::Heading {
                 level: HeadingLevel::H1,
-                text: vec!["rxb".yellow()],
+                text: vec!["rxb".yellow()].into(),
             },
-            Content::Paragraph(vec![
+            Content::Paragraph(Text::from(vec![
                 "One ".into(),
                 "two".bold(),
                 " ".bold(),
@@ -232,11 +235,11 @@ mod tests {
                 "four".blue(),
                 "\n".into(),
                 "five".into(),
-            ]),
+            ])),
             Content::Rule,
             Content::Table(Table {
                 aligns: vec![Alignment::Center],
-                rows: vec![vec![vec!["a".into()]], vec![vec!["b".into()]]],
+                rows: ["a", "b"].map(|cell| vec![vec![cell.into()].into()]).into(),
                 has_head: true,
                 source: "| a |\n|:-:|\n| b |".into(),
             }),
@@ -258,7 +261,11 @@ mod tests {
             panic!("one paragraph, not {blocks:?}");
         };
 
-        let shown: String = text.iter().map(|span| span.content.as_ref()).collect();
+        let shown: String = text
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
         assert_eq!(shown, "a[31mbc d");
     }
 

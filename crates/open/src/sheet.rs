@@ -231,7 +231,7 @@ impl Sheet {
             Content::Diagram(_) if has_pictures && !self.album.has_diagram(block) => {
                 vec![Job::Draw(block, tints)]
             }
-            Content::Pictures(_) | Content::Strip(_) if has_pictures => self
+            _ if has_pictures => self
                 .unknown_sources(block)
                 .filter(|source| matches!(source.address, Address::File(_)))
                 .map(|source| Job::Measure(block, Arc::clone(source)))
@@ -243,13 +243,10 @@ impl Sheet {
     fn unknown_sources(&self, block: usize) -> impl Iterator<Item = &Arc<Source>> {
         let is_light = theme::tints().is_light;
 
-        let pictures = match &self.blocks[block].content {
-            Content::Pictures(pictures) | Content::Strip(pictures) => pictures.as_slice(),
-            _ => &[],
-        };
+        let pictures = self.blocks[block].content.pictures();
 
         pictures
-            .iter()
+            .into_iter()
             .map(move |picture| picture.source(is_light))
             .filter(|source| source.found.get().is_none())
     }

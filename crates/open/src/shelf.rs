@@ -324,7 +324,7 @@ fn framed(picture: &Picture, room: Room, album: &mut Album) -> Framed {
     Framed { lines, shown, cols }
 }
 
-fn label(picture: &Picture) -> Vec<Span<'static>> {
+pub fn label(picture: &Picture) -> Vec<Span<'static>> {
     let mut label = vec![Span::styled(picture.label.clone(), Style::new().fg(MUTED))];
 
     let source = picture.source(theme::tints().is_light);

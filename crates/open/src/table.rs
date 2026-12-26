@@ -5,58 +5,66 @@ use ratatui::{
 };
 
 use crate::{
-    inline::{self, Inline},
-    picture::Picture,
-    rows::{Part, wrap},
+    album::Album,
+    inline::{self, Inline, Text},
+    kitty::Cells,
+    laid::{Laid, laid},
+    picture::{Picture, Room},
+    rows::{Part, wrap_laid},
 };
 
 pub const COLUMN_FRAME: usize = 3;
 const COLUMN_COLS_MIN: usize = 4;
 
-pub type Cell = Vec<Span<'static>>;
-
 #[derive(Debug, PartialEq)]
 pub struct Table {
     pub aligns: Vec<Alignment>,
-    pub rows: Vec<Vec<Cell>>,
+    pub rows: Vec<Vec<Text>>,
     pub has_head: bool,
     pub source: String,
 }
 
 impl Table {
-    pub fn lines(&self, cols: usize) -> Option<Vec<Line<'static>>> {
-        let widths = self.widths(cols)?;
-        let mut out = vec![border(&widths, ["╭", "┬", "╮"])];
+    pub fn parts(&self, room: Room, album: &mut Album) -> Option<Vec<Part>> {
+        let mut rows: Vec<Vec<Laid>> = Vec::with_capacity(self.rows.len());
 
-        for (nth, row) in self.rows.iter().enumerate() {
-            if nth > 0 {
-                out.push(border(&widths, ["├", "┼", "┤"]));
-            }
+        for row in &self.rows {
+            rows.push(row.iter().map(|cell| laid(cell, room, album)).collect());
+        }
 
-            if nth == 0 && self.has_head {
-                let bold = |cell: &Cell| cell.iter().cloned().map(Stylize::bold).collect();
-                let head: Vec<Cell> = row.iter().map(bold).collect();
-
-                out.extend(self.row_lines(&head, &widths));
-            } else {
-                out.extend(self.row_lines(row, &widths));
+        if let Some(head) = rows.first_mut().filter(|_| self.has_head) {
+            for cell in head {
+                let spans = cell.spans.iter().cloned();
+                cell.spans = spans.map(Stylize::bold).collect();
             }
         }
 
-        out.push(border(&widths, ["╰", "┴", "╯"]));
+        let widths = self.widths(&rows, room.cols)?;
+        let edge = |edges| Part::new_line(border(&widths, edges));
+        let mut out = vec![edge(["╭", "┬", "╮"])];
+
+        for (nth, row) in rows.iter().enumerate() {
+            if nth > 0 {
+                out.push(edge(["├", "┼", "┤"]));
+            }
+
+            out.extend(self.row_parts(row, &widths));
+        }
+
+        out.push(edge(["╰", "┴", "╯"]));
 
         Some(out)
     }
 
-    fn widths(&self, cols: usize) -> Option<Vec<usize>> {
+    fn widths(&self, rows: &[Vec<Laid>], cols: usize) -> Option<Vec<usize>> {
         let count = self.aligns.len();
         let room = cols.checked_sub(count * COLUMN_FRAME + 1)?;
 
         let mut widths = vec![1; count];
 
-        for row in &self.rows {
+        for row in rows {
             for (width, cell) in widths.iter_mut().zip(row) {
-                *width = cell_cols(cell).max(*width);
+                *width = cell_cols(&cell.spans).max(*width);
             }
         }
 
@@ -74,17 +82,19 @@ impl Table {
         Some(widths.iter().map(|width| widest.min(*width)).collect())
     }
 
-    fn row_lines(&self, row: &[Cell], widths: &[usize]) -> Vec<Line<'static>> {
+    fn row_parts(&self, row: &[Laid], widths: &[usize]) -> Vec<Part> {
         let cells: Vec<Vec<Part>> = row
             .iter()
             .zip(widths)
-            .map(|(cell, &width)| wrap(cell, width))
+            .map(|(cell, &width)| wrap_laid(cell, width))
             .collect();
         let height = cells.iter().map(Vec::len).max().unwrap_or(1);
 
         (0..height)
             .map(|nth| {
                 let mut spans = vec![Span::styled("│", theme::rule())];
+                let mut pictures = Vec::new();
+                let mut column_start = 1;
 
                 for (column, (width, align)) in widths.iter().zip(&self.aligns).enumerate() {
                     let part = cells.get(column).and_then(|parts| parts.get(nth));
@@ -97,19 +107,30 @@ impl Table {
                         Alignment::Left | Alignment::None => 0,
                     };
 
+                    let text_start = column_start + left + 1;
+                    let found = part.map_or(&[][..], |part| &part.pictures);
+                    pictures.extend(found.iter().map(|cells| Cells {
+                        at: cells.at + text_start,
+                        ..cells.clone()
+                    }));
+
                     spans.push(Span::raw(" ".repeat(left + 1)));
                     spans.extend_from_slice(line);
                     spans.push(Span::raw(" ".repeat(free - left + 1)));
                     spans.push(Span::styled("│", theme::rule()));
+                    column_start += width + COLUMN_FRAME;
                 }
 
-                Line::from(spans)
+                Part {
+                    pictures,
+                    ..Part::new_line(Line::from(spans))
+                }
             })
             .collect()
     }
 }
 
-pub fn text_of(rows: &[Vec<Inline>]) -> Vec<Vec<Cell>> {
+pub fn text_of(rows: &[Vec<Inline>]) -> Vec<Vec<Text>> {
     rows.iter()
         .map(|row| row.iter().map(Inline::text).collect())
         .collect()
@@ -154,16 +175,16 @@ fn picture_in(cell: &Inline, title: Option<&Inline>) -> Option<Option<Picture>> 
     };
 
     picture.caption = match parts.next() {
-        Some(inline::Part::Text(text)) => text,
+        Some(inline::Part::Text(text)) => text.spans,
         Some(inline::Part::Pictures(_)) => return None,
-        None => title.map(Inline::text).unwrap_or_default(),
+        None => title.map(|title| title.text().spans).unwrap_or_default(),
     };
 
     parts.next().is_none().then_some(Some(picture))
 }
 
-fn cell_cols(cell: &Cell) -> usize {
-    let text: String = cell.iter().map(|span| span.content.as_ref()).collect();
+fn cell_cols(spans: &[Span]) -> usize {
+    let text: String = spans.iter().map(|span| span.content.as_ref()).collect();
 
     text.split('\n').map(text::text_cols).max().unwrap_or(0)
 }

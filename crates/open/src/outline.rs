@@ -202,13 +202,10 @@ fn headings(blocks: &[Block]) -> Vec<Heading> {
 
         parents.retain(|parent| parent < level);
 
-        let text: String = text.iter().map(|span| span.content.as_ref()).collect();
-        let words: Vec<&str> = text.split_whitespace().collect();
-
         out.push(Heading {
             block: index,
             depth: parents.len(),
-            text: words.join(" "),
+            text: text.words(),
         });
         parents.push(*level);
     }

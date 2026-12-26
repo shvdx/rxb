@@ -2,9 +2,9 @@ use pulldown_cmark::{Alignment, HeadingLevel};
 
 use crate::{
     html::{Tag, Token, decoded, tokens},
-    inline::{Inline, is_known},
+    inline::{Inline, Text, is_known},
     page::{Content, Element, Origin, Page},
-    table::{Cell, Table, pictures_in, text_of},
+    table::{Table, pictures_in, text_of},
 };
 
 const BLOCK_TAGS: &str = "address article aside body caption center dd details div dl dt \
@@ -258,10 +258,15 @@ impl Rows {
     }
 }
 
-fn line_of(row: &[Cell]) -> String {
+fn line_of(row: &[Text]) -> String {
     let cells: Vec<String> = row
         .iter()
-        .map(|cell| cell.iter().map(|span| span.content.as_ref()).collect())
+        .map(|cell| {
+            cell.spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect()
+        })
         .collect();
 
     cells.join(" | ").replace('\n', " ")

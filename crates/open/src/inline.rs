@@ -1,4 +1,4 @@
-use std::mem;
+use std::{mem, ops::Range};
 
 use ratatui::{
     style::{Color, Style},
@@ -44,8 +44,14 @@ enum Kind {
 
 #[derive(Debug)]
 pub enum Part {
-    Text(Vec<Span<'static>>),
+    Text(Text),
     Pictures(Vec<Picture>),
+}
+
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Text {
+    pub spans: Vec<Span<'static>>,
+    pub pictures: Vec<(usize, Picture)>,
 }
 
 struct Open {
@@ -210,8 +216,8 @@ impl Inline {
             .any(|item| matches!(&item.kind, Kind::Picture(picture) if picture.is_known()))
     }
 
-    pub fn text(&self) -> Vec<Span<'static>> {
-        trimmed(self.items.iter().map(|item| item.span.clone()).collect())
+    pub fn text(&self) -> Text {
+        text_of(&self.items)
     }
 
     pub fn take_parts(&mut self) -> Vec<Part> {
@@ -223,19 +229,22 @@ impl Inline {
 
     pub fn parts(&self) -> Vec<Part> {
         let mut parts = Vec::new();
-        let mut text = Vec::new();
+        let mut text = 0..0;
 
         for line in self.items.split_inclusive(|item| item.span.content == "\n") {
-            match pictures_in(line) {
-                Some(pictures) => {
-                    push_text(&mut parts, mem::take(&mut text));
-                    parts.push(Part::Pictures(pictures));
-                }
-                None => text.extend(line.iter().map(|item| item.span.clone())),
+            let line_end = text.end + line.len();
+
+            if let Some(pictures) = pictures_in(line) {
+                push_text(&mut parts, &self.items[text]);
+                parts.push(Part::Pictures(pictures));
+
+                text = line_end..line_end;
+            } else {
+                text.end = line_end;
             }
         }
 
-        push_text(&mut parts, text);
+        push_text(&mut parts, &self.items[text]);
 
         parts
     }
@@ -255,30 +264,97 @@ fn pictures_in(line: &[Item]) -> Option<Vec<Picture>> {
     pictures.iter().any(Picture::is_known).then_some(pictures)
 }
 
-fn push_text(parts: &mut Vec<Part>, spans: Vec<Span<'static>>) {
-    let spans = trimmed(spans);
+fn push_text(parts: &mut Vec<Part>, items: &[Item]) {
+    let text = text_of(items);
 
-    if !spans.is_empty() {
-        parts.push(Part::Text(spans));
+    if !text.spans.is_empty() {
+        parts.push(Part::Text(text));
     }
 }
 
-fn trimmed(mut spans: Vec<Span<'static>>) -> Vec<Span<'static>> {
-    let is_blank = |span: &Span| span.content.trim().is_empty();
-    let shown = spans.iter().position(|span| !is_blank(span));
+fn text_of(items: &[Item]) -> Text {
+    let pictures = items
+        .iter()
+        .enumerate()
+        .filter_map(|(at, item)| match &item.kind {
+            Kind::Picture(picture) if picture.is_known() => Some((at, picture.clone())),
+            _ => None,
+        });
 
-    spans.drain(..shown.unwrap_or(spans.len()));
+    let mut text = Text {
+        spans: items.iter().map(|item| item.span.clone()).collect(),
+        pictures: pictures.collect(),
+    };
+    text.trim();
 
-    while spans.last().is_some_and(is_blank) {
-        spans.pop();
+    text
+}
+
+impl Text {
+    fn trim(&mut self) {
+        let is_blank = |span: &Span| span.content.trim().is_empty();
+
+        let shown = self.spans.iter().position(|span| !is_blank(span));
+        let start = shown.unwrap_or(self.spans.len());
+        self.spans.drain(..start);
+
+        for (at, _) in &mut self.pictures {
+            *at -= start;
+        }
+
+        while self.spans.last().is_some_and(is_blank) {
+            self.spans.pop();
+        }
+
+        if let Some(last) = self.spans.last_mut() {
+            let size = last.content.trim_end().len();
+            last.content.to_mut().truncate(size);
+        }
     }
 
-    if let Some(last) = spans.last_mut() {
-        let size = last.content.trim_end().len();
-        last.content.to_mut().truncate(size);
+    pub fn part(&self, range: Range<usize>) -> Text {
+        let pictures = self.pictures.iter().filter(|(at, _)| range.contains(at));
+
+        let mut part = Text {
+            pictures: pictures
+                .map(|(at, picture)| (at - range.start, picture.clone()))
+                .collect(),
+            spans: self.spans[range].to_vec(),
+        };
+        part.trim();
+
+        if let Some(first) = part.spans.first_mut() {
+            first.content = first.content.trim_start().to_owned().into();
+        }
+
+        part
     }
 
-    spans
+    pub fn words(&self) -> String {
+        let is_picture = |at| {
+            self.pictures
+                .iter()
+                .any(|(picture_at, _)| *picture_at == at)
+        };
+        let spans = self.spans.iter().enumerate();
+
+        let letters: String = spans
+            .filter(|(at, _)| !is_picture(*at))
+            .map(|(_, span)| span.content.as_ref())
+            .collect();
+        let words: Vec<&str> = letters.split_whitespace().collect();
+
+        words.join(" ")
+    }
+}
+
+impl From<Vec<Span<'static>>> for Text {
+    fn from(spans: Vec<Span<'static>>) -> Text {
+        Text {
+            spans,
+            pictures: Vec::new(),
+        }
+    }
 }
 
 pub fn is_known(name: &str) -> bool {
@@ -328,7 +404,7 @@ mod tests {
         let blocks = blocks(source);
         let [
             Block {
-                content: Content::Paragraph(spans),
+                content: Content::Paragraph(text),
                 ..
             },
         ] = blocks.as_slice()
@@ -336,7 +412,7 @@ mod tests {
             panic!("one paragraph, not {blocks:?}");
         };
 
-        spans.clone()
+        text.spans.clone()
     }
 
     #[test]
@@ -435,7 +511,8 @@ mod tests {
                         format!("+{}", sources.join("+"))
                     }
                     Content::Heading { text, .. } | Content::Paragraph(text) => {
-                        text.iter().map(|span| span.content.as_ref()).collect()
+                        let spans = text.spans.iter();
+                        spans.map(|span| span.content.as_ref()).collect()
                     }
                     _ => panic!("text or pictures, not {block:?}"),
                 })

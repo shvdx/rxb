@@ -1,4 +1,4 @@
-use std::{collections::HashMap, ops::Range};
+use std::{collections::HashMap, ops::Range, slice};
 
 use pulldown_cmark::HeadingLevel;
 use ratatui::{
@@ -10,8 +10,9 @@ use crate::{
     album::Album,
     code,
     frame::{Edge, Frame},
-    inline::MUTED,
+    inline::{MUTED, Text},
     kitty::Cells,
+    laid::{Laid, laid},
     page::{Block, CODE_INDENT, Code, Content, DIAGRAM_LANGUAGE, Lead},
     picture::Room,
     shelf::{diagram_parts, in_frame, shelf_parts, strip_parts},
@@ -243,12 +244,11 @@ fn content_parts(
     let cols = room.cols;
 
     match content {
-        Content::Heading { level, text } => heading(*level, text, cols),
-        Content::Paragraph(text) => wrap(text, cols),
-        Content::Table(table) => match table.lines(cols) {
-            Some(lines) => lines.into_iter().map(Part::new_line).collect(),
-            None => source_parts(&table.source, cols),
-        },
+        Content::Heading { level, text } => heading(*level, text, room, album),
+        Content::Paragraph(text) => text_parts(text, room, album),
+        Content::Table(table) => table
+            .parts(room, album)
+            .unwrap_or_else(|| source_parts(&table.source, cols)),
         Content::Pictures(pictures) => shelf_parts(pictures, room, album),
         Content::Strip(pictures) => strip_parts(pictures, strip_start, room, album),
         Content::Rule => vec![rule(cols, theme::rule())],
@@ -289,7 +289,37 @@ fn shown_diagram(
     }
 }
 
-fn heading(level: HeadingLevel, text: &[Span<'static>], cols: usize) -> Vec<Part> {
+fn text_parts(text: &Text, room: Room, album: &mut Album) -> Vec<Part> {
+    if text.pictures.is_empty() {
+        return wrap(&text.spans, room.cols);
+    }
+
+    let mut out = Vec::new();
+    let mut start = 0;
+
+    let add_text = |out: &mut Vec<Part>, album: &mut Album, range| {
+        let text = text.part(range);
+
+        if !text.spans.is_empty() {
+            out.extend(wrap_laid(&laid(&text, room, album), room.cols));
+        }
+    };
+
+    for (at, picture) in &text.pictures {
+        if album.is_tall(picture, room) {
+            add_text(&mut out, album, start..*at);
+            out.extend(shelf_parts(slice::from_ref(picture), room, album));
+
+            start = at + 1;
+        }
+    }
+
+    add_text(&mut out, album, start..text.spans.len());
+
+    out
+}
+
+fn heading(level: HeadingLevel, text: &Text, room: Room, album: &mut Album) -> Vec<Part> {
     let style = match level {
         HeadingLevel::H1 | HeadingLevel::H2 => Style::new().bold().magenta(),
         HeadingLevel::H3 => Style::new().bold().blue(),
@@ -297,23 +327,24 @@ fn heading(level: HeadingLevel, text: &[Span<'static>], cols: usize) -> Vec<Part
         HeadingLevel::H5 | HeadingLevel::H6 => theme::muted().bold(),
     };
 
-    let text: Vec<Span> = text
-        .iter()
-        .map(|span| {
-            let own = Style {
-                fg: None,
-                ..span.style
-            };
+    let spans = text.spans.iter().map(|span| {
+        let own = Style {
+            fg: None,
+            ..span.style
+        };
 
-            Span::styled(span.content.clone(), style.patch(own))
-        })
-        .collect();
+        Span::styled(span.content.clone(), style.patch(own))
+    });
 
-    let mut parts = wrap(&text, cols);
+    let text = Text {
+        spans: spans.collect(),
+        pictures: text.pictures.clone(),
+    };
+    let mut parts = text_parts(&text, room, album);
 
     match level {
-        HeadingLevel::H1 => parts.push(rule(cols, theme::muted())),
-        HeadingLevel::H2 => parts.push(rule(cols, theme::rule())),
+        HeadingLevel::H1 => parts.push(rule(room.cols, theme::muted())),
+        HeadingLevel::H2 => parts.push(rule(room.cols, theme::rule())),
         _ => {}
     }
 
@@ -343,7 +374,7 @@ fn code_lines(
     let code = lines.iter().flat_map(|line| {
         let source: String = line.iter().map(|span| span.content.as_ref()).collect();
 
-        cut(line, &source, &text::breaks(&source, text_cols))
+        cut(&line[..].into(), &source, &text::breaks(&source, text_cols))
     });
 
     if !has_frame {
@@ -387,15 +418,20 @@ fn source_parts(source: &str, cols: usize) -> Vec<Part> {
             let line = text::printable(line, 0).into_owned();
             let breaks = text::breaks(&line, cols);
 
-            cut(&[Span::raw(line.clone())], &line, &breaks)
+            cut(&[Span::raw(line.clone())][..].into(), &line, &breaks)
         })
         .collect()
 }
 
 pub fn wrap(spans: &[Span<'static>], cols: usize) -> Vec<Part> {
-    let text: String = spans.iter().map(|span| span.content.as_ref()).collect();
+    wrap_laid(&spans.into(), cols)
+}
 
-    cut(spans, &text, &word_rows(&text, cols))
+pub fn wrap_laid(laid: &Laid, cols: usize) -> Vec<Part> {
+    let spans = laid.spans.iter();
+    let text: String = spans.map(|span| span.content.as_ref()).collect();
+
+    cut(laid, &text, &word_rows(&text, cols))
 }
 
 fn word_rows(text: &str, cols: usize) -> Vec<Range<usize>> {
@@ -444,21 +480,25 @@ fn word_rows(text: &str, cols: usize) -> Vec<Range<usize>> {
     out
 }
 
-fn cut(spans: &[Span<'static>], text: &str, rows: &[Range<usize>]) -> Vec<Part> {
-    let mut spans = spans.iter().peekable();
+fn cut(laid: &Laid, text: &str, rows: &[Range<usize>]) -> Vec<Part> {
+    let mut spans = laid.spans.iter().enumerate().peekable();
     let mut span_start = 0;
     let mut joint = Joint::NewLine;
     let mut out = Vec::with_capacity(rows.len());
 
     for (nth, row) in rows.iter().enumerate() {
         let mut line = Vec::new();
+        let mut pictures = Vec::new();
 
-        while let Some(span) = spans.peek() {
+        while let Some((at, span)) = spans.peek() {
             let span_end = span_start + span.content.len();
             let shown = row.start.max(span_start)..row.end.min(span_end);
 
             if !shown.is_empty() {
-                let part = &span.content[shown.start - span_start..shown.end - span_start];
+                let shown = shown.start - span_start..shown.end - span_start;
+                pictures.extend(laid.cells(*at, &shown, &line));
+
+                let part = &span.content[shown];
                 let style = match span.style.fg {
                     Some(MUTED) => theme::muted(),
                     _ => span.style,
@@ -478,6 +518,7 @@ fn cut(spans: &[Span<'static>], text: &str, rows: &[Range<usize>]) -> Vec<Part> 
         out.push(Part {
             joint,
             line: Line::from(line),
+            pictures,
             ..Part::default()
         });
 
