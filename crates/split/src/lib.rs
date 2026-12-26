@@ -46,7 +46,9 @@ end run
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Side {
+    #[value(alias = "above")]
     Up,
+    #[value(alias = "below")]
     Down,
     Left,
     Right,

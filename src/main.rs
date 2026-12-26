@@ -25,6 +25,15 @@ enum Commands {
     },
     Open {
         file: PathBuf,
+        #[arg(
+            long,
+            value_name = "SIDE",
+            num_args = 0..=1,
+            require_equals = true,
+            default_missing_value = "right",
+            help = open::SPLIT_HELP
+        )]
+        split: Option<open::Side>,
     },
     Sim {
         #[command(subcommand)]
@@ -75,7 +84,7 @@ fn main() {
 
             diff::diff(tab, pr)
         }
-        Commands::Open { file } => open::run(&file),
+        Commands::Open { file, split } => open::run(&file, split),
         Commands::Sim { cmd } => sim::run(cmd),
         Commands::Task { cmd } => task::run(cmd),
         Commands::Rex {

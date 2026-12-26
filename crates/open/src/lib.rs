@@ -1,8 +1,12 @@
 use std::{
+    env,
     fs::{self, File},
     io::{self, IsTerminal, Read},
-    path::{Path, PathBuf},
+    path::{self, Path, PathBuf},
+    process::Stdio,
 };
+
+use split::{Split, kept_open};
 
 mod album;
 mod code;
@@ -39,6 +43,8 @@ use album::check_picture;
 use page::{Block, Content};
 use picture::{Address, Picture};
 
+pub use split::{HELP as SPLIT_HELP, Side};
+
 const FILE_SIZE_MAX: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,17 +60,45 @@ struct Document {
     is_alone: bool,
 }
 
-pub fn run(file: &Path) -> io::Result<()> {
+pub fn run(file: &Path, side: Option<Side>) -> io::Result<()> {
+    let split = side.map(Split::new).transpose()?;
+
     let document = Document::open(file).map_err(|err| {
         let name = file.to_string_lossy();
         io::Error::other(format!("{}: {err}", text::printable(&name, 0)))
     })?;
+
+    if let Some(split) = split {
+        return show_in(&split, file);
+    }
 
     if !io::stdout().is_terminal() {
         return Err(io::Error::other("this screen needs a terminal"));
     }
 
     view::run(document)
+}
+
+fn show_in(split: &Split, file: &Path) -> io::Result<()> {
+    let program = env::current_exe()?;
+    let file = path::absolute(file)?;
+    let file = file
+        .to_str()
+        .ok_or_else(|| io::Error::other("--split can't pass on a name that is not UTF-8"))?;
+
+    let shown = kept_open(&program, &["open", "--", file], &[]);
+    let output = split.command(&shown).stdin(Stdio::null()).output()?;
+
+    if output.status.success() {
+        return Ok(());
+    }
+
+    let reason = String::from_utf8_lossy(&output.stderr);
+    let reason = text::printable(reason.trim(), 0);
+
+    Err(io::Error::other(format!(
+        "could not split the pane: {reason}"
+    )))
 }
 
 impl Document {
