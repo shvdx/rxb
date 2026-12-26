@@ -8,6 +8,7 @@ use std::{
 use ratatui::{
     DefaultTerminal, Frame, Terminal, TerminalOptions, Viewport,
     backend::CrosstermBackend,
+    buffer::Buffer,
     crossterm::{
         cursor::MoveTo,
         event::{
@@ -23,7 +24,7 @@ use ratatui::{
     layout::{Constraint, Margin, Rect},
     style::{Color, Style, Stylize},
     text::Line,
-    widgets::{Block as Border, BorderType, Paragraph},
+    widgets::{Block as Border, BorderType},
 };
 use theme::{Events, Tints};
 
@@ -31,7 +32,7 @@ use crate::{
     album::{Album, Sent},
     find::Find,
     help::draw_help,
-    kitty::{Shown, shorten_placeholders},
+    kitty::Shown,
     page::Block,
     picture::Room,
     rows::{Place, Row, Strip, block_rows, rows, rows_of},
@@ -257,9 +258,9 @@ impl<'a> View<'a> {
             let shown = self.rows.iter().skip(self.top).take(self.height);
             let mut wanted: Vec<Shown> = Vec::new();
 
-            for picture in shown.flat_map(|row| &row.pictures) {
-                if !wanted.contains(picture) {
-                    wanted.push(*picture);
+            for cells in shown.flat_map(|row| &row.pictures) {
+                if !wanted.contains(&cells.shown) {
+                    wanted.push(cells.shown);
                 }
             }
 
@@ -274,51 +275,59 @@ impl<'a> View<'a> {
         let area = frame.area();
         let column = self.lay_out(area);
 
-        let shown = self.rows.iter().enumerate();
-        let lines: Vec<Line> = shown
-            .skip(self.top)
-            .take(self.height)
-            .map(|(index, row)| match row.wide {
-                Some(_) => Line::default(),
-                None => self.find.painted(index, row),
-            })
-            .collect();
-
         frame.render_widget(self.border(area.width.into()), area);
 
         if self.rows.is_empty() {
             let note = Line::styled("this file has no text to show", theme::muted());
             frame.render_widget(note, column);
-        } else {
-            frame.render_widget(Paragraph::new(lines), column);
-            self.draw_wide(frame, column);
         }
 
-        if let Some(top) = &mut self.help {
-            draw_help(frame, top);
-        }
+        self.draw_text(frame.buffer_mut(), column);
 
-        shorten_placeholders(frame.buffer_mut());
+        let covered = match &mut self.help {
+            Some(top) => draw_help(frame, top),
+            None => Rect::default(),
+        };
+
+        self.draw_pictures(frame.buffer_mut(), column, covered);
     }
 
-    fn draw_wide(&self, frame: &mut Frame, column: Rect) {
-        let pane = frame.area().inner(PANE_MARGIN);
-        let shown = self.rows.iter().skip(self.top);
+    fn draw_text(&self, buffer: &mut Buffer, column: Rect) {
+        for (index, area) in self.shown_rows(buffer.area, column) {
+            let line = self.find.painted(index, &self.rows[index]);
 
-        for (row, y) in shown.zip(column.top()..column.bottom()) {
-            let Some(cols) = row.wide else {
-                continue;
-            };
-
-            let cols = u16::try_from(cols).unwrap_or(u16::MAX);
-            let area = Rect {
-                y,
-                height: 1,
-                ..pane.centered_horizontally(Constraint::Length(cols))
-            };
-
-            frame.render_widget(&row.line, area);
+            buffer.set_line(area.x, area.y, &line, area.width);
         }
+    }
+
+    fn draw_pictures(&self, buffer: &mut Buffer, column: Rect, covered: Rect) {
+        for (index, area) in self.shown_rows(buffer.area, column) {
+            for cells in &self.rows[index].pictures {
+                cells.draw(buffer, area.x, area.y, covered);
+            }
+        }
+    }
+
+    fn shown_rows(&self, area: Rect, column: Rect) -> impl Iterator<Item = (usize, Rect)> {
+        let pane = area.inner(PANE_MARGIN);
+        let shown = self.rows.iter().enumerate().skip(self.top);
+
+        shown.zip(column.rows()).map(move |((index, row), line)| {
+            let area = match row.wide {
+                Some(cols) => {
+                    let cols = u16::try_from(cols).unwrap_or(u16::MAX);
+
+                    Rect {
+                        y: line.y,
+                        height: 1,
+                        ..pane.centered_horizontally(Constraint::Length(cols))
+                    }
+                }
+                None => line,
+            };
+
+            (index, area)
+        })
     }
 
     fn lay_out(&mut self, area: Rect) -> Rect {
@@ -359,7 +368,7 @@ impl<'a> View<'a> {
     }
 
     fn around_picture(&self, area: Rect) -> Rect {
-        let cols = self.rows.iter().map(|row| row.line.width()).max();
+        let cols = self.rows.iter().map(Row::cols).max();
         let cells = |count: usize| Constraint::Length(u16::try_from(count).unwrap_or(u16::MAX));
 
         area.centered(cells(cols.unwrap_or(0)), cells(self.rows.len()))

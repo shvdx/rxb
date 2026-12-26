@@ -9,7 +9,7 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::{
     album::Album,
     inline::MUTED,
-    kitty::{Shown, cut_cells, picture_cols},
+    kitty::{Cells, Shown},
     picture::{Picture, Room},
     rows::{Part, Strip, wrap},
     table::{COLUMN_FRAME, border},
@@ -95,7 +95,7 @@ pub fn strip_parts(pictures: &[Picture], start: usize, room: Room, album: &mut A
 
 pub fn diagram_parts(shown: Shown, start: usize, room: Room) -> Vec<Part> {
     let shelf = [Framed {
-        lines: shown.lines(),
+        lines: vec![Line::default(); shown.rows.into()],
         shown: Some(shown),
         cols: shown.cols.into(),
     }];
@@ -159,8 +159,16 @@ fn moved_parts(
 
     let mut parts = in_borders(shelf, seen..seen_end);
 
+    let seen_start = start - spots[seen].start;
+    let seen_cols = seen_start..seen_start + cols;
+
     for part in &mut parts {
-        part.line = cut_cols(&part.line, start - spots[seen].start, cols);
+        part.line = cut_cols(&part.line, &seen_cols);
+        part.pictures = part
+            .pictures
+            .iter()
+            .filter_map(|cells| cells.cut(&seen_cols))
+            .collect();
     }
 
     let left = if start > 0 { "‹" } else { " " };
@@ -213,17 +221,19 @@ fn in_borders(shelf: &[Framed], seen: Range<usize>) -> Vec<Part> {
     parts.extend((0..height).map(|nth| {
         let mut spans = vec![Span::styled("│", theme::rule())];
         let mut pictures = Vec::new();
+        let mut at = COLUMN_FRAME - 1;
 
         for framed in cells {
             let line = framed.lines.get(nth).map_or(&[][..], |line| &line.spans);
-            let free = framed.cols.saturating_sub(line_cols(line));
+            let free = framed.cols.saturating_sub(spans_cols(line));
 
             spans.push(Span::raw(" "));
             spans.extend_from_slice(line);
             spans.push(Span::raw(" ".repeat(free + 1)));
             spans.push(Span::styled("│", theme::rule()));
 
-            pictures.extend(framed.shown.filter(|shown| nth < shown.rows.into()));
+            pictures.extend(framed.cells(nth, at));
+            at += framed.cols + COLUMN_FRAME;
         }
 
         Part {
@@ -237,9 +247,10 @@ fn in_borders(shelf: &[Framed], seen: Range<usize>) -> Vec<Part> {
     parts
 }
 
-fn line_cols(line: &[Span]) -> usize {
-    line.iter()
-        .map(|span| picture_cols(&span.content).unwrap_or_else(|| text::text_cols(&span.content)))
+fn spans_cols(spans: &[Span]) -> usize {
+    spans
+        .iter()
+        .map(|span| text::text_cols(&span.content))
         .sum()
 }
 
@@ -255,21 +266,11 @@ fn shown_place(spots: &[Range<usize>], shown: &Range<usize>) -> String {
     }
 }
 
-fn cut_cols(line: &Line, start: usize, cols: usize) -> Line<'static> {
-    let shown = start..start + cols;
+fn cut_cols(line: &Line, shown: &Range<usize>) -> Line<'static> {
     let mut at = 0;
     let mut spans = Vec::new();
 
     for span in &line.spans {
-        if let Some(count) = picture_cols(&span.content) {
-            let cells = shown.start.saturating_sub(at)..shown.end.saturating_sub(at).min(count);
-
-            spans.push(Span::styled(cut_cells(&span.content, cells), span.style));
-            at += count;
-
-            continue;
-        }
-
         let mut part = String::new();
 
         for symbol in span.content.graphemes(true) {
@@ -299,6 +300,19 @@ struct Framed {
     cols: usize,
 }
 
+impl Framed {
+    fn cells(&self, row: usize, at: usize) -> Option<Cells> {
+        let shown = self.shown.filter(|shown| row < shown.rows.into())?;
+
+        Some(Cells {
+            shown,
+            row,
+            cols: 0..shown.cols.into(),
+            at,
+        })
+    }
+}
+
 fn framed(picture: &Picture, room: Room, album: &mut Album) -> Framed {
     let shown = album.show(picture, room);
 
@@ -307,7 +321,7 @@ fn framed(picture: &Picture, room: Room, album: &mut Album) -> Framed {
         None => text::text_cols(&picture.label).clamp(1, room.cols),
     };
     let mut lines = match shown {
-        Some(shown) => shown.lines(),
+        Some(shown) => vec![Line::default(); shown.rows.into()],
         None => label_lines(picture, cols),
     };
 
@@ -345,10 +359,11 @@ fn side_by_side(shelf: &[Framed]) -> Vec<Part> {
             let mut spans = Vec::new();
             let mut pictures = Vec::new();
             let mut blank = 0;
+            let mut at = 0;
 
             for framed in shelf {
                 let line = framed.lines.get(nth).map_or(&[][..], |line| &line.spans);
-                let used = line_cols(line);
+                let used = spans_cols(line);
 
                 if used > 0 {
                     spans.push(Span::raw(" ".repeat(blank)));
@@ -358,7 +373,8 @@ fn side_by_side(shelf: &[Framed]) -> Vec<Part> {
 
                 blank += framed.cols.saturating_sub(used) + PICTURE_GAP;
 
-                pictures.extend(framed.shown.filter(|shown| nth < shown.rows.into()));
+                pictures.extend(framed.cells(nth, at));
+                at += framed.cols + PICTURE_GAP;
             }
 
             Part {
@@ -512,26 +528,8 @@ mod tests {
     fn wide_symbols_are_never_cut_in_half() {
         let line = Line::from("a漢字b");
 
-        assert_eq!(cut_cols(&line, 0, 9).to_string(), "a漢字b");
-        assert_eq!(cut_cols(&line, 2, 3).to_string(), " 字");
-        assert_eq!(cut_cols(&line, 0, 4).to_string(), "a漢 ");
-    }
-
-    #[test]
-    fn a_picture_is_cut_at_any_column() {
-        let shown = Shown {
-            id: 1,
-            cols: 6,
-            rows: 1,
-        };
-        let cells = shown.lines()[0].to_string();
-        let line = Line::from(vec!["ab".into(), cells.clone().into(), "c".into()]);
-        let cell = |nth| cut_cells(&cells, nth..nth + 1);
-
-        assert_eq!(cut_cols(&line, 0, 9), line);
-        assert_eq!(cut_cols(&line, 1, 2).to_string(), format!("b{}", cell(0)));
-        assert_eq!(cut_cols(&line, 4, 1).to_string(), cell(2));
-        assert_eq!(cut_cols(&line, 7, 2).to_string(), format!("{}c", cell(5)));
-        assert_eq!(cut_cols(&line, 8, 1).to_string(), "c");
+        assert_eq!(cut_cols(&line, &(0..9)).to_string(), "a漢字b");
+        assert_eq!(cut_cols(&line, &(2..5)).to_string(), " 字");
+        assert_eq!(cut_cols(&line, &(0..4)).to_string(), "a漢 ");
     }
 }

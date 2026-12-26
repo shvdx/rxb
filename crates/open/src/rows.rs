@@ -9,7 +9,7 @@ use ratatui::{
 use crate::{
     album::Album,
     inline::MUTED,
-    kitty::Shown,
+    kitty::{Cells, Shown},
     page::{Block, Content, DIAGRAM_LANGUAGE, Lead},
     picture::Room,
     shelf::{diagram_parts, in_frame, shelf_parts, strip_parts},
@@ -19,14 +19,14 @@ const BAR: &str = "▎ ";
 const DIAGRAM_COLS_MIN: usize = 20;
 const DIAGRAM_FRAME_ROWS: usize = 2;
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Row {
     pub block: usize,
     pub joint: Joint,
 
     pub lead: usize,
     pub line: Line<'static>,
-    pub pictures: Vec<Shown>,
+    pub pictures: Vec<Cells>,
     pub strip: Option<Strip>,
     pub wide: Option<usize>,
 }
@@ -40,18 +40,19 @@ pub struct Strip {
     pub next: usize,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Joint {
+    #[default]
     NewLine,
     Space,
     None,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Part {
     pub joint: Joint,
     pub line: Line<'static>,
-    pub pictures: Vec<Shown>,
+    pub pictures: Vec<Cells>,
     pub strip: Option<Strip>,
     pub wide: Option<usize>,
 }
@@ -110,6 +111,7 @@ pub fn block_rows(
         .enumerate()
         .map(|(nth, part)| {
             let lead = if part.wide.is_some() { &[] } else { lead };
+            let lead_cols = if part.wide.is_some() { 0 } else { lead_cols };
 
             Row {
                 block: index,
@@ -118,7 +120,14 @@ pub fn block_rows(
                 lead: lead.len(),
                 line: with_lead(lead, nth == 0, part.line),
 
-                pictures: part.pictures,
+                pictures: part
+                    .pictures
+                    .into_iter()
+                    .map(|cells| Cells {
+                        at: cells.at + lead_cols,
+                        ..cells
+                    })
+                    .collect(),
                 strip: part.strip,
                 wide: part.wide,
             }
@@ -132,14 +141,9 @@ pub fn block_rows(
 
         out.push(Row {
             block: index,
-            joint: Joint::NewLine,
-
             lead: lead.len(),
             line: with_lead(lead, false, Line::default()),
-
-            pictures: Vec::new(),
-            strip: None,
-            wide: None,
+            ..Row::default()
         });
     }
 
@@ -147,6 +151,12 @@ pub fn block_rows(
 }
 
 impl Row {
+    pub fn cols(&self) -> usize {
+        let end = self.pictures.iter().map(Cells::end).max().unwrap_or(0);
+
+        self.line.width().max(end)
+    }
+
     pub fn content(&self) -> &[Span<'static>] {
         &self.line.spans[self.lead..]
     }
@@ -155,11 +165,8 @@ impl Row {
 impl Part {
     pub fn new_line(line: Line<'static>) -> Part {
         Part {
-            joint: Joint::NewLine,
             line,
-            pictures: Vec::new(),
-            strip: None,
-            wide: None,
+            ..Part::default()
         }
     }
 }
@@ -405,9 +412,7 @@ fn cut(spans: &[Span<'static>], text: &str, rows: &[Range<usize>]) -> Vec<Part> 
         out.push(Part {
             joint,
             line: Line::from(line),
-            pictures: Vec::new(),
-            strip: None,
-            wide: None,
+            ..Part::default()
         });
 
         if let Some(next) = rows.get(nth + 1) {

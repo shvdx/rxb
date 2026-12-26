@@ -1,6 +1,6 @@
 use ratatui::{
     Frame,
-    layout::{Constraint, Margin},
+    layout::{Constraint, Margin, Rect},
     style::Stylize,
     text::{Line, Span},
     widgets::{Block as Border, BorderType, Clear, Paragraph},
@@ -38,7 +38,7 @@ const KEYS: [(&str, &[(&str, &str)]); 4] = [
     ("other", &[("?", "this help"), ("q", "quit")]),
 ];
 
-pub fn draw_help(frame: &mut Frame, top: &mut usize) {
+pub fn draw_help(frame: &mut Frame, top: &mut usize) -> Rect {
     let lines = lines();
     let widest = lines.iter().map(Line::width).max().unwrap_or(0);
 
@@ -59,6 +59,8 @@ pub fn draw_help(frame: &mut Frame, top: &mut usize) {
     frame.render_widget(Clear, popup);
     frame.render_widget(border, popup);
     frame.render_widget(Paragraph::new(shown), inner);
+
+    popup
 }
 
 fn lines() -> Vec<Line<'static>> {
