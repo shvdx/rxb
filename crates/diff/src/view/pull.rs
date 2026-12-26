@@ -1583,7 +1583,8 @@ fn comment_flow(pick: usize, screen: &Screen) -> PullFlow {
         return notice("pick a code line to comment on");
     };
 
-    let template = comment_template(&span, &screen.patch, screen.nav);
+    let lines = picked_code(&screen.patch, screen.nav);
+    let template = comment_template(&span_label(&span), &lines);
 
     PullFlow::Comment(span, template)
 }

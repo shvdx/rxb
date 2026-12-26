@@ -12,6 +12,7 @@ use std::{
 
 use theme as palette;
 
+mod comments;
 mod emphasis;
 mod gh;
 mod git;
@@ -35,7 +36,7 @@ const EMPTY_TREE_SHA256: &str = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b
 
 static START: OnceLock<PathBuf> = OnceLock::new();
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Line {
     File(Arc<str>),
     Rename(Arc<str>),

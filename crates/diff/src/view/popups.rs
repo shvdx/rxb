@@ -173,7 +173,7 @@ fn run_command(terminal: &mut DefaultTerminal, state: &mut State) -> io::Result<
     });
     mouse(true)?;
 
-    if let Err(err) = reload_all(&mut state.work, &mut state.history, &mut state.branches) {
+    if let Err(err) = reload_all(state) {
         state.notice = Some(failure(&err));
     }
 

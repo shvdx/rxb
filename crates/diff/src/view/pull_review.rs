@@ -84,7 +84,7 @@ pub fn shown_lines(patch: &Patch, nav: Nav, at: usize) -> Vec<usize> {
     }
 }
 
-fn line_ref(line: &diff::Line) -> Option<(Side, u32)> {
+pub fn line_ref(line: &diff::Line) -> Option<(Side, u32)> {
     match line {
         diff::Line::Same { new, .. } | diff::Line::Add { new, .. } => Some((Side::Right, *new)),
         diff::Line::Del { old, .. } => Some((Side::Left, *old)),
@@ -110,22 +110,31 @@ fn path_hash(path: &str) -> String {
     hex
 }
 
-pub fn comment_template(span: &LineSpan, patch: &Patch, nav: Nav) -> String {
+pub fn picked_code(patch: &Patch, nav: Nav) -> Vec<diff::Line> {
     let picked = selection(nav).unwrap_or(nav.cursor..=nav.cursor);
-    let code: Vec<String> = picked
+    let mut indexes: Vec<usize> = picked
         .flat_map(|at| shown_lines(patch, nav, at))
-        .filter_map(|at| match &patch.lines[at] {
-            diff::Line::Same { line, .. } => Some(format!("#  {line}")),
-            diff::Line::Add { line, .. } => Some(format!("# +{line}")),
-            diff::Line::Del { line, .. } => Some(format!("# -{line}")),
-            _ => None,
-        })
-        .map(|line| line.trim_end_matches('\r').to_owned())
+        .filter(|&at| line_ref(&patch.lines[at]).is_some())
+        .collect();
+
+    indexes.sort_unstable();
+    indexes.dedup();
+
+    indexes
+        .into_iter()
+        .map(|at| patch.lines[at].clone())
+        .collect()
+}
+
+pub fn comment_template(label: &str, lines: &[diff::Line]) -> String {
+    let code: Vec<String> = lines
+        .iter()
+        .filter_map(diff::comments::marked)
+        .map(|line| format!("# {line}"))
         .collect();
 
     format!(
-        "\n# Comment on {}\n{COMMENT_HEAD}\n#\n{}\n",
-        span_label(span),
+        "\n# Comment on {label}\n{COMMENT_HEAD}\n#\n{}\n",
         code.join("\n")
     )
 }
@@ -144,8 +153,9 @@ pub fn write_text(
     terminal: &mut DefaultTerminal,
     events: &mut Events,
     template: &str,
+    undone: &str,
 ) -> io::Result<Written> {
-    let stopped = |why: String| Written::Stopped(Synced::Notice(format!("nothing sent, {why}")));
+    let stopped = |why: String| Written::Stopped(Synced::Notice(format!("{undone}, {why}")));
 
     let file = match template_file(template) {
         Ok(file) => file,
@@ -162,7 +172,7 @@ pub fn write_text(
     }
 
     Ok(match fs::read(file.path()) {
-        Ok(bytes) => written(bytes),
+        Ok(bytes) => written(bytes, undone),
         Err(err) => stopped(format!("the text is unreadable: {err}")),
     })
 }
@@ -179,11 +189,11 @@ fn template_file(template: &str) -> io::Result<NamedTempFile> {
     Ok(file)
 }
 
-fn written(bytes: Vec<u8>) -> Written {
+fn written(bytes: Vec<u8>, undone: &str) -> Written {
     match String::from_utf8(bytes) {
         Ok(text) => Written::Text(comment_body(&text)),
         Err(err) => Written::Stopped(Synced::Failed {
-            title: "nothing sent".to_owned(),
+            title: undone.to_owned(),
             text: format!("the text is not UTF-8\n\n{}", unsent_note(err.as_bytes())),
         }),
     }
@@ -295,7 +305,8 @@ mod tests {
         screen.nav.cursor = add;
 
         let span = picked_span(&screen.patch, screen.nav).expect("span");
-        let template = comment_template(&span, &screen.patch, screen.nav);
+        let lines = picked_code(&screen.patch, screen.nav);
+        let template = comment_template(&span_label(&span), &lines);
 
         assert_eq!(span_label(&span), "src/x.rs R1-R2");
         assert!(template.contains("# Comment on src/x.rs R1-R2\n"));

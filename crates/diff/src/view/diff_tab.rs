@@ -1,5 +1,7 @@
 use super::*;
 
+use crate::comments::Comment;
+
 const PANE_COLS_MIN: usize = 24;
 const PANE_COLS_MAX: usize = 40;
 const _: () = assert!(PANE_COLS_MIN <= PANE_COLS_MAX);
@@ -64,8 +66,11 @@ pub fn files_under(tree: &[Entry], entry: usize) -> Vec<usize> {
         .collect()
 }
 
-pub fn reload_work(work: &mut Screen, keep_file: bool) -> io::Result<()> {
-    let patch = Patch::work(diff::work()?);
+pub fn reload_work(work: &mut Screen, comments: &[Comment], keep_file: bool) -> io::Result<()> {
+    let mut patch = Patch::work(diff::work()?);
+
+    place_comments(&mut patch, comments);
+
     let old = mem::replace(work, Screen::new(patch));
     let tree = &work.patch.tree;
 

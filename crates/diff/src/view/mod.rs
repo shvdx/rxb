@@ -12,6 +12,7 @@ mod pull_overview;
 mod pull_review;
 mod pull_threads;
 mod render;
+mod review_list;
 mod screen;
 mod search;
 
@@ -56,7 +57,10 @@ use unicode_width::UnicodeWidthStr;
 #[cfg(test)]
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
 
-use crate::{self as diff, Branch, Commit, Detail, Job, Stage, palette, signals, tree::Entry};
+use crate::{
+    self as diff, Branch, Commit, Detail, Job, Stage, comments::Comment, palette, signals,
+    tree::Entry,
+};
 
 use branches::*;
 use commits::*;
@@ -72,6 +76,7 @@ use pull_overview::*;
 use pull_review::*;
 use pull_threads::*;
 use render::*;
+use review_list::*;
 use screen::*;
 use search::*;
 
@@ -108,6 +113,7 @@ const LIST_HINTS: &[&str] = &[
     "b branches",
     "e edit",
     "c commit",
+    "R review",
     ": cmd",
     "? help",
     "q quit",
@@ -119,6 +125,8 @@ const DIFF_HINTS: &[&str] = &[
     "space stage",
     "/ find",
     "V/y copy",
+    "c comment",
+    "R review",
     "r reload",
     "f/p/P sync",
     "^d/^u",
@@ -128,8 +136,17 @@ const DIFF_HINTS: &[&str] = &[
     "esc files",
     "b branches",
     "e edit",
-    "c commit",
     ": cmd",
+    "? help",
+    "q quit",
+];
+
+const REVIEW_HINTS: &[&str] = &[
+    "j/k",
+    "x remove",
+    "a amend",
+    "y copy all",
+    "esc back",
     "? help",
     "q quit",
 ];
@@ -269,7 +286,11 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("n / N", "next / previous match"),
             ("b", "jump to the branches"),
             ("e", "edit the file in git's editor (diff tab)"),
-            ("c", "commit staged changes, or a merge (diff tab)"),
+            (
+                "c",
+                "commit staged changes, or a merge (diff tab, in the file list)",
+            ),
+            ("R", "review your comments (diff tab)"),
             (":", "run a shell command"),
             ("?", "this help"),
             ("q", "quit"),
@@ -299,7 +320,19 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("space", "stage / unstage change or selection"),
             ("V", "select lines"),
             ("y", "copy code"),
+            ("c", "comment on the line or selection (diff tab)"),
             ("esc", "clear selection, find; back to files"),
+        ],
+    ),
+    (
+        "review of your comments",
+        &[
+            ("j / k", "move"),
+            ("gg / G", "top / bottom"),
+            ("x", "remove the comment"),
+            ("a", "amend the comment"),
+            ("y", "copy all comments with their code, for an agent"),
+            ("esc", "back to the diff"),
         ],
     ),
     (
@@ -450,6 +483,9 @@ struct State {
     branches: Vec<Branch>,
     pulls: Pulls,
 
+    comments: Vec<Comment>,
+    review: Option<ReviewList>,
+
     job: Option<Job>,
     notice: Option<String>,
     output: Option<Output>,
@@ -495,6 +531,9 @@ impl State {
             history: History::new(commits, &branches),
             branches,
             pulls: Pulls::new(),
+
+            comments: Vec::new(),
+            review: None,
 
             job,
             notice,
@@ -596,6 +635,7 @@ fn event_loop(
         stamp = diff::stamp().ok();
         state.history.head = diff::head_branch();
         state.history.sync = diff::ahead_behind();
+        load_comments(&mut state);
     }
 
     mouse(true)?;
@@ -679,7 +719,7 @@ fn finish_job(state: &mut State) -> io::Result<()> {
         mouse(false)?;
     }
 
-    if let Err(err) = reload_all(&mut state.work, &mut state.history, &mut state.branches) {
+    if let Err(err) = reload_all(state) {
         state.notice = Some(failure(&err));
     }
 
@@ -688,9 +728,15 @@ fn finish_job(state: &mut State) -> io::Result<()> {
 
 fn land_synced(state: &mut State) -> io::Result<()> {
     match sync_pulls(&mut state.pulls, state.tab) {
-        Some(Synced::Notice(note)) => state.notice = Some(note),
-        Some(Synced::Failed { title, text }) => show_failure(state, title, text)?,
-        None => {}
+        Some(synced) => tell(state, synced),
+        None => Ok(()),
+    }
+}
+
+fn tell(state: &mut State, synced: Synced) -> io::Result<()> {
+    match synced {
+        Synced::Notice(note) => state.notice = Some(note),
+        Synced::Failed { title, text } => show_failure(state, title, text)?,
     }
 
     Ok(())
@@ -878,6 +924,8 @@ fn draw_frame(frame: &mut Frame, state: &mut State, layout: &Layout) {
         );
     } else if state.tab == Tab::Prs && state.pulls.screen().is_none() {
         draw_pulls(frame, body, &mut state.pulls, &state.find);
+    } else if in_review(state) {
+        draw_review(frame, body, state);
     } else if state.tab == Tab::Stash {
         draw_placeholder(frame, body, state.tab);
     } else {
@@ -936,7 +984,8 @@ fn frame_block(state: &State, layout: &Layout, width: u16) -> Block<'static> {
         ),
         |prompt| prompt.target,
     );
-    let is_searchable = matches!(state.tab, Tab::Diff | Tab::Commits | Tab::Prs);
+    let is_searchable =
+        matches!(state.tab, Tab::Diff | Tab::Commits | Tab::Prs) && !in_review(state);
 
     if is_searchable && (state.prompt.is_some() || !query.is_empty()) {
         let count = if state.tab == Tab::Prs && state.pulls.screen().is_none() {
@@ -973,6 +1022,8 @@ fn status_bar(state: &State, layout: &Layout) -> Line<'static> {
 
     let mut status_line = if layout.in_log {
         log_status(&state.history, note.as_deref())
+    } else if in_review(state) {
+        review_status(state, note.as_deref())
     } else if state.tab == Tab::Prs && state.pulls.screen().is_none() {
         pulls_status(&state.pulls, note.as_deref())
     } else if state.tab == Tab::Prs
@@ -988,6 +1039,12 @@ fn status_bar(state: &State, layout: &Layout) -> Line<'static> {
             note.as_deref(),
         )
     };
+
+    if state.tab == Tab::Diff && !in_review(state) && !state.comments.is_empty() {
+        let count = plural(state.comments.len(), "comment");
+
+        status_line.push_span(Span::raw(format!("· {count} ")));
+    }
 
     if matches!(state.tab, Tab::Diff | Tab::Commits) {
         status_line.spans.splice(0..0, head_spans(&state.history));
@@ -1109,6 +1166,7 @@ fn hints_of(state: &State, layout: &Layout) -> &'static [&'static str] {
         _ if state.command.is_some() => COMMAND_HINTS,
         _ if state.help.is_some() => HELP_HINTS,
         _ if state.prompt.is_some() => PROMPT_HINTS,
+        _ if in_review(state) => REVIEW_HINTS,
         _ if in_pr_screen && state.pulls.in_commits() => CHANGES_HINTS,
         (_, Focus::List) if in_pr_screen => PR_FILES_HINTS,
         (_, Focus::Diff) if in_pr_screen => PR_DIFF_HINTS,
@@ -1187,20 +1245,22 @@ fn reload_now(state: &mut State) {
         return;
     }
 
-    state.notice = Some(
-        match reload_all(&mut state.work, &mut state.history, &mut state.branches) {
-            Ok(()) => "reloaded".to_owned(),
-            Err(err) => failure(&err),
-        },
-    );
+    state.notice = Some(match reload_all(state) {
+        Ok(()) => "reloaded".to_owned(),
+        Err(err) => failure(&err),
+    });
 }
 
-fn reload_all(
-    work: &mut Screen,
-    history: &mut History,
-    branches: &mut Vec<Branch>,
-) -> io::Result<()> {
-    reload_work(work, true)?;
+fn reload_all(state: &mut State) -> io::Result<()> {
+    let State {
+        work,
+        comments,
+        history,
+        branches,
+        ..
+    } = state;
+
+    reload_work(work, comments, true)?;
 
     let shown = history
         .branch
@@ -1263,10 +1323,14 @@ fn reload_if_changed(state: &mut State, stamp: &mut Option<u64>) {
         return;
     }
 
-    match reload_all(&mut state.work, &mut state.history, &mut state.branches) {
+    match reload_all(state) {
         Ok(()) => *stamp = now,
         Err(err) => state.notice = Some(failure(&err)),
     }
+}
+
+fn in_review(state: &State) -> bool {
+    state.tab == Tab::Diff && state.review.is_some()
 }
 
 fn is_quiet(state: &State) -> bool {
