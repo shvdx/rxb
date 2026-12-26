@@ -2,7 +2,7 @@ use std::io;
 
 use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
 use merman::{
-    OperationControl, RenderError, Renderer,
+    MermaidConfig, OperationControl, RenderError, Renderer,
     svg::SvgPipeline,
     theme::{Appearance, ThemeCompiler, ThemeError, ThemeSelection},
 };
@@ -11,10 +11,14 @@ use resvg::{
     tiny_skia::{Pixmap, Transform},
     usvg::{FontdbResolver, ImageHrefResolver, Options, Resolvers, Tree},
 };
+use serde_json::json;
 use theme::Tints;
 
-const PLAIN_THEME: &str =
-    r#"{ "schema_version": 2, "extends": "studio", "form": { "elevation": "flat" } }"#;
+const PLAIN_THEME: &str = r#"{
+    "schema_version": 2,
+    "extends": "studio",
+    "form": { "density": "compact", "elevation": "flat" }
+}"#;
 
 const HTML_LABEL: &str = "<foreignObject";
 const SOURCE_SIZE_MAX: usize = 50_000;
@@ -42,6 +46,7 @@ impl Pen {
             .and_then(|theme| {
                 Renderer::builder()
                     .with_native_theme(theme)
+                    .with_site_config(spacing())
                     .build()
                     .map_err(|err| err.to_string())
             });
@@ -65,6 +70,25 @@ impl Pen {
             svg,
         })
     }
+}
+
+fn spacing() -> MermaidConfig {
+    MermaidConfig::from_value(json!({
+        "sequence": {
+            "wrap": true,
+            "width": 170,
+            "height": 36,
+            "actorMargin": 30,
+
+            "messageMargin": 22,
+            "noteMargin": 8,
+            "boxMargin": 8,
+            "boxTextMargin": 5,
+
+            "diagramMarginX": 10,
+            "diagramMarginY": 6,
+        }
+    }))
 }
 
 fn svg(renderer: &Renderer, source: &str) -> Result<String, RenderError> {
@@ -125,7 +149,7 @@ fn document(tints: Tints) -> Option<String> {
         r#"{{
             "schema_version": 2,
             "extends": "studio",
-            "form": {{ "elevation": "flat" }},
+            "form": {{ "density": "compact", "elevation": "flat" }},
             "appearances": {{ "{name}": {{
                 "seed": {{
                     "canvas": "{canvas}", "surface": "{canvas}", "ink": "{ink}",
@@ -290,6 +314,23 @@ mod tests {
 
         assert!(!svg.contains(HTML_LABEL));
         assert!(svg.contains("Hello"));
+    }
+
+    #[test]
+    fn sequence_diagrams_are_dense_unless_they_ask_for_room() {
+        let pen = Pen::new(colored());
+        let message = "a message with many words that goes on and on and on";
+        let steps = format!("sequenceDiagram\nA->>B: {message}");
+        let size = |source: &str| pen.draw(source).expect("a diagram").size;
+
+        let dense = size(&steps);
+        let roomy = size(&format!(
+            "%%{{init: {{'sequence': {{'wrap': false, 'height': 200}}}}}}%%\n{steps}"
+        ));
+
+        assert!(dense.0 < 500);
+        assert!(roomy.0 > dense.0);
+        assert!(roomy.1 > dense.1);
     }
 
     #[test]

@@ -10,6 +10,7 @@ merman = { version = "0.14.0", features = ["layout-dagre", "parity-svg"] }
 pulldown-cmark = { version = "0.13.6", default-features = false }
 ratatui.workspace = true
 resvg = { version = "0.51.0", default-features = false, features = ["memmap-fonts", "system-fonts", "text"] }
+serde_json = "1.0.154"
 text = { path = "../text" }
 theme = { path = "../theme" }
 unicode-segmentation.workspace = true

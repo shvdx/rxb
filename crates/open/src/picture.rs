@@ -85,15 +85,14 @@ impl Room {
             self.wide_cols
         };
 
-        let by_width = (room_cols as f64 / cols).min(1.0);
-        let by_both = by_width.min(self.rows as f64 / rows);
-        let shrink = [by_both, by_width]
-            .into_iter()
-            .find(|&shrink| shrink >= SHRINK_MIN);
+        let shrink = (room_cols as f64 / cols)
+            .min(self.rows as f64 / rows)
+            .clamp(SHRINK_MIN, 1.0);
 
-        let wish = match shrink {
-            Some(shrink) if shrink < 1.0 => (cols * shrink).floor() as u32 * PX_PER_COL,
-            _ => width,
+        let wish = if shrink < 1.0 {
+            (cols * shrink).floor() as u32 * PX_PER_COL
+        } else {
+            width
         };
         let room = Room {
             cols: SIDE_CELLS_MAX,
@@ -178,10 +177,10 @@ mod tests {
 
         assert_eq!(ROOM.fit_diagram((2000, 400)), Some((200, 20)));
         assert_eq!(ROOM.fit_diagram((1600, 800)), Some((160, 40)));
-        assert_eq!(ROOM.fit_diagram((2000, 2000)), Some((200, 100)));
+        assert_eq!(ROOM.fit_diagram((1600, 1700)), Some((150, 80)));
 
-        assert_eq!(ROOM.fit_diagram((800, 2000)), Some((100, 125)));
-        assert_eq!(ROOM.fit_diagram((2200, 400)), Some((275, 25)));
+        assert_eq!(ROOM.fit_diagram((800, 2000)), Some((75, 94)));
+        assert_eq!(ROOM.fit_diagram((2200, 400)), Some((206, 19)));
         assert_eq!(ROOM.fit_diagram((4000, 1600)), Some((297, 59)));
 
         assert_eq!(ROOM.fit_diagram((5000, 100)), None);
