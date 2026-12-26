@@ -37,7 +37,6 @@ const NONE_EDITABLE: &str = "no Android phone is shut down";
 const NONE_RUNNING: &str = "no simulator is running";
 
 const NAME_OR_ASK: &str = "Name or id, asks which one if you leave it out";
-const SPLIT: &str = "Open it in a new pane, in Rex and Ghostty";
 
 #[derive(Debug, Subcommand)]
 pub enum Cmd {
@@ -55,14 +54,14 @@ pub enum Cmd {
     Open {
         #[arg(help = NAME_OR_ASK)]
         name: Option<String>,
-        #[arg(long, value_name = "SIDE", help = SPLIT)]
+        #[arg(long, value_name = "SIDE", help = split::HELP)]
         split: Option<Side>,
     },
     #[command(about = "Like open, but in a script it only boots")]
     Boot {
         #[arg(help = NAME_OR_ASK)]
         name: Option<String>,
-        #[arg(long, value_name = "SIDE", help = SPLIT)]
+        #[arg(long, value_name = "SIDE", help = split::HELP)]
         split: Option<Side>,
     },
     #[command(about = "Shut a running simulator down")]

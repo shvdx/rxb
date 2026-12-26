@@ -1,11 +1,25 @@
 use std::{
     env,
     io::{self, IsTerminal},
+    iter,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
 use clap::ValueEnum;
+
+const IS_MAC: bool = cfg!(target_os = "macos");
+
+pub const HELP: &str = if IS_MAC {
+    "Open it in a new pane, in Rex and Ghostty"
+} else {
+    "Open it in a new pane, in Rex"
+};
+const NOT_HERE: &str = if IS_MAC {
+    "--split works only in Rex and Ghostty, leave it out to use this pane"
+} else {
+    "--split works only in Rex, leave it out to use this pane"
+};
 
 const OPEN: &str = "\"$0\" \"$@\" || \
     { printf 'enter closes this pane '; read -r _; }";
@@ -50,16 +64,12 @@ pub struct Split {
 
 impl Split {
     pub fn new(side: Side) -> io::Result<Split> {
+        let program = text_in("TERM_PROGRAM");
+
         let terminal = match text_in("REX_BLOCK") {
             Some(block) => Terminal::Rex { block },
-            None if text_in("TERM_PROGRAM").as_deref() == Some("ghostty") => {
-                Terminal::Ghostty { tty: own_tty()? }
-            }
-            None => {
-                return Err(io::Error::other(
-                    "--split works only in Rex and Ghostty, leave it out to use this pane",
-                ));
-            }
+            None if has_script(program.as_deref(), IS_MAC) => Terminal::Ghostty { tty: own_tty()? },
+            None => return Err(io::Error::other(NOT_HERE)),
         };
 
         Ok(Split { side, terminal })
@@ -71,6 +81,10 @@ impl Split {
             Terminal::Ghostty { tty } => ghostty(tty, self.side, shown),
         }
     }
+}
+
+fn has_script(program: Option<&str>, is_mac: bool) -> bool {
+    is_mac && program == Some("ghostty")
 }
 
 fn text_in(variable: &str) -> Option<String> {
@@ -89,6 +103,13 @@ fn own_tty() -> io::Result<String> {
 }
 
 pub fn kept_open(program: &Path, args: &[&str], passed_on: &[&str]) -> Vec<String> {
+    let args = args.iter().map(|&arg| arg.to_owned());
+    let program = program.display().to_string();
+
+    if cfg!(windows) {
+        return iter::once(program).chain(args).collect();
+    }
+
     let set = passed_on
         .iter()
         .filter_map(|name| Some(format!("{name}={}", text_in(name)?)));
@@ -96,8 +117,8 @@ pub fn kept_open(program: &Path, args: &[&str], passed_on: &[&str]) -> Vec<Strin
     let mut command = vec!["/usr/bin/env".to_owned()];
     command.extend(set);
     command.extend(["/bin/sh", "-c", OPEN].map(str::to_owned));
-    command.push(program.display().to_string());
-    command.extend(args.iter().map(|&arg| arg.to_owned()));
+    command.push(program);
+    command.extend(args);
 
     command
 }
@@ -162,7 +183,8 @@ mod tests {
         let args = ["sim", "open", "emulator-5554"];
         let shown = kept_open(Path::new("/my tools/rxb"), &args, &[]);
 
-        assert_eq!(shown[0], "/usr/bin/env");
+        let is_wrapped = shown[0] == "/usr/bin/env";
+        assert_eq!(is_wrapped, !cfg!(windows));
         assert_eq!(
             shown[shown.len() - 4..],
             ["/my tools/rxb", "sim", "open", "emulator-5554"]
@@ -177,6 +199,14 @@ mod tests {
     }
 
     #[test]
+    fn ghostty_is_asked_only_where_it_has_a_script() {
+        assert!(has_script(Some("ghostty"), true));
+        assert!(!has_script(Some("ghostty"), false));
+        assert!(!has_script(Some("kitty"), true));
+        assert!(!has_script(None, true));
+    }
+
+    #[test]
     fn a_word_with_quotes_stays_one_word() {
         let shown = ["/it's here/rxb".to_owned(), "A-1".to_owned()];
         let words = words(&ghostty("/dev/ttys001", Side::Down, &shown));
@@ -187,6 +217,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_pane_stays_after_an_error_only() {
         let run = |program: &str| {
