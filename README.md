@@ -71,7 +71,7 @@ curl -fsSL https://raw.githubusercontent.com/shvdx/rxb/main/install.sh | sh
 ```
 
 On Windows, get the zip from the [releases page](https://github.com/shvdx/rxb/releases). To build it
-yourself you need Rust 1.89 and a C compiler:
+yourself you need Rust 1.95 and a C compiler:
 
 ```sh
 cargo install --git https://github.com/shvdx/rxb

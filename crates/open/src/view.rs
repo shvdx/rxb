@@ -1,38 +1,61 @@
-use std::{io, mem, time::Duration};
+use std::{
+    io::{self, Write},
+    mem, panic,
+    path::Path,
+    time::Instant,
+};
 
 use ratatui::{
-    DefaultTerminal, Frame,
+    DefaultTerminal, Frame, Terminal, TerminalOptions, Viewport,
+    backend::CrosstermBackend,
+    buffer::Buffer,
     crossterm::{
+        cursor::MoveTo,
         event::{
-            DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEvent, KeyEventKind,
-            KeyModifiers,
+            DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+            Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind,
         },
         execute,
-        terminal::{Clear, ClearType},
+        style::Print,
+        terminal::{BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate, size},
     },
-    layout::{Constraint, Margin},
+    layout::{Constraint, Margin, Rect},
     style::{Color, Style, Stylize},
     text::Line,
-    widgets::{Block as Border, BorderType, Paragraph},
+    widgets::{Block as Border, BorderType},
 };
-use theme::{Events, Tints};
+use theme::Events;
 
 use crate::{
+    album::{Album, can_show_pictures},
     find::Find,
     help::draw_help,
     page::Block,
-    rows::{Place, Row, rows},
+    rows::Row,
+    sheet::{FRAME, REFRESH, Sheet},
+    workers::is_working,
 };
 
-const REFRESH: Duration = Duration::from_secs(1);
+const FRAME_EVENTS_MAX: usize = 1000;
+
+const WHEEL_ROWS: usize = 1;
+const MOUSE_WHEEL: &str = "\x1b[?1000h\x1b[?1006h";
+
+const PANE_MARGIN: Margin = Margin::new(2, 1);
 const TEXT_COLS_MAX: u16 = 100;
 const HINTS_KEPT: usize = 2;
 
 const HINTS: &[&str] = &["j/k", "^d/^u", "gg/G", "/ find", "? help", "q quit"];
+const STRIP_HINTS: &[&str] = &["j/k", "h/l sideways", "/ find", "? help", "q quit"];
+const PICTURE_HINTS: &[&str] = &["? help", "q quit"];
+const WEB_HINTS: &[&str] = &["j/k", "i load pictures", "/ find", "? help", "q quit"];
+const FETCH_HINTS: &[&str] = &["loading pictures", "? help", "q quit"];
+
 const FOUND_HINTS: &[&str] = &["j/k", "n/N match", "esc clear", "? help", "q quit"];
 const HELP_HINTS: &[&str] = &["j/k", "esc close"];
 const TYPING_HINTS: &[&str] = &["enter keep", "esc cancel"];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum After {
     Nothing,
     Quit,
@@ -40,14 +63,11 @@ enum After {
 
 struct View<'a> {
     name: &'a str,
-    blocks: &'a [Block],
+    is_alone: bool,
+    sheet: Sheet,
 
-    rows: Vec<Row>,
-    rows_for: Option<(usize, Tints)>,
-
-    top: usize,
-    place: Place,
-    height: usize,
+    area: Rect,
+    first_row: u16,
     pending_g: bool,
 
     find: Find,
@@ -60,65 +80,149 @@ struct Before {
     top: usize,
 }
 
-pub fn run(name: &str, blocks: &[Block]) -> io::Result<()> {
-    let mut view = View::new(name, blocks);
+pub fn run(name: &str, blocks: Vec<Block>, folder: &Path, is_alone: bool) -> io::Result<()> {
+    let album = Album::new(can_show_pictures());
+    let mut view = View::new(name, Sheet::new(blocks, folder, album), is_alone);
 
     theme::watch_end();
-    let mut terminal = ratatui::try_init()?;
+    ratatui::try_init()?;
+    let_go_on_panic();
 
     let result = execute!(io::stdout(), Clear(ClearType::All), EnableBracketedPaste)
-        .and_then(|()| event_loop(&mut terminal, &mut view));
+        .and_then(|()| take_wheel())
+        .and_then(|()| event_loop(&mut view));
 
-    let pasting = execute!(io::stdout(), DisableBracketedPaste);
+    let deleted = view.sheet.album.delete_sent(&mut io::stdout());
+    let released = let_go();
     let restored = ratatui::try_restore();
 
-    result.and(pasting).and(restored)
+    result.and(deleted).and(released).and(restored)
 }
 
-fn event_loop(terminal: &mut DefaultTerminal, view: &mut View) -> io::Result<()> {
+fn take_wheel() -> io::Result<()> {
+    if cfg!(windows) {
+        execute!(io::stdout(), EnableMouseCapture)
+    } else {
+        execute!(io::stdout(), Print(MOUSE_WHEEL))
+    }
+}
+
+fn let_go() -> io::Result<()> {
+    execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste)
+}
+
+fn let_go_on_panic() {
+    let hook = panic::take_hook();
+
+    panic::set_hook(Box::new(move |info| {
+        if is_working() {
+            return;
+        }
+
+        _ = let_go();
+        hook(info);
+    }));
+}
+
+fn event_loop(view: &mut View) -> io::Result<()> {
     let mut events = Events::start()?;
 
+    let (cols, rows) = size()?;
+    view.resized(cols, rows);
+    let mut terminal = empty_terminal(view.area)?;
+
     while !theme::is_asked_to_end() {
-        terminal.draw(|frame| view.draw(frame))?;
+        view.update(&mut io::stdout())?;
+        draw_at_once(&mut terminal, view)?;
 
-        let Some(event) = events.next(REFRESH)? else {
-            events.ask_again()?;
+        let drawn_at = Instant::now();
+
+        let Some(event) = next_event(&mut events, view)? else {
             continue;
         };
+        let mut after = view.on_event(event);
 
-        if let Event::Paste(text) = &event {
-            view.paste(text);
+        for _ in 0..FRAME_EVENTS_MAX {
+            if after == After::Quit {
+                break;
+            }
+
+            let wait = FRAME.saturating_sub(drawn_at.elapsed());
+            let Some(event) = events.next(wait)? else {
+                break;
+            };
+            after = view.on_event(event);
         }
 
-        let Event::Key(key) = event else {
-            continue;
-        };
-
-        if key.kind == KeyEventKind::Release {
-            continue;
-        }
-
-        match view.on_key(key) {
-            After::Nothing => {}
-            After::Quit => break,
+        if after == After::Quit {
+            break;
         }
     }
 
     events.settle()
 }
 
+fn empty_terminal(area: Rect) -> io::Result<DefaultTerminal> {
+    execute!(io::stdout(), MoveTo(0, 0), Clear(ClearType::FromCursorDown))?;
+
+    Terminal::with_options(
+        CrosstermBackend::new(io::stdout()),
+        TerminalOptions {
+            viewport: Viewport::Fixed(area),
+        },
+    )
+}
+
+fn next_event(events: &mut Events, view: &mut View) -> io::Result<Option<Event>> {
+    let drawn_in = theme::tints();
+
+    while !theme::is_asked_to_end() {
+        let wait = view.sheet.wait();
+
+        if let Some(event) = events.next(wait)? {
+            return Ok(Some(event));
+        }
+
+        let has_news = view.sheet.take_done() || view.sheet.album.is_behind();
+
+        if has_news || theme::tints() != drawn_in {
+            break;
+        }
+
+        if wait == REFRESH {
+            events.ask_again()?;
+        }
+    }
+
+    Ok(None)
+}
+
+fn draw_at_once(terminal: &mut DefaultTerminal, view: &mut View) -> io::Result<()> {
+    execute!(io::stdout(), BeginSynchronizedUpdate)?;
+
+    let drawn = draw(terminal, view);
+    let shown = execute!(io::stdout(), EndSynchronizedUpdate);
+
+    drawn.and(shown)
+}
+
+fn draw(terminal: &mut DefaultTerminal, view: &mut View) -> io::Result<()> {
+    if terminal.get_frame().area() != view.area {
+        *terminal = empty_terminal(view.area)?;
+    }
+
+    terminal.draw(|frame| view.draw(frame)).map(|_| ())
+}
+
 impl<'a> View<'a> {
-    fn new(name: &'a str, blocks: &'a [Block]) -> View<'a> {
+    fn new(name: &'a str, sheet: Sheet, is_alone: bool) -> View<'a> {
         View {
             name,
-            blocks,
+            is_alone,
+            sheet,
 
-            rows: Vec::new(),
-            rows_for: None,
-
-            top: 0,
-            place: Place::default(),
-            height: 0,
+            area: Rect::default(),
+            first_row: 0,
             pending_g: false,
 
             find: Find::default(),
@@ -127,48 +231,106 @@ impl<'a> View<'a> {
         }
     }
 
+    fn resized(&mut self, cols: u16, rows: u16) {
+        self.area = Rect::new(0, 0, cols, rows);
+        self.sheet.measure_cells();
+    }
+
+    fn update(&mut self, out: &mut impl Write) -> io::Result<()> {
+        self.sheet.take_done();
+        self.lay_out(self.area);
+
+        self.sheet.load(out)
+    }
+
     fn draw(&mut self, frame: &mut Frame) {
         let area = frame.area();
-        let column = area
-            .inner(Margin::new(2, 1))
-            .centered_horizontally(Constraint::Max(TEXT_COLS_MAX));
-
-        self.lay_out(column.width.max(1).into());
-        self.height = column.height.into();
-        self.top = self.top.min(self.last_top());
-
-        let shown = self.rows.iter().enumerate();
-        let lines: Vec<Line> = shown
-            .skip(self.top)
-            .take(self.height)
-            .map(|(index, row)| self.find.painted(index, row))
-            .collect();
+        let column = self.lay_out(area);
 
         frame.render_widget(self.border(area.width.into()), area);
 
-        if self.rows.is_empty() {
+        if self.sheet.rows.is_empty() {
             let note = Line::styled("this file has no text to show", theme::muted());
             frame.render_widget(note, column);
-        } else {
-            frame.render_widget(Paragraph::new(lines), column);
         }
 
-        if let Some(top) = &mut self.help {
-            draw_help(frame, top);
+        self.draw_text(frame.buffer_mut(), column);
+
+        let covered = match &mut self.help {
+            Some(top) => draw_help(frame, top),
+            None => Rect::default(),
+        };
+
+        self.draw_pictures(frame.buffer_mut(), column, covered);
+    }
+
+    fn draw_text(&self, buffer: &mut Buffer, column: Rect) {
+        for (index, area) in self.shown_rows(buffer.area, column) {
+            let line = self.find.painted(index, &self.sheet.rows[index]);
+
+            buffer.set_line(area.x, area.y, &line, area.width);
         }
     }
 
-    fn lay_out(&mut self, cols: usize) {
-        let rows_for = Some((cols, theme::tints()));
+    fn draw_pictures(&self, buffer: &mut Buffer, column: Rect, covered: Rect) {
+        for (index, area) in self.shown_rows(buffer.area, column) {
+            let pictures = self.sheet.rows[index].pictures.iter();
 
-        if self.rows_for == rows_for {
-            return;
+            for cells in pictures.filter(|cells| self.sheet.album.is_ready(cells.shown)) {
+                cells.draw(buffer, area.x, area.y, covered);
+            }
+        }
+    }
+
+    fn shown_rows(&self, area: Rect, column: Rect) -> impl Iterator<Item = (usize, Rect)> {
+        let pane = area.inner(PANE_MARGIN);
+        let shown = self.sheet.rows.iter().enumerate().skip(self.sheet.top);
+
+        shown.zip(column.rows()).map(move |((index, row), line)| {
+            let area = match row.wide {
+                Some(cols) => {
+                    let cols = u16::try_from(cols).unwrap_or(u16::MAX);
+
+                    Rect {
+                        y: line.y,
+                        height: 1,
+                        ..pane.centered_horizontally(Constraint::Length(cols))
+                    }
+                }
+                None => line,
+            };
+
+            (index, area)
+        })
+    }
+
+    fn lay_out(&mut self, area: Rect) -> Rect {
+        let inner = area.inner(PANE_MARGIN);
+        let column = if self.is_alone {
+            inner
+        } else {
+            inner.centered_horizontally(Constraint::Max(TEXT_COLS_MAX))
+        };
+
+        self.first_row = column.y;
+        self.sheet.lay_out(column.width, inner.width, column.height);
+
+        if mem::take(&mut self.sheet.has_new_rows) {
+            self.find.search(&self.sheet.rows);
         }
 
-        self.rows = rows(self.blocks, cols);
-        self.rows_for = rows_for;
-        self.top = self.place.top(&self.rows);
-        self.find.search(&self.rows);
+        if self.is_alone {
+            return self.around_picture(column);
+        }
+
+        column
+    }
+
+    fn around_picture(&self, area: Rect) -> Rect {
+        let cols = self.sheet.rows.iter().map(Row::cols).max();
+        let cells = |count: usize| Constraint::Length(u16::try_from(count).unwrap_or(u16::MAX));
+
+        area.centered(cells(cols.unwrap_or(0)), cells(self.sheet.rows.len()))
     }
 
     fn border(&self, cols: usize) -> Border<'static> {
@@ -205,22 +367,42 @@ impl<'a> View<'a> {
             HELP_HINTS
         } else if self.find.is_typing {
             TYPING_HINTS
-        } else if self.find.query.is_empty() {
-            HINTS
-        } else {
+        } else if self.is_alone && self.is_whole() {
+            PICTURE_HINTS
+        } else if !self.find.query.is_empty() {
             FOUND_HINTS
+        } else if self.sheet.is_fetching() {
+            FETCH_HINTS
+        } else if !self.sheet.has_web && !self.sheet.fetches().is_empty() {
+            WEB_HINTS
+        } else if self.sheet.shown_strip().is_some() {
+            STRIP_HINTS
+        } else {
+            HINTS
         }
     }
 
+    fn is_whole(&self) -> bool {
+        self.sheet.last_top() == 0 && self.sheet.shown_strip().is_none()
+    }
+
     fn percent_seen(&self) -> usize {
-        let count = self.rows.len();
-        let seen = (self.top + self.height).min(count);
+        let count = self.sheet.rows.len();
+        let seen = (self.sheet.top + self.sheet.height).min(count);
 
         (seen * 100).checked_div(count).unwrap_or(100)
     }
 
-    fn last_top(&self) -> usize {
-        self.rows.len().saturating_sub(self.height)
+    fn on_event(&mut self, event: Event) -> After {
+        match event {
+            Event::Paste(text) => self.paste(&text),
+            Event::Resize(cols, rows) => self.resized(cols, rows),
+            Event::Mouse(mouse) => self.on_mouse(mouse),
+            Event::Key(key) if key.kind != KeyEventKind::Release => return self.on_key(key),
+            _ => {}
+        }
+
+        After::Nothing
     }
 
     fn on_key(&mut self, key: KeyEvent) -> After {
@@ -233,13 +415,13 @@ impl<'a> View<'a> {
         }
 
         let after_g = mem::take(&mut self.pending_g);
-        let half = (self.height / 2).max(1);
+        let half = (self.sheet.height / 2).max(1);
 
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             match key.code {
                 KeyCode::Char('c') => return After::Quit,
-                KeyCode::Char('d') => self.scroll_down(half),
-                KeyCode::Char('u') => self.scroll_up(half),
+                KeyCode::Char('d') => self.sheet.scroll_down(half),
+                KeyCode::Char('u') => self.sheet.scroll_up(half),
                 _ => {}
             }
 
@@ -248,19 +430,24 @@ impl<'a> View<'a> {
 
         match key.code {
             KeyCode::Char('q') => return After::Quit,
-            KeyCode::Char('j') | KeyCode::Down => self.scroll_down(1),
-            KeyCode::Char('k') | KeyCode::Up => self.scroll_up(1),
+            KeyCode::Char('j') | KeyCode::Down => self.sheet.scroll_down(1),
+            KeyCode::Char('k') | KeyCode::Up => self.sheet.scroll_up(1),
             KeyCode::Char('g') if !after_g => self.pending_g = true,
-            KeyCode::Char('g') | KeyCode::Home => self.scroll_to(0),
-            KeyCode::Char('G') | KeyCode::End => self.scroll_to(self.last_top()),
+            KeyCode::Char('g') | KeyCode::Home => self.sheet.scroll_to(0),
+            KeyCode::Char('G') | KeyCode::End => self.sheet.scroll_to(self.sheet.last_top()),
+            KeyCode::Char('l') | KeyCode::Right => self.sheet.step_strip(true),
+            KeyCode::Char('h') | KeyCode::Left => self.sheet.step_strip(false),
             KeyCode::Char('/') => self.start_find(),
             KeyCode::Char('?') => self.help = Some(0),
+            KeyCode::Char('i') => self.sheet.has_web = true,
             KeyCode::Char('n') => {
-                self.find.go_next(&(self.top..self.top + self.height));
+                self.find
+                    .go_next(&(self.sheet.top..self.sheet.top + self.sheet.height));
                 self.show_match();
             }
             KeyCode::Char('N') => {
-                self.find.go_back(&(self.top..self.top + self.height));
+                self.find
+                    .go_back(&(self.sheet.top..self.sheet.top + self.sheet.height));
                 self.show_match();
             }
             KeyCode::Esc => self.find = Find::default(),
@@ -325,17 +512,20 @@ impl<'a> View<'a> {
     fn start_find(&mut self) {
         self.before = Some(Before {
             find: mem::take(&mut self.find),
-            top: self.top,
+            top: self.sheet.top,
         });
         self.find.is_typing = true;
     }
 
     fn find_typed(&mut self) {
-        let top = self.before.as_ref().map_or(self.top, |before| before.top);
+        let top = self
+            .before
+            .as_ref()
+            .map_or(self.sheet.top, |before| before.top);
 
-        self.scroll_to(top);
-        self.find.search(&self.rows);
-        self.find.go_down_from(self.top);
+        self.sheet.scroll_to(top);
+        self.find.search(&self.sheet.rows);
+        self.find.go_down_from(self.sheet.top);
         self.show_match();
     }
 
@@ -344,32 +534,50 @@ impl<'a> View<'a> {
             return;
         };
 
-        self.scroll_to(before.top);
+        self.sheet.scroll_to(before.top);
         self.find = before.find;
-        self.find.search(&self.rows);
+        self.find.search(&self.sheet.rows);
     }
 
     fn show_match(&mut self) {
-        let shown = self.top..self.top + self.height;
+        let shown = self.sheet.top..self.sheet.top + self.sheet.height;
 
         if let Some(row) = self.find.row()
             && !shown.contains(&row)
         {
-            self.scroll_to(row.saturating_sub(self.height / 3));
+            self.sheet
+                .scroll_to(row.saturating_sub(self.sheet.height / 3));
         }
     }
 
-    fn scroll_down(&mut self, count: usize) {
-        self.scroll_to(self.top + count);
+    fn on_mouse(&mut self, mouse: MouseEvent) {
+        let is_sideways = mouse.modifiers.contains(KeyModifiers::SHIFT);
+
+        match mouse.kind {
+            MouseEventKind::ScrollRight => self.swipe(mouse.row, true),
+            MouseEventKind::ScrollLeft => self.swipe(mouse.row, false),
+            MouseEventKind::ScrollDown if is_sideways => self.swipe(mouse.row, true),
+            MouseEventKind::ScrollUp if is_sideways => self.swipe(mouse.row, false),
+            MouseEventKind::ScrollDown => self.wheel(true),
+            MouseEventKind::ScrollUp => self.wheel(false),
+            _ => {}
+        }
     }
 
-    fn scroll_up(&mut self, count: usize) {
-        self.scroll_to(self.top.saturating_sub(count));
+    fn wheel(&mut self, is_down: bool) {
+        match (&mut self.help, is_down) {
+            (Some(top), true) => *top += WHEEL_ROWS,
+            (Some(top), false) => *top = top.saturating_sub(WHEEL_ROWS),
+            (None, true) => self.sheet.scroll_down(WHEEL_ROWS),
+            (None, false) => self.sheet.scroll_up(WHEEL_ROWS),
+        }
     }
 
-    fn scroll_to(&mut self, top: usize) {
-        self.top = top.min(self.last_top());
-        self.place = Place::at(self.top, &self.rows);
+    fn swipe(&mut self, screen_row: u16, is_right: bool) {
+        let row = screen_row.checked_sub(self.first_row);
+        let pointed = row.map(|row| self.sheet.top + usize::from(row));
+
+        self.sheet.swipe(pointed, is_right);
     }
 }
 
@@ -391,12 +599,26 @@ mod tests {
     use super::*;
     use crate::markdown::blocks;
 
+    fn new_view(name: &str, blocks: Vec<Block>) -> View<'_> {
+        View::new(
+            name,
+            Sheet::new(blocks, "".as_ref(), Album::new(false)),
+            false,
+        )
+    }
+
     fn draw(view: &mut View, cols: u16, rows: u16) -> String {
         let backend = TestBackend::new(cols, rows);
         let mut terminal = Terminal::new(backend).expect("a test terminal");
         terminal.draw(|frame| view.draw(frame)).expect("a frame");
 
         terminal.backend().to_string()
+    }
+
+    fn strip_start(view: &View) -> usize {
+        let strip = view.sheet.shown_strip();
+
+        strip.map_or(0, |(_, strip)| strip.start)
     }
 
     fn press(view: &mut View, keys: &str) {
@@ -409,27 +631,158 @@ mod tests {
     #[test]
     fn keys_scroll_and_stop_at_both_ends() {
         let blocks = blocks("one\n\ntwo\n\nthree\n\nfour");
-        let mut view = View::new("a.md", &blocks);
+        let mut view = new_view("a.md", blocks);
         assert!(draw(&mut view, 40, 5).contains("one"));
 
         press(&mut view, "k");
-        assert_eq!(view.top, 0);
+        assert_eq!(view.sheet.top, 0);
 
         press(&mut view, "jj");
         assert!(draw(&mut view, 40, 5).contains("two"));
 
         press(&mut view, "Gj");
-        assert_eq!(view.top, 4);
+        assert_eq!(view.sheet.top, 4);
         assert!(draw(&mut view, 40, 5).contains(" 100% "));
 
         press(&mut view, "g");
-        assert_eq!(view.top, 4);
+        assert_eq!(view.sheet.top, 4);
 
         press(&mut view, "g");
-        assert_eq!(view.top, 0);
+        assert_eq!(view.sheet.top, 0);
 
         let after = view.on_key(KeyCode::Char('q').into());
         assert!(matches!(after, After::Quit));
+    }
+
+    #[test]
+    fn a_picture_is_in_the_middle_of_the_pane() {
+        let blocks = blocks("![](a.png)");
+        let mut view = View::new(
+            "a.png",
+            Sheet::new(blocks, "".as_ref(), Album::new(false)),
+            true,
+        );
+
+        let screen = draw(&mut view, 40, 7);
+        let row = screen.lines().nth(3).expect("a row");
+
+        assert!(row.contains("│            [image: a.png]            │"));
+        assert!(screen.contains(" ? help  q quit "));
+        assert!(!screen.contains("j/k"));
+
+        press(&mut view, "jG");
+        draw(&mut view, 3, 3);
+    }
+
+    #[test]
+    fn a_large_diagram_moves_both_ways() {
+        let steps: Vec<String> = (0..30).map(|nth| format!("a{nth} --> b{nth}")).collect();
+        let source = format!("```mermaid\nflowchart LR\n{}\n```", steps.join("\n"));
+
+        let blocks = blocks(&source);
+        let mut view = View::new(
+            "a.mmd",
+            Sheet::new(blocks, "".as_ref(), Album::new(true)),
+            true,
+        );
+
+        assert!(draw(&mut view, 36, 20).contains("j/k"));
+        press(&mut view, "l");
+        draw(&mut view, 36, 20);
+        assert!(strip_start(&view) > 0);
+
+        press(&mut view, "G");
+        assert!(draw(&mut view, 36, 20).contains("‹ "));
+        assert!(view.sheet.top > 0);
+    }
+
+    #[test]
+    fn a_wide_diagram_is_in_the_middle_of_the_pane() {
+        let blocks = blocks(
+            "text\n\n```mermaid\nflowchart LR\nA --> B --> C --> D --> E --> F --> G --> H\n```",
+        );
+        let mut view = View::new(
+            "a.md",
+            Sheet::new(blocks, "".as_ref(), Album::new(true)),
+            false,
+        );
+
+        let screen = draw(&mut view, 200, 30);
+        let edge = screen
+            .lines()
+            .find(|line| line.contains('╮') && !line.contains("a.md"));
+        let edge = edge.expect("a border").trim_matches('"');
+
+        let cells: Vec<char> = edge.chars().collect();
+        let left = cells
+            .iter()
+            .position(|&cell| cell == '╭')
+            .expect("a left edge");
+        let right = cells
+            .iter()
+            .rev()
+            .position(|&cell| cell == '╮')
+            .expect("a right edge");
+
+        assert!(left < 50);
+        assert!(left.abs_diff(right) <= 1);
+    }
+
+    #[test]
+    fn a_strip_moves_without_moving_the_page() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        image::DynamicImage::new_rgb8(160, 64)
+            .save(folder.path().join("a.png"))
+            .expect("a saved picture");
+
+        let row = "| ![](a.png) ".repeat(4);
+        let head = "| x ".repeat(4);
+        let line = "|---".repeat(4);
+        let text = format!("top\n\n{head}|\n{line}|\n{row}|\n\n{}", "end\n\n".repeat(9));
+
+        let blocks = blocks(&text);
+        let mut view = View::new(
+            "a.md",
+            Sheet::new(blocks, folder.path(), Album::new(true)),
+            false,
+        );
+
+        assert!(draw(&mut view, 52, 16).contains(" 1-2/4 ›"));
+        press(&mut view, "jl");
+        assert!(draw(&mut view, 52, 16).contains("‹ 2-3/4 ›"));
+        assert_eq!(view.sheet.top, 1);
+
+        press(&mut view, "llh");
+        draw(&mut view, 52, 16);
+        press(&mut view, "h");
+        let screen = draw(&mut view, 52, 16);
+        assert!(screen.contains("h/l sideways"));
+        assert_eq!(view.sheet.top, 1);
+
+        let wheel = |kind, modifiers| {
+            Event::Mouse(MouseEvent {
+                kind,
+                column: 5,
+                row: 5,
+                modifiers,
+            })
+        };
+
+        view.on_event(wheel(MouseEventKind::ScrollRight, KeyModifiers::NONE));
+        assert!(draw(&mut view, 52, 16).contains("‹ 2/4 ›"));
+        assert_eq!(strip_start(&view), 2);
+
+        for _ in 0..50 {
+            view.on_event(wheel(MouseEventKind::ScrollDown, KeyModifiers::SHIFT));
+        }
+        assert!(draw(&mut view, 52, 16).contains("‹ 3-4/4"));
+        assert_eq!(view.sheet.top, 1);
+
+        view.on_event(wheel(MouseEventKind::ScrollDown, KeyModifiers::NONE));
+        assert_eq!(view.sheet.top, 1 + WHEEL_ROWS);
+
+        press(&mut view, "Gl");
+        assert!(!draw(&mut view, 52, 16).contains("h/l pictures"));
     }
 
     #[test]
@@ -438,12 +791,12 @@ mod tests {
             "top\n\n{}Needle one\n\nneedle two",
             "x\n\n".repeat(40)
         ));
-        let mut view = View::new("a.md", &blocks);
+        let mut view = new_view("a.md", blocks);
         draw(&mut view, 60, 12);
 
         press(&mut view, "jj/needleq");
         assert!(draw(&mut view, 60, 12).contains(" /needleq▏  no match "));
-        assert_eq!(view.top, 2);
+        assert_eq!(view.sheet.top, 2);
 
         view.on_key(KeyCode::Backspace.into());
         let screen = draw(&mut view, 60, 12);
@@ -451,7 +804,7 @@ mod tests {
         assert!(screen.contains(" /needle▏  1/2 "));
 
         view.on_key(KeyCode::Esc.into());
-        assert_eq!(view.top, 2);
+        assert_eq!(view.sheet.top, 2);
         assert!(!draw(&mut view, 60, 12).contains("/needle"));
 
         press(&mut view, "/Need");
@@ -473,7 +826,7 @@ mod tests {
     #[test]
     fn help_opens_scrolls_and_closes_without_quitting() {
         let blocks = blocks("text");
-        let mut view = View::new("a.md", &blocks);
+        let mut view = new_view("a.md", blocks);
 
         press(&mut view, "?");
         let screen = draw(&mut view, 60, 24);
@@ -490,9 +843,8 @@ mod tests {
 
     #[test]
     fn the_text_is_in_the_middle_of_a_wide_pane() {
-        let blocks = blocks("***");
         let line_in = |cols| {
-            let screen = draw(&mut View::new("a.md", &blocks), cols, 3);
+            let screen = draw(&mut new_view("a.md", blocks("***")), cols, 3);
             let row = screen.lines().nth(1).expect("a row").trim_matches('"');
             let text = row.trim_matches('│');
 
@@ -512,7 +864,7 @@ mod tests {
             "start\n\n- a{}\n\nend",
             " long item\n- b".repeat(40)
         ));
-        let mut view = View::new("a.md", &blocks);
+        let mut view = new_view("a.md", blocks);
 
         draw(&mut view, 60, 12);
         press(&mut view, "jjjjjjjjjjj");
@@ -527,10 +879,10 @@ mod tests {
 
     #[test]
     fn every_size_can_be_drawn() {
-        let blocks = blocks("# a title\n\nsome text ❤️\n\n- a");
+        let text = "# a title\n\nsome text ❤️\n\n- a";
 
         for (cols, rows) in [(1, 1), (2, 2), (4, 3), (5, 4), (300, 80)] {
-            let mut view = View::new("a.md", &blocks);
+            let mut view = new_view("a.md", blocks(text));
             draw(&mut view, cols, rows);
             press(&mut view, "jG");
             draw(&mut view, cols, rows);
@@ -538,8 +890,22 @@ mod tests {
             draw(&mut view, cols, rows);
         }
 
-        let mut empty = View::new("a.md", &[]);
+        let mut empty = new_view("a.md", Vec::new());
         assert!(draw(&mut empty, 60, 5).contains("this file has no text to show"));
         press(&mut empty, "jGgg");
+    }
+
+    #[test]
+    fn web_pictures_have_a_hint_until_they_are_wanted() {
+        let source = "![](https://a.b/c.png)";
+        let on = Sheet::new(blocks(source), "".as_ref(), Album::new(true));
+        let mut view = View::new("a.md", on, false);
+
+        assert!(draw(&mut view, 80, 20).contains("i load pictures"));
+        press(&mut view, "i");
+        assert!(!draw(&mut view, 80, 20).contains("i load pictures"));
+
+        let mut off = new_view("a.md", blocks(source));
+        assert!(!draw(&mut off, 80, 20).contains("i load pictures"));
     }
 }

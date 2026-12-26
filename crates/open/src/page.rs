@@ -1,7 +1,16 @@
+use std::sync::OnceLock;
+
 use pulldown_cmark::{BlockQuoteKind, HeadingLevel};
 use ratatui::{style::Stylize, text::Span};
 
-use crate::{code, inline::clean, table::Table};
+use crate::{
+    code,
+    inline::{Part, clean},
+    picture::Picture,
+    table::Table,
+};
+
+pub const DIAGRAM_LANGUAGE: &str = "mermaid";
 
 pub const CODE_INDENT: usize = 2;
 pub const CODE_COLORED_MAX: usize = 256 * 1024;
@@ -30,13 +39,20 @@ pub enum Content {
         text: Vec<Span<'static>>,
     },
     Paragraph(Vec<Span<'static>>),
-    Code {
-        language: String,
-        lines: Vec<Vec<Span<'static>>>,
-    },
+    Code(Code),
+    Diagram(String),
     Table(Table),
+    Pictures(Vec<Picture>),
+    Strip(Vec<Picture>),
     Rule,
     Source(String),
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Code {
+    pub language: String,
+    pub source: String,
+    pub colored: OnceLock<Vec<Vec<Span<'static>>>>,
 }
 
 #[derive(Default)]
@@ -80,19 +96,47 @@ impl Page {
         self.push(Content::Paragraph(text), None);
     }
 
+    pub fn add_strips(&mut self, rows: Vec<Vec<Picture>>) {
+        for row in rows {
+            self.add(Content::Strip(row));
+        }
+    }
+
+    pub fn add_parts(&mut self, parts: Vec<Part>, level: Option<HeadingLevel>, is_tight: bool) {
+        let count = parts.len();
+
+        for (nth, part) in parts.into_iter().enumerate() {
+            let is_last = nth + 1 == count;
+            let gap = (is_last && !is_tight).then_some(self.depth());
+
+            let content = match (part, level) {
+                (Part::Pictures(pictures), _) => Content::Pictures(pictures),
+                (Part::Text(text), Some(level)) => Content::Heading { level, text },
+                (Part::Text(text), None) => Content::Paragraph(text),
+            };
+
+            self.push(content, gap);
+        }
+    }
+
     pub fn add_code(&mut self, info: &str, source: &str) {
         let language = info.split([' ', '\t', ',', '{']).next().unwrap_or_default();
 
         self.code_size += source.len();
-        let painted_as = if self.code_size <= CODE_COLORED_MAX {
-            language
-        } else {
-            ""
-        };
+        let has_colors = !language.is_empty() && self.code_size <= CODE_COLORED_MAX;
 
-        let content = Content::Code {
-            language: clean(language),
-            lines: code::painted(painted_as, source),
+        let content = if language.eq_ignore_ascii_case(DIAGRAM_LANGUAGE) {
+            Content::Diagram(source.to_owned())
+        } else {
+            Content::Code(Code {
+                language: clean(language),
+                source: source.to_owned(),
+                colored: if has_colors {
+                    OnceLock::new()
+                } else {
+                    code::painted("", source).into()
+                },
+            })
         };
         let gap = Some(self.depth());
 

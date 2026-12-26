@@ -4,7 +4,7 @@ use crate::{
     html::{Tag, Token, decoded, tokens},
     inline::{Inline, is_known},
     page::{Content, Element, Origin, Page},
-    table::{Cell, Table},
+    table::{Cell, Table, pictures_in, text_of},
 };
 
 const BLOCK_TAGS: &str = "address article aside body caption center dd details div dl dt \
@@ -45,8 +45,9 @@ pub fn add_html(page: &mut Page, html: &str) {
             Token::Open(tag) if tag.name == "table" => {
                 reader.end_text();
 
-                if let Some((table, after)) = table_in(rest) {
-                    reader.page.add(Content::Table(table));
+                if let Some((rows, after)) = table_in(rest)
+                    && reader.add_table(&rows)
+                {
                     rest = after;
                 }
             }
@@ -112,18 +113,36 @@ impl Reader<'_> {
         }
     }
 
+    fn add_table(&mut self, table: &Rows) -> bool {
+        if let Some(pictures) = pictures_in(&table.rows, table.has_head) {
+            self.page.add_strips(pictures);
+            return true;
+        }
+
+        if table.rows.iter().flatten().any(Inline::has_picture) {
+            return false;
+        }
+
+        let rows = text_of(&table.rows);
+        let lines: Vec<String> = rows.iter().map(|row| line_of(row)).collect();
+
+        if let Some(columns) = rows.iter().map(Vec::len).max() {
+            self.page.add(Content::Table(Table {
+                aligns: vec![Alignment::None; columns],
+                rows,
+                has_head: table.has_head,
+                source: lines.join("\n"),
+            }));
+        }
+
+        true
+    }
+
     fn end_text(&mut self) {
-        let text = self.inline.take();
+        let parts = self.inline.take_parts();
+        let is_tight = self.heading.is_none() && self.page.is_in_html_item();
 
-        if text.is_empty() {
-            return;
-        }
-
-        match self.heading {
-            Some(level) => self.page.add(Content::Heading { level, text }),
-            None if self.page.is_in_html_item() => self.page.add_tight(text),
-            None => self.page.add(Content::Paragraph(text)),
-        }
+        self.page.add_parts(parts, self.heading, is_tight);
     }
 
     fn add_to_code(&mut self, token: &Token) {
@@ -162,18 +181,21 @@ fn heading_level(name: &str) -> Option<HeadingLevel> {
 
 #[derive(Default)]
 struct Rows {
-    rows: Vec<Vec<Cell>>,
+    rows: Vec<Vec<Inline>>,
     cell: Option<Inline>,
     has_head: bool,
 }
 
-fn table_in<'a, 'b>(tokens: &'a [Token<'b>]) -> Option<(Table, &'a [Token<'b>])> {
+fn table_in<'a, 'b>(tokens: &'a [Token<'b>]) -> Option<(Rows, &'a [Token<'b>])> {
     let mut rows = Rows::default();
 
     for (at, token) in tokens.iter().enumerate() {
         match token {
             Token::Close(tag) if tag.name == "table" => {
-                return Some((rows.into_table()?, &tokens[at + 1..]));
+                rows.end_cell();
+                rows.rows.retain(|row| !row.is_empty());
+
+                return Some((rows, &tokens[at + 1..]));
             }
             Token::Open(tag) => rows.open(tag, token)?,
             Token::Close(tag) if matches!(tag.name.as_str(), "td" | "th" | "tr") => {
@@ -216,7 +238,6 @@ impl Rows {
                 self.cell = Some(Inline::default());
                 self.has_head |= name == "th" && self.rows.len() <= 1;
             }
-            "img" => return None,
             name if has(BLOCK_TAGS, name) || has(NESTED_TAGS, name) => return None,
             _ => self.cell.as_mut()?.token(token),
         }
@@ -225,7 +246,7 @@ impl Rows {
     }
 
     fn end_cell(&mut self) {
-        let Some(mut cell) = self.cell.take() else {
+        let Some(cell) = self.cell.take() else {
             return;
         };
 
@@ -233,22 +254,7 @@ impl Rows {
             self.rows.push(Vec::new());
         }
 
-        self.rows.last_mut().expect("a row").push(cell.take());
-    }
-
-    fn into_table(mut self) -> Option<Table> {
-        self.end_cell();
-        self.rows.retain(|row| !row.is_empty());
-
-        let columns = self.rows.iter().map(Vec::len).max()?;
-        let lines: Vec<String> = self.rows.iter().map(|row| line_of(row)).collect();
-
-        Some(Table {
-            aligns: vec![Alignment::None; columns],
-            rows: self.rows,
-            has_head: self.has_head,
-            source: lines.join("\n"),
-        })
+        self.rows.last_mut().expect("a row").push(cell);
     }
 }
 
@@ -263,10 +269,10 @@ fn line_of(row: &[Cell]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use crate::{markdown::blocks, rows::rows};
+    use crate::{markdown::blocks, rows::text_rows};
 
     fn shown(source: &str, cols: usize) -> Vec<String> {
-        rows(&blocks(source), cols)
+        text_rows(&blocks(source), cols)
             .iter()
             .map(|row| row.line.to_string())
             .collect()
@@ -304,27 +310,58 @@ mod tests {
     fn a_table_of_text_is_a_table() {
         let source = "<table>\n<thead><tr><th>a<th>b</thead>\n<tr><td>one<br>two</td>\
                       <td><b>x</b></td></tr>\n<tr><td>c</table>end";
-        let expected = ["a    b", "───  ─", "one  x", "two", "c", "", "end"];
+        let expected = [
+            "╭─────┬───╮",
+            "│ a   │ b │",
+            "├─────┼───┤",
+            "│ one │ x │",
+            "│ two │   │",
+            "├─────┼───┤",
+            "│ c   │   │",
+            "╰─────┴───╯",
+            "",
+            "end",
+        ];
 
-        let shown_lines: Vec<String> = shown(source, 20)
-            .iter()
-            .map(|line| line.trim_end().to_owned())
-            .collect();
-        assert_eq!(shown_lines, expected);
-
-        assert_eq!(shown("<table><tr><td>a<td>b</table>", 9), ["a  b"]);
+        assert_eq!(shown(source, 20), expected);
     }
 
     #[test]
-    fn cells_with_images_are_under_each_other() {
+    fn cells_with_one_image_are_side_by_side_if_they_fit() {
         let source = "<table><tr>\n<td><picture><source srcset=x><img src=a.png alt=One>\
                       </picture><br><sub>one&nbsp;&nbsp;</sub></td>\n<td><img src=b.png></td>\n\
                       </tr></table>";
+        let trimmed = |cols| -> Vec<String> {
+            shown(source, cols)
+                .iter()
+                .map(|line| line.trim_end().to_owned())
+                .collect()
+        };
 
-        assert_eq!(
-            shown(source, 30),
-            ["[image: One]", "one", "", "[image: b.png]"]
-        );
+        assert_eq!(trimmed(28), ["[image: One]  [image: b.png]", "one"]);
+        assert_eq!(trimmed(27), ["[image: One]", "one", "", "[image: b.png]"]);
+    }
+
+    #[test]
+    fn cells_with_images_and_more_are_under_each_other() {
+        let source = "<table><tr><td>a<br><img src=b.png></td><td>c</td></tr></table>";
+
+        assert_eq!(shown(source, 30), ["a", "[image: b.png]", "", "c"]);
+    }
+
+    #[test]
+    fn a_markdown_table_of_images_uses_its_head_as_captions() {
+        let source = "| iOS | Android |\n|---|---|\n| ![a](a.png) | ![b](b.png) |";
+        let expected = [
+            "╭────────────┬────────────╮",
+            "│ [image: a] │ [image: b] │",
+            "│ iOS        │ Android    │",
+            "╰────────────┴────────────╯",
+        ];
+        assert_eq!(shown(source, 30), expected);
+
+        let mixed = "| a | b |\n|---|---|\n| ![a](a.png) x | c |";
+        assert_eq!(shown(mixed, 30)[3], "│ [image: a] x │ c │");
     }
 
     #[test]

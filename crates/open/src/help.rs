@@ -1,18 +1,22 @@
 use ratatui::{
     Frame,
-    layout::{Constraint, Margin},
+    layout::{Constraint, Margin, Rect},
     style::Stylize,
     text::{Line, Span},
     widgets::{Block as Border, BorderType, Clear, Paragraph},
 };
 
-const KEYS: [(&str, &[(&str, &str)]); 3] = [
+const KEYS: [(&str, &[(&str, &str)]); 4] = [
     (
         "move",
         &[
             ("j / k", "one row down / up; the arrows too"),
             ("^d / ^u", "half a page down / up"),
             ("gg / G", "top / bottom"),
+            (
+                "h / l",
+                "move pictures or a wide diagram sideways; the arrows too",
+            ),
         ],
     ),
     (
@@ -24,10 +28,24 @@ const KEYS: [(&str, &[(&str, &str)]); 3] = [
             ("esc", "clear the search"),
         ],
     ),
-    ("other", &[("?", "this help"), ("q", "quit")]),
+    (
+        "mouse",
+        &[
+            ("wheel", "scroll; sideways moves pictures and diagrams"),
+            ("shift drag", "select text"),
+        ],
+    ),
+    (
+        "other",
+        &[
+            ("i", "load pictures from the web when you get to them"),
+            ("?", "this help"),
+            ("q", "quit"),
+        ],
+    ),
 ];
 
-pub fn draw_help(frame: &mut Frame, top: &mut usize) {
+pub fn draw_help(frame: &mut Frame, top: &mut usize) -> Rect {
     let lines = lines();
     let widest = lines.iter().map(Line::width).max().unwrap_or(0);
 
@@ -48,6 +66,8 @@ pub fn draw_help(frame: &mut Frame, top: &mut usize) {
     frame.render_widget(Clear, popup);
     frame.render_widget(border, popup);
     frame.render_widget(Paragraph::new(shown), inner);
+
+    popup
 }
 
 fn lines() -> Vec<Line<'static>> {
@@ -61,7 +81,7 @@ fn lines() -> Vec<Line<'static>> {
         out.push(Line::from(format!(" {section}")).bold());
         out.extend(keys.iter().map(|(key, what)| {
             Line::from(vec![
-                Span::from(format!("   {key:<7}")).blue(),
+                Span::from(format!("   {key:<10}")).blue(),
                 Span::from(format!("  {what}")),
             ])
         }));

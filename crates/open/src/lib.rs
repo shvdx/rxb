@@ -4,22 +4,43 @@ use std::{
     path::Path,
 };
 
+mod album;
 mod code;
+mod diagram;
 mod find;
 mod help;
 mod html;
 mod html_blocks;
 mod inline;
+mod kitty;
+mod load;
 mod markdown;
 mod page;
+mod picture;
 mod rows;
+mod sheet;
+mod shelf;
+mod shrink;
 mod table;
 mod view;
+mod web;
+mod workers;
+
+use album::check_picture;
+use page::{Block, Content};
+use picture::{Address, Picture};
 
 const FILE_SIZE_MAX: u64 = 16 * 1024 * 1024;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Diagram,
+    Markdown,
+    Picture,
+}
+
 pub fn run(file: &Path) -> io::Result<()> {
-    let source = read(file).map_err(|err| {
+    let (kind, blocks) = blocks(file).map_err(|err| {
         let name = file.to_string_lossy();
         io::Error::other(format!("{}: {err}", text::printable(&name, 0)))
     })?;
@@ -31,22 +52,52 @@ pub fn run(file: &Path) -> io::Result<()> {
     let name = file.file_name().unwrap_or(file.as_os_str());
     let name = name.to_string_lossy();
 
-    view::run(&text::printable(&name, 0), &markdown::blocks(&source))
+    let folder = file.parent().unwrap_or(Path::new(""));
+    let is_alone = kind != Kind::Markdown;
+
+    view::run(&text::printable(&name, 0), blocks, folder, is_alone)
+}
+
+fn blocks(file: &Path) -> io::Result<(Kind, Vec<Block>)> {
+    let kind = kind_of(file)?;
+
+    let blocks = match kind {
+        Kind::Diagram => vec![diagram_block(read(file)?)],
+        Kind::Markdown => markdown::blocks(&read(file)?),
+        Kind::Picture => {
+            check_picture(file)?;
+
+            vec![picture_block(file)]
+        }
+    };
+
+    Ok((kind, blocks))
+}
+
+fn diagram_block(source: String) -> Block {
+    Block {
+        lead: Vec::new(),
+        content: Content::Diagram(source),
+        gap: None,
+    }
+}
+
+fn picture_block(file: &Path) -> Block {
+    let name = file.file_name().unwrap_or(file.as_os_str());
+    let name = name.to_string_lossy().into_owned();
+
+    let label = format!("[image: {}]", text::printable(&name, 0));
+    let file = Address::File(name);
+    let picture = Picture::new(file.clone(), file, label);
+
+    Block {
+        lead: Vec::new(),
+        content: Content::Pictures(vec![picture]),
+        gap: None,
+    }
 }
 
 fn read(file: &Path) -> io::Result<String> {
-    let kind = fs::metadata(file)?;
-
-    if kind.is_dir() {
-        return Err(io::Error::other("this is a folder"));
-    }
-
-    if !kind.is_file() {
-        return Err(io::Error::other("this is not a regular file"));
-    }
-
-    check_ending(file)?;
-
     let mut bytes = Vec::new();
     File::open(file)?
         .take(FILE_SIZE_MAX + 1)
@@ -66,21 +117,32 @@ fn read(file: &Path) -> io::Result<String> {
     Ok(source.trim_start_matches('\u{feff}').to_owned())
 }
 
-fn check_ending(file: &Path) -> io::Result<()> {
+fn kind_of(file: &Path) -> io::Result<Kind> {
+    let found = fs::metadata(file)?;
+
+    if found.is_dir() {
+        return Err(io::Error::other("this is a folder"));
+    }
+
+    if !found.is_file() {
+        return Err(io::Error::other("this is not a regular file"));
+    }
+
     let Some(ending) = file.extension() else {
         return Err(io::Error::other("can't show files without an ending yet"));
     };
 
     let ending = ending.to_string_lossy().to_lowercase();
 
-    if matches!(ending.as_str(), "md" | "markdown") {
-        return Ok(());
+    match ending.as_str() {
+        "md" | "markdown" => Ok(Kind::Markdown),
+        "mermaid" | "mmd" => Ok(Kind::Diagram),
+        "gif" | "jpeg" | "jpg" | "png" | "webp" => Ok(Kind::Picture),
+        _ => Err(io::Error::other(format!(
+            "can't show .{} files yet",
+            text::printable(&ending, 0)
+        ))),
     }
-
-    Err(io::Error::other(format!(
-        "can't show .{} files yet",
-        text::printable(&ending, 0)
-    )))
 }
 
 #[cfg(test)]
@@ -104,15 +166,32 @@ mod tests {
         let large = vec![b'a'; FILE_SIZE_MAX as usize + 1];
 
         assert_eq!(refused("d.md", b"a\0b"), "this is not a text file");
-        assert_eq!(refused("e.png", b"a"), "can't show .png files yet");
-        assert_eq!(refused("f", b"a"), "can't show files without an ending yet");
         assert_eq!(refused("g.md", &large), "larger than 16 MB");
         assert!(read_as("h.md", &large[1..]).is_ok());
+    }
 
-        let error = read(folder.path()).expect_err("a folder");
+    #[test]
+    fn the_ending_decides_how_a_file_is_shown() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let kind = |name: &str| {
+            let file = folder.path().join(name);
+            fs::write(&file, "text").expect("a written file");
+            kind_of(&file).map_err(|err| err.to_string())
+        };
+
+        assert_eq!(kind("a.MD"), Ok(Kind::Markdown));
+        assert_eq!(kind("a.PNG"), Ok(Kind::Picture));
+        assert_eq!(kind("a.mmd"), Ok(Kind::Diagram));
+        assert_eq!(kind("a.svg"), Err("can't show .svg files yet".to_owned()));
+        assert_eq!(
+            kind("a"),
+            Err("can't show files without an ending yet".to_owned())
+        );
+
+        let error = kind_of(folder.path()).expect_err("a folder");
         assert_eq!(error.to_string(), "this is a folder");
 
-        let error = read(&folder.path().join("gone.png")).expect_err("no file");
+        let error = kind_of(&folder.path().join("gone.png")).expect_err("no file");
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
     }
 }

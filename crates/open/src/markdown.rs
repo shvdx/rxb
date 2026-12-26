@@ -1,14 +1,14 @@
 use std::iter::Peekable;
 
 use pulldown_cmark::{CodeBlockKind, Event, OffsetIter, Options, Parser, Tag, TagEnd};
-use ratatui::{style::Style, text::Span};
+use ratatui::style::Style;
 
 use crate::{
     html::tokens,
     html_blocks::add_html,
     inline::Inline,
     page::{Block, Content, Element, Origin, Page},
-    table::{Cell, Table},
+    table::{Table, pictures_in, text_of},
 };
 
 type Events<'a> = Peekable<OffsetIter<'a>>;
@@ -19,11 +19,7 @@ pub fn blocks(source: &str) -> Vec<Block> {
     let mut page = Page::default();
 
     loop {
-        let text = spans(&mut events);
-
-        if !text.is_empty() {
-            page.add_tight(text);
-        }
+        page.add_parts(inline(&mut events).take_parts(), None, true);
 
         let Some((event, range)) = events.next() else {
             break;
@@ -31,8 +27,7 @@ pub fn blocks(source: &str) -> Vec<Block> {
 
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
-                let text = spans(&mut events);
-                page.add(Content::Heading { level, text });
+                page.add_parts(inline(&mut events).take_parts(), Some(level), false);
             }
             Event::Start(Tag::Paragraph) => {
                 page.loosen_list();
@@ -41,11 +36,7 @@ pub fn blocks(source: &str) -> Vec<Block> {
                     page.mark_task(is_done);
                 }
 
-                let text = spans(&mut events);
-
-                if !text.is_empty() {
-                    page.add(Content::Paragraph(text));
-                }
+                page.add_parts(inline(&mut events).take_parts(), None, false);
             }
             Event::Start(Tag::List(number)) => page.start_list(number, Origin::Markdown),
             Event::Start(Tag::Item) => page.start_item(Origin::Markdown),
@@ -58,12 +49,19 @@ pub fn blocks(source: &str) -> Vec<Block> {
 
                 page.add_code(info, &inner_text(&mut events));
             }
-            Event::Start(Tag::Table(aligns)) => page.add(Content::Table(Table {
-                aligns,
-                rows: table_rows(&mut events),
-                has_head: true,
-                source: source[range].trim_end().to_owned(),
-            })),
+            Event::Start(Tag::Table(aligns)) => {
+                let rows = table_rows(&mut events);
+
+                match pictures_in(&rows, true) {
+                    Some(pictures) => page.add_strips(pictures),
+                    None => page.add(Content::Table(Table {
+                        aligns,
+                        rows: text_of(&rows),
+                        has_head: true,
+                        source: source[range].trim_end().to_owned(),
+                    })),
+                }
+            }
             Event::Start(Tag::HtmlBlock) => add_html(&mut page, &inner_text(&mut events)),
             Event::Start(_) => {
                 inner_text(&mut events);
@@ -120,15 +118,15 @@ fn inner_text(events: &mut Events) -> String {
     out
 }
 
-fn table_rows(events: &mut Events) -> Vec<Vec<Cell>> {
-    let mut rows: Vec<Vec<Cell>> = Vec::new();
+fn table_rows(events: &mut Events) -> Vec<Vec<Inline>> {
+    let mut rows: Vec<Vec<Inline>> = Vec::new();
 
     while let Some((event, _)) = events.next() {
         match event {
             Event::Start(Tag::TableHead | Tag::TableRow) => rows.push(Vec::new()),
             Event::Start(Tag::TableCell) => {
                 let row = rows.last_mut().expect("a cell is in a row");
-                row.push(spans(events));
+                row.push(inline(events));
             }
             Event::End(TagEnd::Table) => break,
             _ => {}
@@ -138,17 +136,17 @@ fn table_rows(events: &mut Events) -> Vec<Vec<Cell>> {
     rows
 }
 
-fn spans(events: &mut Events) -> Vec<Span<'static>> {
+fn inline(events: &mut Events) -> Inline {
     let mut inline = Inline::default();
 
     while let Some((event, _)) = events.next_if(|(event, _)| is_inline(event)) {
         match event {
             Event::Start(Tag::Image { dest_url, .. }) => {
-                inline.image(&inner_text(events), &dest_url);
+                inline.image(&inner_text(events), &dest_url, None);
             }
             Event::Start(tag) => inline.open(styled(&tag, inline.style())),
             Event::End(_) => inline.close(),
-            Event::Text(text) => inline.text(&text),
+            Event::Text(text) => inline.add_text(&text),
             Event::InlineHtml(html) => {
                 for token in tokens(&html) {
                     inline.token(&token);
@@ -157,14 +155,14 @@ fn spans(events: &mut Events) -> Vec<Span<'static>> {
             Event::Code(text) | Event::InlineMath(text) | Event::DisplayMath(text) => {
                 inline.code(&text);
             }
-            Event::FootnoteReference(name) => inline.text(&format!("[^{name}]")),
-            Event::SoftBreak => inline.text(" "),
+            Event::FootnoteReference(name) => inline.add_text(&format!("[^{name}]")),
+            Event::SoftBreak => inline.add_text(" "),
             Event::HardBreak => inline.break_line(),
             Event::Html(_) | Event::Rule | Event::TaskListMarker(_) => {}
         }
     }
 
-    inline.take()
+    inline
 }
 
 fn is_inline(event: &Event) -> bool {
@@ -271,14 +269,14 @@ mod tests {
             let [block] = blocks.as_slice() else {
                 panic!("one block, not {blocks:?}");
             };
-            let Content::Code { language, lines } = &block.content else {
+            let Content::Code(code) = &block.content else {
                 panic!("code, not {block:?}");
             };
 
             assert_eq!(block.lead, [Lead::Space(CODE_INDENT)]);
-            assert_eq!(lines.len(), 2);
+            assert_eq!(code.source.lines().count(), 2);
 
-            language.clone()
+            code.language.clone()
         };
 
         assert_eq!(language_of("```rust,ignore\na\nb\n```"), "rust");
@@ -293,13 +291,13 @@ mod tests {
         let large = "a\n".repeat(CODE_COLORED_MAX / 2);
         let blocks = blocks(&format!("{small}\n```none\n{large}```\n{small}"));
 
-        let spans_in = |block: &Block| match &block.content {
-            Content::Code { lines, .. } => lines[0].len(),
+        let is_plain = |block: &Block| match &block.content {
+            Content::Code(code) => code.colored.get().is_some(),
             _ => panic!("code, not {block:?}"),
         };
 
-        assert!(spans_in(&blocks[0]) > 1);
-        assert_eq!(spans_in(&blocks[2]), 1);
+        assert!(!is_plain(&blocks[0]));
+        assert!(is_plain(&blocks[2]));
     }
 
     #[test]
