@@ -112,7 +112,8 @@ Pull requests need the [GitHub CLI](https://cli.github.com), logged in.
 ## open
 
 Read markdown in the terminal, with its pictures, badges, tables and mermaid diagrams. Pictures and
-mermaid files open on their own too. Press `?` for the keys.
+mermaid files open on their own too, and JSON opens as blocks to fold and search. Press `?` for the
+keys.
 
 <p>
   <img width="49%" alt="A README: its headings on the left, then badges, a diagram, two charts, a table, code and a checklist, dark theme" src="assets/open-markdown-dark.png">
@@ -123,6 +124,9 @@ mermaid files open on their own too. Press `?` for the keys.
 rxb open README.md               # markdown
 rxb open photo.jpg               # a picture: png, jpg, gif, webp or svg
 rxb open flow.mmd                # a mermaid diagram
+rxb open data.json               # JSON, also jsonc and jsonl
+rxb open data.json --at .files   # goes to a path, or prints it into a pipe
+curl -s https://... | rxb open   # what is piped in, --as md if the guess is wrong
 rxb open README.md --split       # in a new pane on the right
 rxb open README.md --split=left  # or right, above, below
 ```
