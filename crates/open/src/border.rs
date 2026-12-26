@@ -49,6 +49,13 @@ pub fn border(labels: Labels, cols: usize) -> Block<'static> {
     }
 }
 
+pub fn with_edit(hints: &[&'static str], is_editable: bool) -> Vec<&'static str> {
+    let (optional, kept) = hints.split_at(hints.len().saturating_sub(HINTS_KEPT));
+    let edit: &[&str] = if is_editable { &["e edit"] } else { &[] };
+
+    [optional, edit, kept].concat()
+}
+
 fn hint_text(hints: &[&str], room: usize) -> Option<String> {
     let (optional, kept) = hints.split_at(hints.len().saturating_sub(HINTS_KEPT));
 

@@ -1,0 +1,11 @@
+[package]
+name = "editor"
+edition = "2024"
+license-file = "../../LICENSE"
+publish = false
+
+[target."cfg(unix)".dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

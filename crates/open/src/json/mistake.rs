@@ -13,6 +13,7 @@ const LANGUAGE: &str = "json";
 pub fn page_of(source: &str, mistake: Mistake) -> Vec<Block> {
     let (line, column) = mistake.place(source);
     let mut page = Page::default();
+    page.line = number_of(line);
 
     page.add(Content::Heading {
         level: HeadingLevel::H4,
@@ -22,10 +23,17 @@ pub fn page_of(source: &str, mistake: Mistake) -> Vec<Block> {
     let reason = format!("line {line}, column {column}: {}", mistake.what);
     page.add(Content::Paragraph(vec![reason.red()].into()));
 
+    page.line = number_of(line.saturating_sub(LINES_BEFORE + 1));
     page.add_code("", &excerpt(source, line, column));
+
+    page.line = 0;
     page.add_code(LANGUAGE, source);
 
     page.finish()
+}
+
+fn number_of(line: usize) -> u32 {
+    u32::try_from(line).expect("a file has a size limit")
 }
 
 fn excerpt(source: &str, line: usize, column: usize) -> String {

@@ -49,7 +49,12 @@ pub const PAGE_KEYS: &Keys = &[
     ),
     (
         "other",
-        &[("r", "reload the file"), ("?", "this help"), ("q", "quit")],
+        &[
+            ("e", "edit the file at this place, in $EDITOR"),
+            ("r", "reload the file"),
+            ("?", "this help"),
+            ("q", "quit"),
+        ],
     ),
 ];
 

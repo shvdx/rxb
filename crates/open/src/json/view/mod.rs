@@ -15,7 +15,7 @@ use ratatui::{
 
 use crate::{
     Contents, Document,
-    border::{Labels, border},
+    border::{Labels, border, with_edit},
     help::{Keys, draw_help, help_key},
     input::Input,
     json::{
@@ -68,7 +68,7 @@ const KEYS: &Keys = &[
         &[
             ("enter", "open or close a block or a long string"),
             ("l / h", "open and go in / close or go out; the arrows too"),
-            ("e / c", "open / close everything"),
+            ("E / C", "open / close everything"),
         ],
     ),
     (
@@ -104,13 +104,20 @@ const KEYS: &Keys = &[
     ),
     (
         "other",
-        &[("r", "reload the file"), ("?", "this help"), ("q", "quit")],
+        &[
+            ("e", "edit the file at this line, in $EDITOR"),
+            ("r", "reload the file"),
+            ("?", "this help"),
+            ("q", "quit"),
+        ],
     ),
 ];
 
 pub struct View {
     input: Input,
     name: String,
+    is_editable: bool,
+
     tree: Tree,
     listing: Listing,
 
@@ -146,6 +153,7 @@ impl View {
 
         View {
             name: input.name(),
+            is_editable: input.editable().is_ok(),
             input,
             tree,
             listing,
@@ -347,6 +355,18 @@ impl View {
         })
     }
 
+    fn edit(&mut self) -> Go {
+        let line = self.row().map_or(1, |row| row.line_in(&self.tree));
+
+        match self.input.editable() {
+            Ok(file) => Go::Edit(file.to_owned(), line),
+            Err(reason) => {
+                self.notices.say(reason.red());
+                Go::Nowhere
+            }
+        }
+    }
+
     fn painter(&self) -> Painter<'_> {
         Painter {
             tree: &self.tree,
@@ -374,6 +394,8 @@ impl View {
             HINTS
         };
 
+        let can_edit = self.is_editable && !is_busy && self.search.query.is_empty();
+
         Labels {
             name: &self.name,
             place: self.place(cols / 2),
@@ -382,7 +404,7 @@ impl View {
                 .search
                 .title(&self.tree, self.row(), cols.saturating_sub(2)),
             message: self.notices.message(),
-            hints: [back, hints].concat(),
+            hints: [back, &with_edit(hints, can_edit)].concat(),
         }
     }
 
@@ -453,6 +475,7 @@ impl View {
 
         match key.code {
             KeyCode::Char('q') => return After::Go(Go::Quit),
+            KeyCode::Char('e') => return After::Go(self.edit()),
             KeyCode::Char('r') => return After::Go(self.reload()),
             KeyCode::Backspace => return After::Go(Go::Back),
             KeyCode::Char('?') => self.help = Some(0),
@@ -468,8 +491,8 @@ impl View {
             KeyCode::Enter => self.toggle(),
             KeyCode::Char('l') | KeyCode::Right => self.go_in(),
             KeyCode::Char('h') | KeyCode::Left => self.go_out(),
-            KeyCode::Char('e') => self.open_all(true),
-            KeyCode::Char('c') => self.open_all(false),
+            KeyCode::Char('E') => self.open_all(true),
+            KeyCode::Char('C') => self.open_all(false),
 
             KeyCode::Char('/') => self.start_search(),
             KeyCode::Char('.') => self.start_path(),
@@ -511,26 +534,6 @@ impl View {
         if let Some(cols) = selection.and_then(|it| it.cols(index, text.width())) {
             buffer.set_style(cols_of(line, &cols), marked);
         }
-    }
-
-    fn reload(&mut self) -> Go {
-        let document = match Document::again(&self.input) {
-            Ok(document) => document,
-            Err(err) => {
-                self.notices.say(format!("can't reload: {err}").red());
-                return Go::Nowhere;
-            }
-        };
-
-        let mut opened = match document.contents {
-            Contents::Json(tree) => Opened::Json(Box::new(self.followed(tree))),
-            Contents::Page { .. } => Opened::new(document),
-        };
-
-        opened.arrive(self.is_first, self.area);
-        opened.screen().notices().say("reloaded".green());
-
-        Go::Again(opened)
     }
 
     fn followed(&mut self, tree: Tree) -> View {
@@ -608,6 +611,26 @@ impl Screen for View {
         }
 
         Go::Nowhere
+    }
+
+    fn reload(&mut self) -> Go {
+        let document = match Document::again(&self.input) {
+            Ok(document) => document,
+            Err(err) => {
+                self.notices.say(format!("can't reload: {err}").red());
+                return Go::Nowhere;
+            }
+        };
+
+        let mut opened = match document.contents {
+            Contents::Json(tree) => Opened::Json(Box::new(self.followed(tree))),
+            Contents::Page { .. } => Opened::new(document),
+        };
+
+        opened.arrive(self.is_first, self.area);
+        opened.screen().notices().say("reloaded".green());
+
+        Go::Again(opened)
     }
 
     fn wait(&self) -> Duration {
@@ -717,9 +740,9 @@ mod tests {
         let mut view = view_of(SOURCE, 40, 40);
 
         assert_eq!(press(&mut view, "jljl"), ".a[1][0]");
-        assert_eq!(press(&mut view, "c"), ".a");
+        assert_eq!(press(&mut view, "C"), ".a");
         assert_eq!(view.listing.rows.len(), 6);
-        assert_eq!(press(&mut view, "e"), ".a");
+        assert_eq!(press(&mut view, "E"), ".a");
         assert_eq!(view.listing.rows.len(), 14);
         assert_eq!(press(&mut view, "k]]]"), ".");
         assert_eq!(press(&mut view, "]G"), ". end");
@@ -769,7 +792,7 @@ mod tests {
             press(view, "")
         };
 
-        press(&mut view, "c");
+        press(&mut view, "C");
         assert_eq!(view.listing.rows.len(), 5);
 
         assert_eq!(press(&mut view, "/"), ".");
@@ -807,7 +830,7 @@ mod tests {
     #[test]
     fn a_path_is_followed_while_it_is_typed() {
         let mut view = view_of(SOURCE, 60, 20);
-        press(&mut view, "c");
+        press(&mut view, "C");
 
         assert_eq!(press(&mut view, ".c"), ".c");
         assert!(draw(&mut view, 60, 20).contains(" .c▏  1/1 "));
@@ -893,6 +916,36 @@ mod tests {
     }
 
     #[test]
+    fn the_editor_opens_at_the_line_of_the_value() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let file = folder.path().join("a.json");
+        let source = "// a\n{\n  \"b\":\n    [1,\n     2],\n  \"c\": {}\n}\n";
+        fs::write(&file, source).expect("a written file");
+
+        let tree = Tree::read(source.to_owned()).expect("valid JSON");
+        let mut view = View::new(Input::of_file(&file), tree, None);
+        view.resized(80, 20);
+        assert!(draw(&mut view, 120, 20).contains("  e edit  ? help"));
+
+        let lines: Vec<u32> = (0..view.listing.rows.len())
+            .map(|row| {
+                view.go_to(row);
+
+                match view.on_key(KeyCode::Char('e').into()) {
+                    After::Go(Go::Edit(found, line)) if found == file => line,
+                    _ => panic!("the editor"),
+                }
+            })
+            .collect();
+        assert_eq!(lines, [1, 2, 3, 4, 5, 5, 6, 7]);
+
+        fs::remove_file(&file).expect("a removed file");
+        let after = view.on_key(KeyCode::Char('e').into());
+        assert!(matches!(after, After::Go(Go::Nowhere)));
+        assert!(draw(&mut view, 80, 20).contains("this file can't be edited: No such file"));
+    }
+
+    #[test]
     fn a_reload_stays_at_the_same_value() {
         let folder = tempfile::tempdir().expect("a temporary folder");
         let file = folder.path().join("a.json");
@@ -904,7 +957,7 @@ mod tests {
             panic!("a JSON screen");
         };
         view.resized(40, 40);
-        assert_eq!(press(&mut view, "cej]]l"), ".c.d");
+        assert_eq!(press(&mut view, "CEj]]l"), ".c.d");
 
         write(r#"{"z": 1, "c": {"d": 5}, "a": [1]}"#);
         let Go::Again(Opened::Json(mut again)) = view.reload() else {
@@ -934,7 +987,7 @@ mod tests {
             state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
             (state >> 16) as usize % count
         };
-        let keys: Vec<char> = "jk\n]][[lhecgG?/nN1\"yY.d".chars().collect();
+        let keys: Vec<char> = "jk\n]][[lhECgG?/nN1\"yY.d".chars().collect();
 
         assert!(draw(&mut view_of("", 40, 4), 40, 4).contains(NOTHING));
 

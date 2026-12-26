@@ -1,4 +1,4 @@
-use std::{mem, sync::OnceLock};
+use std::{iter, mem, sync::OnceLock};
 
 use pulldown_cmark::{BlockQuoteKind, HeadingLevel};
 use ratatui::{style::Stylize, text::Span};
@@ -25,7 +25,9 @@ const NO_SUMMARY: &str = "Details";
 
 #[derive(Debug, PartialEq)]
 pub struct Block {
+    pub line: u32,
     pub anchors: Vec<String>,
+
     pub lead: Vec<Lead>,
     pub content: Content,
     pub gap: Option<usize>,
@@ -109,6 +111,9 @@ impl PartialEq for Code {
 
 #[derive(Default)]
 pub struct Page {
+    pub line: u32,
+    line_starts: Vec<usize>,
+
     blocks: Vec<Block>,
     anchors: Vec<String>,
     lead: Vec<Lead>,
@@ -149,6 +154,22 @@ struct List {
 }
 
 impl Page {
+    pub fn of(source: &str) -> Page {
+        let ends = source.match_indices('\n').map(|(at, _)| at + 1);
+
+        Page {
+            line: 1,
+            line_starts: iter::once(0).chain(ends).collect(),
+            ..Page::default()
+        }
+    }
+
+    pub fn go_to(&mut self, byte: usize) {
+        let line = self.line_starts.partition_point(|&start| start <= byte);
+
+        self.line = u32::try_from(line).expect("a file has a size limit");
+    }
+
     pub fn add(&mut self, content: Content) {
         self.push(content, Some(self.depth()));
     }
@@ -220,6 +241,7 @@ impl Page {
             content,
             gap,
             is_centered: self.center_next.unwrap_or(self.is_in_center()),
+            line: self.line,
         });
 
         for lead in &mut self.lead {

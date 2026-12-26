@@ -78,6 +78,19 @@ impl Row {
         self.node as usize
     }
 
+    pub fn line_in(self, tree: &Tree) -> u32 {
+        let node = &tree.nodes()[self.node()];
+
+        let byte = match self.part {
+            Part::End => node.value.end - 1,
+            _ if node.key.is_empty() => node.value.start,
+            _ => node.key.start,
+        };
+        let before = &tree.source().as_bytes()[..byte as usize];
+
+        index_of(before.iter().filter(|&&byte| byte == b'\n').count() + 1)
+    }
+
     pub fn last_node(self, tree: &Tree) -> usize {
         match self.part {
             Part::End => tree.nodes()[self.node()].end as usize - 1,

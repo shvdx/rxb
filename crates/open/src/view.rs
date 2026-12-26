@@ -20,7 +20,7 @@ use ratatui::{
 
 use crate::{
     Contents, Document,
-    border::{Labels, border},
+    border::{Labels, border, with_edit},
     find::Find,
     folds::Folds,
     help::{PAGE_KEYS, draw_help, help_key},
@@ -70,6 +70,7 @@ enum After {
     CopySelected,
     Follow(Arc<Target>),
     Back,
+    Edit,
     Reload,
     Quit,
 }
@@ -77,7 +78,9 @@ enum After {
 pub struct View {
     input: Input,
     name: String,
+    is_editable: bool,
     is_alone: bool,
+
     sheet: Sheet,
     outline: Outline,
 
@@ -120,6 +123,7 @@ impl View {
 
         View {
             name: input.name(),
+            is_editable: input.editable().is_ok(),
             input,
             ..View::new("", sheet, outline, is_alone)
         }
@@ -129,6 +133,7 @@ impl View {
         View {
             input: Input::default(),
             name: name.to_owned(),
+            is_editable: false,
             is_alone,
             sheet,
             outline,
@@ -262,13 +267,15 @@ impl View {
             &[]
         };
 
+        let can_edit = self.is_editable && !is_busy && self.find.query.is_empty();
+
         Labels {
             name: &self.name,
             place: format!(" {}% ", self.percent_seen()),
 
             find: self.find.title(cols.saturating_sub(2)),
             message: self.notices.message(),
-            hints: [back, self.hints()].concat(),
+            hints: [back, &with_edit(self.hints(), can_edit)].concat(),
         }
     }
 
@@ -299,6 +306,20 @@ impl View {
         let seen = (self.sheet.top + self.sheet.height).min(count);
 
         (seen * 100).checked_div(count).unwrap_or(100)
+    }
+
+    fn edit(&mut self) -> Go {
+        let shown = self.sheet.top..self.sheet.top + self.sheet.height;
+        let found = self.find.row().filter(|row| shown.contains(row));
+        let line = self.sheet.line_at(found.unwrap_or(self.sheet.top));
+
+        match self.input.editable() {
+            Ok(file) => Go::Edit(file.to_owned(), line),
+            Err(reason) => {
+                self.notices.say(reason.red());
+                Go::Nowhere
+            }
+        }
     }
 
     fn copy(&mut self, block: usize) {
@@ -364,30 +385,6 @@ impl View {
         }
 
         Go::To(opened)
-    }
-
-    fn reload(&mut self) -> Go {
-        let document = match Document::again(&self.input) {
-            Ok(document) => document,
-            Err(err) => {
-                self.notices.say(format!("can't reload: {err}").red());
-                return Go::Nowhere;
-            }
-        };
-
-        let mut opened = match document.contents {
-            Contents::Page { blocks, is_alone } => {
-                let view = self.followed(View::of(document.input, blocks, is_alone));
-
-                Opened::Page(Box::new(view))
-            }
-            Contents::Json(_) => Opened::new(document),
-        };
-
-        opened.arrive(self.is_first, self.area);
-        opened.screen().notices().say("reloaded".green());
-
-        Go::Again(opened)
     }
 
     fn followed(&mut self, mut view: View) -> View {
@@ -463,6 +460,7 @@ impl View {
 
         match key.code {
             KeyCode::Char('q') => return After::Quit,
+            KeyCode::Char('e') => return After::Edit,
             KeyCode::Char('r') => return After::Reload,
             KeyCode::Char('j') | KeyCode::Down => self.sheet.scroll_down(1),
             KeyCode::Char('k') | KeyCode::Up => self.sheet.scroll_up(1),
@@ -903,9 +901,34 @@ impl Screen for View {
             }
             After::Follow(target) => self.follow(&target),
             After::Back => Go::Back,
+            After::Edit => self.edit(),
             After::Reload => self.reload(),
             After::Quit => Go::Quit,
         }
+    }
+
+    fn reload(&mut self) -> Go {
+        let document = match Document::again(&self.input) {
+            Ok(document) => document,
+            Err(err) => {
+                self.notices.say(format!("can't reload: {err}").red());
+                return Go::Nowhere;
+            }
+        };
+
+        let mut opened = match document.contents {
+            Contents::Page { blocks, is_alone } => {
+                let view = self.followed(View::of(document.input, blocks, is_alone));
+
+                Opened::Page(Box::new(view))
+            }
+            Contents::Json(_) => Opened::new(document),
+        };
+
+        opened.arrive(self.is_first, self.area);
+        opened.screen().notices().say("reloaded".green());
+
+        Go::Again(opened)
     }
 
     fn wait(&self) -> Duration {
@@ -1034,6 +1057,40 @@ mod tests {
 
         view.on_key(KeyCode::Esc.into());
         assert_eq!(selected(&view), None);
+    }
+
+    #[test]
+    fn the_editor_opens_at_the_line_on_top_or_of_the_match() {
+        let source = "# a\n\nb\nc\n\n```sh\nd\ne\n```\n\n- f\n- g\n\n<p>h</p>\n\ni";
+        let mut view = new_view("a.md", blocks(source));
+        draw(&mut view, 40, 6);
+
+        let line = |view: &View| view.sheet.line_at(view.sheet.top);
+        let mut lines = vec![line(&view)];
+
+        while view.sheet.top < view.sheet.last_top() {
+            view.sheet.scroll_down(1);
+            lines.push(line(&view));
+        }
+
+        assert_eq!(lines, [1, 1, 3, 3, 6, 6, 7, 8, 9, 11, 11, 12, 14]);
+
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let file = folder.path().join("a.md");
+        fs::write(&file, source).expect("a written file");
+        view.input = Input::of_file(&file);
+
+        press(&mut view, "gg/g");
+        draw(&mut view, 40, 6);
+        view.on_key(KeyCode::Enter.into());
+
+        let go = view.handle(Event::Key(KeyCode::Char('e').into()));
+        assert!(matches!(go, Go::Edit(found, 12) if found == file));
+
+        view.input = Input::default();
+        let go = view.handle(Event::Key(KeyCode::Char('e').into()));
+        assert!(matches!(go, Go::Nowhere));
+        assert!(draw(&mut view, 60, 6).contains("piped input can't be edited"));
     }
 
     #[test]

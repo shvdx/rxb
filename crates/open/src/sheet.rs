@@ -385,6 +385,26 @@ impl Sheet {
         source.strip_suffix('\n').unwrap_or(source)
     }
 
+    pub fn line_at(&self, top: usize) -> u32 {
+        let has_text = |row: &Row| row.frame.is_some() || !row.content().is_empty();
+        let mut shown = self.rows.iter().enumerate().skip(top);
+
+        let Some((index, row)) = shown.find(|(_, row)| has_text(row)) else {
+            return 1;
+        };
+
+        let block = &self.blocks[row.block];
+        let is_code = matches!(block.content, Content::Code(_)) && row.frame.is_some();
+
+        let nth = if is_code {
+            index - rows_of(&self.rows, row.block).start
+        } else {
+            0
+        };
+
+        (block.line + u32::try_from(nth).unwrap_or(0)).max(1)
+    }
+
     pub fn last_top(&self) -> usize {
         self.rows.len().saturating_sub(self.height)
     }

@@ -296,6 +296,7 @@ impl Contents {
             content,
             gap: None,
             is_centered: false,
+            line: 1,
         };
 
         Contents::Page {

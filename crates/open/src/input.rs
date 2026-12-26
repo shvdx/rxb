@@ -80,6 +80,26 @@ impl Input {
         text::printable(&name.to_string_lossy(), 0).into_owned()
     }
 
+    pub fn editable(&self) -> Result<&Path, String> {
+        let Some(file) = &self.file else {
+            return Err("piped input can't be edited".to_owned());
+        };
+
+        let is_svg = file
+            .extension()
+            .is_some_and(|it| it.eq_ignore_ascii_case("svg"));
+        let kind = self.kind.or_else(|| kind_of(file).ok());
+
+        if kind == Some(Kind::Image) && !is_svg {
+            return Err("a picture can't be edited".to_owned());
+        }
+
+        match File::options().write(true).open(file) {
+            Ok(_) => Ok(file),
+            Err(err) => Err(format!("this file can't be edited: {err}")),
+        }
+    }
+
     pub fn folder(&self) -> &Path {
         let folder = self.file.as_ref().and_then(|file| file.parent());
 
@@ -336,6 +356,34 @@ mod tests {
 
         let error = check_file(&folder.path().join("gone.png")).expect_err("no file");
         assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn only_text_files_that_can_be_written_are_editable() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let editable = |name: &str, is_read_only: bool| {
+            let file = folder.path().join(name);
+            fs::write(&file, "a").expect("a written file");
+
+            let mut permissions = fs::metadata(&file).expect("a file").permissions();
+            permissions.set_readonly(is_read_only);
+            fs::set_permissions(&file, permissions).expect("new permissions");
+
+            Input::of_file(&file).editable().is_ok()
+        };
+
+        assert!(editable("a.md", false));
+        assert!(editable("a.SVG", false));
+        assert!(!editable("a.png", false));
+        assert!(!editable("b.json", true));
+
+        assert!(Input::default().editable().is_err());
+        assert!(
+            Input::of_file(&folder.path().join("gone.md"))
+                .editable()
+                .is_err()
+        );
+        assert_eq!(fs::read(folder.path().join("a.md")).expect("a file"), b"a");
     }
 
     #[test]

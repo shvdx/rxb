@@ -1,6 +1,8 @@
 use std::{
+    fs,
     io::{self, Write},
     mem, panic,
+    path::{Path, PathBuf},
     time::{Duration, Instant},
 };
 
@@ -8,14 +10,17 @@ use ratatui::{
     DefaultTerminal, Frame, Terminal, TerminalOptions, Viewport,
     backend::CrosstermBackend,
     crossterm::{
-        cursor::MoveTo,
+        cursor::{MoveTo, Show},
         event::{
             DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
             Event,
         },
         execute,
         style::Print,
-        terminal::{BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate, size},
+        terminal::{
+            BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate, EnterAlternateScreen,
+            LeaveAlternateScreen, disable_raw_mode, enable_raw_mode, size,
+        },
     },
     layout::Rect,
     style::Stylize,
@@ -40,6 +45,7 @@ pub enum Go {
     To(Opened),
     Again(Opened),
     Browse(String),
+    Edit(PathBuf, u32),
     Back,
     Quit,
 }
@@ -56,6 +62,7 @@ pub trait Screen {
     fn update(&mut self, out: &mut dyn Write) -> io::Result<()>;
     fn draw(&mut self, frame: &mut Frame);
     fn handle(&mut self, event: Event) -> Go;
+    fn reload(&mut self) -> Go;
 
     fn wait(&self) -> Duration;
     fn take_news(&mut self) -> bool;
@@ -190,6 +197,12 @@ fn event_loop(opened: &mut Opened) -> io::Result<()> {
                 *opened = next;
             }
             Go::Browse(address) => browse(&address, view.notices()),
+            Go::Edit(file, line) => {
+                events.settle()?;
+                edit(opened, &file, line)?;
+
+                terminal = empty_terminal(opened.screen().area())?;
+            }
             Go::Back => {
                 if let Some(mut previous) = behind.pop() {
                     view.leave(&mut io::stdout())?;
@@ -204,6 +217,43 @@ fn event_loop(opened: &mut Opened) -> io::Result<()> {
     }
 
     events.settle()
+}
+
+fn edit(opened: &mut Opened, file: &Path, line: u32) -> io::Result<()> {
+    let changed_at = || fs::metadata(file).and_then(|found| found.modified()).ok();
+    let before = changed_at();
+
+    let view = opened.screen();
+    view.leave(&mut io::stdout())?;
+    let_go()?;
+    execute!(io::stdout(), LeaveAlternateScreen, Show)?;
+    disable_raw_mode()?;
+
+    let edited = editor::edit(file, Some(line));
+
+    enable_raw_mode()?;
+    execute!(
+        io::stdout(),
+        EnterAlternateScreen,
+        Clear(ClearType::All),
+        EnableBracketedPaste
+    )?;
+    take_mouse()?;
+
+    let (cols, rows) = size()?;
+    view.resized(cols, rows);
+
+    if changed_at() != before
+        && let Go::Again(next) = view.reload()
+    {
+        *opened = next;
+    }
+
+    if let Err(err) = edited {
+        opened.screen().notices().say(err.to_string().red());
+    }
+
+    Ok(())
 }
 
 fn browse(address: &str, notices: &mut Notices) {
