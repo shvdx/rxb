@@ -29,7 +29,7 @@ use ratatui::{
 use theme::Events;
 
 use crate::{
-    Document,
+    Document, browser,
     find::Find,
     folds::Folds,
     help::draw_help,
@@ -85,6 +85,7 @@ enum Go {
     Nowhere,
     To(Box<View>),
     Again(Box<View>),
+    Browse(String),
     Back,
     Quit,
 }
@@ -211,6 +212,7 @@ fn event_loop(view: &mut View) -> io::Result<()> {
                 view.sheet.leave(&mut io::stdout())?;
                 *view = *next;
             }
+            Go::Browse(address) => view.browse(&address),
             Go::Back => {
                 if let Some(mut previous) = behind.pop() {
                     view.sheet.leave(&mut io::stdout())?;
@@ -565,7 +567,7 @@ impl View {
     fn follow(&mut self, target: &Target) -> Go {
         match target {
             Target::Heading(name) => self.jump_to(name),
-            Target::Web(address) => self.say(address.clone().blue()),
+            Target::Web(address) => return Go::Browse(address.clone()),
             Target::Unknown(address) => self.say(format!("can't open {address}").red()),
             Target::File { path, heading } => {
                 let folder = self.file.parent().unwrap_or(Path::new(""));
@@ -580,6 +582,13 @@ impl View {
         }
 
         Go::Nowhere
+    }
+
+    fn browse(&mut self, address: &str) {
+        self.say(match browser::open(address) {
+            Ok(()) => format!("opened {address}").green(),
+            Err(err) => format!("can't open {address}: {err}").red(),
+        });
     }
 
     fn go_to_file(&mut self, file: &Path, heading: Option<&str>) -> Go {
@@ -1554,6 +1563,9 @@ mod tests {
         );
         assert!(screen.contains("backspace back"));
         assert_eq!(other.on_key(KeyCode::Backspace.into()), After::Back);
+
+        let web = view.follow(&target("https://a.b/c"));
+        assert!(matches!(web, Go::Browse(address) if address == "https://a.b/c"));
 
         for (source, message) in [
             ("c.command", "c.command: can't show .command files yet"),

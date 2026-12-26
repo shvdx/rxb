@@ -8,6 +8,7 @@ use std::{
 
 use split::{Split, kept_open};
 
+mod browser;
 mod diagram;
 mod find;
 mod folds;
