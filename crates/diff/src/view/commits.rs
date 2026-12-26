@@ -148,23 +148,8 @@ fn draw_commits(
     at: usize,
     find: &str,
 ) -> Vec<(Rect, Spot)> {
-    let Log { commits, graph, .. } = log;
-    let near = log.width_rows(top..top + area.height as usize);
-    let cols = LogCols {
-        graph: graph[near.clone()].iter().map(Vec::len).max().unwrap_or(0),
-        age: commits[near.clone()]
-            .iter()
-            .map(|c| c.age.len())
-            .max()
-            .unwrap_or(0),
-        author: commits[near]
-            .iter()
-            .map(|c| c.author.len())
-            .max()
-            .unwrap_or(0)
-            .min(AUTHOR_COLS_MAX),
-    };
-    let shown = commits.iter().enumerate().skip(top);
+    let cols = log_cols(log, top..top + area.height as usize);
+    let shown = log.commits.iter().enumerate().skip(top);
     let mut rows = Vec::new();
 
     for (y, (k, commit)) in (area.y..area.bottom()).zip(shown) {
@@ -173,7 +158,7 @@ fn draw_commits(
             width: rect.width.saturating_sub(1),
             ..rect
         };
-        let (line, refs) = commit_line(commit, &graph[k], cols, area.width as usize, find);
+        let (line, refs) = commit_line(commit, &log.graph[k], cols, area.width as usize, find);
 
         frame.render_widget(line, rect);
         frame.render_widget(refs.right_aligned(), refs_rect);
@@ -186,6 +171,23 @@ fn draw_commits(
     }
 
     rows
+}
+
+fn log_cols(log: &Log, shown: Range<usize>) -> LogCols {
+    let near = log.width_rows(shown);
+    let graph = &log.graph[near.clone()];
+    let commits = &log.commits[near];
+
+    LogCols {
+        graph: graph.iter().map(Vec::len).max().unwrap_or(0),
+        age: commits.iter().map(|c| c.age.len()).max().unwrap_or(0),
+        author: commits
+            .iter()
+            .map(|c| c.author.len())
+            .max()
+            .unwrap_or(0)
+            .min(AUTHOR_COLS_MAX),
+    }
 }
 
 fn commit_line(

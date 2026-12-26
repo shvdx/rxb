@@ -173,9 +173,9 @@ fn run_command(terminal: &mut DefaultTerminal, state: &mut State) -> io::Result<
     });
     mouse(true)?;
 
-    if let Err(err) = reload_all(state) {
-        state.notice = Some(failure(&err));
-    }
+    let reloaded = reload_all(state);
+
+    note_failed(state, reloaded);
 
     Ok(())
 }

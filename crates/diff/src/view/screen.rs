@@ -68,8 +68,8 @@ impl Patch {
         patch
     }
 
-    pub fn more_at(&self) -> Option<usize> {
-        (!self.hidden.is_empty()).then(|| self.staged_at - 1)
+    pub fn is_more(&self, entry: usize) -> bool {
+        !self.hidden.is_empty() && entry + 1 == self.staged_at
     }
 
     pub fn work(sections: Vec<(Stage, Vec<diff::Line>)>) -> Patch {

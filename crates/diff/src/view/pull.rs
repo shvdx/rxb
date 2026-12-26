@@ -5,7 +5,7 @@ use std::sync::mpsc::Receiver;
 use ratatui::widgets::Clear;
 
 use crate::{
-    gh::{self, Checks, Loaded, Posted, PrCommit, PrDetail, PrState, ThreadAct, Verdict},
+    gh::{self, Checks, Loaded, Posted, PrCommit, PrDetail, PrState, ThreadAct, Threads, Verdict},
     review::{self, Draft, ReviewEvent, Side},
 };
 
@@ -176,7 +176,7 @@ impl Opened {
             return Err(io::Error::other(THREAD_BUSY));
         }
 
-        let thread = &view.detail.threads[index];
+        let thread = &view.detail.threads.list[index];
         let acting = acting(self.number, thread, act);
         let notice = acting.started.to_owned();
 
@@ -375,14 +375,7 @@ pub fn sync_pull(opened: &mut Opened) -> Option<Synced> {
     if let Some(view) = opened.view.as_mut() {
         sync_commit(view);
         sync_checklist(&mut view.checks);
-
-        let PrDetail {
-            threads,
-            hidden_threads,
-            ..
-        } = &mut view.detail;
-
-        acted = sync_acting(&mut view.acting, threads, hidden_threads);
+        acted = sync_acting(&mut view.acting, &mut view.detail.threads);
 
         if acted.is_some() {
             place_notes(view);
@@ -573,6 +566,7 @@ fn place_notes(view: &mut PullView) {
     for thread in view
         .detail
         .threads
+        .list
         .iter()
         .filter(|thread| !thread.is_outdated)
     {
@@ -1159,10 +1153,11 @@ fn overview_page(view: &PullView, width: usize) -> (Vec<Line<'static>>, Vec<Page
 }
 
 fn hidden_label(detail: &PrDetail) -> Option<String> {
-    let comments = detail.threads.iter().map(|thread| thread.hidden_comments);
+    let Threads { list, hidden } = &detail.threads;
+    let comments = list.iter().map(|thread| thread.hidden_comments);
     let parts: Vec<String> = [
         (detail.hidden_commits, "commit"),
-        (detail.hidden_threads, "review thread"),
+        (*hidden, "review thread"),
         (comments.sum(), "thread comment"),
     ]
     .into_iter()
@@ -1292,7 +1287,7 @@ fn review_comment_lines(
     let mut lines = Vec::new();
     let mut items = Vec::new();
 
-    for (index, thread) in detail.threads.iter().enumerate() {
+    for (index, thread) in detail.threads.list.iter().enumerate() {
         let label = span_label(&thread_span(thread));
         let outdated = if thread.is_outdated {
             " · outdated"
@@ -1327,7 +1322,7 @@ fn review_comment_lines(
                 lines.extend(hunk_lines(thread, &body_indent, room));
             }
 
-            lines.extend(markdown(&comment.body, NOTE_INDENT * 2, width));
+            lines.extend(markdown(&comment.body, body_indent.len(), width));
 
             items.push((start..lines.len(), OverviewItem::Comment(index)));
         }
@@ -1405,7 +1400,7 @@ pub fn draw_pull_popup(frame: &mut Frame, area: Rect, opened: &Opened) {
     }
 
     if let Some(pick) = &view.thread_pick {
-        draw_thread_pick(frame, area, pick, &view.detail.threads);
+        draw_thread_pick(frame, area, pick, &view.detail.threads.list);
     }
 }
 
@@ -1502,7 +1497,7 @@ fn thread_pick_key(opened: &mut Opened, code: KeyCode) -> Option<PullFlow> {
     view.thread_pick.as_ref()?;
 
     let is_acting = view.acting.is_some();
-    let flow = thread_key(&mut view.thread_pick, &view.detail.threads, code);
+    let flow = thread_key(&mut view.thread_pick, &view.detail.threads.list, code);
 
     Some(match flow {
         PullFlow::Reply(..) if is_acting => PullFlow::Notice(THREAD_BUSY.to_owned()),
@@ -1562,7 +1557,7 @@ fn changes_key(view: &mut PullView, code: KeyCode) -> PullFlow {
 
         let on_code = code == KeyCode::Enter && screen.nav.focus == Focus::Diff && view.pick == 0;
         let threads = if on_code {
-            threads_at_cursor(&screen.patch, screen.nav, &view.detail.threads)
+            threads_at_cursor(&screen.patch, screen.nav, &view.detail.threads.list)
         } else {
             Vec::new()
         };
@@ -1691,7 +1686,7 @@ fn jump_to_item(view: &mut PullView, tab: &mut usize, item: OverviewItem) -> Pul
     let notice = |text: &str| PullFlow::Notice(text.to_owned());
     let (path, end) = match item {
         OverviewItem::Comment(index) => {
-            let thread = &view.detail.threads[index];
+            let thread = &view.detail.threads.list[index];
 
             if thread.is_outdated {
                 return notice("the comment's lines are outdated; it shows only here");
@@ -1906,8 +1901,7 @@ mod tests {
             hidden_commits: 0,
 
             notes: Vec::new(),
-            threads: Vec::new(),
-            hidden_threads: 0,
+            threads: Threads::default(),
             runs: Vec::new(),
         }
     }
@@ -2295,15 +2289,15 @@ mod tests {
         let thread = gh::Thread::sample;
         let mut noted = detail(12);
 
-        noted.threads = vec![
+        noted.threads.list = vec![
             thread("f", (Side::Left, 2), "old b"),
             thread("f", (Side::Right, 3), "new d"),
             thread("f", (Side::Right, 1), "gone"),
             thread("g", (Side::Right, 1), "elsewhere"),
             thread("f", (Side::Right, 1), "fixed\nfor real"),
         ];
-        noted.threads[2].is_outdated = true;
-        noted.threads[4].is_resolved = true;
+        noted.threads.list[2].is_outdated = true;
+        noted.threads.list[4].is_resolved = true;
 
         let mut opened = landed(noted, PATCH_B_C);
 
@@ -2343,7 +2337,7 @@ mod tests {
             body: String::new(),
             review: Some("PRR_1".to_owned()),
         }];
-        noted.threads = vec![gh::Thread::sample("f", (Side::Left, 2), "old b"), gone];
+        noted.threads.list = vec![gh::Thread::sample("f", (Side::Left, 2), "old b"), gone];
 
         let mut opened = landed(noted, PATCH_B_C);
 
@@ -2544,8 +2538,8 @@ mod tests {
         assert_eq!(hidden_label(&detail), None);
 
         detail.hidden_commits = 312;
-        detail.hidden_threads = 1;
-        detail.threads[0].hidden_comments = 7;
+        detail.threads.hidden = 1;
+        detail.threads.list[0].hidden_comments = 7;
 
         let commits = detail.commits.len();
         let opened = landed(detail, "");
@@ -2627,7 +2621,7 @@ mod tests {
 
         let mut resolved = reviewed();
 
-        resolved.threads[0].is_resolved = true;
+        resolved.threads.list[0].is_resolved = true;
 
         let lines = text(resolved);
 
@@ -2663,7 +2657,7 @@ mod tests {
         thread.is_outdated = true;
         thread.hunk = "@@ -1,4 +1,4 @@\n z\n a\n-b\n+c\n d".to_owned();
         thread.comments = vec![comment("PRR_1", "use a slice"), comment("PRR_2", "later")];
-        noted.threads = vec![thread];
+        noted.threads.list = vec![thread];
 
         noted
     }

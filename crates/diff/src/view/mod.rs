@@ -717,11 +717,17 @@ fn finish_job(state: &mut State) -> io::Result<()> {
         mouse(false)?;
     }
 
-    if let Err(err) = reload_all(state) {
-        state.notice = Some(failure(&err));
-    }
+    let reloaded = reload_all(state);
+
+    note_failed(state, reloaded);
 
     Ok(())
+}
+
+fn note_failed(state: &mut State, result: io::Result<()>) {
+    if let Err(err) = result {
+        state.notice = Some(failure(&err));
+    }
 }
 
 fn land_synced(state: &mut State) -> io::Result<()> {
@@ -1265,15 +1271,11 @@ fn reload_now(state: &mut State) {
 }
 
 fn reload_all(state: &mut State) -> io::Result<()> {
-    let State {
-        work,
-        comments,
-        history,
-        branches,
-        ..
-    } = state;
+    reload_work(state, true)?;
 
-    reload_work(work, comments, true)?;
+    let State {
+        history, branches, ..
+    } = state;
 
     let shown = history
         .branch

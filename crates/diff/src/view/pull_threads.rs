@@ -1,6 +1,6 @@
 use super::*;
 
-use std::{ops::Range, sync::mpsc::Receiver};
+use std::sync::mpsc::Receiver;
 
 use crate::gh::{self, Posted, Thread, ThreadAct, Threads};
 
@@ -67,11 +67,7 @@ pub fn acting(number: u32, thread: &Thread, act: ThreadAct) -> Acting {
     }
 }
 
-pub fn sync_acting(
-    acting: &mut Option<Acting>,
-    threads: &mut Vec<Thread>,
-    hidden: &mut usize,
-) -> Option<Synced> {
+pub fn sync_acting(acting: &mut Option<Acting>, threads: &mut Threads) -> Option<Synced> {
     let acted = gh::answer(&acting.as_ref()?.receiver)?;
     let Acting {
         done, failed, body, ..
@@ -79,7 +75,7 @@ pub fn sync_acting(
 
     Some(match acted {
         Ok(Ok(fresh)) => {
-            (*threads, *hidden) = (fresh.list, fresh.hidden);
+            *threads = fresh;
             Synced::Notice(done.to_owned())
         }
         Ok(Err(err)) => Synced::Notice(stale(done, &err)),
@@ -378,7 +374,10 @@ mod tests {
     #[test]
     fn a_finished_thread_change_replaces_the_threads_or_reports() {
         let (sender, receiver) = std::sync::mpsc::channel();
-        let mut threads = threads();
+        let mut threads = Threads {
+            list: threads(),
+            hidden: 2,
+        };
         let mut acting = Some(Acting {
             doing: "resolving",
             started: "resolving the thread",
@@ -388,20 +387,16 @@ mod tests {
             receiver,
         });
 
-        assert_eq!(sync_acting(&mut acting, &mut threads, &mut 0), None);
+        assert_eq!(sync_acting(&mut acting, &mut threads), None);
 
-        let fresh = Threads {
-            list: Vec::new(),
-            hidden: 0,
-        };
-
-        sender.send(Ok(Ok(fresh))).expect("send");
+        sender.send(Ok(Ok(Threads::default()))).expect("send");
 
         assert_eq!(
-            sync_acting(&mut acting, &mut threads, &mut 0),
+            sync_acting(&mut acting, &mut threads),
             Some(Synced::Notice("thread resolved".to_owned()))
         );
-        assert!(threads.is_empty());
+        assert!(threads.list.is_empty());
+        assert_eq!(threads.hidden, 0);
         assert!(acting.is_none());
 
         let (sender, receiver) = std::sync::mpsc::channel();
@@ -419,7 +414,7 @@ mod tests {
             .expect("send");
 
         assert_eq!(
-            sync_acting(&mut acting, &mut threads, &mut 0),
+            sync_acting(&mut acting, &mut threads),
             Some(Synced::Failed {
                 title: "reply not sent".to_owned(),
                 text: "GraphQL: no".to_owned(),

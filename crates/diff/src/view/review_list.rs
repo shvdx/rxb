@@ -263,10 +263,16 @@ pub fn review_key(
 }
 
 fn walk_review(state: &mut State, code: KeyCode) -> bool {
+    let (nav, items) = review_items(state);
+
+    nav.walk(&items, code)
+}
+
+fn review_items(state: &mut State) -> (&mut OverviewNav, Vec<PageItem>) {
     let ReviewList { nav, codes } = state.review.as_mut().expect("the review is open");
     let (_, items) = review_page(codes, &state.comments, &state.work.patch, nav.cols);
 
-    nav.walk(&items, code)
+    (nav, items)
 }
 
 fn remove_comment(state: &mut State, at: usize) -> io::Result<()> {
@@ -323,8 +329,7 @@ pub fn review_mouse(state: &mut State, event: MouseEvent) -> bool {
         MouseEventKind::ScrollDown => _ = walk_review(state, KeyCode::Char('j')),
         MouseEventKind::ScrollUp => _ = walk_review(state, KeyCode::Char('k')),
         MouseEventKind::Down(MouseButton::Left) => {
-            let ReviewList { nav, codes } = state.review.as_mut().expect("the review is open");
-            let (_, items) = review_page(codes, &state.comments, &state.work.patch, nav.cols);
+            let (nav, items) = review_items(state);
 
             if row < nav.rows {
                 nav.pick_line(&items, nav.top() + row);
