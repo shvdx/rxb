@@ -717,10 +717,12 @@ fn pull_effect(
         return Ok(effect_without_text(opened, flow));
     };
 
-    Ok(match write_text(terminal, events, &template)? {
-        Written::Text(body) => effect_with_text(opened, flow, body),
-        Written::Stopped(why) => why,
-    })
+    Ok(
+        match write_text(terminal, events, &template, "nothing sent")? {
+            Written::Text(body) => effect_with_text(opened, flow, body),
+            Written::Stopped(why) => why,
+        },
+    )
 }
 
 fn template_of(opened: &Opened, flow: &PullFlow) -> Option<String> {

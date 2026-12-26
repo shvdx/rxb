@@ -58,7 +58,9 @@ pub fn on_key(
         flow => return Ok(flow),
     }
 
-    if layout.in_log {
+    if in_review(state) {
+        review_key(terminal, state, key)?;
+    } else if layout.in_log {
         log_key(state, key.code);
     } else if state.tab != Tab::Prs || !prs_key(terminal, state, key, layout.height)? {
         screen_key(terminal, state, layout, key)?;
@@ -77,6 +79,10 @@ fn global_key(
     let after_quit = mem::take(&mut state.pending_quit);
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
 
+    let in_diff_tab = state.tab == Tab::Diff && !in_review(state);
+    let has_code = !state.work.patch.files.is_empty();
+    let on_code = in_diff_tab && has_code && state.work.nav.focus == Focus::Diff;
+
     match key.code {
         KeyCode::Char('q') if after_quit || !is_sending(state) => return Ok(Flow::Quit),
         KeyCode::Char('q') => {
@@ -91,15 +97,15 @@ fn global_key(
             });
         }
         KeyCode::Char('r') if !ctrl => state.reloading = true,
-        KeyCode::Char('b') if !ctrl && state.tab == Tab::Diff => jump_to_branches(state),
+        KeyCode::Char('b') if !ctrl && in_diff_tab => jump_to_branches(state),
         KeyCode::Char('b') if !ctrl && layout.in_log => {
             state.history.show_branches = true;
             state.history.focus = Pane::Branches;
         }
-        KeyCode::Char('c') if !ctrl && state.tab == Tab::Diff => commit_staged(terminal, state)?,
-        KeyCode::Char(c @ ('f' | 'p' | 'P')) if !ctrl && state.tab == Tab::Diff => {
-            start_sync(state, c)?
-        }
+        KeyCode::Char('c') if !ctrl && on_code => comment_on_lines(terminal, state)?,
+        KeyCode::Char('c') if !ctrl && in_diff_tab => commit_staged(terminal, state)?,
+        KeyCode::Char('R') if in_diff_tab => open_review(state),
+        KeyCode::Char(c @ ('f' | 'p' | 'P')) if !ctrl && in_diff_tab => start_sync(state, c)?,
         KeyCode::Char('g') if !after_g => state.pending_g = true,
         KeyCode::Tab if !state.prs_only => {
             state.tab = shift(state.tab, 1);
@@ -136,7 +142,7 @@ fn commit_staged(terminal: &mut DefaultTerminal, state: &mut State) -> io::Resul
         state.notice = Some(ending(&ended));
         mouse(true)?;
 
-        if let Err(err) = reload_all(&mut state.work, &mut state.history, &mut state.branches) {
+        if let Err(err) = reload_all(state) {
             state.notice = Some(failure(&err));
         }
     } else {
@@ -297,7 +303,7 @@ fn edit_file(terminal: &mut DefaultTerminal, state: &mut State) -> io::Result<St
 
     mouse(true)?;
 
-    if let Err(err) = reload_all(&mut state.work, &mut state.history, &mut state.branches) {
+    if let Err(err) = reload_all(state) {
         return Ok(failure(&err));
     }
 
@@ -365,7 +371,7 @@ fn take_conflict_side(state: &mut State, side: char) -> String {
     let count = paths.len();
     let taken = diff::take_side(&paths, side == 'o');
 
-    match taken.and(reload_work(&mut state.work, false)) {
+    match taken.and(reload_work(&mut state.work, &state.comments, false)) {
         Ok(()) => format!("took {name}: {count} file(s)"),
         Err(err) => failure(&err),
     }
@@ -411,7 +417,7 @@ fn list_focus_key(state: &mut State, code: KeyCode) {
         && !patch.stages.is_empty()
     {
         let staged = toggle_stage(patch, &picked);
-        let reloaded = reload_work(&mut state.work, false);
+        let reloaded = reload_work(&mut state.work, &state.comments, false);
 
         if let Err(err) = staged.and(reloaded) {
             state.notice = Some(failure(&err));
@@ -530,7 +536,7 @@ fn diff_focus_key(state: &mut State, layout: &Layout, key: KeyEvent) {
         && !patch.stages.is_empty()
     {
         let staged = stage_lines(patch, nav.selected, &picked);
-        let reloaded = reload_work(&mut state.work, true);
+        let reloaded = reload_work(&mut state.work, &state.comments, true);
 
         if let Err(err) = staged.and(reloaded) {
             state.notice = Some(failure(&err));
@@ -672,6 +678,10 @@ pub fn on_mouse(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Re
     }
 
     if state.tab == Tab::Prs && pulls_mouse(state, layout.height, event) {
+        return Ok(());
+    }
+
+    if in_review(state) && review_mouse(state, event) {
         return Ok(());
     }
 

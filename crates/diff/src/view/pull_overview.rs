@@ -25,6 +25,36 @@ impl OverviewNav {
         self.top
     }
 
+    pub fn at(&self, count: usize) -> usize {
+        assert!(count > 0);
+
+        self.at.min(count - 1)
+    }
+
+    pub fn walk(&mut self, items: &[PageItem], code: KeyCode) -> bool {
+        let ranges: Vec<Range<usize>> = items.iter().map(|(range, _)| range.clone()).collect();
+        let last = items.len() - 1;
+
+        self.at = self.at(items.len());
+
+        match code {
+            KeyCode::Char('j') | KeyCode::Down => {
+                (self.at, self.top) = page_step(&ranges, self.at, self.top, self.rows, true);
+            }
+            KeyCode::Char('k') | KeyCode::Up => {
+                (self.at, self.top) = page_step(&ranges, self.at, self.top, self.rows, false);
+            }
+            KeyCode::Char('g') | KeyCode::Home => (self.at, self.top) = (0, 0),
+            KeyCode::Char('G') | KeyCode::End => {
+                self.at = last;
+                self.top = shown_top(&ranges[last], usize::MAX, self.rows);
+            }
+            _ => return false,
+        }
+
+        true
+    }
+
     pub fn pick_line(&mut self, items: &[PageItem], line: usize) -> Option<bool> {
         let at = items.iter().position(|(range, _)| range.contains(&line))?;
         let was_picked = self.at == at;
@@ -38,23 +68,11 @@ impl OverviewNav {
 pub fn overview_key(nav: &mut OverviewNav, items: &[PageItem], code: KeyCode) -> PullFlow {
     assert!(!items.is_empty());
 
-    let ranges: Vec<Range<usize>> = items.iter().map(|(range, _)| range.clone()).collect();
-    let last = items.len() - 1;
-
-    nav.at = nav.at.min(last);
+    if nav.walk(items, code) {
+        return PullFlow::Done;
+    }
 
     match code {
-        KeyCode::Char('j') | KeyCode::Down => {
-            (nav.at, nav.top) = page_step(&ranges, nav.at, nav.top, nav.rows, true);
-        }
-        KeyCode::Char('k') | KeyCode::Up => {
-            (nav.at, nav.top) = page_step(&ranges, nav.at, nav.top, nav.rows, false);
-        }
-        KeyCode::Char('g') | KeyCode::Home => (nav.at, nav.top) = (0, 0),
-        KeyCode::Char('G') | KeyCode::End => {
-            nav.at = last;
-            nav.top = shown_top(&ranges[last], usize::MAX, nav.rows);
-        }
         KeyCode::Enter => match items[nav.at].1 {
             item @ (OverviewItem::Comment(_) | OverviewItem::Draft(_)) => {
                 return PullFlow::Jump(item);
@@ -124,7 +142,7 @@ pub fn converse_template(number: u32) -> String {
 pub fn draw_overview(
     frame: &mut Frame,
     area: Rect,
-    page: (Vec<Line<'static>>, Vec<PageItem>),
+    page: (Vec<Line<'_>>, Vec<PageItem>),
     nav: &mut OverviewNav,
 ) {
     let (lines, items) = page;
