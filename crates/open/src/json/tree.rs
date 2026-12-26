@@ -57,7 +57,7 @@ impl Tree {
         };
 
         let roots = tree.children(None).count();
-        tree.roots = u32::try_from(roots).expect("a file has a size limit");
+        tree.roots = index_of(roots);
 
         Ok(tree)
     }
@@ -202,6 +202,10 @@ pub fn is_name(text: &str) -> bool {
     !text.is_empty()
         && !text.starts_with(|letter: char| letter.is_ascii_digit())
         && text.bytes().all(is_letter)
+}
+
+pub fn index_of(at: usize) -> u32 {
+    u32::try_from(at).expect("a file has a size limit")
 }
 
 fn bytes(range: &Range<u32>) -> Range<usize> {

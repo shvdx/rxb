@@ -2,7 +2,11 @@ use ratatui::text::Line;
 
 use crate::{
     find::{add_to, query_title},
-    json::{path::Path, rows::Row, tree::Tree},
+    json::{
+        path::Path,
+        rows::Row,
+        tree::{Tree, index_of},
+    },
 };
 
 const COMMENTS_MAX: usize = 16;
@@ -174,10 +178,6 @@ fn text_hits(tree: &Tree, query: &str) -> Vec<u32> {
     hits.dedup();
 
     hits
-}
-
-fn index_of(at: usize) -> u32 {
-    u32::try_from(at).expect("a file has a size limit")
 }
 
 #[cfg(test)]

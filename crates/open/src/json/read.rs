@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use crate::json::tree::{Kind, Node};
+use crate::json::tree::{Kind, Node, index_of};
 
 const DEPTH_MAX: usize = 1024;
 const WORDS: &[&str] = &["true", "false", "null"];
@@ -396,10 +396,6 @@ fn trimmed(text: &str, start: usize) -> Range<usize> {
     let start = start + text.len() - words.len();
 
     start..start + words.trim_end().len()
-}
-
-fn index_of(at: usize) -> u32 {
-    u32::try_from(at).expect("a file has a size limit")
 }
 
 #[cfg(test)]

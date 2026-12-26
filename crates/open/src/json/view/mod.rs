@@ -1,17 +1,14 @@
 use std::{
     io::{self, Write},
     mem,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use ratatui::{
     Frame,
     buffer::Buffer,
-    crossterm::event::{
-        Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
-        MouseEventKind,
-    },
-    layout::{Position, Rect},
+    crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
+    layout::Rect,
     style::{Style, Stylize},
     text::Line,
 };
@@ -19,22 +16,27 @@ use ratatui::{
 use crate::{
     Contents, Document,
     border::{Labels, border},
-    find::matches,
     help::{Keys, draw_help, help_key},
     input::Input,
     json::{
         line::Painter,
-        rows::{Listing, Opened as OpenedRows, Part, Row},
+        rows::{Listing, Part, Row},
         search::{Search, What},
-        select::{Selection, Spot, address_at},
+        select::Selection,
         tree::Tree,
     },
     link::cols_of,
     notices::Notices,
     screen::{Go, Opened, Screen},
     sheet::REFRESH,
-    view::{DRAG_SCROLL, NOTHING, PANE_MARGIN, WHEEL_ROWS, lines_in},
+    view::{NOTHING, PANE_MARGIN},
 };
+
+mod find;
+mod mouse;
+
+use find::Before;
+use mouse::Press;
 
 const HINTS: &[&str] = &[
     "j/k",
@@ -132,26 +134,10 @@ pub struct View {
     pub notices: Notices,
 }
 
-enum After {
+pub enum After {
     Nothing,
     Copy { text: String, what: String },
     Go(Go),
-}
-
-struct Press {
-    pointer: Position,
-    moved_to: Position,
-
-    spot: Spot,
-    scrolled_at: Instant,
-}
-
-struct Before {
-    row: Option<Row>,
-    above: usize,
-
-    opened: OpenedRows,
-    search: Search,
 }
 
 impl View {
@@ -371,164 +357,6 @@ impl View {
         }
     }
 
-    fn start_path(&mut self) {
-        self.start_search();
-
-        self.search = Search::of_path(".".to_owned());
-        self.search.is_typing = true;
-    }
-
-    fn start_search(&mut self) {
-        self.before = Some(Before {
-            row: self.row(),
-            above: self.current - self.top,
-
-            opened: self.listing.opened.clone(),
-            search: mem::take(&mut self.search),
-        });
-        self.search.is_typing = true;
-    }
-
-    fn search_typed(&mut self) {
-        self.return_to_before();
-        self.search.run(&self.tree);
-
-        let node = self.row().map_or(0, Row::node);
-
-        if let Some(found) = self.search.at_or_after(node) {
-            self.show_match(found);
-        }
-    }
-
-    fn return_to_before(&mut self) {
-        let Some(Before {
-            row: Some(row),
-            above,
-            opened,
-            ..
-        }) = &self.before
-        else {
-            return;
-        };
-        let (row, above) = (*row, *above);
-
-        self.listing.opened.clone_from(opened);
-        self.listing.list(&self.tree, self.cols());
-
-        self.current = self.listing.index_of(&self.tree, row);
-        self.top = self.current.saturating_sub(above);
-        self.go_to(self.current);
-    }
-
-    fn cancel_search(&mut self) {
-        self.return_to_before();
-
-        if let Some(before) = self.before.take() {
-            self.search = before.search;
-        }
-    }
-
-    fn complete(&mut self) {
-        let query = self.search.query.clone();
-        self.search.complete(&self.tree);
-
-        if self.search.query != query {
-            self.search_typed();
-        }
-    }
-
-    fn erase(&mut self) {
-        if self.search.query.pop().is_some() {
-            self.search_typed();
-        } else {
-            self.cancel_search();
-        }
-    }
-
-    fn go_to_match(&mut self, is_next: bool) {
-        let Some(row) = self.row() else {
-            return;
-        };
-
-        let found = if is_next {
-            self.search.next(&self.tree, row)
-        } else {
-            self.search.previous(&self.tree, row)
-        };
-
-        if let Some(found) = found {
-            self.show_match(found);
-        }
-    }
-
-    fn show_match(&mut self, node: usize) {
-        if self.listing.open_around(&self.tree, node) {
-            self.list_again();
-        }
-
-        self.search.show(&self.tree, node);
-
-        let shown = self.top..self.top + self.height();
-        let row = self
-            .listing
-            .index_of(&self.tree, Row::showing(&self.tree, node));
-
-        if !shown.contains(&row) {
-            self.top = row.saturating_sub(self.height() / 3);
-        }
-
-        self.go_to(row);
-
-        if self.search.what == What::Text {
-            self.show_hidden_text(node);
-        }
-    }
-
-    fn show_hidden_text(&mut self, node: usize) {
-        let has_match = |view: &View, row: Row| {
-            let line = view.painter().line(row, false).to_string();
-
-            !matches(&line, view.search.marked()).is_empty()
-        };
-
-        let start = Row::start(node);
-
-        if has_match(self, start) || !self.listing.can_open(&self.tree, node) {
-            return;
-        }
-
-        self.set_open(node, true);
-
-        let texts = self.listing.rows[self.current..].iter();
-        let mut texts = texts.take_while(|row| row.node() == node);
-
-        if let Some(nth) = texts.position(|row| has_match(self, *row)) {
-            self.go_to(self.current + nth);
-        }
-    }
-
-    fn typing_key(&mut self, key: KeyEvent) {
-        let is_alt = key.modifiers.contains(KeyModifiers::ALT);
-        let is_ctrl = key.modifiers.contains(KeyModifiers::CONTROL) && !is_alt;
-
-        match key.code {
-            KeyCode::Tab => self.complete(),
-            KeyCode::Enter => {
-                self.complete();
-                self.search.is_typing = false;
-                self.before = None;
-            }
-            KeyCode::Esc => self.cancel_search(),
-            KeyCode::Backspace => self.erase(),
-            KeyCode::Char('h') if is_ctrl => self.erase(),
-            KeyCode::Char(letter) if !is_ctrl => {
-                self.search.add(letter.encode_utf8(&mut [0; 4]));
-                self.search_typed();
-            }
-            _ => {}
-        }
-    }
-
     fn labels(&self, cols: usize) -> Labels<'_> {
         let is_busy = self.help.is_some() || self.search.is_typing;
         let is_back = !self.is_first && !is_busy;
@@ -657,164 +485,6 @@ impl View {
         After::Nothing
     }
 
-    fn on_mouse(&mut self, mouse: MouseEvent) -> After {
-        let pointer = Position::new(mouse.column, mouse.row);
-        let is_ctrl = mouse.modifiers.contains(KeyModifiers::CONTROL);
-
-        match mouse.kind {
-            MouseEventKind::ScrollDown => self.wheel(true),
-            MouseEventKind::ScrollUp => self.wheel(false),
-            MouseEventKind::Down(MouseButton::Left | MouseButton::Right)
-                if is_ctrl && self.help.is_none() =>
-            {
-                return After::Go(self.open_at(pointer));
-            }
-            MouseEventKind::Down(MouseButton::Left) if self.help.is_none() => self.press(pointer),
-            MouseEventKind::Drag(MouseButton::Left) => self.drag(pointer),
-            MouseEventKind::Up(MouseButton::Left) => return self.release(pointer),
-            _ => {}
-        }
-
-        After::Nothing
-    }
-
-    fn row_at(&self, pointer: Position) -> Option<usize> {
-        if !self.column.contains(pointer) {
-            return None;
-        }
-
-        let row = self.top + usize::from(pointer.y - self.column.y);
-
-        (row < self.listing.rows.len()).then_some(row)
-    }
-
-    fn open_at(&mut self, pointer: Position) -> Go {
-        let Some(row) = self.row_at(pointer) else {
-            return Go::Nowhere;
-        };
-
-        let col = usize::from(pointer.x - self.column.x);
-        let address = address_at(&self.painter(), self.listing.rows[row], col);
-
-        address.map_or(Go::Nowhere, Go::Browse)
-    }
-
-    fn spot_at(&self, pointer: Position) -> Option<Spot> {
-        let last = self.listing.rows.len().checked_sub(1)?;
-        let below = pointer.y.saturating_sub(self.column.y);
-
-        let shown = usize::from(below).min(self.height() - 1);
-        let col = pointer.x.saturating_sub(self.column.x);
-
-        Some(Spot {
-            row: (self.top + shown).min(last),
-            col: col.into(),
-        })
-    }
-
-    fn press(&mut self, pointer: Position) {
-        self.selection = None;
-        self.press = self.spot_at(pointer).map(|spot| Press {
-            pointer,
-            moved_to: pointer,
-
-            spot,
-            scrolled_at: Instant::now(),
-        });
-    }
-
-    fn drag(&mut self, pointer: Position) {
-        let Some(press) = &mut self.press else {
-            return;
-        };
-
-        let is_moved = press.moved_to != pointer;
-        press.moved_to = pointer;
-
-        if is_moved {
-            self.select_to(pointer);
-        }
-    }
-
-    fn select_to(&mut self, pointer: Position) {
-        if let (Some(head), Some(press)) = (self.spot_at(pointer), &self.press) {
-            let anchor = press.spot;
-            self.selection = Some(Selection { anchor, head });
-        }
-    }
-
-    fn release(&mut self, pointer: Position) -> After {
-        self.drag(pointer);
-
-        let Some(press) = self.press.take() else {
-            return After::Nothing;
-        };
-
-        let Some(selection) = &self.selection else {
-            self.click(press.pointer);
-            return After::Nothing;
-        };
-
-        let text = selection.text(&self.painter(), &self.listing.rows);
-
-        if text.trim().is_empty() {
-            return After::Nothing;
-        }
-
-        let what = lines_in(&text);
-
-        After::Copy { text, what }
-    }
-
-    fn drag_wait(&self) -> Duration {
-        let press = self.press.as_ref();
-        let outside = press.filter(|press| self.scroll_of(press.moved_to).is_some());
-
-        outside.map_or(Duration::MAX, |press| {
-            DRAG_SCROLL.saturating_sub(press.scrolled_at.elapsed())
-        })
-    }
-
-    fn scroll_of(&self, pointer: Position) -> Option<bool> {
-        self.selection.as_ref()?;
-
-        if pointer.y < self.column.top() {
-            return (self.top > 0).then_some(false);
-        }
-
-        let is_below = pointer.y >= self.column.bottom();
-
-        (is_below && self.top < self.last_top()).then_some(true)
-    }
-
-    fn scroll_drag(&mut self) -> bool {
-        if self.drag_wait() > Duration::ZERO {
-            return false;
-        }
-
-        let Some(press) = &mut self.press else {
-            return false;
-        };
-
-        press.scrolled_at = Instant::now();
-        let pointer = press.moved_to;
-
-        if let Some(is_down) = self.scroll_of(pointer) {
-            self.scroll(is_down, 1);
-            self.select_to(pointer);
-        }
-
-        true
-    }
-
-    fn wheel(&mut self, is_down: bool) {
-        match (&mut self.help, is_down) {
-            (Some(top), true) => *top += WHEEL_ROWS,
-            (Some(top), false) => *top = top.saturating_sub(WHEEL_ROWS),
-            (None, is_down) => self.scroll(is_down, WHEEL_ROWS),
-        }
-    }
-
     fn draw_row(&self, buffer: &mut Buffer, index: usize, line: Rect) {
         let Some(row) = self.listing.rows.get(index) else {
             return;
@@ -840,13 +510,6 @@ impl View {
 
         if let Some(cols) = selection.and_then(|it| it.cols(index, text.width())) {
             buffer.set_style(cols_of(line, &cols), marked);
-        }
-    }
-
-    fn click(&mut self, pointer: Position) {
-        if let Some(row) = self.row_at(pointer) {
-            self.go_to(row);
-            self.toggle();
         }
     }
 
@@ -981,9 +644,14 @@ fn end_of(path: &str, cols: usize) -> String {
 mod tests {
     use std::fs;
 
-    use ratatui::{Terminal, backend::TestBackend};
+    use ratatui::{
+        Terminal,
+        backend::TestBackend,
+        crossterm::event::{MouseButton, MouseEvent, MouseEventKind},
+    };
 
     use super::*;
+    use crate::view::DRAG_SCROLL;
 
     const SOURCE: &str = r#"{"a": [1, [2, 3]], "b": {}, "c": {"d": 4}, "e": "one two three four"}"#;
 

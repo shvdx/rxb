@@ -6,7 +6,7 @@ use std::{
 use crate::{
     json::{
         line::{is_long, text_cols},
-        tree::{Kind, Tree},
+        tree::{Kind, Tree, index_of},
     },
     rows::word_rows,
 };
@@ -368,10 +368,6 @@ fn moved(old: &Tree, new: &Tree) -> Vec<Option<u32>> {
     }
 
     out
-}
-
-fn index_of(at: usize) -> u32 {
-    u32::try_from(at).expect("a file has a size limit")
 }
 
 #[cfg(test)]

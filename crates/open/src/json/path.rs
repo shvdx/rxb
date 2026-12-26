@@ -1,4 +1,4 @@
-use crate::json::tree::{Kind, Tree, unquoted};
+use crate::json::tree::{Kind, Tree, index_of, unquoted};
 
 const NO_END: &str = "a ] is missing";
 const BAD_STEP: &str = "[ ] takes a number, a key in double quotes or nothing";
@@ -180,10 +180,6 @@ fn quoted_length(text: &str) -> Result<usize, &'static str> {
     }
 
     Err("a closing quote is missing")
-}
-
-fn index_of(at: usize) -> u32 {
-    u32::try_from(at).expect("a file has a size limit")
 }
 
 #[cfg(test)]
