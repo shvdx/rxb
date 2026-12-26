@@ -103,44 +103,19 @@ pub fn block_rows(
     strip_start: usize,
     folds: &Folds,
 ) -> Vec<Row> {
-    let cols = room.cols;
-    assert!(cols > 0);
+    assert!(room.cols > 0);
 
     let block = &blocks[index];
     let all_leads = leads(block, folds.is_open(index));
-    let hidden = hidden_leads(&all_leads, cols);
+    let hidden = hidden_leads(&all_leads, room.cols);
     let lead = &all_leads[hidden..];
 
-    let lead_cols: usize = lead.iter().map(cols_of).sum();
-    let has_marks = lead.iter().any(|lead| !matches!(lead, Lead::Space(_)));
+    let is_plain = lead.iter().all(|lead| matches!(lead, Lead::Bar));
+    let cols = room_beside(lead, room).cols;
 
-    let cols = cols - lead_cols;
-    let room = Room {
-        cols,
-        wide_cols: if has_marks { cols } else { room.wide_cols },
-        ..room
-    };
-
-    let has_indent = lead.last() == Some(&Lead::Space(CODE_INDENT));
-    let has_frame = has_indent && cols >= CODE_COLS_MIN;
-
-    let parts = match &block.content {
-        Content::Code(code) => code_parts(code, cols, has_frame),
-        Content::Diagram(source) => {
-            let shown = shown_diagram(source, index, strip_start, room, album);
-
-            shown.unwrap_or_else(|reason| {
-                let mut parts = reason.map_or_else(Vec::new, |reason| wrap(&[reason], cols));
-                parts.extend(plain_code(DIAGRAM_LANGUAGE, source, cols, has_frame));
-
-                parts
-            })
-        }
-        content => content_parts(content, strip_start, room, album),
-    };
+    let (lead, parts) = block_parts(&block.content, index, lead, room, strip_start, album);
     assert!(!parts.is_empty());
 
-    let is_plain = lead.iter().all(|lead| matches!(lead, Lead::Bar));
     let shifts = if block.is_centered && is_plain {
         centering(&block.content, &parts, cols)
     } else {
@@ -161,6 +136,59 @@ pub fn block_rows(
     }
 
     out
+}
+
+fn room_beside(lead: &[Lead], room: Room) -> Room {
+    let lead_cols: usize = lead.iter().map(cols_of).sum();
+    let has_marks = lead.iter().any(|lead| !matches!(lead, Lead::Space(_)));
+
+    let cols = room.cols - lead_cols;
+
+    Room {
+        cols,
+        wide_cols: if has_marks { cols } else { room.wide_cols },
+        ..room
+    }
+}
+
+fn block_parts<'a>(
+    content: &Content,
+    index: usize,
+    lead: &'a [Lead],
+    pane: Room,
+    strip_start: usize,
+    album: &mut Album,
+) -> (&'a [Lead], Vec<Part>) {
+    let room = room_beside(lead, pane);
+
+    let outside = lead.strip_suffix(&[Lead::Space(CODE_INDENT)]);
+    let has_frame = outside.is_some() && room.cols >= CODE_COLS_MIN;
+
+    match content {
+        Content::Code(code) => (lead, code_parts(code, room.cols, has_frame)),
+        Content::Diagram(source) => {
+            let outside = outside.unwrap_or(lead);
+            let outside_room = room_beside(outside, pane);
+
+            match shown_diagram(source, index, strip_start, outside_room, album) {
+                Ok(parts) => (outside, parts),
+                Err(reason) => (lead, diagram_code(source, reason, room.cols, has_frame)),
+            }
+        }
+        content => (lead, content_parts(content, strip_start, room, album)),
+    }
+}
+
+fn diagram_code(
+    source: &str,
+    reason: Option<Span<'static>>,
+    cols: usize,
+    has_frame: bool,
+) -> Vec<Part> {
+    let mut parts = reason.map_or_else(Vec::new, |reason| wrap(&[reason], cols));
+    parts.extend(plain_code(DIAGRAM_LANGUAGE, source, cols, has_frame));
+
+    parts
 }
 
 fn gap_row(block: usize, lead: &[Lead]) -> Row {

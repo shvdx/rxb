@@ -234,6 +234,22 @@ mod tests {
     }
 
     #[test]
+    fn a_diagram_starts_where_the_text_does() {
+        let mut album = Album::new(true);
+        album.keep_diagram(0, Pen::new(theme::tints()).draw("flowchart LR\nA --> B"));
+
+        let mut first = |source: &str| {
+            let rows = all_rows(&blocks(source), ROOM, &mut album);
+
+            rows[0].line.to_string()
+        };
+
+        assert!(first("```mermaid\nflowchart LR\nA --> B\n```").starts_with("╭─"));
+        assert!(first("- ```mermaid\n  flowchart LR\n  A --> B\n  ```").starts_with("• ╭─"));
+        assert!(first("> ```mermaid\n> flowchart LR\n> A --> B\n> ```").starts_with("▎ ╭─"));
+    }
+
+    #[test]
     fn a_wide_diagram_uses_the_pane_but_never_hides_a_bar() {
         let diagram = "```mermaid\nflowchart LR\nA --> B --> C --> D --> E\n```";
         let drawn = Pen::new(theme::tints()).draw("flowchart LR\nA --> B --> C --> D --> E");
