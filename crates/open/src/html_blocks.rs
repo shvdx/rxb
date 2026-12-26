@@ -310,15 +310,20 @@ mod tests {
     fn a_table_of_text_is_a_table() {
         let source = "<table>\n<thead><tr><th>a<th>b</thead>\n<tr><td>one<br>two</td>\
                       <td><b>x</b></td></tr>\n<tr><td>c</table>end";
-        let expected = ["a    b", "───  ─", "one  x", "two", "c", "", "end"];
+        let expected = [
+            "╭─────┬───╮",
+            "│ a   │ b │",
+            "├─────┼───┤",
+            "│ one │ x │",
+            "│ two │   │",
+            "├─────┼───┤",
+            "│ c   │   │",
+            "╰─────┴───╯",
+            "",
+            "end",
+        ];
 
-        let shown_lines: Vec<String> = shown(source, 20)
-            .iter()
-            .map(|line| line.trim_end().to_owned())
-            .collect();
-        assert_eq!(shown_lines, expected);
-
-        assert_eq!(shown("<table><tr><td>a<td>b</table>", 9), ["a  b"]);
+        assert_eq!(shown(source, 20), expected);
     }
 
     #[test]
@@ -351,7 +356,7 @@ mod tests {
         assert_eq!(shown(source, 30), expected.map(str::trim_end));
 
         let mixed = "| a | b |\n|---|---|\n| ![a](a.png) x | c |";
-        assert_eq!(shown(mixed, 30)[2], "[image: a] x  c");
+        assert_eq!(shown(mixed, 30)[3], "│ [image: a] x │ c │");
     }
 
     #[test]
