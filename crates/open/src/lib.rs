@@ -29,6 +29,7 @@ const FILE_SIZE_MAX: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
+    Diagram,
     Markdown,
     Picture,
 }
@@ -53,7 +54,7 @@ pub fn run(file: &Path) -> io::Result<()> {
         &text::printable(&name, 0),
         &blocks,
         album,
-        kind == Kind::Picture,
+        kind != Kind::Markdown,
     )
 }
 
@@ -61,6 +62,7 @@ fn blocks(file: &Path) -> io::Result<(Kind, Vec<Block>)> {
     let kind = kind_of(file)?;
 
     let blocks = match kind {
+        Kind::Diagram => vec![diagram_block(read(file)?)],
         Kind::Markdown => markdown::blocks(&read(file)?),
         Kind::Picture => {
             check_picture(file)?;
@@ -70,6 +72,17 @@ fn blocks(file: &Path) -> io::Result<(Kind, Vec<Block>)> {
     };
 
     Ok((kind, blocks))
+}
+
+fn diagram_block(source: String) -> Block {
+    Block {
+        lead: Vec::new(),
+        content: Content::Diagram {
+            lines: code::painted("", &source),
+            source,
+        },
+        gap: None,
+    }
 }
 
 fn picture_block(file: &Path) -> Block {
@@ -131,6 +144,7 @@ fn kind_of(file: &Path) -> io::Result<Kind> {
 
     match ending.as_str() {
         "md" | "markdown" => Ok(Kind::Markdown),
+        "mermaid" | "mmd" => Ok(Kind::Diagram),
         "gif" | "jpeg" | "jpg" | "png" | "webp" => Ok(Kind::Picture),
         _ => Err(io::Error::other(format!(
             "can't show .{} files yet",
@@ -175,6 +189,7 @@ mod tests {
 
         assert_eq!(kind("a.MD"), Ok(Kind::Markdown));
         assert_eq!(kind("a.PNG"), Ok(Kind::Picture));
+        assert_eq!(kind("a.mmd"), Ok(Kind::Diagram));
         assert_eq!(kind("a.svg"), Err("can't show .svg files yet".to_owned()));
         assert_eq!(
             kind("a"),

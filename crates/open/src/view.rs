@@ -328,7 +328,7 @@ impl<'a> View<'a> {
             HELP_HINTS
         } else if self.find.is_typing {
             TYPING_HINTS
-        } else if self.is_picture {
+        } else if self.is_picture && self.is_whole() {
             PICTURE_HINTS
         } else if !self.find.query.is_empty() {
             FOUND_HINTS
@@ -337,6 +337,10 @@ impl<'a> View<'a> {
         } else {
             HINTS
         }
+    }
+
+    fn is_whole(&self) -> bool {
+        self.last_top() == 0 && self.shown_strip().is_none()
     }
 
     fn percent_seen(&self) -> usize {
@@ -694,6 +698,25 @@ mod tests {
 
         press(&mut view, "jG");
         draw(&mut view, 3, 3);
+    }
+
+    #[test]
+    fn a_large_diagram_moves_both_ways() {
+        let steps: Vec<String> = (0..30).map(|nth| format!("a{nth} --> b{nth}")).collect();
+        let source = format!("```mermaid\nflowchart LR\n{}\n```", steps.join("\n"));
+
+        let blocks = blocks(&source);
+        let album = Album::new("".as_ref(), true);
+        let mut view = View::new("a.mmd", &blocks, album, true);
+
+        assert!(draw(&mut view, 36, 20).contains("j/k"));
+        press(&mut view, "l");
+        draw(&mut view, 36, 20);
+        assert!(view.strips.values().any(|&start| start > 0));
+
+        press(&mut view, "G");
+        assert!(draw(&mut view, 36, 20).contains("‹ "));
+        assert!(view.top > 0);
     }
 
     #[test]
