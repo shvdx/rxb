@@ -20,8 +20,9 @@ use crate::{
 };
 
 const BAR: &str = "▎ ";
-const OPEN: &str = "▾ ";
-const CLOSED: &str = "▸ ";
+const OPEN: &str = "▼ ";
+const CLOSED: &str = "▶ ";
+const FOLD_COLS: usize = 2;
 
 const DIAGRAM_COLS_MIN: usize = 20;
 const DIAGRAM_FRAME_ROWS: usize = 2;
@@ -170,9 +171,8 @@ fn leads(block: &Block, is_open: bool) -> Cow<'_, [Lead]> {
         return Cow::Borrowed(&block.lead);
     }
 
-    let mark = if is_open { OPEN } else { CLOSED };
     let mut leads = block.lead.clone();
-    leads.push(Lead::Mark(mark.to_owned()));
+    leads.push(Lead::Fold(is_open));
 
     Cow::Owned(leads)
 }
@@ -242,6 +242,7 @@ fn cols_of(lead: &Lead) -> usize {
     match lead {
         Lead::Bar => text::text_cols(BAR),
         Lead::Mark(mark) => text::text_cols(mark),
+        Lead::Fold(_) => FOLD_COLS,
         Lead::Space(count) => *count,
     }
 }
@@ -252,7 +253,8 @@ fn with_lead(leads: &[Lead], is_first: bool, line: Line<'static>) -> Line<'stati
         .map(|lead| match lead {
             Lead::Bar => Span::styled(BAR, theme::rule()),
             Lead::Mark(mark) if is_first => Span::styled(mark.clone(), theme::muted()),
-            Lead::Mark(_) | Lead::Space(_) => Span::raw(" ".repeat(cols_of(lead))),
+            Lead::Fold(is_open) if is_first => Span::raw(if *is_open { OPEN } else { CLOSED }),
+            Lead::Mark(_) | Lead::Fold(_) | Lead::Space(_) => Span::raw(" ".repeat(cols_of(lead))),
         })
         .collect();
 

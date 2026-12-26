@@ -1180,32 +1180,32 @@ mod tests {
     #[test]
     fn a_click_opens_and_closes_a_section_in_place() {
         let mut view = new_view("a.md", blocks(SECTIONS));
-        let row = row_of(&mut view, "▸ one");
+        let row = row_of(&mut view, "▶ one");
         assert_eq!(row_of(&mut view, "apple"), None);
 
-        click_on(&mut view, "▸ one");
-        assert_eq!(row_of(&mut view, "▾ one"), row);
+        click_on(&mut view, "▶ one");
+        assert_eq!(row_of(&mut view, "▼ one"), row);
         assert!(row_of(&mut view, "apple").is_some());
-        assert!(row_of(&mut view, "▸ two").is_some());
+        assert!(row_of(&mut view, "▶ two").is_some());
 
         click_on(&mut view, "apple");
-        click_on(&mut view, "▾ one");
-        assert_eq!(row_of(&mut view, "▸ one"), row);
+        click_on(&mut view, "▼ one");
+        assert_eq!(row_of(&mut view, "▶ one"), row);
         assert_eq!(row_of(&mut view, "apple"), None);
     }
 
     #[test]
     fn find_opens_only_what_it_finds_and_esc_closes_it_again() {
         let mut view = new_view("a.md", blocks(SECTIONS));
-        assert!(row_of(&mut view, "▸ two").is_some());
+        assert!(row_of(&mut view, "▶ two").is_some());
 
         press(&mut view, "/pear");
-        assert!(row_of(&mut view, "▸ one").is_some());
-        assert!(row_of(&mut view, "▾ two").is_some());
+        assert!(row_of(&mut view, "▶ one").is_some());
+        assert!(row_of(&mut view, "▼ two").is_some());
         assert!(row_of(&mut view, "1/1").is_some());
 
         view.on_key(KeyCode::Esc.into());
-        assert!(row_of(&mut view, "▸ two").is_some());
+        assert!(row_of(&mut view, "▶ two").is_some());
 
         press(&mut view, "/pear");
         view.on_key(KeyCode::Enter.into());

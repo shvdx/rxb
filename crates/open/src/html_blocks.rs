@@ -331,30 +331,30 @@ mod tests {
         let section =
             |tag: &str| format!("{tag}<summary>More\n</summary>\n\n- a\n\n</details>\n\nb");
 
-        assert_eq!(shown(&section("<details>"), 9), ["▸ More", "", "b"]);
+        assert_eq!(shown(&section("<details>"), 9), ["▶ More", "", "b"]);
         assert_eq!(
             shown(&section("<details open>"), 9),
-            ["▾ More", "", "• a", "", "b"]
+            ["▼ More", "", "• a", "", "b"]
         );
 
         let quoted = "> <details><summary>a</summary>\n>\n> b\n> </details>\n\nc";
-        assert_eq!(shown(quoted, 9), ["▎ ▸ a", "", "c"]);
+        assert_eq!(shown(quoted, 9), ["▎ ▶ a", "", "c"]);
 
         let last = "- <details><summary>one two three</summary>x</details>";
-        assert_eq!(shown(last, 11), ["• ▸ one two", "    three"]);
+        assert_eq!(shown(last, 11), ["• ▶ one two", "    three"]);
     }
 
     #[test]
     fn odd_sections_lose_nothing() {
-        let expected = ["▾ Details", "", "a", "", "b"];
+        let expected = ["▼ Details", "", "a", "", "b"];
         assert_eq!(shown("<details open>a</details>\n\nb", 20), expected);
         assert_eq!(shown("- <details open>a\n\nb", 20)[4], "b");
 
         let heading = "<details><summary>\n<h3>a</h3><p>b</p>\n</summary>c</details>";
-        assert_eq!(shown(heading, 20), ["▸ a b"]);
+        assert_eq!(shown(heading, 20), ["▶ a b"]);
 
         let inner = "<details open><summary>a<details open><summary>b</summary>c";
-        assert_eq!(shown(inner, 20), ["▾ a", "", "▾ b", "", "c"]);
+        assert_eq!(shown(inner, 20), ["▼ a", "", "▼ b", "", "c"]);
 
         assert_eq!(shown("<summary>a</summary>b</details>", 20), ["a", "", "b"]);
     }

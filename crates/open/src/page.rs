@@ -31,6 +31,7 @@ pub struct Block {
 pub enum Lead {
     Bar,
     Mark(String),
+    Fold(bool),
     Space(usize),
 }
 
