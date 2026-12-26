@@ -1,0 +1,606 @@
+use std::{
+    collections::{BTreeSet, HashMap},
+    io::{self, Write},
+    mem,
+    ops::Range,
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
+
+use ratatui::crossterm::terminal::window_size;
+use theme::Tints;
+
+use crate::{
+    album::{Album, Wanted},
+    code,
+    load::{Done, Job, Loader},
+    page::{Block, Content},
+    picture::{Address, Found, Room, Source},
+    rows::{Place, Row, Strip, block_rows, rows, rows_of},
+    workers::Workers,
+};
+
+pub const REFRESH: Duration = Duration::from_secs(1);
+pub const FRAME: Duration = Duration::from_millis(16);
+const FETCH_REFRESH: Duration = Duration::from_millis(100);
+
+const BLOCK_JOBS_MAX: usize = 32;
+const WHEEL_COLS: usize = 2;
+const CELL_RATIO: f64 = 0.5;
+
+pub struct Sheet {
+    blocks: Arc<Vec<Block>>,
+    pub album: Album,
+    strips: HashMap<usize, usize>,
+
+    workers: Workers<Job, Done>,
+    fetchers: Workers<Job, Done>,
+    pub has_web: bool,
+
+    unfinished: BTreeSet<usize>,
+    stale: BTreeSet<usize>,
+
+    pub rows: Vec<Row>,
+    pub has_new_rows: bool,
+    rows_for: Option<(Room, Tints)>,
+    cell_ratio: f64,
+
+    pub top: usize,
+    pub height: usize,
+    place: Place,
+}
+
+impl Sheet {
+    pub fn new(blocks: Vec<Block>, folder: &Path, album: Album) -> Sheet {
+        let blocks = Arc::new(blocks);
+        let loader = Arc::new(Loader::new(Arc::clone(&blocks), folder));
+        let fetcher = Arc::clone(&loader);
+
+        Sheet {
+            blocks,
+            album,
+            strips: HashMap::new(),
+
+            workers: Workers::new(move |job| loader.run(job)),
+            fetchers: Workers::new(move |job| fetcher.run(job)),
+            has_web: false,
+
+            unfinished: BTreeSet::new(),
+            stale: BTreeSet::new(),
+
+            rows: Vec::new(),
+            has_new_rows: false,
+            rows_for: None,
+            cell_ratio: CELL_RATIO,
+
+            top: 0,
+            height: 0,
+            place: Place::default(),
+        }
+    }
+
+    pub fn measure_cells(&mut self) {
+        self.cell_ratio = cell_ratio();
+    }
+
+    pub fn lay_out(&mut self, cols: u16, wide_cols: u16, rows: u16) {
+        let room = Room {
+            cols: cols.max(1).into(),
+            wide_cols: wide_cols.max(1).into(),
+            rows: rows.max(1).into(),
+            cell_ratio: self.cell_ratio,
+        };
+        let tints = theme::tints();
+
+        self.height = rows.into();
+
+        if self.rows_for == Some((room, tints)) {
+            self.rebuild_stale();
+        } else {
+            self.build_rows(room, tints);
+        }
+
+        self.finish_shown();
+        self.top = self.top.min(self.last_top());
+    }
+
+    fn build_rows(&mut self, room: Room, tints: Tints) {
+        if self.rows_for.is_none_or(|(_, before)| before != tints) {
+            self.album.forget_diagrams();
+        }
+
+        let blocks = 0..self.blocks.len();
+        self.unfinished = blocks
+            .filter(|&block| !self.block_jobs(block).is_empty())
+            .collect();
+        self.stale.clear();
+
+        self.rows = rows(&self.blocks, room, &mut self.album, &self.strips);
+        self.rows_for = Some((room, tints));
+        self.top = self.place.top(&self.rows).min(self.last_top());
+        self.has_new_rows = true;
+    }
+
+    fn rebuild_stale(&mut self) {
+        let Some((room, _)) = self.rows_for else {
+            return;
+        };
+
+        if self.stale.is_empty() {
+            return;
+        }
+
+        let is_at_end = self.top > 0 && self.top == self.last_top();
+
+        for block in mem::take(&mut self.stale) {
+            let start = self.strips.get(&block).copied().unwrap_or(0);
+            let fresh = block_rows(&self.blocks, block, room, &mut self.album, start);
+
+            self.rows.splice(rows_of(&self.rows, block), fresh);
+
+            if self.block_jobs(block).is_empty() {
+                self.unfinished.remove(&block);
+            }
+        }
+
+        self.top = if is_at_end {
+            self.last_top()
+        } else {
+            self.place.top(&self.rows).min(self.last_top())
+        };
+        self.has_new_rows = true;
+    }
+
+    fn finish_shown(&mut self) {
+        while let Some(jobs) = self.shown_jobs() {
+            for job in jobs {
+                let done = self.workers.run(&job);
+                self.keep(&job, done);
+            }
+
+            self.rebuild_stale();
+        }
+    }
+
+    fn shown_jobs(&self) -> Option<Vec<Job>> {
+        let shown = self.rows.iter().skip(self.top).take(self.height);
+
+        shown
+            .map(|row| row.block)
+            .filter(|block| self.unfinished.contains(block))
+            .map(|block| self.block_jobs(block))
+            .find(|jobs| jobs.iter().any(|job| !matches!(job, Job::Color(_))))
+    }
+
+    pub fn load(&mut self, out: &mut impl Write) -> io::Result<()> {
+        let wanted = self.wanted();
+        self.album.send(&wanted, out)?;
+
+        let jobs = self.jobs(&wanted);
+        self.workers.want(jobs);
+
+        if self.has_web {
+            let fetches = self.fetches();
+            self.fetchers.want(fetches);
+        }
+
+        Ok(())
+    }
+
+    fn wanted(&self) -> Wanted {
+        let end = self.top + self.height;
+        let pictures = |rows: Range<usize>| {
+            let rows = self.rows.iter().skip(rows.start).take(rows.len());
+            let cells = rows.flat_map(|row| &row.pictures);
+
+            cells.map(|cells| cells.shown)
+        };
+
+        let mut wanted = Wanted::default();
+        pictures(self.top..end).for_each(|shown| wanted.show(shown));
+        pictures(end..end + self.height).for_each(|near| wanted.expect(near));
+
+        let before = self.top.saturating_sub(self.height);
+        pictures(before..self.top).for_each(|near| wanted.expect(near));
+
+        wanted
+    }
+
+    fn jobs(&self, wanted: &Wanted) -> Vec<Job> {
+        let first = self.rows.get(self.top).map_or(0, |row| row.block);
+        let below = self.unfinished.range(first..);
+        let above = self.unfinished.range(..first).rev();
+        let blocks = below.chain(above).flat_map(|&block| self.block_jobs(block));
+
+        let mut jobs = self.album.jobs(&wanted.shown);
+        jobs.extend(blocks.take(BLOCK_JOBS_MAX));
+        jobs.extend(self.album.jobs(&wanted.near));
+
+        jobs
+    }
+
+    fn block_jobs(&self, block: usize) -> Vec<Job> {
+        let tints = theme::tints();
+        let has_pictures = self.album.is_on;
+
+        match &self.blocks[block].content {
+            Content::Code(code) if code.colored.get().is_none() => vec![Job::Color(block)],
+            Content::Diagram(_) if has_pictures && !self.album.has_diagram(block) => {
+                vec![Job::Draw(block, tints)]
+            }
+            Content::Pictures(_) | Content::Strip(_) if has_pictures => self
+                .unknown_sources(block)
+                .filter(|source| matches!(source.address, Address::File(_)))
+                .map(|source| Job::Measure(block, Arc::clone(source)))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn unknown_sources(&self, block: usize) -> impl Iterator<Item = &Arc<Source>> {
+        let is_light = theme::tints().is_light;
+
+        let pictures = match &self.blocks[block].content {
+            Content::Pictures(pictures) | Content::Strip(pictures) => pictures.as_slice(),
+            _ => &[],
+        };
+
+        pictures
+            .iter()
+            .map(move |picture| picture.source(is_light))
+            .filter(|source| source.found.get().is_none())
+    }
+
+    pub fn fetches(&self) -> Vec<Job> {
+        if !self.album.is_on {
+            return Vec::new();
+        }
+
+        let shown = self.rows.iter().skip(self.top).take(self.height);
+        let blocks: BTreeSet<usize> = shown.map(|row| row.block).collect();
+
+        let fetches = blocks.into_iter().flat_map(|block| {
+            self.unknown_sources(block)
+                .filter(|source| matches!(source.address, Address::Web(_)))
+                .map(move |source| Job::Fetch(block, Arc::clone(source)))
+        });
+
+        fetches.collect()
+    }
+
+    pub fn take_done(&mut self) -> bool {
+        let mut done = self.workers.take_done();
+        done.extend(self.fetchers.take_done());
+
+        let has_news = !done.is_empty();
+
+        for (job, done) in done {
+            self.keep(&job, done);
+        }
+
+        has_news
+    }
+
+    fn keep(&mut self, job: &Job, done: Option<Done>) {
+        match (job, done) {
+            (Job::Decode(id, origin), done) => {
+                let decoded = match done {
+                    Some(Done::Decoded(decoded)) => decoded,
+                    _ => None,
+                };
+
+                self.album.keep(*id, origin, decoded);
+
+                if self.album.is_broken(*id) {
+                    self.stale.extend(blocks_with(*id, &self.rows));
+                }
+            }
+            (Job::Draw(_, tints), _) if *tints != theme::tints() => {}
+            (Job::Draw(block, _), done) => {
+                let drawn = match done {
+                    Some(Done::Drawn(drawn)) => drawn,
+                    _ => Err("it could not be drawn".to_owned()),
+                };
+
+                self.album.keep_diagram(*block, drawn);
+                self.stale.insert(*block);
+            }
+            (Job::Color(block) | Job::Measure(block, _) | Job::Fetch(block, _), done) => {
+                if done.is_none() {
+                    give_up(job, &self.blocks);
+                }
+
+                self.stale.insert(*block);
+            }
+        }
+    }
+
+    pub fn wait(&self) -> Duration {
+        if self.album.is_behind() {
+            Duration::ZERO
+        } else if self.workers.is_busy() {
+            FRAME
+        } else if self.fetchers.is_busy() {
+            FETCH_REFRESH
+        } else {
+            REFRESH
+        }
+    }
+
+    pub fn is_fetching(&self) -> bool {
+        self.fetchers.is_busy()
+    }
+
+    pub fn last_top(&self) -> usize {
+        self.rows.len().saturating_sub(self.height)
+    }
+
+    pub fn scroll_down(&mut self, count: usize) {
+        self.scroll_to(self.top + count);
+    }
+
+    pub fn scroll_up(&mut self, count: usize) {
+        self.scroll_to(self.top.saturating_sub(count));
+    }
+
+    pub fn scroll_to(&mut self, top: usize) {
+        self.top = top.min(self.last_top());
+        self.place = Place::at(self.top, &self.rows);
+    }
+
+    pub fn shown_strip(&self) -> Option<(usize, Strip)> {
+        let mut shown = self.rows.iter().skip(self.top).take(self.height);
+
+        shown.find_map(|row| Some((row.block, row.strip?)))
+    }
+
+    pub fn swipe(&mut self, pointed: Option<usize>, is_right: bool) {
+        let pointed = pointed
+            .and_then(|row| self.rows.get(row))
+            .and_then(|row| Some((row.block, row.strip?)));
+
+        let Some((block, strip)) = pointed.or_else(|| self.shown_strip()) else {
+            return;
+        };
+
+        let before = self.strips.get(&block).copied().unwrap_or(0);
+        let start = if is_right {
+            before + WHEEL_COLS
+        } else {
+            before.min(strip.start_max).saturating_sub(WHEEL_COLS)
+        };
+
+        self.move_strip(block, start.min(strip.start_max));
+    }
+
+    pub fn step_strip(&mut self, is_right: bool) {
+        self.rebuild_stale();
+
+        if let Some((block, strip)) = self.shown_strip() {
+            self.move_strip(block, if is_right { strip.next } else { strip.previous });
+        }
+    }
+
+    fn move_strip(&mut self, block: usize, start: usize) {
+        let before = self.strips.insert(block, start).unwrap_or(0);
+
+        if before != start {
+            self.stale.insert(block);
+        }
+    }
+}
+
+fn give_up(job: &Job, blocks: &[Block]) {
+    match job {
+        Job::Color(block) => {
+            if let Content::Code(code) = &blocks[*block].content {
+                code.colored.get_or_init(|| code::painted("", &code.source));
+            }
+        }
+        Job::Measure(_, source) | Job::Fetch(_, source) => {
+            source.found.get_or_init(|| Found::Nothing);
+        }
+        Job::Draw(..) | Job::Decode(..) => {}
+    }
+}
+
+fn blocks_with(id: u32, rows: &[Row]) -> BTreeSet<usize> {
+    rows.iter()
+        .filter(|row| row.pictures.iter().any(|cells| cells.shown.id == id))
+        .map(|row| row.block)
+        .collect()
+}
+
+fn cell_ratio() -> f64 {
+    let Ok(size) = window_size() else {
+        return CELL_RATIO;
+    };
+
+    let cell_width = f64::from(size.width) / f64::from(size.columns.max(1));
+    let cell_height = f64::from(size.height) / f64::from(size.rows.max(1));
+
+    if cell_width > 0.0 && cell_height > 0.0 {
+        cell_width / cell_height
+    } else {
+        CELL_RATIO
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{fs, thread, time::Instant};
+
+    use super::*;
+    use crate::markdown::blocks;
+
+    const COLS: u16 = 60;
+    const ROWS: u16 = 18;
+
+    fn sheet(source: &str, folder: &Path) -> Sheet {
+        let mut sheet = Sheet::new(blocks(source), folder, Album::new(true));
+        sheet.lay_out(COLS, COLS, ROWS);
+
+        sheet
+    }
+
+    fn shown(sheet: &Sheet) -> Vec<String> {
+        let shown = sheet.rows.iter().skip(sheet.top).take(sheet.height);
+
+        shown.map(|row| row.line.to_string()).collect()
+    }
+
+    fn loaded(sheet: &mut Sheet) -> String {
+        let started_at = Instant::now();
+        let mut out = Vec::new();
+
+        while out.is_empty() || sheet.workers.is_busy() || sheet.album.is_behind() {
+            assert!(started_at.elapsed() < Duration::from_secs(20));
+
+            sheet.take_done();
+            sheet.lay_out(COLS, COLS, ROWS);
+            sheet.load(&mut out).expect("loaded");
+
+            out.push(b'\n');
+            thread::sleep(Duration::from_millis(1));
+        }
+
+        String::from_utf8(out).expect("escape codes are text")
+    }
+
+    fn save_picture(folder: &Path, name: &str) {
+        image::DynamicImage::new_rgb8(80, 32)
+            .save(folder.join(name))
+            .expect("a saved picture");
+    }
+
+    #[test]
+    fn pictures_are_loaded_once_and_only_near_the_screen() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        save_picture(folder.path(), "a.png");
+        save_picture(folder.path(), "b.png");
+
+        let far = "x\n\n".repeat(50);
+        let source = format!("top\n\n![](a.png)\n\n{far}![](b.png)");
+        let mut sheet = sheet(&source, folder.path());
+
+        let first = sheet.wanted().shown;
+        assert_eq!(first.len(), 1);
+        assert!(!sheet.album.is_ready(first[0]));
+
+        assert_eq!(loaded(&mut sheet).matches("a=t").count(), 1);
+        assert!(sheet.album.is_ready(first[0]));
+
+        sheet.scroll_to(usize::MAX);
+        assert_eq!(loaded(&mut sheet).matches("a=t").count(), 1);
+        assert!(sheet.album.is_ready(sheet.wanted().shown[0]));
+
+        sheet.scroll_to(0);
+        assert!(!loaded(&mut sheet).contains("a=t"));
+    }
+
+    #[test]
+    fn a_picture_that_breaks_while_loading_becomes_its_text() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        save_picture(folder.path(), "whole.png");
+
+        let bytes = fs::read(folder.path().join("whole.png")).expect("a picture");
+        fs::write(folder.path().join("cut.png"), &bytes[..bytes.len() / 2])
+            .expect("a written file");
+
+        let mut sheet = sheet("![](cut.png)\n\nend", folder.path());
+        assert_eq!(shown(&sheet)[0], "");
+
+        loaded(&mut sheet);
+        assert_eq!(shown(&sheet), ["[image: cut.png]", "", "end"]);
+    }
+
+    #[test]
+    fn what_is_finished_above_never_moves_the_page() {
+        let diagram = "```mermaid\nflowchart TD\nA --> B --> C\n```\n\n".repeat(5);
+        let code = "```rust\nlet a = 1;\n```\n\n".repeat(5);
+        let (before, after) = ("x\n\n".repeat(20), "y\n\n".repeat(20));
+
+        let source = format!("{before}{diagram}{code}here\n\n{after}");
+        let mut sheet = sheet(&source, "".as_ref());
+        assert_eq!(sheet.unfinished.len(), 10);
+
+        let here = |sheet: &Sheet| {
+            let mut rows = sheet.rows.iter();
+            rows.position(|row| row.line.to_string() == "here")
+        };
+        let row = here(&sheet).expect("a row");
+
+        sheet.scroll_to(row);
+        sheet.lay_out(COLS, COLS, ROWS);
+        let seen = shown(&sheet);
+
+        loaded(&mut sheet);
+        assert!(sheet.unfinished.is_empty());
+        assert!(here(&sheet) > Some(row));
+        assert_eq!(shown(&sheet), seen);
+    }
+
+    #[test]
+    fn the_end_stays_in_view_while_it_grows() {
+        let diagram = "```mermaid\nflowchart TD\nA --> B --> C\n```\n\n".repeat(5);
+        let mut sheet = sheet(&format!("{}{diagram}end", "x\n\n".repeat(20)), "".as_ref());
+
+        sheet.scroll_to(usize::MAX);
+        sheet.lay_out(COLS, COLS, ROWS);
+        assert_eq!(shown(&sheet).last().expect("a row"), "end");
+
+        loaded(&mut sheet);
+        assert_eq!(shown(&sheet).last().expect("a row"), "end");
+    }
+
+    #[test]
+    fn code_gets_its_colors_later() {
+        let mut sheet = sheet("```rust\nlet a = 1;\n```", "".as_ref());
+        let before = shown(&sheet);
+        assert_eq!(sheet.rows[1].content().len(), 1);
+
+        loaded(&mut sheet);
+        assert!(sheet.rows[1].content().len() > 1);
+        assert_eq!(shown(&sheet), before);
+    }
+
+    #[test]
+    fn only_web_pictures_on_screen_are_fetched() {
+        let far = "x\n\n".repeat(50);
+        let near = "![a](https://a.b/a.png) ![b](https://a.b/b.png)";
+        let mut sheet = sheet(
+            &format!("{near}\n\n{far}![](https://a.b/c.png)"),
+            "".as_ref(),
+        );
+
+        assert_eq!(shown(&sheet)[0], "[image: a]  [image: b]");
+        let fetches = sheet.fetches();
+        assert_eq!(fetches.len(), 2);
+
+        let answers = [
+            Found::Failed("not found".to_owned()),
+            Found::Picture {
+                size: (80, 32),
+                fetched: Some(Vec::new()),
+            },
+        ];
+
+        for (job, found) in fetches.iter().zip(answers) {
+            let Job::Fetch(0, source) = job else {
+                panic!("a picture from the web in the first block, not {job:?}");
+            };
+
+            assert!(source.found.set(found).is_ok());
+            sheet.keep(job, Some(Done::Fetched));
+        }
+
+        sheet.lay_out(COLS, COLS, ROWS);
+        assert_eq!(shown(&sheet)[0], "[image: a] not found");
+        assert_eq!(sheet.wanted().shown.len(), 1);
+        assert!(sheet.fetches().is_empty());
+
+        sheet.scroll_to(usize::MAX);
+        assert_eq!(sheet.fetches().len(), 1);
+    }
+}

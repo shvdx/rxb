@@ -244,6 +244,7 @@ impl Album {
 
     pub fn send(&mut self, wanted: &Wanted, out: &mut impl Write) -> io::Result<()> {
         self.drop_unwanted(wanted);
+
         let mut size_left = FRAME_SIZE_MAX;
         self.is_behind = !self.continue_upload(&mut size_left, out)?;
 
@@ -251,9 +252,7 @@ impl Album {
             return out.flush();
         }
 
-        for id in self.leaving.drain(..) {
-            out.write_all(delete_command(id).as_bytes())?;
-        }
+        self.delete_leaving(out)?;
 
         for &shown in wanted.shown.iter().chain(&wanted.near) {
             if let State::Loaded(Sendable { pixels, .. }) = self.images[&shown.id].state {
@@ -273,6 +272,14 @@ impl Album {
         }
 
         out.flush()
+    }
+
+    fn delete_leaving(&mut self, out: &mut impl Write) -> io::Result<()> {
+        for id in self.leaving.drain(..) {
+            out.write_all(delete_command(id).as_bytes())?;
+        }
+
+        Ok(())
     }
 
     fn start_upload(&mut self, id: u32) {
@@ -385,6 +392,8 @@ impl Album {
         if let Some(upload) = self.upload.take() {
             upload.give_up(out)?;
         }
+
+        self.delete_leaving(out)?;
 
         while !self.sent.is_empty() {
             self.delete(0, out)?;
@@ -565,6 +574,11 @@ mod tests {
         assert!(out.starts_with("\x1b_Gq=2,m=0;\x1b\\"));
         assert_eq!(out.matches("a=d").count(), 2);
         assert!(album.sent.is_empty());
+
+        album.leaving.push(1234);
+        let mut out = Vec::new();
+        album.delete_sent(&mut out).expect("deleted");
+        assert!(String::from_utf8(out).is_ok_and(|out| out.contains("i=1234")));
     }
 
     #[test]

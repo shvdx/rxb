@@ -18,6 +18,7 @@ mod markdown;
 mod page;
 mod picture;
 mod rows;
+mod sheet;
 mod shelf;
 mod table;
 mod view;

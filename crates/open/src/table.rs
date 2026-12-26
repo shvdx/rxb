@@ -89,7 +89,7 @@ impl Table {
                 for (column, (width, align)) in widths.iter().zip(&self.aligns).enumerate() {
                     let part = cells.get(column).and_then(|parts| parts.get(nth));
                     let line = part.map_or(&[][..], |part| &part.line.spans);
-                    let free = width.saturating_sub(cols_of(line));
+                    let free = width.saturating_sub(spans_cols(line));
 
                     let left = match align {
                         Alignment::Right => free,
@@ -168,7 +168,7 @@ fn cell_cols(cell: &Cell) -> usize {
     text.split('\n').map(text::text_cols).max().unwrap_or(0)
 }
 
-fn cols_of(spans: &[Span]) -> usize {
+pub fn spans_cols(spans: &[Span]) -> usize {
     spans
         .iter()
         .map(|span| text::text_cols(&span.content))

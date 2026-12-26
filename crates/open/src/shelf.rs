@@ -12,7 +12,7 @@ use crate::{
     kitty::{Cells, Shown},
     picture::{Found, Picture, Room},
     rows::{Part, Strip, wrap},
-    table::{COLUMN_FRAME, border},
+    table::{COLUMN_FRAME, border, spans_cols},
 };
 
 const PICTURE_GAP: usize = 2;
@@ -245,13 +245,6 @@ fn in_borders(shelf: &[Framed], seen: Range<usize>) -> Vec<Part> {
     parts.push(edge("╰", "┴", "╯"));
 
     parts
-}
-
-fn spans_cols(spans: &[Span]) -> usize {
-    spans
-        .iter()
-        .map(|span| text::text_cols(&span.content))
-        .sum()
 }
 
 fn shown_place(spots: &[Range<usize>], shown: &Range<usize>) -> String {
