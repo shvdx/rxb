@@ -37,6 +37,7 @@ const CELL_RATIO: f64 = 0.5;
 const HINTS_KEPT: usize = 2;
 
 const HINTS: &[&str] = &["j/k", "^d/^u", "gg/G", "/ find", "? help", "q quit"];
+const PICTURE_HINTS: &[&str] = &["? help", "q quit"];
 const FOUND_HINTS: &[&str] = &["j/k", "n/N match", "esc clear", "? help", "q quit"];
 const HELP_HINTS: &[&str] = &["j/k", "esc close"];
 const TYPING_HINTS: &[&str] = &["enter keep", "esc cancel"];
@@ -51,6 +52,7 @@ struct View<'a> {
     blocks: &'a [Block],
     album: Album,
     cell_ratio: f64,
+    is_picture: bool,
 
     rows: Vec<Row>,
     rows_for: Option<(Room, Tints)>,
@@ -70,8 +72,8 @@ struct Before {
     top: usize,
 }
 
-pub fn run(name: &str, blocks: &[Block], album: Album) -> io::Result<()> {
-    let mut view = View::new(name, blocks, album);
+pub fn run(name: &str, blocks: &[Block], album: Album, is_picture: bool) -> io::Result<()> {
+    let mut view = View::new(name, blocks, album, is_picture);
 
     theme::watch_end();
     let mut terminal = ratatui::try_init()?;
@@ -123,12 +125,13 @@ fn event_loop(terminal: &mut DefaultTerminal, view: &mut View) -> io::Result<()>
 }
 
 impl<'a> View<'a> {
-    fn new(name: &'a str, blocks: &'a [Block], album: Album) -> View<'a> {
+    fn new(name: &'a str, blocks: &'a [Block], album: Album, is_picture: bool) -> View<'a> {
         View {
             name,
             blocks,
             album,
             cell_ratio: cell_ratio(),
+            is_picture,
 
             rows: Vec::new(),
             rows_for: None,
@@ -195,9 +198,12 @@ impl<'a> View<'a> {
     }
 
     fn lay_out(&mut self, area: Rect) -> Rect {
-        let column = area
-            .inner(Margin::new(2, 1))
-            .centered_horizontally(Constraint::Max(TEXT_COLS_MAX));
+        let inner = area.inner(Margin::new(2, 1));
+        let column = if self.is_picture {
+            inner
+        } else {
+            inner.centered_horizontally(Constraint::Max(TEXT_COLS_MAX))
+        };
 
         let room = Room {
             cols: column.width.max(1).into(),
@@ -216,7 +222,18 @@ impl<'a> View<'a> {
         self.height = column.height.into();
         self.top = self.top.min(self.last_top());
 
+        if self.is_picture {
+            return self.around_picture(column);
+        }
+
         column
+    }
+
+    fn around_picture(&self, area: Rect) -> Rect {
+        let cols = self.rows.iter().map(|row| row.line.width()).max();
+        let cells = |count: usize| Constraint::Length(u16::try_from(count).unwrap_or(u16::MAX));
+
+        area.centered(cells(cols.unwrap_or(0)), cells(self.rows.len()))
     }
 
     fn border(&self, cols: usize) -> Border<'static> {
@@ -253,6 +270,8 @@ impl<'a> View<'a> {
             HELP_HINTS
         } else if self.find.is_typing {
             TYPING_HINTS
+        } else if self.is_picture {
+            PICTURE_HINTS
         } else if self.find.query.is_empty() {
             HINTS
         } else {
@@ -455,7 +474,7 @@ mod tests {
     use crate::markdown::blocks;
 
     fn new_view<'a>(name: &'a str, blocks: &'a [Block]) -> View<'a> {
-        View::new(name, blocks, Album::new("".as_ref(), false))
+        View::new(name, blocks, Album::new("".as_ref(), false), false)
     }
 
     fn draw(view: &mut View, cols: u16, rows: u16) -> String {
@@ -497,6 +516,23 @@ mod tests {
 
         let after = view.on_key(KeyCode::Char('q').into());
         assert!(matches!(after, After::Quit));
+    }
+
+    #[test]
+    fn a_picture_is_in_the_middle_of_the_pane() {
+        let blocks = blocks("![](a.png)");
+        let album = Album::new("".as_ref(), false);
+        let mut view = View::new("a.png", &blocks, album, true);
+
+        let screen = draw(&mut view, 40, 7);
+        let row = screen.lines().nth(3).expect("a row");
+
+        assert!(row.contains("│            [image: a.png]            │"));
+        assert!(screen.contains(" ? help  q quit "));
+        assert!(!screen.contains("j/k"));
+
+        press(&mut view, "jG");
+        draw(&mut view, 3, 3);
     }
 
     #[test]

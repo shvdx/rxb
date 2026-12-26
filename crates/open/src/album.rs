@@ -177,6 +177,16 @@ pub fn can_show_pictures() -> bool {
     env::var_os("TMUX").is_none() && (is_known("TERM") || is_known("TERM_PROGRAM"))
 }
 
+pub fn check_picture(file: &Path) -> io::Result<()> {
+    if !can_show_pictures() {
+        return Err(io::Error::other(
+            "this terminal can't show pictures, Rex, Ghostty and kitty can",
+        ));
+    }
+
+    size_of(file).map(|_| ())
+}
+
 fn id_of(index: usize) -> u32 {
     assert!(index < IMAGES_MAX);
 
@@ -196,8 +206,13 @@ struct Opened<D> {
 fn open(file: &Path) -> io::Result<Opened<impl ImageDecoder + use<>>> {
     let kind = fs::metadata(file)?;
 
-    if !kind.is_file() || kind.len() > FILE_SIZE_MAX {
-        return Err(io::Error::other("not a picture this can show"));
+    if !kind.is_file() {
+        return Err(io::Error::other("this is not a regular file"));
+    }
+
+    if kind.len() > FILE_SIZE_MAX {
+        let megabytes = FILE_SIZE_MAX / 1024 / 1024;
+        return Err(io::Error::other(format!("larger than {megabytes} MB")));
     }
 
     let reader = ImageReader::open(file)?.with_guessed_format()?;
