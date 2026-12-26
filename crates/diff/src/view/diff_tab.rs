@@ -66,6 +66,39 @@ pub fn files_under(tree: &[Entry], entry: usize) -> Vec<usize> {
         .collect()
 }
 
+pub fn hidden_under(patch: &Patch, entry: usize) -> Vec<&str> {
+    let is_change = (patch.changes_at..patch.staged_at).contains(&entry);
+
+    if !is_change || patch.tree[entry].file.is_some() || patch.more_at() == Some(entry) {
+        return Vec::new();
+    }
+
+    let folder = format!("{}/", folder_path(&patch.tree, entry));
+
+    patch
+        .hidden
+        .iter()
+        .map(String::as_str)
+        .filter(|path| path.starts_with(&folder))
+        .collect()
+}
+
+fn folder_path(tree: &[Entry], entry: usize) -> String {
+    let mut depth = tree[entry].depth;
+    let mut names = vec![tree[entry].name.as_str()];
+
+    for above in tree[..entry].iter().rev() {
+        if above.depth < depth {
+            depth = above.depth;
+            names.push(&above.name);
+        }
+    }
+
+    names.reverse();
+
+    names.join("/")
+}
+
 pub fn reload_work(work: &mut Screen, comments: &[Comment], keep_file: bool) -> io::Result<()> {
     let new_files_max = work.patch.new_files_max;
     let mut patch = Patch::of_work(diff::work(new_files_max)?, new_files_max);
@@ -158,39 +191,6 @@ fn more_label(patch: &Patch) -> Line<'static> {
         format!("   … {count} more · enter loads {page}"),
         palette::muted(),
     )
-}
-
-pub fn hidden_under(patch: &Patch, entry: usize) -> Vec<&str> {
-    let is_change = (patch.changes_at..patch.staged_at).contains(&entry);
-
-    if !is_change || patch.tree[entry].file.is_some() || patch.more_at() == Some(entry) {
-        return Vec::new();
-    }
-
-    let folder = format!("{}/", folder_path(&patch.tree, entry));
-
-    patch
-        .hidden
-        .iter()
-        .map(String::as_str)
-        .filter(|path| path.starts_with(&folder))
-        .collect()
-}
-
-fn folder_path(tree: &[Entry], entry: usize) -> String {
-    let mut depth = tree[entry].depth;
-    let mut names = vec![tree[entry].name.as_str()];
-
-    for above in tree[..entry].iter().rev() {
-        if above.depth < depth {
-            depth = above.depth;
-            names.push(&above.name);
-        }
-    }
-
-    names.reverse();
-
-    names.join("/")
 }
 
 fn entry_label<'a>(

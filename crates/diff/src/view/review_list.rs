@@ -183,6 +183,57 @@ pub fn open_review(state: &mut State) {
     });
 }
 
+pub fn draw_review(frame: &mut Frame, area: Rect, state: &mut State) {
+    let ReviewList { nav, codes } = state.review.as_mut().expect("the review is open");
+    let cols = (area.width as usize).saturating_sub(1);
+    let page = review_page(codes, &state.comments, &state.work.patch, cols);
+
+    draw_overview(frame, area, page, nav);
+}
+
+fn review_page<'a>(
+    codes: &'a [Code],
+    comments: &[Comment],
+    patch: &Patch,
+    cols: usize,
+) -> (Vec<Line<'a>>, Vec<PageItem>) {
+    assert_eq!(codes.len(), comments.len());
+
+    let title = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
+
+    let mut lines = Vec::new();
+    let mut items = Vec::new();
+
+    for (index, (comment, code)) in comments.iter().zip(codes).enumerate() {
+        let start = lines.len();
+        let mut head = vec![Span::styled(comment.label(), title)];
+
+        if place_of(patch, comment).is_none() {
+            head.push(Span::styled(" · changed since", palette::muted()));
+        }
+
+        lines.push(Line::from(head));
+        lines.extend(code.rows(cols));
+        lines.extend(note_rows(&[note_of(comment)], cols));
+
+        items.push((start..lines.len(), OverviewItem::Draft(index)));
+        lines.push(Line::raw(""));
+    }
+
+    (lines, items)
+}
+
+pub fn review_status(state: &State, notice: Option<&str>) -> Line<'static> {
+    let review = state.review.as_ref().expect("the review is open");
+    let count = state.comments.len();
+    let note = notice.map_or(String::new(), |notice| format!(" · {notice}"));
+
+    Line::from(format!(
+        " comment {}/{count}{note} ",
+        review.nav.at(count) + 1
+    ))
+}
+
 pub fn review_key(
     terminal: &mut DefaultTerminal,
     state: &mut State,
@@ -263,46 +314,6 @@ fn amend_comment(terminal: &mut DefaultTerminal, state: &mut State, at: usize) -
     Ok(())
 }
 
-fn review_page<'a>(
-    codes: &'a [Code],
-    comments: &[Comment],
-    patch: &Patch,
-    cols: usize,
-) -> (Vec<Line<'a>>, Vec<PageItem>) {
-    assert_eq!(codes.len(), comments.len());
-
-    let title = Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD);
-
-    let mut lines = Vec::new();
-    let mut items = Vec::new();
-
-    for (index, (comment, code)) in comments.iter().zip(codes).enumerate() {
-        let start = lines.len();
-        let mut head = vec![Span::styled(comment.label(), title)];
-
-        if place_of(patch, comment).is_none() {
-            head.push(Span::styled(" · changed since", palette::muted()));
-        }
-
-        lines.push(Line::from(head));
-        lines.extend(code.rows(cols));
-        lines.extend(note_rows(&[note_of(comment)], cols));
-
-        items.push((start..lines.len(), OverviewItem::Draft(index)));
-        lines.push(Line::raw(""));
-    }
-
-    (lines, items)
-}
-
-pub fn draw_review(frame: &mut Frame, area: Rect, state: &mut State) {
-    let ReviewList { nav, codes } = state.review.as_mut().expect("the review is open");
-    let cols = (area.width as usize).saturating_sub(1);
-    let page = review_page(codes, &state.comments, &state.work.patch, cols);
-
-    draw_overview(frame, area, page, nav);
-}
-
 pub fn review_mouse(state: &mut State, event: MouseEvent) -> bool {
     let Some(row) = (event.row as usize).checked_sub(1) else {
         return false;
@@ -323,17 +334,6 @@ pub fn review_mouse(state: &mut State, event: MouseEvent) -> bool {
     }
 
     true
-}
-
-pub fn review_status(state: &State, notice: Option<&str>) -> Line<'static> {
-    let review = state.review.as_ref().expect("the review is open");
-    let count = state.comments.len();
-    let note = notice.map_or(String::new(), |notice| format!(" · {notice}"));
-
-    Line::from(format!(
-        " comment {}/{count}{note} ",
-        review.nav.at(count) + 1
-    ))
 }
 
 #[cfg(test)]

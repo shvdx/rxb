@@ -101,6 +101,16 @@ enum Feed {
     Done(io::Result<process::ExitStatus>),
 }
 
+struct Job {
+    doing: &'static str,
+    done: &'static str,
+    title: Option<String>,
+
+    is_live: bool,
+    text: String,
+    receiver: mpsc::Receiver<Feed>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrTarget {
     number: u32,
@@ -150,16 +160,6 @@ fn linked_pr(link: &str) -> Option<PrTarget> {
         number,
         repo: Some(repo),
     })
-}
-
-struct Job {
-    doing: &'static str,
-    done: &'static str,
-    title: Option<String>,
-
-    is_live: bool,
-    text: String,
-    receiver: mpsc::Receiver<Feed>,
 }
 
 pub fn diff(tab: Tab, pr: Option<PrTarget>) -> io::Result<()> {
