@@ -46,7 +46,7 @@ const WHEEL_ROWS: usize = 1;
 const MOUSE_WHEEL: &str = "\x1b[?1000h\x1b[?1006h";
 
 const PANE_MARGIN: Margin = Margin::new(2, 1);
-const TEXT_COLS_MAX: u16 = 100;
+pub const TEXT_COLS_MAX: u16 = 100;
 const HINTS_KEPT: usize = 2;
 
 const HINTS: &[&str] = &["j/k", "^d/^u", "gg/G", "/ find", "? help", "q quit"];

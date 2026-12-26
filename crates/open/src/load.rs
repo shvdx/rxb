@@ -1,6 +1,6 @@
 use std::{
-    fs,
-    io::{self, BufRead, Cursor, ErrorKind, Seek},
+    fs::{self, File},
+    io::{self, BufRead, Cursor, ErrorKind, Read, Seek},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
@@ -17,9 +17,9 @@ use crate::{
     code,
     diagram::{Drawing, Pen},
     page::{Block, Content},
-    picture::{Address, Found, Source},
+    picture::{Address, Found, Source, Width},
     shrink::shrunk,
-    web,
+    svg, web,
 };
 
 const FILE_SIZE_MAX: u64 = 64 * 1024 * 1024;
@@ -27,6 +27,7 @@ const DECODED_SIZE_MAX: u64 = 512 * 1024 * 1024;
 const DECODED_SIZE_LARGE: u64 = 64 * 1024 * 1024;
 
 const SENT_SIZE_MAX: usize = 8 * 1024 * 1024;
+const START_SIZE: u64 = 64;
 const PNG_SIDE_MAX: u32 = 2400;
 const PNG_WIDTH_AT: usize = 16;
 const SENT_SIDES: [u32; 4] = [1600, 800, 400, 200];
@@ -42,7 +43,7 @@ pub enum Job {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Origin {
-    File(Arc<Source>),
+    File(Arc<Source>, Option<Width>),
     Diagram(Arc<Drawing>),
 }
 
@@ -140,7 +141,7 @@ impl Loader {
 
     fn sendable(&self, origin: &Origin) -> io::Result<Sendable> {
         let png = match origin {
-            Origin::File(source) => self.png_of(source)?,
+            Origin::File(source, wish) => self.png_of(source, *wish)?,
             Origin::Diagram(drawing) => drawing.png(&self.fonts)?,
         };
 
@@ -154,13 +155,13 @@ impl Loader {
         })
     }
 
-    fn png_of(&self, source: &Source) -> io::Result<Vec<u8>> {
+    fn png_of(&self, source: &Source, wish: Option<Width>) -> io::Result<Vec<u8>> {
         if let Some(Found::Picture {
             fetched: Some(bytes),
             ..
         }) = source.found.get()
         {
-            return self.png_from(bytes);
+            return self.png_from(bytes, wish);
         }
 
         let Address::File(name) = &source.address else {
@@ -169,10 +170,14 @@ impl Loader {
         let file = self.folder.join(name);
         check_file(&file)?;
 
-        self.png_from(&fs::read(file)?)
+        self.png_from(&fs::read(file)?, wish)
     }
 
-    fn png_from(&self, bytes: &[u8]) -> io::Result<Vec<u8>> {
+    fn png_from(&self, bytes: &[u8], wish: Option<Width>) -> io::Result<Vec<u8>> {
+        if svg::is_svg(bytes) {
+            return svg::png_of(bytes, wish, &self.fonts);
+        }
+
         let opened = opened(ImageReader::new(Cursor::new(bytes)))?;
         let is_large = opened.decoder.total_bytes() > DECODED_SIZE_LARGE;
 
@@ -192,11 +197,10 @@ fn fetched(source: &Source) -> Found {
     };
 
     let bytes = match web::fetch(address) {
-        Ok(bytes) if web::is_svg(&bytes) => return Found::Nothing,
         Ok(bytes) => bytes,
         Err(reason) => return Found::Failed(reason),
     };
-    let size = opened(ImageReader::new(Cursor::new(&bytes))).and_then(|opened| opened.size());
+    let size = size_in(&bytes);
 
     match size {
         Ok(size) => Found::Picture {
@@ -211,7 +215,22 @@ fn fetched(source: &Source) -> Found {
 pub fn size_of(file: &Path) -> io::Result<(u32, u32)> {
     check_file(file)?;
 
+    let mut start = Vec::new();
+    File::open(file)?.take(START_SIZE).read_to_end(&mut start)?;
+
+    if svg::is_svg(&start) {
+        return svg::size_of(&fs::read(file)?);
+    }
+
     opened(ImageReader::open(file)?)?.size()
+}
+
+fn size_in(bytes: &[u8]) -> io::Result<(u32, u32)> {
+    if svg::is_svg(bytes) {
+        return svg::size_of(bytes);
+    }
+
+    opened(ImageReader::new(Cursor::new(bytes)))?.size()
 }
 
 fn check_file(file: &Path) -> io::Result<()> {
@@ -387,7 +406,7 @@ mod tests {
                 .expect("a saved picture");
 
             let png = loader
-                .png_from(&fs::read(&file).expect("a picture"))
+                .png_from(&fs::read(&file).expect("a picture"), None)
                 .expect("a png");
             let read = image::load_from_memory(&png).expect("a picture");
 

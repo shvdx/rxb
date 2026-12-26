@@ -102,13 +102,6 @@ fn reason(message: &str) -> String {
     }
 }
 
-pub fn is_svg(bytes: &[u8]) -> bool {
-    let start = String::from_utf8_lossy(&bytes[..bytes.len().min(1024)]);
-    let start = start.trim_start_matches('\u{feff}').trim_start();
-
-    start.starts_with('<') && start.contains("<svg")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,12 +163,5 @@ mod tests {
 
         let endless = "exec cat /dev/zero";
         assert_eq!(fetched("c", endless), Err("larger than 20 MB".to_owned()));
-    }
-
-    #[test]
-    fn svg_is_known_by_its_start() {
-        assert!(is_svg(b"\n<?xml version='1.0'?>\n<svg xmlns='x'>"));
-        assert!(!is_svg(b"<html><body>"));
-        assert!(!is_svg(b"\x89PNG<svg"));
     }
 }

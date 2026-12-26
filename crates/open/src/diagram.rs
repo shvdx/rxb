@@ -1,18 +1,16 @@
 use std::io;
 
-use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
 use merman::{
     MermaidConfig, OperationControl, RenderError, Renderer,
     svg::SvgPipeline,
     theme::{Appearance, ThemeCompiler, ThemeError, ThemeSelection},
 };
 use ratatui::style::Color;
-use resvg::{
-    tiny_skia::{Pixmap, Transform},
-    usvg::{FontdbResolver, ImageHrefResolver, Options, Resolvers, Tree},
-};
+use resvg::usvg::{FontdbResolver, Resolvers};
 use serde_json::json;
 use theme::Tints;
+
+use crate::svg::{drawn, parsed, png, tree, whole_size};
 
 const PLAIN_THEME: &str = r#"{
     "schema_version": 2,
@@ -64,12 +62,12 @@ impl Pen {
         let renderer = self.renderer.as_ref()?;
         let svg = svg(renderer, source).map_err(|err| reason(&err, source))?;
 
-        let size = tree(&svg, Resolvers::default())?.size();
+        let size = parsed(&svg)
+            .and_then(|document| tree(&document, Resolvers::default()))
+            .map(|tree| whole_size(&tree))
+            .map_err(|err| err.to_string())?;
 
-        Ok(Drawing {
-            size: (size.width().ceil() as u32, size.height().ceil() as u32),
-            svg,
-        })
+        Ok(Drawing { svg, size })
     }
 }
 
@@ -205,25 +203,13 @@ fn reason(err: &RenderError, source: &str) -> String {
     }
 }
 
-fn tree(svg: &str, resolvers: Resolvers) -> Result<Tree, String> {
-    let resolvers = Resolvers {
-        image_href: ImageHrefResolver {
-            resolve_string: Box::new(|_, _, _| None),
-            ..ImageHrefResolver::default()
-        },
-        ..resolvers
-    };
-
-    Tree::from_str(svg, &Options::default(), &resolvers).map_err(|err| err.to_string())
-}
-
 impl Drawing {
     pub fn png(&self, fonts: &FontdbResolver) -> io::Result<Vec<u8>> {
         let resolvers = Resolvers {
             font: fonts,
             ..Resolvers::default()
         };
-        let tree = tree(&self.svg, resolvers).map_err(io::Error::other)?;
+        let tree = tree(&parsed(&self.svg)?, resolvers)?;
 
         let (width, height) = (tree.size().width(), tree.size().height());
         let zoom = ZOOM
@@ -231,27 +217,7 @@ impl Drawing {
             .min(HEIGHT_MAX / height)
             .min((PIXELS_MAX / width / height).sqrt());
 
-        let side = |length: f32| ((length * zoom) as u32).max(1);
-        let mut pixels = Pixmap::new(side(width), side(height))
-            .ok_or_else(|| io::Error::other("this diagram has no size"))?;
-
-        resvg::render(
-            &tree,
-            Transform::from_scale(zoom, zoom),
-            &mut pixels.as_mut(),
-        );
-
-        let mut out = Vec::new();
-        PngEncoder::new(&mut out)
-            .write_image(
-                pixels.data(),
-                pixels.width(),
-                pixels.height(),
-                ExtendedColorType::Rgba8,
-            )
-            .map_err(io::Error::other)?;
-
-        Ok(out)
+        png(drawn(&tree, zoom)?)
     }
 }
 

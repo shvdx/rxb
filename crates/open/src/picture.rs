@@ -2,11 +2,12 @@ use std::sync::{Arc, OnceLock};
 
 use ratatui::text::Span;
 
-use crate::{kitty::SIDE_CELLS_MAX, web::is_address};
+use crate::{kitty::SIDE_CELLS_MAX, view::TEXT_COLS_MAX, web::is_address};
 
 const PX_PER_COL: u32 = 8;
 const SHRINK_MIN: f64 = 0.8;
 const CELLS_SHRINK_MIN: f64 = 0.5;
+const SECOND_ROW_MIN: f64 = 1.5;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Picture {
@@ -28,6 +29,7 @@ pub struct Source {
 pub enum Address {
     File(String),
     Web(String),
+    Unknown,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -44,6 +46,7 @@ pub enum Found {
 pub enum Width {
     Pixels(u32),
     Percent(u32),
+    AtHeight(u32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -80,6 +83,10 @@ impl Picture {
         }
     }
 
+    pub fn is_known(&self) -> bool {
+        self.dark.address != Address::Unknown && self.light.address != Address::Unknown
+    }
+
     pub fn source(&self, is_light: bool) -> &Arc<Source> {
         if is_light { &self.light } else { &self.dark }
     }
@@ -93,17 +100,36 @@ impl Width {
             return percent.trim().parse().ok().map(Width::Percent);
         }
 
-        let pixels = text.strip_suffix("px").unwrap_or(text);
-
-        pixels.trim().parse().ok().map(Width::Pixels)
+        pixels(text).map(Width::Pixels)
     }
 
-    fn cols(self, room: usize) -> usize {
+    pub fn at_height(text: &str) -> Option<Width> {
+        pixels(text).map(Width::AtHeight)
+    }
+
+    fn cols(self, room: usize, (width, height): (u32, u32)) -> usize {
         match self {
             Width::Pixels(pixels) => pixels.div_ceil(PX_PER_COL) as usize,
             Width::Percent(percent) => room * percent.min(100) as usize / 100,
+            Width::AtHeight(pixels) => {
+                let pixels = u64::from(pixels) * u64::from(width) / u64::from(height);
+
+                pixels.div_ceil(PX_PER_COL.into()) as usize
+            }
         }
     }
+
+    pub fn zoom(self, size: (u32, u32)) -> f32 {
+        let pixels = self.cols(TEXT_COLS_MAX.into(), size) as f32 * PX_PER_COL as f32;
+
+        pixels / size.0 as f32
+    }
+}
+
+fn pixels(text: &str) -> Option<u32> {
+    let text = text.trim();
+
+    text.strip_suffix("px").unwrap_or(text).trim().parse().ok()
 }
 
 impl Room {
@@ -115,11 +141,18 @@ impl Room {
         let cols_max = self.cols.min(SIDE_CELLS_MAX) as f64;
         let rows_max = self.rows.min(SIDE_CELLS_MAX) as f64;
 
-        let wish = wish.unwrap_or(Width::Pixels(width)).cols(self.cols);
+        let wish = wish.unwrap_or(Width::Pixels(width));
+        let wish = wish.cols(self.cols, (width, height));
         let rows_per_col = f64::from(height) / f64::from(width) * self.cell_ratio;
 
         let cols = (wish as f64).min(cols_max).min(rows_max / rows_per_col);
         let rows = cols * rows_per_col;
+
+        let cols = if rows < SECOND_ROW_MIN {
+            cols.min(1.0 / rows_per_col)
+        } else {
+            cols
+        };
 
         let cells = |count: f64, max: f64| count.round().min(max).max(1.0) as u16;
 
@@ -159,21 +192,34 @@ impl Room {
     }
 }
 
-pub fn address_of(source: &str) -> Option<Address> {
+pub fn address_of(source: &str) -> Address {
     let path = source.split(['?', '#']).next().unwrap_or_default();
-    let is_remote = source.contains("://") || source.starts_with("//");
-    let is_data = source.starts_with("data:");
-    let is_svg = path.to_ascii_lowercase().ends_with(".svg");
 
-    if path.is_empty() || is_data || is_svg {
-        return None;
+    if path.is_empty() || source.starts_with("data:") {
+        return Address::Unknown;
     }
 
-    if is_remote {
-        return is_address(source).then(|| Address::Web(source.to_owned()));
+    if let Some(address) = source
+        .strip_prefix("http:")
+        .unwrap_or(source)
+        .strip_prefix("//")
+    {
+        return web_address(format!("https://{address}"));
     }
 
-    Some(Address::File(without_percents(path)))
+    if source.contains("://") {
+        return web_address(source.to_owned());
+    }
+
+    Address::File(without_percents(path))
+}
+
+fn web_address(address: String) -> Address {
+    if is_address(&address) {
+        Address::Web(address)
+    } else {
+        Address::Unknown
+    }
 }
 
 fn without_percents(path: &str) -> String {
@@ -212,6 +258,14 @@ mod tests {
         assert_eq!(ROOM.fit((960, 1242), Some(Width::Pixels(333))), (42, 27));
         assert_eq!(ROOM.fit((2268, 1287), Some(Width::Percent(49))), (49, 14));
         assert_eq!(ROOM.fit((16, 16), None), (2, 1));
+        assert_eq!(ROOM.fit((512, 256), Some(Width::AtHeight(32))), (8, 2));
+    }
+
+    #[test]
+    fn a_badge_is_one_row_high_and_has_no_room_beside_it() {
+        assert_eq!(ROOM.fit((90, 20), None), (9, 1));
+        assert_eq!(ROOM.fit((90, 28), None), (12, 2));
+        assert_eq!(ROOM.fit((90, 12), None), (12, 1));
     }
 
     #[test]
@@ -253,29 +307,27 @@ mod tests {
         assert_eq!(Width::read("49%"), Some(Width::Percent(49)));
         assert_eq!(Width::read("auto"), None);
         assert_eq!(Width::read("-3"), None);
+        assert_eq!(Width::at_height("20px"), Some(Width::AtHeight(20)));
+        assert_eq!(Width::at_height("50%"), None);
     }
 
     #[test]
     fn files_and_https_addresses_can_be_pictures() {
-        let file = |name: &str| Some(Address::File(name.to_owned()));
+        let file = |name: &str| Address::File(name.to_owned());
 
         assert_eq!(address_of("a/b%20c.png?raw=true"), file("a/b c.png"));
         assert_eq!(address_of("100%.png"), file("100%.png"));
         assert_eq!(address_of("%C3%A9%2.png"), file("é%2.png"));
 
         let web = "https://a.b/c%20d.png?raw=true";
-        assert_eq!(address_of(web), Some(Address::Web(web.to_owned())));
+        assert_eq!(address_of(web), Address::Web(web.to_owned()));
 
-        for source in [
-            "",
-            "#a",
-            "http://a.b/c.png",
-            "//a.b/c.png",
-            "https://a.b/c.svg?d",
-            "data:image/png,a",
-            "a.SVG",
-        ] {
-            assert_eq!(address_of(source), None);
+        let safe = Address::Web("https://a.b/c.png".to_owned());
+        assert_eq!(address_of("http://a.b/c.png"), safe);
+        assert_eq!(address_of("//a.b/c.png"), safe);
+
+        for source in ["", "#a", "ftp://a.b/c.png", "http://", "data:image/png,a"] {
+            assert_eq!(address_of(source), Address::Unknown);
         }
     }
 }

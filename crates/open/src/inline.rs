@@ -40,7 +40,6 @@ struct Item {
 enum Kind {
     Text,
     Picture(Picture),
-    OtherImage,
 }
 
 #[derive(Debug)]
@@ -121,17 +120,14 @@ impl Inline {
         let address =
             |by_scheme: Option<String>| address_of(by_scheme.as_deref().unwrap_or(source));
 
-        let kind = match (address(dark), address(light)) {
-            (Some(dark), Some(light)) => Kind::Picture(Picture {
-                width,
-                ..Picture::new(dark, light, label.clone())
-            }),
-            _ => Kind::OtherImage,
+        let picture = Picture {
+            width,
+            ..Picture::new(address(dark), address(light), label.clone())
         };
 
         self.items.push(Item {
             span: Span::styled(label, Style::new().fg(MUTED)),
-            kind,
+            kind: Kind::Picture(picture),
         });
     }
 
@@ -151,9 +147,14 @@ impl Inline {
             "img" => {
                 let alt = tag.attribute("alt").unwrap_or_default();
                 let source = tag.attribute("src").unwrap_or_default();
-                let width = tag.attribute("width").as_deref().and_then(Width::read);
 
-                self.image(&alt, &source, width);
+                let width = tag.attribute("width").as_deref().and_then(Width::read);
+                let height = tag
+                    .attribute("height")
+                    .as_deref()
+                    .and_then(Width::at_height);
+
+                self.image(&alt, &source, width.or(height));
             }
             name => match html_style(name, self.style()) {
                 Some(style) if self.styles.len() < HTML_STYLES_MAX => self.styles.push(Open {
@@ -206,7 +207,7 @@ impl Inline {
     pub fn has_picture(&self) -> bool {
         self.items
             .iter()
-            .any(|item| matches!(item.kind, Kind::Picture(_)))
+            .any(|item| matches!(&item.kind, Kind::Picture(picture) if picture.is_known()))
     }
 
     pub fn text(&self) -> Vec<Span<'static>> {
@@ -247,11 +248,11 @@ fn pictures_in(line: &[Item]) -> Option<Vec<Picture>> {
         match &item.kind {
             Kind::Picture(picture) => pictures.push(picture.clone()),
             Kind::Text if item.span.content.trim().is_empty() => {}
-            Kind::Text | Kind::OtherImage => return None,
+            Kind::Text => return None,
         }
     }
 
-    (!pictures.is_empty()).then_some(pictures)
+    pictures.iter().any(Picture::is_known).then_some(pictures)
 }
 
 fn push_text(parts: &mut Vec<Part>, spans: Vec<Span<'static>>) {
@@ -381,16 +382,17 @@ mod tests {
             span.content.to_string()
         };
 
-        assert_eq!(label("![a `b`\nc](//d.png)"), "[image: a b c]");
-        assert_eq!(label("![](//x/d.png?raw=true)"), "[image: d.png]");
-        assert_eq!(label("[![CI](a.svg)](b)"), "[image: CI]");
-        assert_eq!(label("*<img src='//x/y.png'>*"), "[image: y.png]");
+        assert_eq!(label("*![a `b`\nc](data:d.png)*"), "[image: a b c]");
+        assert_eq!(label("![](ftp://x/d.png?raw=true)"), "[image: d.png]");
+        assert_eq!(label("[![CI](ftp://a.svg)](b)"), "[image: CI]");
+        assert_eq!(label("*<img src='ftp://x/y.png'>*"), "[image: y.png]");
         assert_eq!(label("*<img src='data:image/png;base64,a/b'>*"), "[image]");
     }
 
     fn file_names(picture: &Picture) -> [String; 2] {
         [&picture.dark, &picture.light].map(|source| match &source.address {
             Address::File(name) | Address::Web(name) => name.clone(),
+            Address::Unknown => "?".to_owned(),
         })
     }
 
@@ -448,8 +450,8 @@ mod tests {
         assert_eq!(parts("- ![](b.png)"), ["+b.png"]);
         assert_eq!(parts("see ![](b.png)"), ["see [image: b.png]"]);
         assert_eq!(
-            parts("![](b.png) ![](https://a.b/c.svg)"),
-            ["[image: b.png] [image: c.svg]"]
+            parts("![](b.png) ![](//a.b/c.svg) ![](data:c)"),
+            ["+b.png+https://a.b/c.svg+?"]
         );
         assert_eq!(
             parts("<p align=center>\n<img src=b.png width=9><br>\n<b>c</b>\n</p>"),

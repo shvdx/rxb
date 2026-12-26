@@ -111,7 +111,7 @@ impl Album {
         let id = match self.by_source.get(&key) {
             Some(id) => *id,
             None => {
-                let id = self.add(Origin::File(Arc::clone(source)), *size)?;
+                let id = self.add(Origin::File(Arc::clone(source), picture.width), *size)?;
                 self.by_source.insert(key, id);
 
                 id
@@ -589,7 +589,7 @@ mod tests {
         sent(&mut album, &all[1..], &[]);
         assert_eq!(album.jobs(&all).len(), 2);
 
-        let gone = Origin::File(picture("x.png").dark);
+        let gone = Origin::File(picture("x.png").dark, None);
         album.keep(all[0].id, &gone, None);
         assert!(!album.is_broken(all[0].id));
     }

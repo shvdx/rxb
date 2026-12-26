@@ -23,6 +23,7 @@ mod rows;
 mod sheet;
 mod shelf;
 mod shrink;
+mod svg;
 mod table;
 mod view;
 mod web;
@@ -139,7 +140,7 @@ fn kind_of(file: &Path) -> io::Result<Kind> {
     match ending.as_str() {
         "md" | "markdown" => Ok(Kind::Markdown),
         "mermaid" | "mmd" => Ok(Kind::Diagram),
-        "gif" | "jpeg" | "jpg" | "png" | "webp" => Ok(Kind::Picture),
+        "gif" | "jpeg" | "jpg" | "png" | "svg" | "webp" => Ok(Kind::Picture),
         _ => Err(io::Error::other(format!(
             "can't show .{} files yet",
             text::printable(&ending, 0)
@@ -184,7 +185,8 @@ mod tests {
         assert_eq!(kind("a.MD"), Ok(Kind::Markdown));
         assert_eq!(kind("a.PNG"), Ok(Kind::Picture));
         assert_eq!(kind("a.mmd"), Ok(Kind::Diagram));
-        assert_eq!(kind("a.svg"), Err("can't show .svg files yet".to_owned()));
+        assert_eq!(kind("a.svg"), Ok(Kind::Picture));
+        assert_eq!(kind("a.pdf"), Err("can't show .pdf files yet".to_owned()));
         assert_eq!(
             kind("a"),
             Err("can't show files without an ending yet".to_owned())
