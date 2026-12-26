@@ -7,6 +7,7 @@ use ratatui::{
 
 use crate::{
     html::{Tag, Token, decoded},
+    letters::{Script, with_emoji},
     link::{Target, addresses_in, target_of},
     picture::{Picture, Width, address_of},
 };
@@ -14,6 +15,10 @@ use crate::{
 pub const MUTED: Color = Color::Indexed(text::COMMENT);
 
 const HTML_STYLES_MAX: usize = 64;
+const VIDEO_ENDINGS: [&str; 3] = ["mp4", "mov", "webm"];
+
+const KEY_START: &str = "▏";
+const KEY_END: &str = "▕";
 
 const PLAIN_TAGS: &str = "abbr address article aside audio bdi bdo blockquote body caption \
     center col colgroup dd details div dl dt fieldset figcaption figure font footer form h1 h2 \
@@ -24,6 +29,8 @@ const PLAIN_TAGS: &str = "abbr address article aside audio bdi bdo blockquote bo
 pub struct Inline {
     items: Vec<Item>,
     by_scheme: ByScheme,
+    is_in_video: bool,
+
     styles: Vec<Open>,
     anchors: Vec<String>,
 }
@@ -94,8 +101,13 @@ impl Inline {
     }
 
     pub fn add_text(&mut self, text: &str) {
-        let text = clean(text);
+        let text = clean(&with_emoji(text));
         let link = self.link();
+
+        if let Some(small) = self.script().and_then(|script| script.write(&text)) {
+            self.add(&small, self.style(), link);
+            return;
+        }
 
         let addresses = if link.is_none() {
             addresses_in(&text)
@@ -118,6 +130,16 @@ impl Inline {
         if start < text.len() || text.is_empty() {
             self.add(&text[start..], self.style(), link);
         }
+    }
+
+    fn script(&self) -> Option<Script> {
+        let mut tags = self
+            .styles
+            .iter()
+            .rev()
+            .filter_map(|open| open.tag.as_ref());
+
+        tags.find_map(|tag| Script::of(tag))
     }
 
     fn add(&mut self, text: &str, style: Style, link: Option<Arc<Target>>) {
@@ -159,6 +181,11 @@ impl Inline {
     }
 
     pub fn image(&mut self, alt: &str, source: &str, width: Option<Width>) {
+        if is_video(source) {
+            self.video(source);
+            return;
+        }
+
         let label = clean(&image_label(alt, source));
         let ByScheme { dark, light } = mem::take(&mut self.by_scheme);
         let address =
@@ -178,6 +205,13 @@ impl Inline {
         });
     }
 
+    fn video(&mut self, source: &str) {
+        let label = clean(&format!("[video: {}]", file_name(source)));
+        let target = target_of(source).map(Arc::new);
+
+        self.add(&label, self.style().blue(), target);
+    }
+
     pub fn token(&mut self, token: &Token) {
         match token {
             Token::Open(tag) => self.open_html(tag),
@@ -190,6 +224,20 @@ impl Inline {
         match tag.name.as_str() {
             "br" => self.break_line(),
             "picture" => self.by_scheme = ByScheme::default(),
+            "video" => {
+                let source = tag.attribute("src");
+                self.is_in_video = source.is_none();
+
+                if let Some(source) = source {
+                    self.video(&source);
+                }
+            }
+            "source" if self.is_in_video => {
+                if let Some(source) = tag.attribute("src") {
+                    self.is_in_video = false;
+                    self.video(&source);
+                }
+            }
             "source" => self.add_scheme(tag),
             "img" => {
                 let alt = tag.attribute("alt").unwrap_or_default();
@@ -216,7 +264,13 @@ impl Inline {
                 );
             }
             name => match html_style(name, self.style()) {
-                Some(style) => self.open_style(name, style, self.link()),
+                Some(style) => {
+                    self.open_style(name, style, self.link());
+
+                    if name == "kbd" {
+                        self.add(KEY_START, Style::new().fg(MUTED), None);
+                    }
+                }
                 None => self.unless_known(tag),
             },
         }
@@ -256,7 +310,15 @@ impl Inline {
             .take_while(|open| open.tag.is_some());
         let above = html_styles.position(|open| open.tag.as_deref() == Some(&tag.name));
 
+        if tag.name == "video" {
+            self.is_in_video = false;
+        }
+
         if let Some(above) = above {
+            if tag.name == "kbd" {
+                self.add(KEY_END, Style::new().fg(MUTED), None);
+            }
+
             self.styles.truncate(self.styles.len() - above - 1);
         } else {
             self.unless_known(tag);
@@ -455,14 +517,29 @@ fn html_style(name: &str, style: Style) -> Option<Style> {
         "b" | "strong" | "summary" => Some(style.bold()),
         "i" | "em" | "cite" | "dfn" | "var" => Some(style.italic()),
         "s" | "del" | "strike" => Some(style.crossed_out()),
-        "code" | "kbd" | "samp" | "tt" => Some(style.yellow()),
+        "ins" | "u" => Some(style.underlined()),
+        "code" | "samp" | "tt" => Some(style.yellow()),
+        "kbd" | "sub" | "sup" => Some(style),
         _ => None,
     }
 }
 
-fn image_label(alt: &str, source: &str) -> String {
+fn file_name(source: &str) -> &str {
     let file = source.split(['?', '#']).next().unwrap_or_default();
-    let file = file.rsplit('/').next().unwrap_or_default();
+
+    file.rsplit('/').next().unwrap_or_default()
+}
+
+fn is_video(source: &str) -> bool {
+    let ending = file_name(source).rsplit('.').next().unwrap_or_default();
+
+    VIDEO_ENDINGS
+        .iter()
+        .any(|video| ending.eq_ignore_ascii_case(video))
+}
+
+fn image_label(alt: &str, source: &str) -> String {
+    let file = file_name(source);
 
     match alt.trim() {
         "" if file.is_empty() || source.starts_with("data:") => "[image]".to_owned(),
@@ -504,7 +581,7 @@ mod tests {
     #[test]
     fn html_and_markdown_styles_mix() {
         assert_eq!(
-            spans("<kbd>x</kbd> a<br>**b <i>c** d</i> <B>e"),
+            spans("<samp>x</samp> a<br>**b <i>c** d</i> <B>e"),
             [
                 "x".yellow(),
                 " a".into(),
@@ -529,7 +606,34 @@ mod tests {
 
         assert_eq!(text("run <your-name> now"), "run <your-name> now");
         assert_eq!(text("Vec<T> a</T>"), "Vec<T> a</T>");
-        assert_eq!(text("H<sub>2</sub>O<!-- x --> </p>"), "H2O");
+        assert_eq!(text("H<sub>2</sub>O<!-- x --> </p>"), "H₂O");
+    }
+
+    #[test]
+    fn keys_small_letters_and_videos_have_their_own_look() {
+        let edge = |text: &'static str| Span::styled(text, Style::new().fg(MUTED));
+
+        assert_eq!(
+            spans("<kbd>^C</kbd> x<sup>**2**</sup> <ins>y</ins> `:tada:`"),
+            [
+                edge("▏"),
+                "^C".into(),
+                edge("▕"),
+                " x".into(),
+                "²".bold(),
+                " ".into(),
+                "y".underlined(),
+                " ".into(),
+                ":tada:".yellow(),
+            ]
+        );
+
+        let video = "[video: a.mp4]".blue();
+        assert_eq!(spans("![demo](https://x.y/a.mp4?b)")[0], video);
+        assert_eq!(
+            spans("z <video controls><source src='c/a.mp4'><source src=b.webm></video>"),
+            ["z ".into(), video]
+        );
     }
 
     #[test]

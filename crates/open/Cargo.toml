@@ -5,6 +5,7 @@ license-file = "../../LICENSE"
 publish = false
 
 [dependencies]
+emojis = { version = "0.9.1", default-features = false }
 image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 merman = { version = "0.14.0", features = ["layout-dagre", "parity-svg"] }
 pulldown-cmark = { version = "0.13.6", default-features = false }

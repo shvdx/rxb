@@ -166,13 +166,18 @@ pub fn heading_named(blocks: &[Block], name: &str) -> Option<usize> {
 
     let has_anchor = |block: &Block| block.anchors.iter().any(|anchor| anchor == name);
 
+    let name = name.to_lowercase();
+    let is_named = |slug: &str| slug == name;
+    let ends_like = |slug: &str| slug.starts_with('-') && name.ends_with(slug);
+
     blocks
         .iter()
         .position(has_anchor)
-        .or_else(|| heading_with_slug(blocks, &name.to_lowercase()))
+        .or_else(|| heading_with_slug(blocks, is_named))
+        .or_else(|| heading_with_slug(blocks, ends_like))
 }
 
-fn heading_with_slug(blocks: &[Block], name: &str) -> Option<usize> {
+fn heading_with_slug(blocks: &[Block], is_wanted: impl Fn(&str) -> bool) -> Option<usize> {
     let mut seen = HashMap::new();
 
     blocks.iter().position(|block| {
@@ -185,8 +190,8 @@ fn heading_with_slug(blocks: &[Block], name: &str) -> Option<usize> {
         *count += 1;
 
         match *count {
-            1 => slug == name,
-            count => format!("{slug}-{}", count - 1) == name,
+            1 => is_wanted(&slug),
+            count => is_wanted(&format!("{slug}-{}", count - 1)),
         }
     })
 }
@@ -354,7 +359,7 @@ mod tests {
     #[test]
     fn headings_are_found_like_on_github() {
         let source = "# A & `b`\n\n## Über uns!\n\n## Same\n\n## Same\n\n<a name=\"Old\"></a>\n\n\
-                      text\n\n<h2 id=\"html\">x</h2>\n\n## y <a id=\"in\"></a>";
+                      text\n\n<h2 id=\"html\">x</h2>\n\n## y <a id=\"in\"></a>\n\n## :rocket: Go";
         let blocks = blocks(source);
         let named = |name| heading_named(&blocks, name);
 
@@ -366,6 +371,7 @@ mod tests {
         assert_eq!(named("Old"), Some(4));
         assert_eq!(named("user-content-html"), Some(5));
         assert_eq!(named("in"), Some(6));
+        assert_eq!(named("rocket-go"), Some(7));
 
         assert_eq!(named(""), Some(0));
         assert_eq!(named("none"), None);

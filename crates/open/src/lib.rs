@@ -17,6 +17,7 @@ mod html_blocks;
 mod inline;
 mod kitty;
 mod laid;
+mod letters;
 mod link;
 mod load;
 mod markdown;
