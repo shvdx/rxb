@@ -13,6 +13,10 @@ const KEYS: [(&str, &[(&str, &str)]); 3] = [
             ("j / k", "one row down / up; the arrows too"),
             ("^d / ^u", "half a page down / up"),
             ("gg / G", "top / bottom"),
+            (
+                "h / l",
+                "previous / next picture of a strip; the arrows too",
+            ),
         ],
     ),
     (

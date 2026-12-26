@@ -115,7 +115,7 @@ impl Reader<'_> {
 
     fn add_table(&mut self, table: &Rows) -> bool {
         if let Some(pictures) = pictures_in(&table.rows, table.has_head) {
-            self.page.add_pictures(pictures);
+            self.page.add_strips(pictures);
             return true;
         }
 

@@ -41,6 +41,7 @@ pub enum Content {
     },
     Table(Table),
     Pictures(Vec<Picture>),
+    Strip(Vec<Picture>),
     Rule,
     Source(String),
 }
@@ -86,9 +87,9 @@ impl Page {
         self.push(Content::Paragraph(text), None);
     }
 
-    pub fn add_pictures(&mut self, rows: Vec<Vec<Picture>>) {
+    pub fn add_strips(&mut self, rows: Vec<Vec<Picture>>) {
         for row in rows {
-            self.add(Content::Pictures(row));
+            self.add(Content::Strip(row));
         }
     }
 

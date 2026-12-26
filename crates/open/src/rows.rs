@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::{collections::HashMap, ops::Range};
 
 use pulldown_cmark::HeadingLevel;
 use ratatui::{
@@ -12,7 +12,7 @@ use crate::{
     kitty::Shown,
     page::{Block, Content, Lead},
     picture::Room,
-    shelf::shelf_parts,
+    shelf::{shelf_parts, strip_parts},
 };
 
 const BAR: &str = "▎ ";
@@ -25,6 +25,13 @@ pub struct Row {
     pub lead: usize,
     pub line: Line<'static>,
     pub pictures: Vec<Shown>,
+    pub strip: Option<Strip>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Strip {
+    pub first: usize,
+    pub first_max: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +46,7 @@ pub struct Part {
     pub joint: Joint,
     pub line: Line<'static>,
     pub pictures: Vec<Shown>,
+    pub strip: Option<Strip>,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -48,7 +56,12 @@ pub struct Place {
     count: usize,
 }
 
-pub fn rows(blocks: &[Block], room: Room, album: &mut Album) -> Vec<Row> {
+pub fn rows(
+    blocks: &[Block],
+    room: Room,
+    album: &mut Album,
+    strips: &HashMap<usize, usize>,
+) -> Vec<Row> {
     let cols = room.cols;
     assert!(cols > 0);
 
@@ -63,7 +76,13 @@ pub fn rows(blocks: &[Block], room: Room, album: &mut Album) -> Vec<Row> {
             cols: cols - lead_cols,
             ..room
         };
-        let parts = content_parts(&block.content, room, album);
+        let parts = match &block.content {
+            Content::Strip(pictures) => {
+                let first = strips.get(&index).copied().unwrap_or(0);
+                strip_parts(pictures, first, room, album)
+            }
+            content => content_parts(content, room, album),
+        };
 
         assert!(!parts.is_empty());
 
@@ -74,6 +93,7 @@ pub fn rows(blocks: &[Block], room: Room, album: &mut Album) -> Vec<Row> {
             lead: lead.len(),
             line: with_lead(lead, nth == 0, part.line),
             pictures: part.pictures,
+            strip: part.strip,
         }));
 
         if let Some(depth) = block.gap
@@ -88,6 +108,7 @@ pub fn rows(blocks: &[Block], room: Room, album: &mut Album) -> Vec<Row> {
                 lead: lead.len(),
                 line: with_lead(lead, false, Line::default()),
                 pictures: Vec::new(),
+                strip: None,
             });
         }
     }
@@ -107,6 +128,7 @@ impl Part {
             joint: Joint::NewLine,
             line,
             pictures: Vec::new(),
+            strip: None,
         }
     }
 }
@@ -159,7 +181,9 @@ fn content_parts(content: &Content, room: Room, album: &mut Album) -> Vec<Part> 
             Some(lines) => lines.into_iter().map(Part::new_line).collect(),
             None => source_parts(&table.source, cols),
         },
-        Content::Pictures(pictures) => shelf_parts(pictures, room, album),
+        Content::Pictures(pictures) | Content::Strip(pictures) => {
+            shelf_parts(pictures, room, album)
+        }
         Content::Rule => vec![rule(cols)],
         Content::Source(source) => source_parts(source, cols),
     }
@@ -315,6 +339,7 @@ fn cut(spans: &[Span<'static>], text: &str, rows: &[Range<usize>]) -> Vec<Part> 
             joint,
             line: Line::from(line),
             pictures: Vec::new(),
+            strip: None,
         });
 
         if let Some(next) = rows.get(nth + 1) {
@@ -373,7 +398,9 @@ pub fn text_rows(blocks: &[Block], cols: usize) -> Vec<Row> {
         cell_ratio: 0.5,
     };
 
-    rows(blocks, room, &mut Album::new("".as_ref(), false))
+    let mut album = Album::new("".as_ref(), false);
+
+    rows(blocks, room, &mut album, &HashMap::new())
 }
 
 #[cfg(test)]
@@ -503,7 +530,7 @@ mod tests {
                 cell_ratio: 0.5,
             };
 
-            rows(&blocks, room, &mut album)
+            rows(&blocks, room, &mut album, &HashMap::new())
         };
 
         let wide = rows_in(12);
@@ -516,7 +543,7 @@ mod tests {
         assert_eq!(wide[3].line.to_string(), "one");
 
         let counts: Vec<usize> = rows_in(11).iter().map(|row| row.pictures.len()).collect();
-        assert_eq!(counts, [1, 1, 1, 0, 0, 1, 0]);
+        assert_eq!(counts, [2, 1, 1, 0, 0]);
     }
 
     #[test]

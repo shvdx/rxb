@@ -53,7 +53,7 @@ pub fn blocks(source: &str) -> Vec<Block> {
                 let rows = table_rows(&mut events);
 
                 match pictures_in(&rows, true) {
-                    Some(pictures) => page.add_pictures(pictures),
+                    Some(pictures) => page.add_strips(pictures),
                     None => page.add(Content::Table(Table {
                         aligns,
                         rows: text_of(&rows),

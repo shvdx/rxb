@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     io::{self, Write},
     mem,
     time::Duration,
@@ -28,7 +29,7 @@ use crate::{
     kitty::Shown,
     page::Block,
     picture::Room,
-    rows::{Place, Row, rows},
+    rows::{Place, Row, Strip, rows},
 };
 
 const REFRESH: Duration = Duration::from_secs(1);
@@ -37,7 +38,9 @@ const CELL_RATIO: f64 = 0.5;
 const HINTS_KEPT: usize = 2;
 
 const HINTS: &[&str] = &["j/k", "^d/^u", "gg/G", "/ find", "? help", "q quit"];
+const STRIP_HINTS: &[&str] = &["j/k", "h/l pictures", "/ find", "? help", "q quit"];
 const PICTURE_HINTS: &[&str] = &["? help", "q quit"];
+
 const FOUND_HINTS: &[&str] = &["j/k", "n/N match", "esc clear", "? help", "q quit"];
 const HELP_HINTS: &[&str] = &["j/k", "esc close"];
 const TYPING_HINTS: &[&str] = &["enter keep", "esc cancel"];
@@ -50,9 +53,11 @@ enum After {
 struct View<'a> {
     name: &'a str,
     blocks: &'a [Block],
+    is_picture: bool,
+
     album: Album,
     cell_ratio: f64,
-    is_picture: bool,
+    strips: HashMap<usize, usize>,
 
     rows: Vec<Row>,
     rows_for: Option<(Room, Tints)>,
@@ -129,9 +134,11 @@ impl<'a> View<'a> {
         View {
             name,
             blocks,
+            is_picture,
+
             album,
             cell_ratio: cell_ratio(),
-            is_picture,
+            strips: HashMap::new(),
 
             rows: Vec::new(),
             rows_for: None,
@@ -213,7 +220,7 @@ impl<'a> View<'a> {
         let rows_for = Some((room, theme::tints()));
 
         if self.rows_for != rows_for {
-            self.rows = rows(self.blocks, room, &mut self.album);
+            self.rows = rows(self.blocks, room, &mut self.album, &self.strips);
             self.rows_for = rows_for;
             self.top = self.place.top(&self.rows);
             self.find.search(&self.rows);
@@ -272,10 +279,12 @@ impl<'a> View<'a> {
             TYPING_HINTS
         } else if self.is_picture {
             PICTURE_HINTS
-        } else if self.find.query.is_empty() {
-            HINTS
-        } else {
+        } else if !self.find.query.is_empty() {
             FOUND_HINTS
+        } else if self.shown_strip().is_some() {
+            STRIP_HINTS
+        } else {
+            HINTS
         }
     }
 
@@ -320,6 +329,8 @@ impl<'a> View<'a> {
             KeyCode::Char('g') if !after_g => self.pending_g = true,
             KeyCode::Char('g') | KeyCode::Home => self.scroll_to(0),
             KeyCode::Char('G') | KeyCode::End => self.scroll_to(self.last_top()),
+            KeyCode::Char('l') | KeyCode::Right => self.move_strip(true),
+            KeyCode::Char('h') | KeyCode::Left => self.move_strip(false),
             KeyCode::Char('/') => self.start_find(),
             KeyCode::Char('?') => self.help = Some(0),
             KeyCode::Char('n') => {
@@ -423,6 +434,29 @@ impl<'a> View<'a> {
             && !shown.contains(&row)
         {
             self.scroll_to(row.saturating_sub(self.height / 3));
+        }
+    }
+
+    fn shown_strip(&self) -> Option<(usize, Strip)> {
+        let mut shown = self.rows.iter().skip(self.top).take(self.height);
+
+        shown.find_map(|row| Some((row.block, row.strip?)))
+    }
+
+    fn move_strip(&mut self, is_right: bool) {
+        let Some((block, strip)) = self.shown_strip() else {
+            return;
+        };
+
+        let first = if is_right {
+            (strip.first + 1).min(strip.first_max)
+        } else {
+            strip.first.saturating_sub(1)
+        };
+
+        if first != strip.first {
+            self.strips.insert(block, first);
+            self.rows_for = None;
         }
     }
 
@@ -533,6 +567,38 @@ mod tests {
 
         press(&mut view, "jG");
         draw(&mut view, 3, 3);
+    }
+
+    #[test]
+    fn a_strip_moves_without_moving_the_page() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        image::DynamicImage::new_rgb8(160, 64)
+            .save(folder.path().join("a.png"))
+            .expect("a saved picture");
+
+        let row = "| ![](a.png) ".repeat(4);
+        let head = "| x ".repeat(4);
+        let line = "|---".repeat(4);
+        let text = format!("top\n\n{head}|\n{line}|\n{row}|\n\n{}", "end\n\n".repeat(9));
+
+        let blocks = blocks(&text);
+        let album = Album::new(folder.path(), true);
+        let mut view = View::new("a.md", &blocks, album, false);
+
+        assert!(draw(&mut view, 50, 14).contains(" 1-2/4 ›"));
+        press(&mut view, "jl");
+        assert!(draw(&mut view, 50, 14).contains("‹ 2-3/4 ›"));
+        assert_eq!(view.top, 1);
+
+        press(&mut view, "llh");
+        draw(&mut view, 50, 14);
+        press(&mut view, "h");
+        let screen = draw(&mut view, 50, 14);
+        assert!(screen.contains("h/l pictures"));
+        assert_eq!(view.top, 1);
+
+        press(&mut view, "Gl");
+        assert!(!draw(&mut view, 50, 14).contains("h/l pictures"));
     }
 
     #[test]
