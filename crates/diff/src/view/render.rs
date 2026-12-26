@@ -367,7 +367,7 @@ fn split<'a>(code: Code<'a, '_>, window: Range<usize>, style: Style) -> Vec<Span
         colors,
         find,
     } = code;
-    let found = diff::find::matches(text, find);
+    let found = text::matches(text, find);
     let mut cuts: Vec<usize> = colors
         .iter()
         .map(|(span, _)| span.start)
@@ -405,7 +405,7 @@ fn split<'a>(code: Code<'a, '_>, window: Range<usize>, style: Style) -> Vec<Span
             };
             let fg = match colors.iter().find(|(span, _)| span.contains(&start)) {
                 _ if is_control => Some(tints.muted),
-                Some((_, Color::Indexed(diff::syntax::COMMENT))) => Some(tints.muted),
+                Some((_, Color::Indexed(text::COMMENT))) => Some(tints.muted),
                 Some((_, fg)) => Some(*fg),
                 None => style.fg,
             };

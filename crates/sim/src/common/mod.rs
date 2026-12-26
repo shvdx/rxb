@@ -6,6 +6,7 @@ pub mod finger;
 pub mod keys;
 pub mod machine;
 pub mod memory;
+pub mod pane;
 pub mod program;
 pub mod prompt;
 #[cfg(target_os = "macos")]
@@ -15,7 +16,6 @@ pub mod screen;
 pub mod screen;
 pub mod setup;
 pub mod shape;
-pub mod split;
 pub mod turn;
 pub mod typist;
 pub mod units;

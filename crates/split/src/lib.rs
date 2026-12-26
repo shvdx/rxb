@@ -1,28 +1,27 @@
 use std::{
     env,
     io::{self, IsTerminal},
+    iter,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    time::Duration,
 };
 
-use crate::{
-    Side,
-    common::{device::Device, program::answer_within},
+use clap::ValueEnum;
+
+const IS_MAC: bool = cfg!(target_os = "macos");
+
+pub const HELP: &str = if IS_MAC {
+    "Open it in a new pane, in Rex and Ghostty"
+} else {
+    "Open it in a new pane, in Rex"
+};
+const NOT_HERE: &str = if IS_MAC {
+    "--split works only in Rex and Ghostty, leave it out to use this pane"
+} else {
+    "--split works only in Rex, leave it out to use this pane"
 };
 
-const ANSWER_WAIT_MAX: Duration = Duration::from_secs(20);
-
-const PASSED_ON: [&str; 6] = [
-    "ANDROID_HOME",
-    "ANDROID_SDK_ROOT",
-    "ANDROID_USER_HOME",
-    "ANDROID_EMULATOR_HOME",
-    "ANDROID_AVD_HOME",
-    "DEVELOPER_DIR",
-];
-
-const OPEN: &str = "\"$0\" sim open \"$1\" || \
+const OPEN: &str = "\"$0\" \"$@\" || \
     { printf 'enter closes this pane '; read -r _; }";
 
 const GHOSTTY: &str = r#"
@@ -45,6 +44,16 @@ on run {place, side, shown}
 end run
 "#;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Side {
+    #[value(alias = "above")]
+    Up,
+    #[value(alias = "below")]
+    Down,
+    Left,
+    Right,
+}
+
 enum Terminal {
     Rex { block: String },
     Ghostty { tty: String },
@@ -57,33 +66,27 @@ pub struct Split {
 
 impl Split {
     pub fn new(side: Side) -> io::Result<Split> {
+        let program = text_in("TERM_PROGRAM");
+
         let terminal = match text_in("REX_BLOCK") {
             Some(block) => Terminal::Rex { block },
-            None if text_in("TERM_PROGRAM").as_deref() == Some("ghostty") => {
-                Terminal::Ghostty { tty: own_tty()? }
-            }
-            None => {
-                return Err(io::Error::other(
-                    "--split works only in Rex and Ghostty, leave it out to use this pane",
-                ));
-            }
+            None if has_script(program.as_deref(), IS_MAC) => Terminal::Ghostty { tty: own_tty()? },
+            None => return Err(io::Error::other(NOT_HERE)),
         };
 
         Ok(Split { side, terminal })
     }
 
-    pub fn show(&self, device: &Device) -> io::Result<()> {
-        let shown = open_command(&env::current_exe()?, &device.udid);
-
-        let mut command = match &self.terminal {
-            Terminal::Rex { block } => rex(block, self.side, &shown),
-            Terminal::Ghostty { tty } => ghostty(tty, self.side, &shown),
-        };
-
-        answer_within(&mut command, ANSWER_WAIT_MAX)
-            .map(drop)
-            .map_err(|err| io::Error::other(format!("could not split the pane: {err}")))
+    pub fn command(&self, shown: &[String]) -> Command {
+        match &self.terminal {
+            Terminal::Rex { block } => rex(block, self.side, shown),
+            Terminal::Ghostty { tty } => ghostty(tty, self.side, shown),
+        }
     }
+}
+
+fn has_script(program: Option<&str>, is_mac: bool) -> bool {
+    is_mac && program == Some("ghostty")
 }
 
 fn text_in(variable: &str) -> Option<String> {
@@ -101,15 +104,23 @@ fn own_tty() -> io::Result<String> {
     }
 }
 
-fn open_command(program: &Path, id: &str) -> Vec<String> {
-    let set = PASSED_ON
+pub fn kept_open(program: &Path, args: &[&str], passed_on: &[&str]) -> Vec<String> {
+    let args = args.iter().map(|&arg| arg.to_owned());
+    let program = program.display().to_string();
+
+    if cfg!(windows) {
+        return iter::once(program).chain(args).collect();
+    }
+
+    let set = passed_on
         .iter()
         .filter_map(|name| Some(format!("{name}={}", text_in(name)?)));
 
     let mut command = vec!["/usr/bin/env".to_owned()];
     command.extend(set);
     command.extend(["/bin/sh", "-c", OPEN].map(str::to_owned));
-    command.extend([program.display().to_string(), id.to_owned()]);
+    command.push(program);
+    command.extend(args);
 
     command
 }
@@ -170,11 +181,16 @@ mod tests {
     }
 
     #[test]
-    fn the_new_pane_opens_the_same_phone() {
-        let shown = open_command(Path::new("/my tools/rxb"), "emulator-5554");
+    fn the_new_pane_runs_what_it_was_given() {
+        let args = ["sim", "open", "emulator-5554"];
+        let shown = kept_open(Path::new("/my tools/rxb"), &args, &[]);
 
-        assert_eq!(shown[0], "/usr/bin/env");
-        assert_eq!(shown[shown.len() - 2..], ["/my tools/rxb", "emulator-5554"]);
+        let is_wrapped = shown[0] == "/usr/bin/env";
+        assert_eq!(is_wrapped, !cfg!(windows));
+        assert_eq!(
+            shown[shown.len() - 4..],
+            ["/my tools/rxb", "sim", "open", "emulator-5554"]
+        );
 
         let rex = words(&rex("block:1", Side::Up, &shown));
         assert_eq!(
@@ -182,6 +198,14 @@ mod tests {
             ["split", "--block", "block:1", "--split", "above"]
         );
         assert!(rex.ends_with(&shown));
+    }
+
+    #[test]
+    fn ghostty_is_asked_only_where_it_has_a_script() {
+        assert!(has_script(Some("ghostty"), true));
+        assert!(!has_script(Some("ghostty"), false));
+        assert!(!has_script(Some("kitty"), true));
+        assert!(!has_script(None, true));
     }
 
     #[test]
@@ -195,6 +219,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_pane_stays_after_an_error_only() {
         let run = |program: &str| {

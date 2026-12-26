@@ -3,8 +3,10 @@ use std::sync::RwLock;
 use ratatui::style::{Color, Style};
 
 mod events;
+mod signals;
 
 pub use events::Events;
+pub use signals::{is_asked_to_end, watch_end};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Tints {
@@ -18,6 +20,7 @@ pub struct Tints {
     pub staged_select: Color,
     pub branch_select: Color,
 
+    pub is_light: bool,
     pub background: Color,
     pub text: Color,
     pub muted: Color,
@@ -56,6 +59,7 @@ const FALLBACK: Tints = Tints {
     staged_select: Color::Rgb(0x1c, 0x40, 0x2c),
     branch_select: Color::Rgb(0x3e, 0x22, 0x48),
 
+    is_light: false,
     background: Color::Reset,
     text: Color::Reset,
     muted: Color::DarkGray,
@@ -135,6 +139,7 @@ fn read(reply: &str) -> Option<Tints> {
         staged_select: mix(bg, green, pick, 5),
         branch_select: mix(bg, magenta, pick, 5),
 
+        is_light,
         background: Color::Rgb(bg.0, bg.1, bg.2),
         text: Color::Rgb(fg.0, fg.1, fg.2),
         muted: mix(bg, fg, 3, 5),

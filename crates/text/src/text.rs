@@ -1,10 +1,35 @@
-use super::*;
+use std::{borrow::Cow, iter, mem, ops::Range};
+
+use ratatui::buffer::CellWidth;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 pub const RETURN_MARK: &str = "␍";
 
 const TAB_COLS: usize = 4;
 
 pub fn breaks(text: &str, cols: usize) -> Vec<Range<usize>> {
+    if is_plain(text) {
+        return plain_breaks(text.len(), cols);
+    }
+
+    symbol_breaks(text, cols)
+}
+
+fn is_plain(text: &str) -> bool {
+    text.bytes().all(|byte| matches!(byte, b' '..=b'~'))
+}
+
+fn plain_breaks(length: usize, cols: usize) -> Vec<Range<usize>> {
+    let cols = cols.max(1);
+    let count = length.div_ceil(cols).max(1);
+
+    (0..count)
+        .map(|nth| nth * cols..length.min((nth + 1) * cols))
+        .collect()
+}
+
+fn symbol_breaks(text: &str, cols: usize) -> Vec<Range<usize>> {
     let mut out = Vec::new();
     let (mut start, mut used) = (0, 0);
 
@@ -69,6 +94,10 @@ pub fn symbol_cols(symbol: &str) -> usize {
 }
 
 pub fn text_cols(text: &str) -> usize {
+    if is_plain(text) {
+        return text.len();
+    }
+
     text.graphemes(true).map(symbol_cols).sum()
 }
 
@@ -147,6 +176,34 @@ mod tests {
         assert_eq!(breaks("abc\td", 4), [0..4, 4..5]);
         assert_eq!(breaks("abcd\te", 6), [0..4, 4..6]);
         assert_eq!(breaks("\t\t", 2), [0..1, 1..2]);
+    }
+
+    #[test]
+    fn plain_text_is_measured_like_any_other() {
+        let mut state = 7_u32;
+        let mut random = |count: usize| {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (state >> 16) as usize % count
+        };
+
+        let letters = [
+            "a", " ", "~", "{", "\t", "\r", "\n", "é", "漢", "❤️", "\u{301}", "\u{7f}",
+        ];
+
+        for round in 0..4000 {
+            let kinds = if round % 2 == 0 { 4 } else { letters.len() };
+            let count = random(30);
+            let text: String = (0..count).map(|_| letters[random(kinds)]).collect();
+            let cols = random(12);
+
+            let measured: usize = text.graphemes(true).map(symbol_cols).sum();
+            assert_eq!(text_cols(&text), measured, "{text:?}");
+            assert_eq!(
+                breaks(&text, cols),
+                symbol_breaks(&text, cols),
+                "{text:?} {cols}"
+            );
+        }
     }
 
     #[test]
