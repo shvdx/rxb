@@ -38,14 +38,7 @@ const KEYS: [(&str, &[(&str, &str)]); 4] = [
             ("shift drag", "select text"),
         ],
     ),
-    (
-        "other",
-        &[
-            ("y", "copy the first code block on screen"),
-            ("?", "this help"),
-            ("q", "quit"),
-        ],
-    ),
+    ("other", &[("?", "this help"), ("q", "quit")]),
 ];
 
 pub fn draw_help(frame: &mut Frame, top: &mut usize) -> Rect {

@@ -50,17 +50,6 @@ pub const TEXT_COLS_MAX: u16 = 100;
 const HINTS_KEPT: usize = 2;
 
 const HINTS: &[&str] = &["j/k", "^d/^u", "gg/G", "/ find", "? help", "q quit"];
-const CODE_HINTS: &[&str] = &["j/k", "^d/^u", "y copy code", "/ find", "? help", "q quit"];
-const HEADING_CODE_HINTS: &[&str] = &[
-    "j/k",
-    "]/[ heading",
-    "y copy code",
-    "t contents",
-    "/ find",
-    "? help",
-    "q quit",
-];
-
 const HEADING_HINTS: &[&str] = &[
     "j/k",
     "]/[ heading",
@@ -426,10 +415,6 @@ impl<'a> View<'a> {
             FOUND_HINTS
         } else if self.sheet.shown_strip().is_some() {
             STRIP_HINTS
-        } else if self.outline.is_useful() && self.sheet.shown_code().is_some() {
-            HEADING_CODE_HINTS
-        } else if self.sheet.shown_code().is_some() {
-            CODE_HINTS
         } else if self.outline.is_useful() {
             HEADING_HINTS
         } else {
@@ -538,9 +523,6 @@ impl<'a> View<'a> {
             KeyCode::Char(']') => self.go_to_heading(true),
             KeyCode::Char('[') => self.go_to_heading(false),
             KeyCode::Char('t') => self.outline.toggle(),
-            KeyCode::Char('y') => {
-                return self.sheet.shown_code().map_or(After::Nothing, After::Copy);
-            }
             KeyCode::Char('/') => self.start_find(),
             KeyCode::Char('?') => self.help = Some(0),
             KeyCode::Char('n') => {
@@ -1099,17 +1081,13 @@ mod tests {
     }
 
     #[test]
-    fn a_code_block_is_copied_by_key_or_click() {
+    fn a_code_block_is_copied_by_a_click() {
         let source = format!(
             "text\n\n```\na\n```\n\n```sh\nls\npwd\n```\n\n{}",
             "x\n\n".repeat(20)
         );
         let mut view = new_view("a.md", blocks(&source));
         let screen = draw(&mut view, 60, 20);
-        assert!(screen.contains("y copy code"));
-
-        assert_eq!(view.on_key(KeyCode::Char('y').into()), After::Copy(1));
-        assert_eq!(view.sheet.code_in(1), "a");
 
         let row = screen
             .lines()
@@ -1153,9 +1131,5 @@ mod tests {
 
         press(&mut view, "/copy");
         assert!(draw(&mut view, 60, 20).contains("no match"));
-        view.on_key(KeyCode::Esc.into());
-
-        press(&mut view, "G");
-        assert_eq!(view.on_key(KeyCode::Char('y').into()), After::Nothing);
     }
 }

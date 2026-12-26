@@ -332,12 +332,6 @@ impl Sheet {
         }
     }
 
-    pub fn shown_code(&self) -> Option<usize> {
-        let mut shown = self.rows.iter().skip(self.top).take(self.height);
-
-        shown.find(|row| row.frame.is_some()).map(|row| row.block)
-    }
-
     pub fn code_in(&self, block: usize) -> &str {
         let source = match &self.blocks[block].content {
             Content::Code(code) => &code.source,
