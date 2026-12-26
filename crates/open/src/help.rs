@@ -35,7 +35,14 @@ const KEYS: [(&str, &[(&str, &str)]); 4] = [
             ("shift drag", "select text"),
         ],
     ),
-    ("other", &[("?", "this help"), ("q", "quit")]),
+    (
+        "other",
+        &[
+            ("i", "load pictures from the web when you get to them"),
+            ("?", "this help"),
+            ("q", "quit"),
+        ],
+    ),
 ];
 
 pub fn draw_help(frame: &mut Frame, top: &mut usize) -> Rect {

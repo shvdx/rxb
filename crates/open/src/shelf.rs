@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use ratatui::{
-    style::Style,
+    style::{Style, Stylize},
     text::{Line, Span},
 };
 use unicode_segmentation::UnicodeSegmentation;
@@ -10,7 +10,7 @@ use crate::{
     album::Album,
     inline::MUTED,
     kitty::{Cells, Shown},
-    picture::{Picture, Room},
+    picture::{Found, Picture, Room},
     rows::{Part, Strip, wrap},
     table::{COLUMN_FRAME, border},
 };
@@ -315,14 +315,15 @@ impl Framed {
 
 fn framed(picture: &Picture, room: Room, album: &mut Album) -> Framed {
     let shown = album.show(picture, room);
+    let label = label(picture);
 
     let cols = match shown {
         Some(shown) => shown.cols.into(),
-        None => text::text_cols(&picture.label).clamp(1, room.cols),
+        None => spans_cols(&label).clamp(1, room.cols),
     };
     let mut lines = match shown {
         Some(shown) => vec![Line::default(); shown.rows.into()],
-        None => label_lines(picture, cols),
+        None => lines_of(&label, cols),
     };
 
     lines.extend(caption_lines(picture, cols));
@@ -330,10 +331,16 @@ fn framed(picture: &Picture, room: Room, album: &mut Album) -> Framed {
     Framed { lines, shown, cols }
 }
 
-fn label_lines(picture: &Picture, cols: usize) -> Vec<Line<'static>> {
-    let label = Span::styled(picture.label.clone(), Style::new().fg(MUTED));
+fn label(picture: &Picture) -> Vec<Span<'static>> {
+    let mut label = vec![Span::styled(picture.label.clone(), Style::new().fg(MUTED))];
 
-    lines_of(&[label], cols)
+    let source = picture.source(theme::tints().is_light);
+
+    if let Some(Found::Failed(reason)) = source.found.get() {
+        label.push(Span::raw(format!(" {reason}")).red());
+    }
+
+    label
 }
 
 fn caption_lines(picture: &Picture, cols: usize) -> Vec<Line<'static>> {
@@ -388,7 +395,7 @@ fn side_by_side(shelf: &[Framed]) -> Vec<Part> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::picture::Found;
+    use crate::picture::Address;
 
     const ROOM: Room = Room {
         cols: 17,
@@ -402,13 +409,16 @@ mod tests {
         let mut pictures = Vec::new();
 
         for (nth, cols) in widths.iter().enumerate() {
-            let name = format!("{nth}.png");
+            let name = Address::File(format!("{nth}.png"));
             let picture = Picture {
                 caption: vec![Span::raw(format!("p{nth}"))],
                 ..Picture::new(name.clone(), name, String::new())
             };
 
-            _ = picture.dark.found.set(Found::Picture((cols * 8, 16)));
+            _ = picture.dark.found.set(Found::Picture {
+                size: (cols * 8, 16),
+                fetched: None,
+            });
             pictures.push(picture);
         }
 

@@ -39,12 +39,13 @@ use crate::{
     help::draw_help,
     load::{Done, Job, Loader},
     page::{Block, Content},
-    picture::{Found, Room},
+    picture::{Address, Found, Room, Source},
     rows::{Place, Row, Strip, block_rows, rows, rows_of},
     workers::{Workers, is_working},
 };
 
 const REFRESH: Duration = Duration::from_secs(1);
+const FETCH_REFRESH: Duration = Duration::from_millis(100);
 const FRAME: Duration = Duration::from_millis(16);
 const FRAME_EVENTS_MAX: usize = 1000;
 const BLOCK_JOBS_MAX: usize = 32;
@@ -61,6 +62,8 @@ const HINTS_KEPT: usize = 2;
 const HINTS: &[&str] = &["j/k", "^d/^u", "gg/G", "/ find", "? help", "q quit"];
 const STRIP_HINTS: &[&str] = &["j/k", "h/l sideways", "/ find", "? help", "q quit"];
 const PICTURE_HINTS: &[&str] = &["? help", "q quit"];
+const WEB_HINTS: &[&str] = &["j/k", "i load pictures", "/ find", "? help", "q quit"];
+const FETCH_HINTS: &[&str] = &["loading pictures", "? help", "q quit"];
 
 const FOUND_HINTS: &[&str] = &["j/k", "n/N match", "esc clear", "? help", "q quit"];
 const HELP_HINTS: &[&str] = &["j/k", "esc close"];
@@ -79,6 +82,9 @@ struct View<'a> {
 
     album: Album,
     workers: Workers<Job, Done>,
+    fetchers: Workers<Job, Done>,
+    has_web: bool,
+
     unfinished: BTreeSet<usize>,
     stale: BTreeSet<usize>,
 
@@ -248,7 +254,8 @@ impl<'a> View<'a> {
         is_alone: bool,
     ) -> View<'a> {
         let blocks = Arc::new(blocks);
-        let loader = Loader::new(Arc::clone(&blocks), folder);
+        let loader = Arc::new(Loader::new(Arc::clone(&blocks), folder));
+        let fetcher = Arc::clone(&loader);
 
         View {
             name,
@@ -257,6 +264,9 @@ impl<'a> View<'a> {
 
             album,
             workers: Workers::new(move |job| loader.run(job)),
+            fetchers: Workers::new(move |job| fetcher.run(job)),
+            has_web: false,
+
             unfinished: BTreeSet::new(),
             stale: BTreeSet::new(),
 
@@ -294,11 +304,18 @@ impl<'a> View<'a> {
         let jobs = self.jobs(&wanted);
         self.workers.want(jobs);
 
+        if self.has_web {
+            let fetches = self.fetches();
+            self.fetchers.want(fetches);
+        }
+
         Ok(())
     }
 
     fn take_done(&mut self) -> bool {
-        let done = self.workers.take_done();
+        let mut done = self.workers.take_done();
+        done.extend(self.fetchers.take_done());
+
         let has_news = !done.is_empty();
 
         for (job, done) in done {
@@ -332,7 +349,7 @@ impl<'a> View<'a> {
                 self.album.keep_diagram(*block, drawn);
                 self.stale.insert(*block);
             }
-            (Job::Color(block) | Job::Measure(block, _), done) => {
+            (Job::Color(block) | Job::Measure(block, _) | Job::Fetch(block, _), done) => {
                 if done.is_none() {
                     give_up(job, &self.blocks);
                 }
@@ -383,14 +400,44 @@ impl<'a> View<'a> {
             Content::Diagram(_) if has_pictures && !self.album.has_diagram(block) => {
                 vec![Job::Draw(block, tints)]
             }
-            Content::Pictures(pictures) | Content::Strip(pictures) if has_pictures => pictures
-                .iter()
-                .map(|picture| picture.source(tints.is_light))
-                .filter(|source| source.found.get().is_none())
+            Content::Pictures(_) | Content::Strip(_) if has_pictures => self
+                .unknown_sources(block)
+                .filter(|source| matches!(source.address, Address::File(_)))
                 .map(|source| Job::Measure(block, Arc::clone(source)))
                 .collect(),
             _ => Vec::new(),
         }
+    }
+
+    fn unknown_sources(&self, block: usize) -> impl Iterator<Item = &Arc<Source>> {
+        let is_light = theme::tints().is_light;
+
+        let pictures = match &self.blocks[block].content {
+            Content::Pictures(pictures) | Content::Strip(pictures) => pictures.as_slice(),
+            _ => &[],
+        };
+
+        pictures
+            .iter()
+            .map(move |picture| picture.source(is_light))
+            .filter(|source| source.found.get().is_none())
+    }
+
+    fn fetches(&self) -> Vec<Job> {
+        if !self.album.is_on {
+            return Vec::new();
+        }
+
+        let shown = self.rows.iter().skip(self.top).take(self.height);
+        let blocks: BTreeSet<usize> = shown.map(|row| row.block).collect();
+
+        let fetches = blocks.into_iter().flat_map(|block| {
+            self.unknown_sources(block)
+                .filter(|source| matches!(source.address, Address::Web(_)))
+                .map(move |source| Job::Fetch(block, Arc::clone(source)))
+        });
+
+        fetches.collect()
     }
 
     fn wait(&self) -> Duration {
@@ -398,6 +445,8 @@ impl<'a> View<'a> {
             Duration::ZERO
         } else if self.workers.is_busy() {
             FRAME
+        } else if self.fetchers.is_busy() {
+            FETCH_REFRESH
         } else {
             REFRESH
         }
@@ -612,6 +661,10 @@ impl<'a> View<'a> {
             PICTURE_HINTS
         } else if !self.find.query.is_empty() {
             FOUND_HINTS
+        } else if self.fetchers.is_busy() {
+            FETCH_HINTS
+        } else if !self.has_web && !self.fetches().is_empty() {
+            WEB_HINTS
         } else if self.shown_strip().is_some() {
             STRIP_HINTS
         } else {
@@ -680,6 +733,7 @@ impl<'a> View<'a> {
             KeyCode::Char('h') | KeyCode::Left => self.step_strip(false),
             KeyCode::Char('/') => self.start_find(),
             KeyCode::Char('?') => self.help = Some(0),
+            KeyCode::Char('i') => self.has_web = true,
             KeyCode::Char('n') => {
                 self.find.go_next(&(self.top..self.top + self.height));
                 self.show_match();
@@ -870,7 +924,7 @@ fn give_up(job: &Job, blocks: &[Block]) {
                 code.colored.get_or_init(|| code::painted("", &code.source));
             }
         }
-        Job::Measure(_, source) => {
+        Job::Measure(_, source) | Job::Fetch(_, source) => {
             source.found.get_or_init(|| Found::Nothing);
         }
         Job::Draw(..) | Job::Decode(..) => {}
@@ -1291,6 +1345,56 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(strip(&draw(&mut view, 60, 20)), strip(&before));
+    }
+
+    #[test]
+    fn only_web_pictures_on_screen_are_wanted() {
+        let far = "x\n\n".repeat(50);
+        let source = format!(
+            "![a](https://a.b/a.png) ![b](https://a.b/b.png)\n\n{far}![](https://a.b/c.png)"
+        );
+        let mut view = View::new(
+            "a.md",
+            blocks(&source),
+            "".as_ref(),
+            Album::new(true),
+            false,
+        );
+
+        let screen = draw(&mut view, 80, 20);
+        assert!(screen.contains("[image: a]  [image: b]"));
+        assert!(screen.contains("i load pictures"));
+        assert_eq!(view.fetches().len(), 2);
+
+        for (job, found) in view.fetches().into_iter().zip([
+            Found::Failed("not found".to_owned()),
+            Found::Picture {
+                size: (80, 32),
+                fetched: Some(Vec::new()),
+            },
+        ]) {
+            let Job::Fetch(block, source) = &job else {
+                panic!("a picture from the web, not {job:?}");
+            };
+
+            assert_eq!(*block, 0);
+            assert!(source.found.set(found).is_ok());
+            view.keep(&job, Some(Done::Fetched));
+        }
+
+        let screen = draw(&mut view, 80, 20);
+        assert!(screen.contains("[image: a] not found"));
+        assert!(!screen.contains("[image: b]"));
+        assert!(!screen.contains("i load pictures"));
+        assert_eq!(view.wanted().shown.len(), 1);
+
+        press(&mut view, "Gi");
+        assert_eq!(view.fetches().len(), 1);
+        assert!(view.has_web);
+
+        let mut off = new_view("a.md", blocks(&source));
+        assert!(!draw(&mut off, 80, 20).contains("i load pictures"));
+        assert!(off.fetches().is_empty());
     }
 
     #[test]

@@ -2,7 +2,7 @@ use std::sync::{Arc, OnceLock};
 
 use ratatui::text::Span;
 
-use crate::kitty::SIDE_CELLS_MAX;
+use crate::{kitty::SIDE_CELLS_MAX, web::is_address};
 
 const PX_PER_COL: u32 = 8;
 const SHRINK_MIN: f64 = 0.8;
@@ -18,16 +18,26 @@ pub struct Picture {
     pub caption: Vec<Span<'static>>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Source {
-    pub path: String,
+    pub address: Address,
     pub found: OnceLock<Found>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Address {
+    File(String),
+    Web(String),
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub enum Found {
-    Picture((u32, u32)),
+    Picture {
+        size: (u32, u32),
+        fetched: Option<Vec<u8>>,
+    },
     Nothing,
+    Failed(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -45,10 +55,10 @@ pub struct Room {
 }
 
 impl Picture {
-    pub fn new(dark: String, light: String, label: String) -> Picture {
-        let source = |path| {
+    pub fn new(dark: Address, light: Address, label: String) -> Picture {
+        let source = |address| {
             Arc::new(Source {
-                path,
+                address,
                 found: OnceLock::new(),
             })
         };
@@ -149,17 +159,21 @@ impl Room {
     }
 }
 
-pub fn local_source(source: &str) -> Option<String> {
+pub fn address_of(source: &str) -> Option<Address> {
     let path = source.split(['?', '#']).next().unwrap_or_default();
     let is_remote = source.contains("://") || source.starts_with("//");
     let is_data = source.starts_with("data:");
     let is_svg = path.to_ascii_lowercase().ends_with(".svg");
 
-    if path.is_empty() || is_remote || is_data || is_svg {
+    if path.is_empty() || is_data || is_svg {
         return None;
     }
 
-    Some(without_percents(path))
+    if is_remote {
+        return is_address(source).then(|| Address::Web(source.to_owned()));
+    }
+
+    Some(Address::File(without_percents(path)))
 }
 
 fn without_percents(path: &str) -> String {
@@ -242,22 +256,26 @@ mod tests {
     }
 
     #[test]
-    fn only_files_on_this_machine_are_pictures() {
-        let local = |source| local_source(source);
+    fn files_and_https_addresses_can_be_pictures() {
+        let file = |name: &str| Some(Address::File(name.to_owned()));
 
-        assert_eq!(local("a/b%20c.png?raw=true").as_deref(), Some("a/b c.png"));
-        assert_eq!(local("100%.png").as_deref(), Some("100%.png"));
-        assert_eq!(local("%C3%A9%2.png").as_deref(), Some("é%2.png"));
+        assert_eq!(address_of("a/b%20c.png?raw=true"), file("a/b c.png"));
+        assert_eq!(address_of("100%.png"), file("100%.png"));
+        assert_eq!(address_of("%C3%A9%2.png"), file("é%2.png"));
+
+        let web = "https://a.b/c%20d.png?raw=true";
+        assert_eq!(address_of(web), Some(Address::Web(web.to_owned())));
 
         for source in [
             "",
             "#a",
-            "https://a.b/c.png",
+            "http://a.b/c.png",
             "//a.b/c.png",
+            "https://a.b/c.svg?d",
             "data:image/png,a",
             "a.SVG",
         ] {
-            assert_eq!(local(source), None);
+            assert_eq!(address_of(source), None);
         }
     }
 }

@@ -12,7 +12,7 @@ use crate::{
     diagram::Drawing,
     kitty::{Shown, Upload, delete_command},
     load::{Job, Origin, Sendable, size_of},
-    picture::{Found, Picture, Room, Width},
+    picture::{Address, Found, Picture, Room, Width},
 };
 
 const IMAGES_MAX: usize = 4095;
@@ -25,7 +25,7 @@ pub struct Album {
 
     images: BTreeMap<u32, Image>,
     last_id: u32,
-    by_source: HashMap<(String, Option<Width>), u32>,
+    by_source: HashMap<(Address, Option<Width>), u32>,
     diagrams: HashMap<usize, Result<u32, String>>,
 
     sent: Vec<u32>,
@@ -102,11 +102,11 @@ impl Album {
         }
 
         let source = picture.source(theme::tints().is_light);
-        let Some(Found::Picture(size)) = source.found.get() else {
+        let Some(Found::Picture { size, .. }) = source.found.get() else {
             return None;
         };
 
-        let key = (source.path.clone(), picture.width);
+        let key = (source.address.clone(), picture.width);
 
         let id = match self.by_source.get(&key) {
             Some(id) => *id,
@@ -427,14 +427,25 @@ mod tests {
         cell_ratio: 0.5,
     };
 
+    fn picture(name: &str) -> Picture {
+        let file = Address::File(name.to_owned());
+        let picture = Picture::new(file.clone(), file, String::new());
+
+        _ = picture.dark.found.set(Found::Picture {
+            size: (160, 80),
+            fetched: None,
+        });
+
+        picture
+    }
+
     fn album(count: usize) -> (Album, Vec<Shown>) {
         let mut album = Album::new(true);
 
         let shown = (0..count).map(|nth| {
-            let picture = Picture::new(format!("{nth}.png"), String::new(), String::new());
-            _ = picture.dark.found.set(Found::Picture((160, 80)));
-
-            album.show(&picture, ROOM).expect("a picture")
+            album
+                .show(&picture(&format!("{nth}.png")), ROOM)
+                .expect("a picture")
         });
         let shown = shown.collect();
 
@@ -564,8 +575,7 @@ mod tests {
         sent(&mut album, &all[1..], &[]);
         assert_eq!(album.jobs(&all).len(), 2);
 
-        let other = Picture::new("x.png".to_owned(), String::new(), String::new());
-        let gone = Origin::File(other.dark);
+        let gone = Origin::File(picture("x.png").dark);
         album.keep(all[0].id, &gone, None);
         assert!(!album.is_broken(all[0].id));
     }
@@ -608,8 +618,6 @@ mod tests {
         album.keep(*id, origin, None);
         assert!(album.is_broken(*id));
 
-        let picture = Picture::new("0.png".to_owned(), String::new(), String::new());
-        _ = picture.dark.found.set(Found::Picture((160, 80)));
-        assert_eq!(album.show(&picture, ROOM), None);
+        assert_eq!(album.show(&picture("0.png"), ROOM), None);
     }
 }

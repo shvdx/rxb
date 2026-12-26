@@ -21,11 +21,12 @@ mod rows;
 mod shelf;
 mod table;
 mod view;
+mod web;
 mod workers;
 
 use album::check_picture;
 use page::{Block, Content};
-use picture::Picture;
+use picture::{Address, Picture};
 
 const FILE_SIZE_MAX: u64 = 16 * 1024 * 1024;
 
@@ -84,7 +85,8 @@ fn picture_block(file: &Path) -> Block {
     let name = name.to_string_lossy().into_owned();
 
     let label = format!("[image: {}]", text::printable(&name, 0));
-    let picture = Picture::new(name.clone(), name, label);
+    let file = Address::File(name);
+    let picture = Picture::new(file.clone(), file, label);
 
     Block {
         lead: Vec::new(),

@@ -34,7 +34,7 @@ pub struct Pen {
     renderer: Result<Renderer, String>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Drawing {
     pub svg: String,
     pub size: (u32, u32),

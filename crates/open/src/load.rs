@@ -1,6 +1,6 @@
 use std::{
     fs,
-    io::{self, Cursor},
+    io::{self, BufRead, Cursor, Seek},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
@@ -17,7 +17,8 @@ use crate::{
     diagram::{Drawing, Pen},
     kitty::base64,
     page::{Block, Content},
-    picture::{Found, Source},
+    picture::{Address, Found, Source},
+    web,
 };
 
 const FILE_SIZE_MAX: u64 = 64 * 1024 * 1024;
@@ -30,6 +31,7 @@ const SENT_SIDES: [u32; 4] = [1600, 800, 400, 200];
 pub enum Job {
     Color(usize),
     Measure(usize, Arc<Source>),
+    Fetch(usize, Arc<Source>),
     Draw(usize, Tints),
     Decode(u32, Origin),
 }
@@ -43,6 +45,7 @@ pub enum Origin {
 pub enum Done {
     Colored,
     Measured,
+    Fetched,
     Drawn(Result<Drawing, String>),
     Decoded(Option<Sendable>),
 }
@@ -81,6 +84,10 @@ impl Loader {
                 source.found.get_or_init(|| self.measured(source));
                 Done::Measured
             }
+            Job::Fetch(_, source) => {
+                source.found.get_or_init(|| fetched(source));
+                Done::Fetched
+            }
             Job::Draw(block, tints) => Done::Drawn(self.drawn(*block, *tints)),
             Job::Decode(_, origin) => Done::Decoded(self.sendable(origin).ok()),
         }
@@ -94,8 +101,15 @@ impl Loader {
     }
 
     fn measured(&self, source: &Source) -> Found {
-        match size_of(&self.folder.join(&source.path)) {
-            Ok(size) => Found::Picture(size),
+        let Address::File(name) = &source.address else {
+            return Found::Nothing;
+        };
+
+        match size_of(&self.folder.join(name)) {
+            Ok(size) => Found::Picture {
+                size,
+                fetched: None,
+            },
             Err(_) => Found::Nothing,
         }
     }
@@ -119,7 +133,7 @@ impl Loader {
 
     fn sendable(&self, origin: &Origin) -> io::Result<Sendable> {
         let png = match origin {
-            Origin::File(source) => png_of(&self.folder.join(&source.path))?,
+            Origin::File(source) => self.png_of(source)?,
             Origin::Diagram(drawing) => drawing.png(&self.fonts)?,
         };
 
@@ -132,15 +146,54 @@ impl Loader {
             pixels: pixels_of(&png),
         })
     }
+
+    fn png_of(&self, source: &Source) -> io::Result<Vec<u8>> {
+        if let Some(Found::Picture {
+            fetched: Some(bytes),
+            ..
+        }) = source.found.get()
+        {
+            return png_from(bytes);
+        }
+
+        let Address::File(name) = &source.address else {
+            return Err(io::Error::other("this picture was not fetched"));
+        };
+        let file = self.folder.join(name);
+        check_file(&file)?;
+
+        png_from(&fs::read(file)?)
+    }
 }
 
-struct Opened<D> {
-    decoder: D,
-    format: Option<ImageFormat>,
-    orientation: Orientation,
+fn fetched(source: &Source) -> Found {
+    let Address::Web(address) = &source.address else {
+        return Found::Nothing;
+    };
+
+    let bytes = match web::fetch(address) {
+        Ok(bytes) if web::is_svg(&bytes) => return Found::Nothing,
+        Ok(bytes) => bytes,
+        Err(reason) => return Found::Failed(reason),
+    };
+    let size = opened(ImageReader::new(Cursor::new(&bytes))).and_then(|opened| opened.size());
+
+    match size {
+        Ok(size) => Found::Picture {
+            size,
+            fetched: Some(bytes),
+        },
+        Err(_) => Found::Failed("not a picture this can show".to_owned()),
+    }
 }
 
-fn open(file: &Path) -> io::Result<Opened<impl ImageDecoder + use<>>> {
+pub fn size_of(file: &Path) -> io::Result<(u32, u32)> {
+    check_file(file)?;
+
+    opened(ImageReader::open(file)?)?.size()
+}
+
+fn check_file(file: &Path) -> io::Result<()> {
     let kind = fs::metadata(file)?;
 
     if !kind.is_file() {
@@ -152,8 +205,22 @@ fn open(file: &Path) -> io::Result<Opened<impl ImageDecoder + use<>>> {
         return Err(io::Error::other(format!("larger than {megabytes} MB")));
     }
 
-    let reader = ImageReader::open(file)?.with_guessed_format()?;
+    Ok(())
+}
+
+struct Opened<D> {
+    decoder: D,
+    format: Option<ImageFormat>,
+    orientation: Orientation,
+}
+
+fn opened<'a, R>(reader: ImageReader<R>) -> io::Result<Opened<impl ImageDecoder + 'a>>
+where
+    R: BufRead + Seek + 'a,
+{
+    let reader = reader.with_guessed_format()?;
     let format = reader.format();
+
     let mut decoder = reader.into_decoder().map_err(io::Error::other)?;
     let orientation = decoder.orientation().map_err(io::Error::other)?;
 
@@ -164,45 +231,42 @@ fn open(file: &Path) -> io::Result<Opened<impl ImageDecoder + use<>>> {
     })
 }
 
-pub fn size_of(file: &Path) -> io::Result<(u32, u32)> {
-    let opened = open(file)?;
-    let (width, height) = opened.decoder.dimensions();
+impl<D: ImageDecoder> Opened<D> {
+    fn size(&self) -> io::Result<(u32, u32)> {
+        let (width, height) = self.decoder.dimensions();
 
-    if width == 0 || height == 0 {
-        return Err(io::Error::other("an empty picture"));
+        if width == 0 || height == 0 {
+            return Err(io::Error::other("an empty picture"));
+        }
+
+        let is_turned = matches!(
+            self.orientation,
+            Orientation::Rotate90
+                | Orientation::Rotate270
+                | Orientation::Rotate90FlipH
+                | Orientation::Rotate270FlipH
+        );
+
+        Ok(if is_turned {
+            (height, width)
+        } else {
+            (width, height)
+        })
     }
-
-    let is_turned = matches!(
-        opened.orientation,
-        Orientation::Rotate90
-            | Orientation::Rotate270
-            | Orientation::Rotate90FlipH
-            | Orientation::Rotate270FlipH
-    );
-
-    Ok(if is_turned {
-        (height, width)
-    } else {
-        (width, height)
-    })
 }
 
-fn png_of(file: &Path) -> io::Result<Vec<u8>> {
-    let opened = open(file)?;
+fn png_from(bytes: &[u8]) -> io::Result<Vec<u8>> {
+    let opened = opened(ImageReader::new(Cursor::new(bytes)))?;
     let (width, height) = opened.decoder.dimensions();
 
     let is_png = opened.format == Some(ImageFormat::Png);
-    let is_small = width.max(height) <= PNG_SIDE_MAX;
+    let is_small = width.max(height) <= PNG_SIDE_MAX && bytes.len() <= SENT_SIZE_MAX;
     let is_upright = opened.orientation == Orientation::NoTransforms;
 
     let mut picture = DynamicImage::from_decoder(opened.decoder).map_err(io::Error::other)?;
 
     if is_png && is_small && is_upright {
-        let bytes = fs::read(file)?;
-
-        if bytes.len() <= SENT_SIZE_MAX {
-            return Ok(bytes);
-        }
+        return Ok(bytes.to_vec());
     }
 
     picture.apply_orientation(opened.orientation);
@@ -255,10 +319,15 @@ pub fn measure(blocks: &[Block], folder: &Path) {
                 .iter()
                 .flat_map(|picture| [&picture.dark, &picture.light])
             {
-                let size = size_of(&folder.join(&source.path));
-                _ = source
-                    .found
-                    .set(size.map_or(Found::Nothing, Found::Picture));
+                let Address::File(name) = &source.address else {
+                    continue;
+                };
+
+                let size = size_of(&folder.join(name)).expect("a picture");
+                _ = source.found.set(Found::Picture {
+                    size,
+                    fetched: None,
+                });
             }
         }
     }
@@ -278,7 +347,7 @@ mod tests {
                 .save(&file)
                 .expect("a saved picture");
 
-            let png = png_of(&file).expect("a png");
+            let png = png_from(&fs::read(&file).expect("a picture")).expect("a png");
             let read = image::load_from_memory(&png).expect("a picture");
 
             assert!(png.starts_with(b"\x89PNG"));
