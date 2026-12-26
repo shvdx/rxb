@@ -3,7 +3,7 @@ use ratatui::text::Span;
 use crate::kitty::SIDE_CELLS_MAX;
 
 const PX_PER_COL: u32 = 8;
-const SHRINK_MIN: f64 = 0.75;
+const SHRINK_MIN: f64 = 0.8;
 const CELLS_SHRINK_MIN: f64 = 0.5;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -177,10 +177,10 @@ mod tests {
 
         assert_eq!(ROOM.fit_diagram((2000, 400)), Some((200, 20)));
         assert_eq!(ROOM.fit_diagram((1600, 800)), Some((160, 40)));
-        assert_eq!(ROOM.fit_diagram((1600, 1700)), Some((150, 80)));
+        assert_eq!(ROOM.fit_diagram((1600, 1700)), Some((160, 85)));
 
-        assert_eq!(ROOM.fit_diagram((800, 2000)), Some((75, 94)));
-        assert_eq!(ROOM.fit_diagram((2200, 400)), Some((206, 19)));
+        assert_eq!(ROOM.fit_diagram((800, 2000)), Some((80, 100)));
+        assert_eq!(ROOM.fit_diagram((2200, 400)), Some((220, 20)));
         assert_eq!(ROOM.fit_diagram((4000, 1600)), Some((297, 59)));
 
         assert_eq!(ROOM.fit_diagram((5000, 100)), None);
