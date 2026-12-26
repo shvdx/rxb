@@ -22,6 +22,7 @@ pub struct Tints {
 
     pub is_light: bool,
     pub background: Color,
+    pub raised: Color,
     pub text: Color,
     pub muted: Color,
     pub rule: Color,
@@ -61,6 +62,7 @@ const FALLBACK: Tints = Tints {
 
     is_light: false,
     background: Color::Reset,
+    raised: Color::Reset,
     text: Color::Reset,
     muted: Color::DarkGray,
     rule: Color::DarkGray,
@@ -141,6 +143,7 @@ fn read(reply: &str) -> Option<Tints> {
 
         is_light,
         background: Color::Rgb(bg.0, bg.1, bg.2),
+        raised: mix(bg, fg, 1, 16),
         text: Color::Rgb(fg.0, fg.1, fg.2),
         muted: mix(bg, fg, 3, 5),
         rule: mix(bg, fg, 2, 5),

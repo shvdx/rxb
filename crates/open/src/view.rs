@@ -2,7 +2,7 @@ use std::{
     io::{self, Write},
     mem, panic,
     path::Path,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use ratatui::{
@@ -20,7 +20,7 @@ use ratatui::{
         style::Print,
         terminal::{BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate, size},
     },
-    layout::{Constraint, Margin, Rect},
+    layout::{Constraint, Margin, Position, Rect},
     style::{Color, Style, Stylize},
     text::Line,
     widgets::{Block as Border, BorderType},
@@ -30,6 +30,7 @@ use theme::Events;
 use crate::{
     album::{Album, can_show_pictures},
     find::Find,
+    frame::{COPIED, COPY, draw_frame, is_on_button},
     help::draw_help,
     outline::Outline,
     page::Block,
@@ -39,6 +40,7 @@ use crate::{
 };
 
 const FRAME_EVENTS_MAX: usize = 1000;
+const NOTICE_TIME: Duration = Duration::from_secs(2);
 
 const WHEEL_ROWS: usize = 1;
 const MOUSE_WHEEL: &str = "\x1b[?1000h\x1b[?1006h";
@@ -48,6 +50,17 @@ const TEXT_COLS_MAX: u16 = 100;
 const HINTS_KEPT: usize = 2;
 
 const HINTS: &[&str] = &["j/k", "^d/^u", "gg/G", "/ find", "? help", "q quit"];
+const CODE_HINTS: &[&str] = &["j/k", "^d/^u", "y copy code", "/ find", "? help", "q quit"];
+const HEADING_CODE_HINTS: &[&str] = &[
+    "j/k",
+    "]/[ heading",
+    "y copy code",
+    "t contents",
+    "/ find",
+    "? help",
+    "q quit",
+];
+
 const HEADING_HINTS: &[&str] = &[
     "j/k",
     "]/[ heading",
@@ -69,6 +82,7 @@ const TYPING_HINTS: &[&str] = &["enter keep", "esc cancel"];
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum After {
     Nothing,
+    Copy(usize),
     Quit,
 }
 
@@ -80,12 +94,20 @@ struct View<'a> {
 
     area: Rect,
     pane: Rect,
+    column: Rect,
     first_row: u16,
     pending_g: bool,
 
     find: Find,
     before: Option<Before>,
     help: Option<usize>,
+    notice: Option<Notice>,
+}
+
+struct Notice {
+    line: Line<'static>,
+    copied: Option<usize>,
+    shown_at: Instant,
 }
 
 struct Before {
@@ -154,10 +176,10 @@ fn event_loop(view: &mut View) -> io::Result<()> {
         let Some(event) = next_event(&mut events, view)? else {
             continue;
         };
-        let mut after = view.on_event(event);
+        let mut is_over = view.handle(event);
 
         for _ in 0..FRAME_EVENTS_MAX {
-            if after == After::Quit {
+            if is_over {
                 break;
             }
 
@@ -165,10 +187,10 @@ fn event_loop(view: &mut View) -> io::Result<()> {
             let Some(event) = events.next(wait)? else {
                 break;
             };
-            after = view.on_event(event);
+            is_over = view.handle(event);
         }
 
-        if after == After::Quit {
+        if is_over {
             break;
         }
     }
@@ -191,13 +213,14 @@ fn next_event(events: &mut Events, view: &mut View) -> io::Result<Option<Event>>
     let drawn_in = theme::tints();
 
     while !theme::is_asked_to_end() {
-        let wait = view.sheet.wait();
+        let wait = view.sheet.wait().min(view.notice_time());
 
         if let Some(event) = events.next(wait)? {
             return Ok(Some(event));
         }
 
         let has_news = view.sheet.take_done() || view.sheet.album.is_behind();
+        let has_news = view.drop_old_notice() || has_news;
 
         if has_news || theme::tints() != drawn_in {
             break;
@@ -238,12 +261,14 @@ impl<'a> View<'a> {
 
             area: Rect::default(),
             pane: Rect::default(),
+            column: Rect::default(),
             first_row: 0,
             pending_g: false,
 
             find: Find::default(),
             before: None,
             help: None,
+            notice: None,
         }
     }
 
@@ -283,9 +308,14 @@ impl<'a> View<'a> {
 
     fn draw_text(&self, buffer: &mut Buffer, column: Rect) {
         for (index, area) in self.shown_rows(column) {
-            let line = self.find.painted(index, &self.sheet.rows[index]);
-
+            let row = &self.sheet.rows[index];
+            let line = self.find.painted(index, row);
             buffer.set_line(area.x, area.y, &line, area.width);
+
+            let notice = self.notice.as_ref();
+            let is_copied = notice.is_some_and(|notice| notice.copied == Some(row.block));
+
+            draw_frame(buffer, row, area, if is_copied { COPIED } else { COPY });
         }
     }
 
@@ -330,6 +360,7 @@ impl<'a> View<'a> {
         };
 
         self.pane = inner;
+        self.column = column;
         self.first_row = column.y;
         self.sheet.lay_out(column.width, inner.width, column.height);
 
@@ -376,6 +407,10 @@ impl<'a> View<'a> {
             border = border.title(find);
         }
 
+        if let Some(notice) = &self.notice {
+            return border.title_bottom(notice.line.clone().right_aligned());
+        }
+
         match hint_text(self.hints(), room) {
             Some(text) => border.title_bottom(Line::styled(text, theme::muted()).right_aligned()),
             None => border,
@@ -397,6 +432,10 @@ impl<'a> View<'a> {
             WEB_HINTS
         } else if self.sheet.shown_strip().is_some() {
             STRIP_HINTS
+        } else if self.outline.is_useful() && self.sheet.shown_code().is_some() {
+            HEADING_CODE_HINTS
+        } else if self.sheet.shown_code().is_some() {
+            CODE_HINTS
         } else if self.outline.is_useful() {
             HEADING_HINTS
         } else {
@@ -415,11 +454,54 @@ impl<'a> View<'a> {
         (seen * 100).checked_div(count).unwrap_or(100)
     }
 
+    fn handle(&mut self, event: Event) -> bool {
+        match self.on_event(event) {
+            After::Nothing => {}
+            After::Copy(block) => self.copy(block),
+            After::Quit => return true,
+        }
+
+        false
+    }
+
+    fn copy(&mut self, block: usize) {
+        let code = self.sheet.code_in(block);
+        let count = code.split('\n').count();
+        let what = format!("{count} line{}", if count == 1 { "" } else { "s" });
+
+        let copied = text::copy(code, &what);
+
+        self.notice = Some(Notice {
+            copied: copied.is_ok().then_some(block),
+            line: match copied {
+                Ok(message) => Line::raw(format!(" {message} ")).green(),
+                Err(err) => Line::raw(format!(" can't copy, {err} ")).red(),
+            },
+            shown_at: Instant::now(),
+        });
+    }
+
+    fn notice_time(&self) -> Duration {
+        self.notice.as_ref().map_or(Duration::MAX, |notice| {
+            NOTICE_TIME.saturating_sub(notice.shown_at.elapsed())
+        })
+    }
+
+    fn drop_old_notice(&mut self) -> bool {
+        let is_old = self.notice_time().is_zero();
+
+        if is_old {
+            self.notice = None;
+        }
+
+        is_old
+    }
+
     fn on_event(&mut self, event: Event) -> After {
         match event {
             Event::Paste(text) => self.paste(&text),
             Event::Resize(cols, rows) => self.resized(cols, rows),
-            Event::Mouse(mouse) => self.on_mouse(mouse),
+            Event::Mouse(mouse) => return self.on_mouse(mouse),
             Event::Key(key) if key.kind != KeyEventKind::Release => return self.on_key(key),
             _ => {}
         }
@@ -462,6 +544,9 @@ impl<'a> View<'a> {
             KeyCode::Char(']') => self.go_to_heading(true),
             KeyCode::Char('[') => self.go_to_heading(false),
             KeyCode::Char('t') => self.outline.toggle(),
+            KeyCode::Char('y') => {
+                return self.sheet.shown_code().map_or(After::Nothing, After::Copy);
+            }
             KeyCode::Char('/') => self.start_find(),
             KeyCode::Char('?') => self.help = Some(0),
             KeyCode::Char('i') => self.sheet.has_web = true,
@@ -595,7 +680,7 @@ impl<'a> View<'a> {
         }
     }
 
-    fn on_mouse(&mut self, mouse: MouseEvent) {
+    fn on_mouse(&mut self, mouse: MouseEvent) -> After {
         let is_sideways = mouse.modifiers.contains(KeyModifiers::SHIFT);
         let is_outline = self.help.is_none() && self.outline.is_over(mouse.column, mouse.row);
 
@@ -604,6 +689,11 @@ impl<'a> View<'a> {
                 if let Some(block) = self.outline.block_at(mouse.column, mouse.row) {
                     self.sheet.go_to_block(block);
                 }
+            }
+            MouseEventKind::Down(MouseButton::Left) if self.help.is_none() => {
+                return self
+                    .copy_button_at(mouse)
+                    .map_or(After::Nothing, After::Copy);
             }
             MouseEventKind::ScrollDown if is_outline => self.outline.scroll(true),
             MouseEventKind::ScrollUp if is_outline => self.outline.scroll(false),
@@ -615,6 +705,16 @@ impl<'a> View<'a> {
             MouseEventKind::ScrollUp => self.wheel(false),
             _ => {}
         }
+
+        After::Nothing
+    }
+
+    fn copy_button_at(&self, mouse: MouseEvent) -> Option<usize> {
+        let spot = Position::new(mouse.column, mouse.row);
+
+        self.shown_rows(self.column)
+            .find(|(index, area)| is_on_button(&self.sheet.rows[*index], *area, spot))
+            .map(|(index, _)| self.sheet.rows[index].block)
     }
 
     fn wheel(&mut self, is_down: bool) {
@@ -1017,5 +1117,66 @@ mod tests {
                 .nth(1)
                 .is_some_and(|row| row.contains(" a "))
         );
+    }
+
+    #[test]
+    fn a_code_block_is_copied_by_key_or_click() {
+        let source = format!(
+            "text\n\n```\na\n```\n\n```sh\nls\npwd\n```\n\n{}",
+            "x\n\n".repeat(20)
+        );
+        let mut view = new_view("a.md", blocks(&source));
+        let screen = draw(&mut view, 60, 20);
+        assert!(screen.contains("y copy code"));
+
+        assert_eq!(view.on_key(KeyCode::Char('y').into()), After::Copy(1));
+        assert_eq!(view.sheet.code_in(1), "a");
+
+        let row = screen
+            .lines()
+            .position(|line| line.contains("╭ sh "))
+            .expect("a row");
+        let line: Vec<char> = screen
+            .lines()
+            .nth(row)
+            .expect("a row")
+            .trim_matches('"')
+            .chars()
+            .collect();
+        let column = line
+            .windows(4)
+            .position(|part| part.iter().collect::<String>() == "copy");
+
+        let click = |column: usize| {
+            Event::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: column as u16,
+                row: row as u16,
+                modifiers: KeyModifiers::NONE,
+            })
+        };
+        assert_eq!(
+            view.on_event(click(column.expect("a button"))),
+            After::Copy(2)
+        );
+        assert_eq!(view.on_event(click(10)), After::Nothing);
+        assert_eq!(view.sheet.code_in(2), "ls\npwd");
+
+        view.notice = Some(Notice {
+            line: Line::raw(" copied 2 lines "),
+            copied: Some(2),
+            shown_at: Instant::now(),
+        });
+        let screen = draw(&mut view, 60, 20);
+        assert_eq!(screen.matches(" copied ─╮").count(), 1);
+        assert!(screen.contains(" copied 2 lines ╯"));
+        assert!(!view.drop_old_notice());
+
+        press(&mut view, "/copy");
+        assert!(draw(&mut view, 60, 20).contains("no match"));
+        view.on_key(KeyCode::Esc.into());
+
+        press(&mut view, "G");
+        assert_eq!(view.on_key(KeyCode::Char('y').into()), After::Nothing);
     }
 }

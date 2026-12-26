@@ -9,9 +9,10 @@ use ratatui::{
 use crate::{
     album::Album,
     code,
+    frame::{Edge, Frame},
     inline::MUTED,
     kitty::Cells,
-    page::{Block, Code, Content, DIAGRAM_LANGUAGE, Lead},
+    page::{Block, CODE_INDENT, Code, Content, DIAGRAM_LANGUAGE, Lead},
     picture::Room,
     shelf::{diagram_parts, in_frame, shelf_parts, strip_parts},
 };
@@ -19,6 +20,7 @@ use crate::{
 const BAR: &str = "▎ ";
 const DIAGRAM_COLS_MIN: usize = 20;
 const DIAGRAM_FRAME_ROWS: usize = 2;
+const CODE_COLS_MIN: usize = 10;
 
 #[derive(Debug, Default)]
 pub struct Row {
@@ -29,7 +31,9 @@ pub struct Row {
     pub line: Line<'static>,
     pub pictures: Vec<Cells>,
     pub strip: Option<Strip>,
+
     pub wide: Option<usize>,
+    pub frame: Option<Frame>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,7 +59,9 @@ pub struct Part {
     pub line: Line<'static>,
     pub pictures: Vec<Cells>,
     pub strip: Option<Strip>,
+
     pub wide: Option<usize>,
+    pub frame: Option<Frame>,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -104,8 +110,21 @@ pub fn block_rows(
         ..room
     };
 
+    let has_indent = lead.last() == Some(&Lead::Space(CODE_INDENT));
+    let has_frame = has_indent && cols >= CODE_COLS_MIN;
+
     let parts = match &block.content {
-        Content::Diagram(source) => drawn_parts(source, index, strip_start, room, album),
+        Content::Code(code) => code_parts(code, cols, has_frame),
+        Content::Diagram(source) => {
+            let shown = shown_diagram(source, index, strip_start, room, album);
+
+            shown.unwrap_or_else(|reason| {
+                let mut parts = reason.map_or_else(Vec::new, |reason| wrap(&[reason], cols));
+                parts.extend(plain_code(DIAGRAM_LANGUAGE, source, cols, has_frame));
+
+                parts
+            })
+        }
         content => content_parts(content, strip_start, room, album),
     };
     assert!(!parts.is_empty());
@@ -150,6 +169,10 @@ fn row(block: usize, lead: &[Lead], is_first: bool, part: Part) -> Row {
         pictures: part.pictures.into_iter().map(moved).collect(),
         strip: part.strip,
         wide: part.wide,
+        frame: part.frame.map(|frame| Frame {
+            at: lead_cols - CODE_INDENT,
+            ..frame
+        }),
     }
 }
 
@@ -222,8 +245,6 @@ fn content_parts(
     match content {
         Content::Heading { level, text } => heading(*level, text, cols),
         Content::Paragraph(text) => wrap(text, cols),
-        Content::Code(code) => code_parts(code, cols),
-        Content::Diagram(source) => plain_code(DIAGRAM_LANGUAGE, source, cols),
         Content::Table(table) => match table.lines(cols) {
             Some(lines) => lines.into_iter().map(Part::new_line).collect(),
             None => source_parts(&table.source, cols),
@@ -232,18 +253,19 @@ fn content_parts(
         Content::Strip(pictures) => strip_parts(pictures, strip_start, room, album),
         Content::Rule => vec![rule(cols, theme::rule())],
         Content::Source(source) => source_parts(source, cols),
+        Content::Code(_) | Content::Diagram(_) => unreachable!("these have a frame"),
     }
 }
 
-fn drawn_parts(
+fn shown_diagram(
     source: &str,
     block: usize,
     strip_start: usize,
     room: Room,
     album: &Album,
-) -> Vec<Part> {
+) -> Result<Vec<Part>, Option<Span<'static>>> {
     if !album.is_on || room.cols < DIAGRAM_COLS_MIN {
-        return plain_code(DIAGRAM_LANGUAGE, source, room.cols);
+        return Err(None);
     }
 
     let inner = Room {
@@ -252,21 +274,18 @@ fn drawn_parts(
     };
 
     match album.show_diagram(block, inner) {
-        Some(Ok(shown)) => diagram_parts(shown, strip_start, room),
+        Some(Ok(shown)) => Ok(diagram_parts(shown, strip_start, room)),
         Some(Err(reason)) => {
             let reason = format!("can't draw this diagram, {reason}");
-            let reason = Span::raw(text::printable(&reason, 0).into_owned()).red();
+            let reason = text::printable(&reason, 0).into_owned();
 
-            let mut parts = wrap(&[reason], room.cols);
-            parts.extend(plain_code(DIAGRAM_LANGUAGE, source, room.cols));
-
-            parts
+            Err(Some(Span::raw(reason).red()))
         }
-        None => source
+        None => Ok(source
             .lines()
             .chain([""])
             .map(|_| Part::default())
-            .collect(),
+            .collect()),
     }
 }
 
@@ -301,33 +320,58 @@ fn heading(level: HeadingLevel, text: &[Span<'static>], cols: usize) -> Vec<Part
     parts
 }
 
-fn code_parts(code: &Code, cols: usize) -> Vec<Part> {
+fn code_parts(code: &Code, cols: usize, has_frame: bool) -> Vec<Part> {
     match code.colored.get() {
-        Some(lines) => code_lines(&code.language, lines, cols),
-        None => plain_code(&code.language, &code.source, cols),
+        Some(lines) => code_lines(&code.language, lines, cols, has_frame),
+        None => plain_code(&code.language, &code.source, cols, has_frame),
     }
 }
 
-fn plain_code(language: &str, source: &str, cols: usize) -> Vec<Part> {
-    code_lines(language, &code::painted("", source), cols)
+fn plain_code(language: &str, source: &str, cols: usize, has_frame: bool) -> Vec<Part> {
+    code_lines(language, &code::painted("", source), cols, has_frame)
 }
 
-fn code_lines(language: &str, lines: &[Vec<Span<'static>>], cols: usize) -> Vec<Part> {
-    let mut out = Vec::new();
+fn code_lines(
+    language: &str,
+    lines: &[Vec<Span<'static>>],
+    cols: usize,
+    has_frame: bool,
+) -> Vec<Part> {
+    let text_cols = if has_frame { cols - CODE_INDENT } else { cols };
+    let label = Span::styled(text::clip(language, text_cols).to_owned(), theme::muted());
 
-    if !language.is_empty() {
-        out.extend(wrap(
-            &[Span::styled(language.to_owned(), theme::muted())],
-            cols,
-        ));
-    }
-
-    for line in lines {
+    let code = lines.iter().flat_map(|line| {
         let source: String = line.iter().map(|span| span.content.as_ref()).collect();
-        out.extend(cut(line, &source, &text::breaks(&source, cols)));
+
+        cut(line, &source, &text::breaks(&source, text_cols))
+    });
+
+    if !has_frame {
+        let label = (!language.is_empty()).then(|| Part::new_line(label.into()));
+
+        return label.into_iter().chain(code).collect();
     }
 
-    out
+    let framed = |edge, part| Part {
+        frame: Some(Frame {
+            edge,
+            at: 0,
+            cols: cols + CODE_INDENT,
+        }),
+        ..part
+    };
+
+    let top = if language.is_empty() {
+        Line::default()
+    } else {
+        label.into()
+    };
+    let mut parts = vec![framed(Edge::Top, Part::new_line(top))];
+
+    parts.extend(code.map(|part| framed(Edge::Side, part)));
+    parts.push(framed(Edge::Bottom, Part::default()));
+
+    parts
 }
 
 fn rule(cols: usize, style: Style) -> Part {
@@ -602,8 +646,36 @@ mod tests {
     }
 
     #[test]
+    fn code_has_a_frame_where_there_is_room() {
+        let rows = text_rows(&blocks("> ```sh\n> echo 12345678\n> ```\n\nend"), 16);
+        let found: Vec<(String, Option<Edge>)> = rows
+            .iter()
+            .map(|row| (row.line.to_string(), row.frame.map(|frame| frame.edge)))
+            .collect();
+
+        let expected = [
+            ("▎   sh", Some(Edge::Top)),
+            ("▎   echo 12345", Some(Edge::Side)),
+            ("▎   678", Some(Edge::Side)),
+            ("▎   ", Some(Edge::Bottom)),
+            ("", None),
+            ("end", None),
+        ];
+        let expected = expected.map(|(line, edge)| (line.to_owned(), edge));
+
+        assert_eq!(found, expected);
+
+        let frame = rows[0].frame.expect("a frame");
+        assert_eq!((frame.at, frame.cols), (2, 14));
+        assert_eq!(rows[2].joint, Joint::None);
+
+        let narrow = text_rows(&blocks("```sh\nls\n```"), 11);
+        assert!(narrow.iter().all(|row| row.frame.is_none()));
+    }
+
+    #[test]
     fn diagrams_are_code_where_pictures_are_not_shown() {
-        let expected = ["  mermaid", "  pie", "  \"a\": 1"];
+        let expected = ["  mermaid", "  pie", "  \"a\": 1", "  "];
 
         assert_eq!(shown("```mermaid\npie\n\"a\": 1\n```", 40), expected);
     }
@@ -624,7 +696,7 @@ mod tests {
         let lines: Vec<String> = rows.iter().map(|row| row.line.to_string()).collect();
 
         assert_eq!(lines[0], "  can't draw this diagram, line 2: nothing");
-        assert_eq!(lines[1..], ["  mermaid", "  pie", "   x y"]);
+        assert_eq!(lines[1..], ["  mermaid", "  pie", "   x y", "  "]);
     }
 
     #[test]
