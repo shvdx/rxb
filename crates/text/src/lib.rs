@@ -1,7 +1,9 @@
+mod clipboard;
 mod find;
 mod syntax;
 mod text;
 
+pub use clipboard::{base64, copy};
 pub use find::matches;
 pub use syntax::{COMMENT, Painter, Syntax};
 pub use text::{

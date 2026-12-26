@@ -10,12 +10,12 @@ use image::{
     metadata::Orientation,
 };
 use resvg::usvg::FontdbResolver;
+use text::base64;
 use theme::Tints;
 
 use crate::{
     code,
     diagram::{Drawing, Pen},
-    kitty::base64,
     page::{Block, Content},
     picture::{Address, Found, Source},
     shrink::shrunk,

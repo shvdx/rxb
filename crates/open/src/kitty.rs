@@ -15,7 +15,6 @@ pub const SIDE_CELLS_MAX: usize = 297;
 
 const PLACEHOLDER: char = '\u{10eeee}';
 const CHUNK_SIZE: usize = 4096;
-const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 const POSITIONS: [(u32, u32); 86] = [
     (0x0305, 0x0305),
@@ -240,26 +239,10 @@ pub fn delete_command(id: u32) -> String {
     format!("\x1b_Ga=d,d=I,i={id},q=2\x1b\\")
 }
 
-pub fn base64(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-
-    for group in bytes.chunks(3) {
-        let byte = |index: usize| u32::from(group.get(index).copied().unwrap_or(0));
-        let bits = byte(0) << 16 | byte(1) << 8 | byte(2);
-
-        for index in 0..4 {
-            let letter = BASE64[(bits >> (18 - 6 * index) & 63) as usize];
-            let is_used = index <= group.len();
-
-            out.push(if is_used { char::from(letter) } else { '=' });
-        }
-    }
-
-    out
-}
-
 #[cfg(test)]
 mod tests {
+    use text::base64;
+
     use super::*;
 
     fn cells(id: u32, at: usize) -> Cells {
@@ -311,9 +294,6 @@ mod tests {
 
     #[test]
     fn pictures_are_sent_in_parts() {
-        assert_eq!(base64(b"any carnal pleas"), "YW55IGNhcm5hbCBwbGVhcw==");
-        assert_eq!(base64(b"abc"), "YWJj");
-
         let mut upload = Upload::new(7, base64(&[0; 6145]));
         let mut out = Vec::new();
 

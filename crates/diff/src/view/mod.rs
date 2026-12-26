@@ -46,7 +46,8 @@ use ratatui::{
     widgets::{Block, BorderType, Borders},
 };
 use text::{
-    RETURN_MARK, breaks, clip, code_cols, line_cols, printable, symbol_cols, text_cols, word_wrap,
+    RETURN_MARK, breaks, clip, code_cols, copy, line_cols, printable, symbol_cols, text_cols,
+    word_wrap,
 };
 use theme::Events;
 use unicode_segmentation::UnicodeSegmentation;
