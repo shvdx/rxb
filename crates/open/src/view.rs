@@ -13,7 +13,8 @@ use ratatui::{
         cursor::MoveTo,
         event::{
             DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-            Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind,
+            Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
+            MouseEventKind,
         },
         execute,
         style::Print,
@@ -30,6 +31,7 @@ use crate::{
     album::{Album, can_show_pictures},
     find::Find,
     help::draw_help,
+    outline::Outline,
     page::Block,
     rows::Row,
     sheet::{FRAME, REFRESH, Sheet},
@@ -46,6 +48,15 @@ const TEXT_COLS_MAX: u16 = 100;
 const HINTS_KEPT: usize = 2;
 
 const HINTS: &[&str] = &["j/k", "^d/^u", "gg/G", "/ find", "? help", "q quit"];
+const HEADING_HINTS: &[&str] = &[
+    "j/k",
+    "]/[ heading",
+    "t contents",
+    "/ find",
+    "? help",
+    "q quit",
+];
+
 const STRIP_HINTS: &[&str] = &["j/k", "h/l sideways", "/ find", "? help", "q quit"];
 const PICTURE_HINTS: &[&str] = &["? help", "q quit"];
 const WEB_HINTS: &[&str] = &["j/k", "i load pictures", "/ find", "? help", "q quit"];
@@ -65,8 +76,10 @@ struct View<'a> {
     name: &'a str,
     is_alone: bool,
     sheet: Sheet,
+    outline: Outline,
 
     area: Rect,
+    pane: Rect,
     first_row: u16,
     pending_g: bool,
 
@@ -82,7 +95,8 @@ struct Before {
 
 pub fn run(name: &str, blocks: Vec<Block>, folder: &Path, is_alone: bool) -> io::Result<()> {
     let album = Album::new(can_show_pictures());
-    let mut view = View::new(name, Sheet::new(blocks, folder, album), is_alone);
+    let outline = Outline::new(&blocks);
+    let mut view = View::new(name, Sheet::new(blocks, folder, album), outline, is_alone);
 
     theme::watch_end();
     ratatui::try_init()?;
@@ -215,13 +229,15 @@ fn draw(terminal: &mut DefaultTerminal, view: &mut View) -> io::Result<()> {
 }
 
 impl<'a> View<'a> {
-    fn new(name: &'a str, sheet: Sheet, is_alone: bool) -> View<'a> {
+    fn new(name: &'a str, sheet: Sheet, outline: Outline, is_alone: bool) -> View<'a> {
         View {
             name,
             is_alone,
             sheet,
+            outline,
 
             area: Rect::default(),
+            pane: Rect::default(),
             first_row: 0,
             pending_g: false,
 
@@ -254,6 +270,7 @@ impl<'a> View<'a> {
             frame.render_widget(note, column);
         }
 
+        self.outline.draw(frame.buffer_mut());
         self.draw_text(frame.buffer_mut(), column);
 
         let covered = match &mut self.help {
@@ -265,7 +282,7 @@ impl<'a> View<'a> {
     }
 
     fn draw_text(&self, buffer: &mut Buffer, column: Rect) {
-        for (index, area) in self.shown_rows(buffer.area, column) {
+        for (index, area) in self.shown_rows(column) {
             let line = self.find.painted(index, &self.sheet.rows[index]);
 
             buffer.set_line(area.x, area.y, &line, area.width);
@@ -273,7 +290,7 @@ impl<'a> View<'a> {
     }
 
     fn draw_pictures(&self, buffer: &mut Buffer, column: Rect, covered: Rect) {
-        for (index, area) in self.shown_rows(buffer.area, column) {
+        for (index, area) in self.shown_rows(column) {
             let pictures = self.sheet.rows[index].pictures.iter();
 
             for cells in pictures.filter(|cells| self.sheet.album.is_ready(cells.shown)) {
@@ -282,8 +299,8 @@ impl<'a> View<'a> {
         }
     }
 
-    fn shown_rows(&self, area: Rect, column: Rect) -> impl Iterator<Item = (usize, Rect)> {
-        let pane = area.inner(PANE_MARGIN);
+    fn shown_rows(&self, column: Rect) -> impl Iterator<Item = (usize, Rect)> {
+        let pane = self.pane;
         let shown = self.sheet.rows.iter().enumerate().skip(self.sheet.top);
 
         shown.zip(column.rows()).map(move |((index, row), line)| {
@@ -305,19 +322,22 @@ impl<'a> View<'a> {
     }
 
     fn lay_out(&mut self, area: Rect) -> Rect {
-        let inner = area.inner(PANE_MARGIN);
+        let inner = self.outline.split(area.inner(PANE_MARGIN));
         let column = if self.is_alone {
             inner
         } else {
             inner.centered_horizontally(Constraint::Max(TEXT_COLS_MAX))
         };
 
+        self.pane = inner;
         self.first_row = column.y;
         self.sheet.lay_out(column.width, inner.width, column.height);
 
         if mem::take(&mut self.sheet.has_new_rows) {
             self.find.search(&self.sheet.rows);
         }
+
+        self.outline.follow(self.sheet.current_block());
 
         if self.is_alone {
             return self.around_picture(column);
@@ -377,6 +397,8 @@ impl<'a> View<'a> {
             WEB_HINTS
         } else if self.sheet.shown_strip().is_some() {
             STRIP_HINTS
+        } else if self.outline.is_useful() {
+            HEADING_HINTS
         } else {
             HINTS
         }
@@ -437,6 +459,9 @@ impl<'a> View<'a> {
             KeyCode::Char('G') | KeyCode::End => self.sheet.scroll_to(self.sheet.last_top()),
             KeyCode::Char('l') | KeyCode::Right => self.sheet.step_strip(true),
             KeyCode::Char('h') | KeyCode::Left => self.sheet.step_strip(false),
+            KeyCode::Char(']') => self.go_to_heading(true),
+            KeyCode::Char('[') => self.go_to_heading(false),
+            KeyCode::Char('t') => self.outline.toggle(),
             KeyCode::Char('/') => self.start_find(),
             KeyCode::Char('?') => self.help = Some(0),
             KeyCode::Char('i') => self.sheet.has_web = true,
@@ -455,6 +480,26 @@ impl<'a> View<'a> {
         }
 
         After::Nothing
+    }
+
+    fn go_to_heading(&mut self, is_next: bool) {
+        self.outline.follow(self.sheet.current_block());
+
+        let started = self
+            .outline
+            .current()
+            .filter(|&block| self.sheet.is_past_start_of(block));
+
+        let target = if is_next {
+            self.outline.next()
+        } else {
+            started.or_else(|| self.outline.previous())
+        };
+
+        if let Some(block) = target {
+            self.sheet.go_to_block(block);
+            self.outline.follow(block);
+        }
     }
 
     fn help_key(&mut self, key: KeyEvent, top: usize) -> After {
@@ -552,8 +597,16 @@ impl<'a> View<'a> {
 
     fn on_mouse(&mut self, mouse: MouseEvent) {
         let is_sideways = mouse.modifiers.contains(KeyModifiers::SHIFT);
+        let is_outline = self.help.is_none() && self.outline.is_over(mouse.column, mouse.row);
 
         match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) if is_outline => {
+                if let Some(block) = self.outline.block_at(mouse.column, mouse.row) {
+                    self.sheet.go_to_block(block);
+                }
+            }
+            MouseEventKind::ScrollDown if is_outline => self.outline.scroll(true),
+            MouseEventKind::ScrollUp if is_outline => self.outline.scroll(false),
             MouseEventKind::ScrollRight => self.swipe(mouse.row, true),
             MouseEventKind::ScrollLeft => self.swipe(mouse.row, false),
             MouseEventKind::ScrollDown if is_sideways => self.swipe(mouse.row, true),
@@ -599,12 +652,15 @@ mod tests {
     use super::*;
     use crate::markdown::blocks;
 
+    fn view_of(name: &str, sheet: Sheet, is_alone: bool) -> View<'_> {
+        View::new(name, sheet, Outline::new(&[]), is_alone)
+    }
+
     fn new_view(name: &str, blocks: Vec<Block>) -> View<'_> {
-        View::new(
-            name,
-            Sheet::new(blocks, "".as_ref(), Album::new(false)),
-            false,
-        )
+        let outline = Outline::new(&blocks);
+        let sheet = Sheet::new(blocks, "".as_ref(), Album::new(false));
+
+        View::new(name, sheet, outline, false)
     }
 
     fn draw(view: &mut View, cols: u16, rows: u16) -> String {
@@ -657,7 +713,7 @@ mod tests {
     #[test]
     fn a_picture_is_in_the_middle_of_the_pane() {
         let blocks = blocks("![](a.png)");
-        let mut view = View::new(
+        let mut view = view_of(
             "a.png",
             Sheet::new(blocks, "".as_ref(), Album::new(false)),
             true,
@@ -680,7 +736,7 @@ mod tests {
         let source = format!("```mermaid\nflowchart LR\n{}\n```", steps.join("\n"));
 
         let blocks = blocks(&source);
-        let mut view = View::new(
+        let mut view = view_of(
             "a.mmd",
             Sheet::new(blocks, "".as_ref(), Album::new(true)),
             true,
@@ -701,7 +757,7 @@ mod tests {
         let blocks = blocks(
             "text\n\n```mermaid\nflowchart LR\nA --> B --> C --> D --> E --> F --> G --> H\n```",
         );
-        let mut view = View::new(
+        let mut view = view_of(
             "a.md",
             Sheet::new(blocks, "".as_ref(), Album::new(true)),
             false,
@@ -741,7 +797,7 @@ mod tests {
         let text = format!("top\n\n{head}|\n{line}|\n{row}|\n\n{}", "end\n\n".repeat(9));
 
         let blocks = blocks(&text);
-        let mut view = View::new(
+        let mut view = view_of(
             "a.md",
             Sheet::new(blocks, folder.path(), Album::new(true)),
             false,
@@ -834,7 +890,7 @@ mod tests {
         assert!(screen.contains("next / previous match"));
 
         draw(&mut view, 60, 8);
-        press(&mut view, "jjjjjjjjjjjjjjjj");
+        press(&mut view, &"j".repeat(40));
         assert!(draw(&mut view, 60, 8).contains("quit"));
 
         press(&mut view, "q");
@@ -899,7 +955,7 @@ mod tests {
     fn web_pictures_have_a_hint_until_they_are_wanted() {
         let source = "![](https://a.b/c.png)";
         let on = Sheet::new(blocks(source), "".as_ref(), Album::new(true));
-        let mut view = View::new("a.md", on, false);
+        let mut view = view_of("a.md", on, false);
 
         assert!(draw(&mut view, 80, 20).contains("i load pictures"));
         press(&mut view, "i");
@@ -907,5 +963,59 @@ mod tests {
 
         let mut off = new_view("a.md", blocks(source));
         assert!(!draw(&mut off, 80, 20).contains("i load pictures"));
+    }
+
+    #[test]
+    fn brackets_go_from_heading_to_heading() {
+        let part = |name: &str| format!("# {name}\n\n{}", "text\n\n".repeat(12));
+        let source = format!("start\n\n{}{}{}# d\n\nend", part("a"), part("b"), part("c"));
+        let mut view = new_view("a.md", blocks(&source));
+
+        let marked = |view: &mut View| -> Option<String> {
+            let screen = draw(view, 160, 12);
+            let row = screen.lines().find(|line| line.contains('▌'))?;
+
+            row.split('▌')
+                .nth(1)?
+                .split_whitespace()
+                .next()
+                .map(str::to_owned)
+        };
+
+        assert_eq!(marked(&mut view), None);
+        for name in ["a", "b", "c", "d", "d"] {
+            press(&mut view, "]");
+            assert_eq!(marked(&mut view).as_deref(), Some(name));
+        }
+
+        press(&mut view, "[");
+        assert_eq!(marked(&mut view).as_deref(), Some("c"));
+        press(&mut view, "jjj[");
+        assert_eq!(marked(&mut view).as_deref(), Some("c"));
+        press(&mut view, "[");
+        assert_eq!(marked(&mut view).as_deref(), Some("b"));
+
+        let click = |row| {
+            Event::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: 5,
+                row,
+                modifiers: KeyModifiers::NONE,
+            })
+        };
+        view.on_event(click(4));
+        assert_eq!(marked(&mut view).as_deref(), Some("d"));
+        view.on_event(click(9));
+        assert_eq!(marked(&mut view).as_deref(), Some("d"));
+
+        press(&mut view, "t");
+        assert_eq!(marked(&mut view), None);
+        press(&mut view, "gg]");
+        assert!(
+            draw(&mut view, 160, 12)
+                .lines()
+                .nth(1)
+                .is_some_and(|row| row.contains(" a "))
+        );
     }
 }

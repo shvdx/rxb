@@ -49,6 +49,7 @@ pub struct Sheet {
     pub top: usize,
     pub height: usize,
     place: Place,
+    picked: Option<usize>,
 }
 
 impl Sheet {
@@ -77,6 +78,7 @@ impl Sheet {
             top: 0,
             height: 0,
             place: Place::default(),
+            picked: None,
         }
     }
 
@@ -347,6 +349,24 @@ impl Sheet {
     pub fn scroll_to(&mut self, top: usize) {
         self.top = top.min(self.last_top());
         self.place = Place::at(self.top, &self.rows);
+        self.picked = None;
+    }
+
+    pub fn go_to_block(&mut self, block: usize) {
+        self.rebuild_stale();
+        self.scroll_to(rows_of(&self.rows, block).start);
+
+        self.picked = Some(block);
+    }
+
+    pub fn current_block(&self) -> usize {
+        let top = self.rows.get(self.top).map_or(0, |row| row.block);
+
+        self.picked.unwrap_or(top)
+    }
+
+    pub fn is_past_start_of(&self, block: usize) -> bool {
+        self.picked != Some(block) && self.top > rows_of(&self.rows, block).start
     }
 
     pub fn shown_strip(&self) -> Option<(usize, Strip)> {

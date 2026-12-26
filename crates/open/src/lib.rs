@@ -15,6 +15,7 @@ mod inline;
 mod kitty;
 mod load;
 mod markdown;
+mod outline;
 mod page;
 mod picture;
 mod rows;
