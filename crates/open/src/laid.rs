@@ -72,14 +72,12 @@ impl Laid<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use crate::{
         album::Album,
         load::measure,
         markdown::blocks,
         picture::Room,
-        rows::{Row, rows},
+        rows::{Row, all_rows},
     };
 
     fn shown(source: &str, cols: usize) -> Vec<Row> {
@@ -101,7 +99,7 @@ mod tests {
             cell_ratio: 0.5,
         };
 
-        rows(&blocks, room, &mut Album::new(true), &HashMap::new())
+        all_rows(&blocks, room, &mut Album::new(true))
     }
 
     fn lines(rows: &[Row]) -> Vec<String> {

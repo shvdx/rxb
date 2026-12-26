@@ -34,7 +34,7 @@ const KEYS: [(&str, &[(&str, &str)]); 4] = [
         "mouse",
         &[
             ("wheel", "scroll; sideways moves pictures and diagrams"),
-            ("click", "go to a heading, or copy a code block"),
+            ("click", "go to a heading, open a section, copy code"),
             ("shift drag", "select text"),
         ],
     ),

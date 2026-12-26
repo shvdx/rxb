@@ -16,7 +16,9 @@ pub const CODE_INDENT: usize = 2;
 pub const CODE_COLORED_MAX: usize = 256 * 1024;
 pub const LEADS_MAX: usize = 32;
 const HTML_OPEN_MAX: usize = 256;
+
 const BULLET: &str = "• ";
+const NO_SUMMARY: &str = "Details";
 
 #[derive(Debug, PartialEq)]
 pub struct Block {
@@ -34,8 +36,16 @@ pub enum Lead {
 
 #[derive(Debug, PartialEq)]
 pub enum Content {
-    Heading { level: HeadingLevel, text: Text },
+    Heading {
+        level: HeadingLevel,
+        text: Text,
+    },
     Paragraph(Text),
+    Summary {
+        text: Text,
+        end: usize,
+        is_open: bool,
+    },
     Code(Code),
     Diagram(String),
     Table(Table),
@@ -48,7 +58,9 @@ pub enum Content {
 impl Content {
     pub fn pictures(&self) -> Vec<&Picture> {
         match self {
-            Content::Heading { text, .. } | Content::Paragraph(text) => pictures_in(text).collect(),
+            Content::Heading { text, .. }
+            | Content::Paragraph(text)
+            | Content::Summary { text, .. } => pictures_in(text).collect(),
             Content::Table(table) => table.rows.iter().flatten().flat_map(pictures_in).collect(),
             Content::Pictures(pictures) | Content::Strip(pictures) => pictures.iter().collect(),
             _ => Vec::new(),
@@ -71,8 +83,11 @@ pub struct Code {
 pub struct Page {
     blocks: Vec<Block>,
     lead: Vec<Lead>,
+
     lists: Vec<List>,
+    details: Vec<usize>,
     open: Vec<Open>,
+
     code_size: usize,
 }
 
@@ -81,6 +96,7 @@ pub enum Element {
     List,
     Item,
     Quote,
+    Details,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -253,6 +269,45 @@ impl Page {
         self.add_tight(vec![label.bold()]);
     }
 
+    pub fn start_details(&mut self, is_open: bool) {
+        if !self.opens(Element::Details, Origin::Html) {
+            return;
+        }
+
+        self.details.push(self.blocks.len());
+        self.add(Content::Summary {
+            text: vec![NO_SUMMARY.bold()].into(),
+            end: usize::MAX,
+            is_open,
+        });
+    }
+
+    pub fn add_summary(&mut self, summary: Text) {
+        if summary.spans.is_empty() {
+            return;
+        }
+
+        let started = self.details.last() == self.blocks.len().checked_sub(1).as_ref();
+
+        match self.blocks.last_mut().map(|block| &mut block.content) {
+            Some(Content::Summary { text, .. }) if started => *text = summary,
+            _ => self.add(Content::Paragraph(summary)),
+        }
+    }
+
+    fn end_details(&mut self) {
+        let blocks_end = self.blocks.len();
+        let summary = self.details.pop().map(|summary| &mut self.blocks[summary]);
+
+        if let Some(Block {
+            content: Content::Summary { end, .. },
+            ..
+        }) = summary
+        {
+            *end = blocks_end;
+        }
+    }
+
     pub fn end(&mut self, element: Element, origin: Origin) {
         let ended = self
             .open
@@ -297,6 +352,7 @@ impl Page {
         match self.open.pop().map(|open| open.element) {
             Some(Element::List) => self.end_list(),
             Some(Element::Item | Element::Quote) => self.leave(),
+            Some(Element::Details) => self.end_details(),
             None => {}
         }
     }

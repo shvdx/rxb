@@ -1,3 +1,5 @@
+use std::mem;
+
 use pulldown_cmark::{Alignment, HeadingLevel};
 
 use crate::{
@@ -18,6 +20,7 @@ struct Reader<'a> {
 
     heading: Option<HeadingLevel>,
     code: Option<String>,
+    is_in_summary: bool,
 }
 
 pub fn add_html(page: &mut Page, html: &str) {
@@ -30,6 +33,7 @@ pub fn add_html(page: &mut Page, html: &str) {
 
         heading: None,
         code: None,
+        is_in_summary: false,
     };
 
     while let Some((token, after)) = rest.split_first() {
@@ -64,12 +68,23 @@ impl Reader<'_> {
     fn open(&mut self, tag: &Tag, token: &Token) {
         let name = tag.name.as_str();
         let level = heading_level(name);
+        let is_block = has(BLOCK_TAGS, name) || has(NESTED_TAGS, name);
 
-        if has(BLOCK_TAGS, name) || has(NESTED_TAGS, name) {
+        if is_block && self.is_in_summary && name != "details" {
+            self.inline.html_text(" ");
+            return;
+        }
+
+        if is_block {
             self.end_text();
         }
 
         match name {
+            "details" => self.page.start_details(tag.attribute("open").is_some()),
+            "summary" => {
+                self.is_in_summary = true;
+                self.inline.token(token);
+            }
             _ if level.is_some() => self.heading = level,
             "hr" => self.page.add(Content::Rule),
             "ul" => self.page.start_list(None, Origin::Html),
@@ -102,9 +117,15 @@ impl Reader<'_> {
             return;
         }
 
+        if self.is_in_summary && name != "details" {
+            self.inline.html_text(" ");
+            return;
+        }
+
         self.end_text();
 
         match name {
+            "details" => self.page.end(Element::Details, Origin::Html),
             "ul" | "ol" => self.page.end(Element::List, Origin::Html),
             "li" => self.page.end(Element::Item, Origin::Html),
             "blockquote" => self.page.end(Element::Quote, Origin::Html),
@@ -139,6 +160,11 @@ impl Reader<'_> {
     }
 
     fn end_text(&mut self) {
+        if mem::take(&mut self.is_in_summary) {
+            self.page.add_summary(self.inline.take_text());
+            return;
+        }
+
         let parts = self.inline.take_parts();
         let is_tight = self.heading.is_none() && self.page.is_in_html_item();
 
@@ -295,10 +321,42 @@ mod tests {
 
     #[test]
     fn markdown_goes_on_inside_of_html() {
-        let source = "<details>\n<summary>More\n</summary>\n\n- a\n\n<blockquote>\n\n**b**\n\n\
-                      </blockquote>\n</details>\n\nend";
+        let source = "<div>\n\n- a\n\n<blockquote>\n\n**b**\n\n</blockquote>\n</div>\n\nend";
 
-        assert_eq!(shown(source, 9), ["More", "", "• a", "", "▎ b", "", "end"]);
+        assert_eq!(shown(source, 9), ["• a", "", "▎ b", "", "end"]);
+    }
+
+    #[test]
+    fn a_section_is_closed_unless_its_author_opened_it() {
+        let section =
+            |tag: &str| format!("{tag}<summary>More\n</summary>\n\n- a\n\n</details>\n\nb");
+
+        assert_eq!(shown(&section("<details>"), 9), ["▸ More", "", "b"]);
+        assert_eq!(
+            shown(&section("<details open>"), 9),
+            ["▾ More", "", "• a", "", "b"]
+        );
+
+        let quoted = "> <details><summary>a</summary>\n>\n> b\n> </details>\n\nc";
+        assert_eq!(shown(quoted, 9), ["▎ ▸ a", "", "c"]);
+
+        let last = "- <details><summary>one two three</summary>x</details>";
+        assert_eq!(shown(last, 11), ["• ▸ one two", "    three"]);
+    }
+
+    #[test]
+    fn odd_sections_lose_nothing() {
+        let expected = ["▾ Details", "", "a", "", "b"];
+        assert_eq!(shown("<details open>a</details>\n\nb", 20), expected);
+        assert_eq!(shown("- <details open>a\n\nb", 20)[4], "b");
+
+        let heading = "<details><summary>\n<h3>a</h3><p>b</p>\n</summary>c</details>";
+        assert_eq!(shown(heading, 20), ["▸ a b"]);
+
+        let inner = "<details open><summary>a<details open><summary>b</summary>c";
+        assert_eq!(shown(inner, 20), ["▾ a", "", "▾ b", "", "c"]);
+
+        assert_eq!(shown("<summary>a</summary>b</details>", 20), ["a", "", "b"]);
     }
 
     #[test]

@@ -220,6 +220,13 @@ impl Inline {
         text_of(&self.items)
     }
 
+    pub fn take_text(&mut self) -> Text {
+        let text = self.text();
+        self.items.clear();
+
+        text
+    }
+
     pub fn take_parts(&mut self) -> Vec<Part> {
         let parts = self.parts();
         self.items.clear();

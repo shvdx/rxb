@@ -5,7 +5,10 @@ use ratatui::{
     text::{Line, Span},
 };
 
-use crate::page::{Block, Content};
+use crate::{
+    folds::Folds,
+    page::{Block, Content},
+};
 
 const WIDE_COLS_MIN: u16 = 140;
 const PANE_COLS_MIN: u16 = 50;
@@ -77,11 +80,13 @@ impl Outline {
         }
     }
 
-    pub fn follow(&mut self, block: usize) {
+    pub fn follow(&mut self, block: usize, folds: &Folds) {
         let above = self
             .headings
             .partition_point(|heading| heading.block <= block);
-        let current = above.checked_sub(1);
+        let current = (0..above)
+            .rev()
+            .find(|&nth| !folds.is_hidden(self.headings[nth].block));
 
         if current != self.current {
             self.current = current;
@@ -300,11 +305,11 @@ mod tests {
         let mut outline = outline(&format!("start\n\n{}", source.join("\n\n")));
         outline.split(PANE);
 
-        outline.follow(0);
+        outline.follow(0, &Folds::default());
         assert_eq!((outline.current(), outline.previous()), (None, None));
         assert_eq!(outline.next(), Some(1));
 
-        outline.follow(12);
+        outline.follow(12, &Folds::default());
         assert_eq!(outline.current(), Some(11));
         assert_eq!((outline.previous(), outline.next()), (Some(9), Some(13)));
         assert_eq!(drawn(&mut outline), ["  h2", "  h3", "  h4", "▌ h5"]);
@@ -312,13 +317,13 @@ mod tests {
         assert_eq!(outline.block_at(50, 2), None);
 
         outline.scroll(true);
-        outline.follow(11);
+        outline.follow(11, &Folds::default());
         assert_eq!(drawn(&mut outline)[3], "  h6");
 
         (0..99).for_each(|_| outline.scroll(true));
         assert_eq!(drawn(&mut outline)[3], "  h8");
 
-        outline.follow(99);
+        outline.follow(99, &Folds::default());
         assert_eq!(outline.next(), None);
     }
 

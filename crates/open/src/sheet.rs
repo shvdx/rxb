@@ -14,6 +14,7 @@ use theme::Tints;
 use crate::{
     album::{Album, Wanted},
     code,
+    folds::Folds,
     load::{Done, Job, Loader},
     page::{Block, Content},
     picture::{Address, Found, Room, Source},
@@ -33,6 +34,7 @@ pub struct Sheet {
     blocks: Arc<Vec<Block>>,
     pub album: Album,
     strips: HashMap<usize, usize>,
+    pub folds: Folds,
 
     workers: Workers<Job, Done>,
     fetchers: Workers<Job, Done>,
@@ -53,6 +55,7 @@ pub struct Sheet {
 
 impl Sheet {
     pub fn new(blocks: Vec<Block>, folder: &Path, album: Album) -> Sheet {
+        let folds = Folds::new(&blocks);
         let blocks = Arc::new(blocks);
         let loader = Arc::new(Loader::new(Arc::clone(&blocks), folder));
         let fetcher = Arc::clone(&loader);
@@ -61,6 +64,7 @@ impl Sheet {
             blocks,
             album,
             strips: HashMap::new(),
+            folds,
 
             workers: Workers::new(move |job| loader.run(job)),
             fetchers: Workers::new(move |job| fetcher.run(job)),
@@ -116,10 +120,21 @@ impl Sheet {
             .collect();
         self.stale.clear();
 
-        self.rows = rows(&self.blocks, room, &mut self.album, &self.strips);
+        self.rows = self.lay_out_blocks(0..self.blocks.len(), room);
         self.rows_for = Some((room, tints));
         self.top = self.place.top(&self.rows).min(self.last_top());
         self.has_new_rows = true;
+    }
+
+    fn lay_out_blocks(&mut self, blocks: Range<usize>, room: Room) -> Vec<Row> {
+        rows(
+            &self.blocks,
+            blocks,
+            room,
+            &mut self.album,
+            &self.strips,
+            &self.folds,
+        )
     }
 
     fn rebuild_stale(&mut self) {
@@ -134,10 +149,13 @@ impl Sheet {
         let is_at_end = self.top > 0 && self.top == self.last_top();
 
         for block in mem::take(&mut self.stale) {
-            let start = self.strips.get(&block).copied().unwrap_or(0);
-            let fresh = block_rows(&self.blocks, block, room, &mut self.album, start);
+            if !self.folds.is_hidden(block) {
+                let start = self.strips.get(&block).copied().unwrap_or(0);
+                let folds = &self.folds;
+                let fresh = block_rows(&self.blocks, block, room, &mut self.album, start, folds);
 
-            self.rows.splice(rows_of(&self.rows, block), fresh);
+                self.rows.splice(rows_of(&self.rows, block), fresh);
+            }
 
             if self.block_jobs(block).is_empty() {
                 self.unfinished.remove(&block);
@@ -354,13 +372,74 @@ impl Sheet {
         self.scroll_to(self.top.saturating_sub(count));
     }
 
+    pub fn place(&self) -> Place {
+        Place::at(self.top, &self.rows)
+    }
+
+    pub fn return_to(&mut self, place: Place) {
+        self.scroll_to(place.top(&self.rows));
+    }
+
+    pub fn summary_at(&self, row: usize) -> Option<usize> {
+        let row = self.rows.get(row).filter(|row| !row.content().is_empty())?;
+        let is_summary = matches!(self.blocks[row.block].content, Content::Summary { .. });
+
+        is_summary.then_some(row.block)
+    }
+
     pub fn scroll_to(&mut self, top: usize) {
         self.top = top.min(self.last_top());
         self.place = Place::at(self.top, &self.rows);
         self.picked = None;
     }
 
+    pub fn toggle(&mut self, summary: usize) {
+        self.rebuild_stale();
+
+        let changed = self.folds.toggle(summary);
+        let (Some(changed), Some((room, _))) = (changed, self.rows_for) else {
+            return;
+        };
+
+        let start = rows_of(&self.rows, changed.start).start;
+        let end = rows_of(&self.rows, changed.end).start;
+        let fresh = self.lay_out_blocks(changed, room);
+
+        self.rows.splice(start..end, fresh);
+        self.has_new_rows = true;
+    }
+
+    pub fn use_folds(&mut self, folds: Folds) {
+        if self.folds == folds {
+            return;
+        }
+
+        self.folds = folds;
+
+        if let Some((room, tints)) = self.rows_for {
+            self.build_rows(room, tints);
+        }
+    }
+
+    pub fn open_for(&mut self, folds: &Folds, wanted: impl Fn(&[Row]) -> Vec<usize>) {
+        let mut opened = folds.clone();
+
+        if folds.has_closed() {
+            self.use_folds(folds.all_open());
+
+            for block in wanted(&self.rows) {
+                opened.open_around(block);
+            }
+        }
+
+        self.use_folds(opened);
+    }
+
     pub fn go_to_block(&mut self, block: usize) {
+        let mut folds = self.folds.clone();
+        folds.open_around(block);
+        self.use_folds(folds);
+
         self.rebuild_stale();
         self.scroll_to(rows_of(&self.rows, block).start);
 

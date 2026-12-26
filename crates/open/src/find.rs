@@ -44,6 +44,14 @@ impl Find {
         self.current = self.current.min(self.count().saturating_sub(1));
     }
 
+    pub fn blocks(&self, rows: &[Row]) -> Vec<usize> {
+        let marks = marks(rows, &self.query);
+        let mut blocks: Vec<usize> = marks.iter().map(|mark| rows[mark.row].block).collect();
+        blocks.dedup();
+
+        blocks
+    }
+
     fn count(&self) -> usize {
         self.marks.last().map_or(0, |mark| mark.hit + 1)
     }

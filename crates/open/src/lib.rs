@@ -8,6 +8,7 @@ mod album;
 mod code;
 mod diagram;
 mod find;
+mod folds;
 mod frame;
 mod help;
 mod html;

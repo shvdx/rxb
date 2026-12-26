@@ -1,4 +1,4 @@
-use std::{collections::HashMap, ops::Range, slice};
+use std::{borrow::Cow, collections::HashMap, ops::Range, slice};
 
 use pulldown_cmark::HeadingLevel;
 use ratatui::{
@@ -9,6 +9,7 @@ use ratatui::{
 use crate::{
     album::Album,
     code,
+    folds::Folds,
     frame::{Edge, Frame},
     inline::{MUTED, Text},
     kitty::Cells,
@@ -19,6 +20,9 @@ use crate::{
 };
 
 const BAR: &str = "▎ ";
+const OPEN: &str = "▾ ";
+const CLOSED: &str = "▸ ";
+
 const DIAGRAM_COLS_MIN: usize = 20;
 const DIAGRAM_FRAME_ROWS: usize = 2;
 const CODE_COLS_MIN: usize = 10;
@@ -74,17 +78,23 @@ pub struct Place {
 
 pub fn rows(
     blocks: &[Block],
+    wanted: Range<usize>,
     room: Room,
     album: &mut Album,
     strips: &HashMap<usize, usize>,
+    folds: &Folds,
 ) -> Vec<Row> {
-    (0..blocks.len())
-        .flat_map(|index| {
-            let start = strips.get(&index).copied().unwrap_or(0);
+    let mut out = Vec::new();
+    let mut index = wanted.start;
 
-            block_rows(blocks, index, room, album, start)
-        })
-        .collect()
+    while index < wanted.end {
+        let start = strips.get(&index).copied().unwrap_or(0);
+        out.extend(block_rows(blocks, index, room, album, start, folds));
+
+        index = folds.next_shown(index);
+    }
+
+    out
 }
 
 pub fn block_rows(
@@ -93,13 +103,15 @@ pub fn block_rows(
     room: Room,
     album: &mut Album,
     strip_start: usize,
+    folds: &Folds,
 ) -> Vec<Row> {
     let cols = room.cols;
     assert!(cols > 0);
 
     let block = &blocks[index];
-    let hidden = hidden_leads(&block.lead, cols);
-    let lead = &block.lead[hidden..];
+    let all_leads = leads(block, folds.is_open(index));
+    let hidden = hidden_leads(&all_leads, cols);
+    let lead = &all_leads[hidden..];
 
     let lead_cols: usize = lead.iter().map(cols_of).sum();
     let has_marks = lead.iter().any(|lead| !matches!(lead, Lead::Space(_)));
@@ -135,8 +147,10 @@ pub fn block_rows(
         .map(|(nth, part)| row(index, lead, nth == 0, part))
         .collect();
 
-    if let Some(depth) = block.gap
-        && index + 1 < blocks.len()
+    let next = folds.next_shown(index);
+
+    if let Some(depth) = blocks[next - 1].gap
+        && next < blocks.len()
     {
         let lead = &block.lead[hidden.min(depth)..depth];
 
@@ -149,6 +163,18 @@ pub fn block_rows(
     }
 
     out
+}
+
+fn leads(block: &Block, is_open: bool) -> Cow<'_, [Lead]> {
+    if !matches!(block.content, Content::Summary { .. }) {
+        return Cow::Borrowed(&block.lead);
+    }
+
+    let mark = if is_open { OPEN } else { CLOSED };
+    let mut leads = block.lead.clone();
+    leads.push(Lead::Mark(mark.to_owned()));
+
+    Cow::Owned(leads)
 }
 
 fn row(block: usize, lead: &[Lead], is_first: bool, part: Part) -> Row {
@@ -245,7 +271,7 @@ fn content_parts(
 
     match content {
         Content::Heading { level, text } => heading(*level, text, room, album),
-        Content::Paragraph(text) => text_parts(text, room, album),
+        Content::Paragraph(text) | Content::Summary { text, .. } => text_parts(text, room, album),
         Content::Table(table) => table
             .parts(room, album)
             .unwrap_or_else(|| source_parts(&table.source, cols)),
@@ -579,9 +605,21 @@ pub fn text_rows(blocks: &[Block], cols: usize) -> Vec<Row> {
         cell_ratio: 0.5,
     };
 
-    let mut album = Album::new(false);
+    all_rows(blocks, room, &mut Album::new(false))
+}
 
-    rows(blocks, room, &mut album, &HashMap::new())
+#[cfg(test)]
+pub fn all_rows(blocks: &[Block], room: Room, album: &mut Album) -> Vec<Row> {
+    let folds = Folds::new(blocks);
+
+    rows(
+        blocks,
+        0..blocks.len(),
+        room,
+        album,
+        &HashMap::new(),
+        &folds,
+    )
 }
 
 #[cfg(test)]
@@ -733,7 +771,7 @@ mod tests {
             cell_ratio: 0.5,
         };
 
-        let rows = rows(&blocks, room, &mut album, &HashMap::new());
+        let rows = all_rows(&blocks, room, &mut album);
         let lines: Vec<String> = rows.iter().map(|row| row.line.to_string()).collect();
 
         assert_eq!(lines[0], "  can't draw this diagram, line 2: nothing");
@@ -752,7 +790,7 @@ mod tests {
             rows: 40,
             cell_ratio: 0.5,
         };
-        let mut first = |source: &str| rows(&blocks(source), room, &mut album, &HashMap::new());
+        let mut first = |source: &str| all_rows(&blocks(source), room, &mut album);
 
         let alone = first(diagram).swap_remove(1);
         assert_eq!(alone.wide, Some(alone.line.width()));
@@ -792,7 +830,7 @@ mod tests {
                 cell_ratio: 0.5,
             };
 
-            rows(&blocks, room, &mut album, &HashMap::new())
+            all_rows(&blocks, room, &mut album)
         };
 
         let wide = rows_in(17);

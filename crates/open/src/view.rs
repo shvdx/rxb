@@ -30,11 +30,12 @@ use theme::Events;
 use crate::{
     album::{Album, can_show_pictures},
     find::Find,
+    folds::Folds,
     frame::{COPIED, COPY, draw_frame, is_on_button},
     help::draw_help,
     outline::Outline,
     page::Block,
-    rows::Row,
+    rows::{Place, Row},
     sheet::{FRAME, REFRESH, Sheet},
     workers::is_working,
 };
@@ -99,7 +100,8 @@ struct Notice {
 
 struct Before {
     find: Find,
-    top: usize,
+    place: Place,
+    folds: Folds,
 }
 
 pub fn run(name: &str, blocks: Vec<Block>, folder: &Path, is_alone: bool) -> io::Result<()> {
@@ -355,7 +357,8 @@ impl<'a> View<'a> {
             self.find.search(&self.sheet.rows);
         }
 
-        self.outline.follow(self.sheet.current_block());
+        self.outline
+            .follow(self.sheet.current_block(), &self.sheet.folds);
 
         if self.is_alone {
             return self.around_picture(column);
@@ -543,7 +546,8 @@ impl<'a> View<'a> {
     }
 
     fn go_to_heading(&mut self, is_next: bool) {
-        self.outline.follow(self.sheet.current_block());
+        self.outline
+            .follow(self.sheet.current_block(), &self.sheet.folds);
 
         let started = self
             .outline
@@ -558,7 +562,7 @@ impl<'a> View<'a> {
 
         if let Some(block) = target {
             self.sheet.go_to_block(block);
-            self.outline.follow(block);
+            self.outline.follow(block, &self.sheet.folds);
         }
     }
 
@@ -617,18 +621,19 @@ impl<'a> View<'a> {
     fn start_find(&mut self) {
         self.before = Some(Before {
             find: mem::take(&mut self.find),
-            top: self.sheet.top,
+            place: self.sheet.place(),
+            folds: self.sheet.folds.clone(),
         });
         self.find.is_typing = true;
     }
 
     fn find_typed(&mut self) {
-        let top = self
-            .before
-            .as_ref()
-            .map_or(self.sheet.top, |before| before.top);
+        if let Some(before) = &self.before {
+            self.sheet
+                .open_for(&before.folds, |rows| self.find.blocks(rows));
+            self.sheet.return_to(before.place);
+        }
 
-        self.sheet.scroll_to(top);
         self.find.search(&self.sheet.rows);
         self.find.go_down_from(self.sheet.top);
         self.show_match();
@@ -639,7 +644,8 @@ impl<'a> View<'a> {
             return;
         };
 
-        self.sheet.scroll_to(before.top);
+        self.sheet.use_folds(before.folds);
+        self.sheet.return_to(before.place);
         self.find = before.find;
         self.find.search(&self.sheet.rows);
     }
@@ -666,9 +672,13 @@ impl<'a> View<'a> {
                 }
             }
             MouseEventKind::Down(MouseButton::Left) if self.help.is_none() => {
-                return self
-                    .copy_button_at(mouse)
-                    .map_or(After::Nothing, After::Copy);
+                if let Some(block) = self.copy_button_at(mouse) {
+                    return After::Copy(block);
+                }
+
+                if let Some(summary) = self.summary_at(mouse) {
+                    self.sheet.toggle(summary);
+                }
             }
             MouseEventKind::ScrollDown if is_outline => self.outline.scroll(true),
             MouseEventKind::ScrollUp if is_outline => self.outline.scroll(false),
@@ -690,6 +700,15 @@ impl<'a> View<'a> {
         self.shown_rows(self.column)
             .find(|(index, area)| is_on_button(&self.sheet.rows[*index], *area, spot))
             .map(|(index, _)| self.sheet.rows[index].block)
+    }
+
+    fn summary_at(&self, mouse: MouseEvent) -> Option<usize> {
+        let spot = Position::new(mouse.column, mouse.row);
+        let mut shown = self.shown_rows(self.column);
+
+        shown
+            .find(|(_, area)| area.contains(spot))
+            .and_then(|(index, _)| self.sheet.summary_at(index))
     }
 
     fn wheel(&mut self, is_down: bool) {
@@ -1131,5 +1150,78 @@ mod tests {
 
         press(&mut view, "/copy");
         assert!(draw(&mut view, 60, 20).contains("no match"));
+    }
+
+    fn row_of(view: &mut View, text: &str) -> Option<u16> {
+        let screen = draw(view, 60, 20);
+
+        screen
+            .lines()
+            .position(|line| line.contains(text))
+            .map(|row| row as u16)
+    }
+
+    fn click_on(view: &mut View, text: &str) {
+        let row = row_of(view, text).expect("a row");
+        let after = view.on_event(Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 10,
+            row,
+            modifiers: KeyModifiers::NONE,
+        }));
+
+        assert_eq!(after, After::Nothing);
+    }
+
+    const SECTIONS: &str = "# top\n\n<details><summary>one</summary>\n\napple\n\n## inner\n\n\
+                            </details>\n\n<details><summary>two</summary>\n\npear\n\n</details>\n\n\
+                            ## last";
+
+    #[test]
+    fn a_click_opens_and_closes_a_section_in_place() {
+        let mut view = new_view("a.md", blocks(SECTIONS));
+        let row = row_of(&mut view, "▸ one");
+        assert_eq!(row_of(&mut view, "apple"), None);
+
+        click_on(&mut view, "▸ one");
+        assert_eq!(row_of(&mut view, "▾ one"), row);
+        assert!(row_of(&mut view, "apple").is_some());
+        assert!(row_of(&mut view, "▸ two").is_some());
+
+        click_on(&mut view, "apple");
+        click_on(&mut view, "▾ one");
+        assert_eq!(row_of(&mut view, "▸ one"), row);
+        assert_eq!(row_of(&mut view, "apple"), None);
+    }
+
+    #[test]
+    fn find_opens_only_what_it_finds_and_esc_closes_it_again() {
+        let mut view = new_view("a.md", blocks(SECTIONS));
+        assert!(row_of(&mut view, "▸ two").is_some());
+
+        press(&mut view, "/pear");
+        assert!(row_of(&mut view, "▸ one").is_some());
+        assert!(row_of(&mut view, "▾ two").is_some());
+        assert!(row_of(&mut view, "1/1").is_some());
+
+        view.on_key(KeyCode::Esc.into());
+        assert!(row_of(&mut view, "▸ two").is_some());
+
+        press(&mut view, "/pear");
+        view.on_key(KeyCode::Enter.into());
+        view.on_key(KeyCode::Esc.into());
+        assert!(row_of(&mut view, "pear").is_some());
+    }
+
+    #[test]
+    fn a_jump_to_a_heading_opens_its_section() {
+        let mut view = new_view("a.md", blocks(SECTIONS));
+        draw(&mut view, 60, 8);
+        assert_eq!(view.outline.current(), Some(0));
+
+        press(&mut view, "]");
+        assert!(draw(&mut view, 60, 8).contains("inner"));
+        assert!(view.sheet.folds.is_open(1));
+        assert!(!view.sheet.folds.is_open(4));
     }
 }
