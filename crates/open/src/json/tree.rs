@@ -2,8 +2,6 @@ use std::{borrow::Cow, iter, ops::Range};
 
 use crate::json::read::{Mistake, read};
 
-const NAME_LETTERS: &[u8] = b"_";
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Object,
@@ -197,7 +195,7 @@ pub fn unquoted(raw: &str) -> Cow<'_, str> {
 }
 
 pub fn is_name(text: &str) -> bool {
-    let is_letter = |byte: u8| byte.is_ascii_alphanumeric() || NAME_LETTERS.contains(&byte);
+    let is_letter = |byte: u8| byte.is_ascii_alphanumeric() || byte == b'_';
 
     !text.is_empty()
         && !text.starts_with(|letter: char| letter.is_ascii_digit())

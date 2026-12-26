@@ -89,10 +89,10 @@ pub fn run(options: Options) -> io::Result<()> {
     let mut document = Document::open(input).map_err(named)?;
 
     if let Some(path) = &at {
-        let nodes = values_at(&document.contents, path).map_err(named)?;
+        let (tree, nodes) = values_at(&document.contents, path).map_err(named)?;
 
         if split.is_none() && !io::stdout().is_terminal() {
-            return print(&document.contents, &nodes);
+            return print(tree, &nodes);
         }
     }
 
@@ -251,7 +251,7 @@ impl Contents {
     }
 }
 
-fn values_at(contents: &Contents, path: &str) -> io::Result<Vec<u32>> {
+fn values_at<'a>(contents: &'a Contents, path: &str) -> io::Result<(&'a Tree, Vec<u32>)> {
     let Contents::Json(tree) = contents else {
         return Err(io::Error::other("--at needs valid JSON"));
     };
@@ -265,14 +265,10 @@ fn values_at(contents: &Contents, path: &str) -> io::Result<Vec<u32>> {
         return Err(io::Error::other(format!("there is nothing at {shown}")));
     }
 
-    Ok(nodes)
+    Ok((tree, nodes))
 }
 
-fn print(contents: &Contents, nodes: &[u32]) -> io::Result<()> {
-    let Contents::Json(tree) = contents else {
-        unreachable!("only JSON has values");
-    };
-
+fn print(tree: &Tree, nodes: &[u32]) -> io::Result<()> {
     let mut out = BufWriter::new(io::stdout().lock());
 
     let printed = nodes

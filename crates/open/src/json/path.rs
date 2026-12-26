@@ -33,20 +33,7 @@ impl Path {
                 break;
             }
 
-            let (step, length) = if let Some(inside) = rest.strip_prefix('[') {
-                let (step, length) = in_brackets(inside)?;
-
-                (step, "[".len() + length)
-            } else if rest.starts_with('"') {
-                let length = quoted_length(rest)?;
-
-                (Step::Key(unquoted(&rest[..length]).into_owned()), length)
-            } else {
-                let length = rest.find(['.', '[', '?']).unwrap_or(rest.len());
-
-                (Step::Key(rest[..length].to_owned()), length)
-            };
-
+            let (step, length) = first_step(rest)?;
             steps.push(step);
             last_at = at;
 
@@ -79,6 +66,24 @@ impl Path {
 
         keyed(tree, &blocks, |key| key.to_lowercase().starts_with(&start))
     }
+}
+
+fn first_step(text: &str) -> Result<(Step, usize), &'static str> {
+    if let Some(inside) = text.strip_prefix('[') {
+        let (step, length) = in_brackets(inside)?;
+
+        return Ok((step, "[".len() + length));
+    }
+
+    if text.starts_with('"') {
+        let length = quoted_length(text)?;
+
+        return Ok((Step::Key(unquoted(&text[..length]).into_owned()), length));
+    }
+
+    let length = text.find(['.', '[', '?']).unwrap_or(text.len());
+
+    Ok((Step::Key(text[..length].to_owned()), length))
 }
 
 fn in_brackets(inside: &str) -> Result<(Step, usize), &'static str> {

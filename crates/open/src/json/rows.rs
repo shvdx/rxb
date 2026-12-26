@@ -212,14 +212,7 @@ impl Listing {
     }
 
     pub fn list(&mut self, tree: &Tree, cols: usize) {
-        if self.cols != cols {
-            self.cols = cols;
-
-            for (&node, wrapped) in &mut self.opened.texts {
-                *wrapped = Wrapped::of(tree, node as usize, cols);
-            }
-        }
-
+        self.wrap_to(tree, cols);
         self.rows.clear();
 
         let nodes = tree.nodes();
@@ -266,6 +259,18 @@ impl Listing {
         assert!(blocks.is_empty());
     }
 
+    fn wrap_to(&mut self, tree: &Tree, cols: usize) {
+        if self.cols == cols {
+            return;
+        }
+
+        self.cols = cols;
+
+        for (&node, wrapped) in &mut self.opened.texts {
+            *wrapped = Wrapped::of(tree, node as usize, cols);
+        }
+    }
+
     pub fn index_of(&self, tree: &Tree, wanted: Row) -> usize {
         let mut wanted = Some(wanted);
 
@@ -293,12 +298,13 @@ impl Listing {
         self.cols = old.cols;
 
         for (node, new) in moved.iter().enumerate() {
-            let Some(new) = new
-                .map(|new| new as usize)
-                .filter(|_| old.is_open(old_tree, node))
-            else {
+            let Some(new) = new.map(|new| new as usize) else {
                 continue;
             };
+
+            if !old.is_open(old_tree, node) {
+                continue;
+            }
 
             if tree.nodes()[new].kind.is_block() || self.can_open(tree, new) {
                 self.set_open(tree, new, true);
@@ -406,6 +412,12 @@ mod tests {
 
     #[test]
     fn as_many_levels_open_as_there_is_room_for() {
+        let lines = tree("{\"a\": 1}\n{\"a\": 2}");
+        let mut listing = Listing::new(&lines);
+        listing.open_levels(&lines, 5);
+        listing.list(&lines, 80);
+        assert_eq!(shown(&listing, &lines), [".[0]", ".[1]"]);
+
         let tree = tree(SMALL);
         let rows_at = |height| {
             let mut listing = Listing::new(&tree);
@@ -416,12 +428,6 @@ mod tests {
         };
 
         assert_eq!([0, 9, 10, 11, 12, 99].map(rows_at), [5, 5, 10, 10, 12, 12]);
-
-        let lines = super::tests::tree("{\"a\": 1}\n{\"a\": 2}");
-        let mut listing = Listing::new(&lines);
-        listing.open_levels(&lines, 5);
-        listing.list(&lines, 80);
-        assert_eq!(shown(&listing, &lines), [".[0]", ".[1]"]);
     }
 
     #[test]

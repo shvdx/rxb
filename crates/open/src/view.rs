@@ -309,7 +309,7 @@ impl View {
     }
 
     fn edit(&mut self) -> Go {
-        let shown = self.sheet.top..self.sheet.top + self.sheet.height;
+        let shown = self.sheet.shown();
         let found = self.find.row().filter(|row| shown.contains(row));
         let line = self.sheet.line_at(found.unwrap_or(self.sheet.top));
 
@@ -476,13 +476,11 @@ impl View {
             KeyCode::Char('/') => self.start_find(),
             KeyCode::Char('?') => self.help = Some(0),
             KeyCode::Char('n') => {
-                self.find
-                    .go_next(&(self.sheet.top..self.sheet.top + self.sheet.height));
+                self.find.go_next(&self.sheet.shown());
                 self.show_match();
             }
             KeyCode::Char('N') => {
-                self.find
-                    .go_back(&(self.sheet.top..self.sheet.top + self.sheet.height));
+                self.find.go_back(&self.sheet.shown());
                 self.show_match();
             }
             KeyCode::Esc if self.selection.is_some() => self.selection = None,
@@ -597,7 +595,7 @@ impl View {
     }
 
     fn show_match(&mut self) {
-        let shown = self.sheet.top..self.sheet.top + self.sheet.height;
+        let shown = self.sheet.shown();
 
         if let Some(row) = self.find.row()
             && !shown.contains(&row)

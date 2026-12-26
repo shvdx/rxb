@@ -162,26 +162,7 @@ fn event_loop(opened: &mut Opened) -> io::Result<()> {
         view.update(&mut io::stdout())?;
         draw_at_once(&mut terminal, view)?;
 
-        let drawn_at = Instant::now();
-
-        let Some(event) = next_event(&mut events, view)? else {
-            continue;
-        };
-        let mut go = view.handle(event);
-
-        for _ in 0..FRAME_EVENTS_MAX {
-            if !matches!(go, Go::Nowhere) {
-                break;
-            }
-
-            let wait = FRAME.saturating_sub(drawn_at.elapsed());
-            let Some(event) = events.next(wait)? else {
-                break;
-            };
-            go = view.handle(event);
-        }
-
-        match go {
+        match next_go(&mut events, view)? {
             Go::Nowhere => {}
             Go::To(next) => {
                 view.leave(&mut io::stdout())?;
@@ -245,6 +226,29 @@ fn draw(terminal: &mut DefaultTerminal, view: &mut dyn Screen) -> io::Result<()>
     }
 
     terminal.draw(|frame| view.draw(frame)).map(|_| ())
+}
+
+fn next_go(events: &mut Events, view: &mut dyn Screen) -> io::Result<Go> {
+    let drawn_at = Instant::now();
+
+    let Some(event) = next_event(events, view)? else {
+        return Ok(Go::Nowhere);
+    };
+    let mut go = view.handle(event);
+
+    for _ in 0..FRAME_EVENTS_MAX {
+        if !matches!(go, Go::Nowhere) {
+            break;
+        }
+
+        let wait = FRAME.saturating_sub(drawn_at.elapsed());
+        let Some(event) = events.next(wait)? else {
+            break;
+        };
+        go = view.handle(event);
+    }
+
+    Ok(go)
 }
 
 fn next_event(events: &mut Events, view: &mut dyn Screen) -> io::Result<Option<Event>> {

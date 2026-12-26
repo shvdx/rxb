@@ -122,15 +122,13 @@ pub fn check_file(file: &Path) -> io::Result<()> {
 }
 
 pub fn kind_of(file: &Path) -> io::Result<Kind> {
-    let ending = file.extension().map(|ending| ending.to_string_lossy());
-
-    let Some(ending) = ending else {
+    let Some(ending) = file.extension() else {
         return Err(io::Error::other(
             "can't tell what this is without an ending, name it with --as",
         ));
     };
 
-    let ending = ending.to_lowercase();
+    let ending = ending.to_string_lossy().to_lowercase();
 
     match ending.as_str() {
         "json" | "jsonc" | "jsonl" | "ndjson" => Ok(Kind::Json),

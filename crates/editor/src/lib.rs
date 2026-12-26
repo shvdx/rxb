@@ -136,6 +136,8 @@ fn windows_words(editor: &str) -> Vec<&str> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     fn choose(set: &[&str], installed: &[&str]) -> Result<String, String> {
@@ -172,7 +174,7 @@ mod tests {
     fn a_windows_editor_can_have_spaces_in_its_path() {
         let folder = tempfile::tempdir().expect("a temporary folder");
         let file = folder.path().join("my editor.exe");
-        std::fs::write(&file, "").expect("a written file");
+        fs::write(&file, "").expect("a written file");
 
         let path = file.to_str().expect("a UTF-8 path");
         assert_eq!(windows_words(path), [path]);
@@ -188,12 +190,12 @@ mod tests {
     fn the_file_name_is_never_part_of_the_command() {
         let folder = tempfile::tempdir().expect("a temporary folder");
         let file = folder.path().join("-a $(touch hacked) \"b\";c.md");
-        std::fs::write(&file, "").expect("a written file");
+        fs::write(&file, "").expect("a written file");
 
         let script = "sh -c 'printf %s \"$1\" > \"$1\"' x";
         run(script, &file, Some(2)).expect("an editor that ends well");
 
-        let written = std::fs::read_to_string(&file).expect("a file");
+        let written = fs::read_to_string(&file).expect("a file");
         assert_eq!(written, file.to_str().expect("a UTF-8 path"));
         assert!(!Path::new("hacked").exists());
     }

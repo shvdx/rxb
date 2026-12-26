@@ -7,7 +7,7 @@ use ratatui::{
     widgets::{Block as Border, BorderType, Clear, Paragraph},
 };
 
-pub type Keys = [(&'static str, &'static [(&'static str, &'static str)])];
+type Keys = [(&'static str, &'static [(&'static str, &'static str)])];
 
 pub const PAGE_KEYS: &Keys = &[
     (

@@ -162,7 +162,6 @@ fn cut(text: &str, cols: usize) -> (String, bool) {
 
 impl Writer<'_> {
     fn start(&mut self, tree: &Tree, listing: &Listing, node: usize, cols: usize) {
-        let kind = tree.nodes()[node].kind;
         let is_block = tree.has_inside(node);
         let is_open = listing.is_open(tree, node);
 
@@ -183,19 +182,16 @@ impl Writer<'_> {
             self.add(": ", PLAIN);
         }
 
-        match kind {
-            Kind::String if is_open => {
-                self.remarks(tree, tree.parent(node), node + 1);
-            }
-            _ if is_open => {
-                self.add(brackets(tree, node).0, PLAIN);
-                self.remarks(tree, Some(node), node + 1);
-            }
-            _ if is_block => self.closed_block(tree, node),
-            _ => {
-                self.add_found(tree.value(node), style_of(kind));
-                self.end(tree, node, node + 1);
-            }
+        if is_block && is_open {
+            self.add(brackets(tree, node).0, PLAIN);
+            self.remarks(tree, Some(node), node + 1);
+        } else if is_block {
+            self.closed_block(tree, node);
+        } else if is_open {
+            self.remarks(tree, tree.parent(node), node + 1);
+        } else {
+            self.add_found(tree.value(node), style_of(tree.nodes()[node].kind));
+            self.end(tree, node, node + 1);
         }
     }
 

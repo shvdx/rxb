@@ -385,6 +385,10 @@ impl Sheet {
         source.strip_suffix('\n').unwrap_or(source)
     }
 
+    pub fn shown(&self) -> Range<usize> {
+        self.top..self.top + self.height
+    }
+
     pub fn line_at(&self, top: usize) -> u32 {
         let has_text = |row: &Row| row.frame.is_some() || !row.content().is_empty();
         let mut shown = self.rows.iter().enumerate().skip(top);

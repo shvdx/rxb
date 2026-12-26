@@ -47,15 +47,20 @@ pub fn read(source: &str) -> Result<Vec<Node>, Mistake> {
     }
 
     match reader.open.last() {
-        Some(&block) => Err(Mistake {
-            at: reader.nodes[block as usize].value.start as usize,
-            what: "this block is never closed",
-        }),
+        Some(&block) => {
+            let start = reader.nodes[block as usize].value.start;
+
+            Err(Mistake::new(start as usize, "this block is never closed"))
+        }
         None => Ok(reader.nodes),
     }
 }
 
 impl Mistake {
+    fn new(at: usize, what: &'static str) -> Mistake {
+        Mistake { at, what }
+    }
+
     pub fn place(self, source: &str) -> (usize, usize) {
         let before = &source[..source.floor_char_boundary(self.at)];
         let line_start = before.rfind('\n').map_or(0, |at| at + 1);
@@ -85,10 +90,9 @@ impl Reader<'_> {
         let length = if rest.starts_with("//") {
             rest.find('\n').unwrap_or(rest.len())
         } else if let Some(inner) = rest.strip_prefix("/*") {
-            let end = inner.find("*/").ok_or(Mistake {
-                at: start,
-                what: "this comment is never closed",
-            })?;
+            let end = inner
+                .find("*/")
+                .ok_or(Mistake::new(start, "this comment is never closed"))?;
 
             end + "/**/".len()
         } else {
@@ -223,10 +227,7 @@ impl Reader<'_> {
 
         if kind.is_block() {
             if self.open.len() == DEPTH_MAX {
-                return Err(Mistake {
-                    at: start,
-                    what: "this is nested too deep",
-                });
+                return Err(Mistake::new(start, "this is nested too deep"));
             }
 
             self.open.push(index_of(self.nodes.len() - 1));
@@ -254,10 +255,7 @@ impl Reader<'_> {
             }
         }
 
-        Err(Mistake {
-            at: start,
-            what: "this string has no closing quote",
-        })
+        Err(Mistake::new(start, "this string has no closing quote"))
     }
 
     fn escape(&mut self) -> Result<(), Mistake> {
@@ -305,10 +303,7 @@ impl Reader<'_> {
         if is_right && self.is_at_end_of_word() {
             Ok(())
         } else {
-            Err(Mistake {
-                at: start,
-                what: "this is not a number",
-            })
+            Err(Mistake::new(start, "this is not a number"))
         }
     }
 
@@ -336,10 +331,7 @@ impl Reader<'_> {
         if word.is_some() && self.is_at_end_of_word() {
             Ok(())
         } else {
-            Err(Mistake {
-                at: start,
-                what: "a string needs double quotes",
-            })
+            Err(Mistake::new(start, "a string needs double quotes"))
         }
     }
 
@@ -380,14 +372,13 @@ impl Reader<'_> {
     fn mistake(&self, what: &'static str) -> Mistake {
         let is_at_end = self.at >= self.bytes.len();
 
-        Mistake {
-            at: self.at,
-            what: if is_at_end {
-                "the file ends too early"
-            } else {
-                what
-            },
-        }
+        let what = if is_at_end {
+            "the file ends too early"
+        } else {
+            what
+        };
+
+        Mistake::new(self.at, what)
     }
 }
 

@@ -1,6 +1,6 @@
 use std::{
     io::{self, Write},
-    mem,
+    iter, mem,
     time::Duration,
 };
 
@@ -147,18 +147,6 @@ impl View {
         let is_back = !self.is_first && !is_busy;
         let back: &[&str] = if is_back { &["backspace back"] } else { &[] };
 
-        let hints = if self.help.is_some() {
-            HELP_HINTS
-        } else if self.search.is_typing && self.search.what == What::Path {
-            PATH_HINTS
-        } else if self.search.is_typing {
-            TYPING_HINTS
-        } else if !self.search.query.is_empty() {
-            FOUND_HINTS
-        } else {
-            HINTS
-        };
-
         let can_edit = self.is_editable && !is_busy && self.search.query.is_empty();
 
         Labels {
@@ -169,7 +157,21 @@ impl View {
                 .search
                 .title(&self.tree, self.row(), cols.saturating_sub(2)),
             message: self.notices.message(),
-            hints: [back, &with_edit(hints, can_edit)].concat(),
+            hints: [back, &with_edit(self.hints(), can_edit)].concat(),
+        }
+    }
+
+    fn hints(&self) -> &'static [&'static str] {
+        if self.help.is_some() {
+            HELP_HINTS
+        } else if self.search.is_typing && self.search.what == What::Path {
+            PATH_HINTS
+        } else if self.search.is_typing {
+            TYPING_HINTS
+        } else if !self.search.query.is_empty() {
+            FOUND_HINTS
+        } else {
+            HINTS
         }
     }
 
@@ -480,20 +482,8 @@ impl View {
         let moved = view.listing.follow(&view.tree, &self.tree, &self.listing);
         view.listing.list(&view.tree, self.cols());
 
-        let mut node = self.row().map(Row::node);
-
-        while let Some(at) = node {
-            if let Some(new) = moved[at] {
-                let row = Row {
-                    node: new,
-                    ..self.listing.rows[self.current]
-                };
-                view.current = view.listing.index_of(&view.tree, row);
-
-                break;
-            }
-
-            node = self.tree.parent(at);
+        if let Some(row) = self.moved_row(&moved) {
+            view.current = view.listing.index_of(&view.tree, row);
         }
 
         view.top = view.current.saturating_sub(self.current - self.top);
@@ -503,6 +493,14 @@ impl View {
         view.search.run(&view.tree);
 
         view
+    }
+
+    fn moved_row(&self, moved: &[Option<u32>]) -> Option<Row> {
+        let row = self.row()?;
+        let mut blocks = iter::successors(Some(row.node()), |&node| self.tree.parent(node));
+        let node = blocks.find_map(|node| moved[node])?;
+
+        Some(Row { node, ..row })
     }
 }
 
