@@ -1,9 +1,9 @@
 # `rxb`
 
-A terminal toolbox: a git and pull request view, a viewer for markdown, pictures and diagrams, live
-iOS and Android simulators over kitty graphics (Rex, Ghostty), and a task list. It's opinionated,
-built from first principles, and grows whenever I need something. Use it if it fits, patch it if it
-doesn't.
+A terminal toolbox: a git and pull request view, a viewer for markdown, JSON, pictures and diagrams,
+live iOS and Android simulators over kitty graphics (Rex, Ghostty), and a task list. It's
+opinionated, built from first principles, and grows whenever I need something. Use it if it fits,
+patch it if it doesn't.
 
 The colors come from your terminal's theme, light or dark.
 
@@ -66,6 +66,13 @@ The colors come from your terminal's theme, light or dark.
         <img width="392" alt="rxb open: markdown" src="assets/open-markdown-dark.png">
       </picture>
       <br><sub>rxb&nbsp;open:&nbsp;markdown&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</sub>
+    </td>
+    <td valign="top">
+      <picture>
+        <source media="(prefers-color-scheme: light)" srcset="assets/open-json-light.png">
+        <img width="760" alt="rxb open: JSON" src="assets/open-json-dark.png">
+      </picture>
+      <br><sub>rxb&nbsp;open:&nbsp;JSON&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</sub>
     </td>
   </tr>
 </table>
@@ -131,8 +138,8 @@ rxb open README.md --split       # in a new pane on the right
 rxb open README.md --split=left  # or right, above, below
 ```
 
-Pictures and diagrams need a terminal that shows kitty graphics, like Rex or Ghostty. Markdown works
-in any terminal.
+Pictures and diagrams need a terminal that shows kitty graphics, like Rex or Ghostty. Markdown and
+JSON work in any terminal.
 
 ## sim
 
