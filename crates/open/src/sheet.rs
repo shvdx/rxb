@@ -15,6 +15,7 @@ use crate::{
     album::{Album, Wanted},
     code,
     folds::Folds,
+    link::heading_named,
     load::{Done, Job, Loader},
     page::{Block, Content},
     picture::{Address, Found, Room, Source},
@@ -189,6 +190,13 @@ impl Sheet {
             .filter(|block| self.unfinished.contains(block))
             .map(|block| self.block_jobs(block))
             .find(|jobs| jobs.iter().any(|job| !matches!(job, Job::Color(_))))
+    }
+
+    pub fn leave(&mut self, out: &mut impl Write) -> io::Result<()> {
+        self.workers.want(Vec::new());
+        self.fetchers.want(Vec::new());
+
+        self.album.delete_sent(out)
     }
 
     pub fn load(&mut self, out: &mut impl Write) -> io::Result<()> {
@@ -378,6 +386,10 @@ impl Sheet {
 
     pub fn return_to(&mut self, place: Place) {
         self.scroll_to(place.top(&self.rows));
+    }
+
+    pub fn heading_named(&self, name: &str) -> Option<usize> {
+        heading_named(&self.blocks, name)
     }
 
     pub fn summary_at(&self, row: usize) -> Option<usize> {

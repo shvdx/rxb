@@ -1,7 +1,8 @@
 use std::{
     io::{self, Write},
     mem, panic,
-    path::Path,
+    path::{Path, PathBuf},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -22,19 +23,20 @@ use ratatui::{
     },
     layout::{Constraint, Margin, Position, Rect},
     style::{Color, Style, Stylize},
-    text::Line,
+    text::{Line, Span},
     widgets::{Block as Border, BorderType},
 };
 use theme::Events;
 
 use crate::{
+    Document,
     album::{Album, can_show_pictures},
     find::Find,
     folds::Folds,
     frame::{COPIED, COPY, draw_frame, is_on_button},
     help::draw_help,
+    link::{Target, draw_address, file_in},
     outline::Outline,
-    page::Block,
     rows::{Place, Row},
     sheet::{FRAME, REFRESH, Sheet},
     workers::is_working,
@@ -42,6 +44,8 @@ use crate::{
 
 const FRAME_EVENTS_MAX: usize = 1000;
 const NOTICE_TIME: Duration = Duration::from_secs(2);
+const JUMPS_MAX: usize = 100;
+const BEHIND_MAX: usize = 20;
 
 const WHEEL_ROWS: usize = 1;
 const MOUSE_WHEEL: &str = "\x1b[?1000h\x1b[?1006h";
@@ -67,15 +71,25 @@ const FOUND_HINTS: &[&str] = &["j/k", "n/N match", "esc clear", "? help", "q qui
 const HELP_HINTS: &[&str] = &["j/k", "esc close"];
 const TYPING_HINTS: &[&str] = &["enter keep", "esc cancel"];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum After {
     Nothing,
     Copy(usize),
+    Follow(Arc<Target>),
+    Back,
     Quit,
 }
 
-struct View<'a> {
-    name: &'a str,
+enum Go {
+    Nowhere,
+    To(Box<View>),
+    Back,
+    Quit,
+}
+
+struct View {
+    file: PathBuf,
+    name: String,
     is_alone: bool,
     sheet: Sheet,
     outline: Outline,
@@ -88,12 +102,15 @@ struct View<'a> {
 
     find: Find,
     before: Option<Before>,
+    jumps: Vec<Place>,
+    is_first: bool,
+
     help: Option<usize>,
     notice: Option<Notice>,
 }
 
 struct Notice {
-    line: Line<'static>,
+    message: Span<'static>,
     copied: Option<usize>,
     shown_at: Instant,
 }
@@ -104,10 +121,8 @@ struct Before {
     folds: Folds,
 }
 
-pub fn run(name: &str, blocks: Vec<Block>, folder: &Path, is_alone: bool) -> io::Result<()> {
-    let album = Album::new(can_show_pictures());
-    let outline = Outline::new(&blocks);
-    let mut view = View::new(name, Sheet::new(blocks, folder, album), outline, is_alone);
+pub fn run(document: Document) -> io::Result<()> {
+    let mut view = View::of(document);
 
     theme::watch_end();
     ratatui::try_init()?;
@@ -117,7 +132,7 @@ pub fn run(name: &str, blocks: Vec<Block>, folder: &Path, is_alone: bool) -> io:
         .and_then(|()| take_wheel())
         .and_then(|()| event_loop(&mut view));
 
-    let deleted = view.sheet.album.delete_sent(&mut io::stdout());
+    let deleted = view.sheet.leave(&mut io::stdout());
     let released = let_go();
     let restored = ratatui::try_restore();
 
@@ -155,6 +170,7 @@ fn event_loop(view: &mut View) -> io::Result<()> {
     let (cols, rows) = size()?;
     view.resized(cols, rows);
     let mut terminal = empty_terminal(view.area)?;
+    let mut behind: Vec<View> = Vec::new();
 
     while !theme::is_asked_to_end() {
         view.update(&mut io::stdout())?;
@@ -165,10 +181,10 @@ fn event_loop(view: &mut View) -> io::Result<()> {
         let Some(event) = next_event(&mut events, view)? else {
             continue;
         };
-        let mut is_over = view.handle(event);
+        let mut go = view.handle(event);
 
         for _ in 0..FRAME_EVENTS_MAX {
-            if is_over {
+            if !matches!(go, Go::Nowhere) {
                 break;
             }
 
@@ -176,11 +192,29 @@ fn event_loop(view: &mut View) -> io::Result<()> {
             let Some(event) = events.next(wait)? else {
                 break;
             };
-            is_over = view.handle(event);
+            go = view.handle(event);
         }
 
-        if is_over {
-            break;
+        match go {
+            Go::Nowhere => {}
+            Go::To(next) => {
+                view.sheet.leave(&mut io::stdout())?;
+
+                if behind.len() == BEHIND_MAX {
+                    behind.remove(0);
+                }
+
+                behind.push(mem::replace(view, *next));
+            }
+            Go::Back => {
+                if let Some(mut previous) = behind.pop() {
+                    view.sheet.leave(&mut io::stdout())?;
+
+                    previous.resized(view.area.width, view.area.height);
+                    *view = previous;
+                }
+            }
+            Go::Quit => break,
         }
     }
 
@@ -240,10 +274,32 @@ fn draw(terminal: &mut DefaultTerminal, view: &mut View) -> io::Result<()> {
     terminal.draw(|frame| view.draw(frame)).map(|_| ())
 }
 
-impl<'a> View<'a> {
-    fn new(name: &'a str, sheet: Sheet, outline: Outline, is_alone: bool) -> View<'a> {
+impl View {
+    fn of(document: Document) -> View {
+        let Document {
+            file,
+            blocks,
+            is_alone,
+        } = document;
+
+        let name = file.file_name().unwrap_or(file.as_os_str());
+        let name = text::printable(&name.to_string_lossy(), 0).into_owned();
+        let folder = file.parent().unwrap_or(Path::new(""));
+
+        let album = Album::new(can_show_pictures());
+        let outline = Outline::new(&blocks);
+        let sheet = Sheet::new(blocks, folder, album);
+
         View {
-            name,
+            file,
+            ..View::new(&name, sheet, outline, is_alone)
+        }
+    }
+
+    fn new(name: &str, sheet: Sheet, outline: Outline, is_alone: bool) -> View {
+        View {
+            file: PathBuf::new(),
+            name: name.to_owned(),
             is_alone,
             sheet,
             outline,
@@ -256,6 +312,9 @@ impl<'a> View<'a> {
 
             find: Find::default(),
             before: None,
+            jumps: Vec::new(),
+            is_first: true,
+
             help: None,
             notice: None,
         }
@@ -293,6 +352,17 @@ impl<'a> View<'a> {
         };
 
         self.draw_pictures(frame.buffer_mut(), column, covered);
+        self.draw_links(frame.buffer_mut(), column, covered);
+    }
+
+    fn draw_links(&self, buffer: &mut Buffer, column: Rect, covered: Rect) {
+        for (index, line) in self.shown_rows(column) {
+            for link in &self.sheet.rows[index].links {
+                if let Target::Web(address) = link.target.as_ref() {
+                    draw_address(buffer, link.area(line), address, covered);
+                }
+            }
+        }
     }
 
     fn draw_text(&self, buffer: &mut Buffer, column: Rect) {
@@ -398,10 +468,20 @@ impl<'a> View<'a> {
         }
 
         if let Some(notice) = &self.notice {
-            return border.title_bottom(notice.line.clone().right_aligned());
+            let text = text::clip(&notice.message.content, room.saturating_sub(2));
+            let line = Line::styled(format!(" {text} "), notice.message.style);
+
+            return border.title_bottom(line.right_aligned());
         }
 
-        match hint_text(self.hints(), room) {
+        let is_busy = self.help.is_some() || self.find.is_typing;
+        let can_go_back = !is_busy && (!self.is_first || !self.jumps.is_empty());
+        let hints = match self.hints() {
+            hints if can_go_back => [&["backspace back"], hints].concat(),
+            hints => hints.to_vec(),
+        };
+
+        match hint_text(&hints, room) {
             Some(text) => border.title_bottom(Line::styled(text, theme::muted()).right_aligned()),
             None => border,
         }
@@ -436,14 +516,17 @@ impl<'a> View<'a> {
         (seen * 100).checked_div(count).unwrap_or(100)
     }
 
-    fn handle(&mut self, event: Event) -> bool {
+    fn handle(&mut self, event: Event) -> Go {
         match self.on_event(event) {
-            After::Nothing => {}
-            After::Copy(block) => self.copy(block),
-            After::Quit => return true,
+            After::Nothing => Go::Nowhere,
+            After::Copy(block) => {
+                self.copy(block);
+                Go::Nowhere
+            }
+            After::Follow(target) => self.follow(&target),
+            After::Back => Go::Back,
+            After::Quit => Go::Quit,
         }
-
-        false
     }
 
     fn copy(&mut self, block: usize) {
@@ -452,15 +535,95 @@ impl<'a> View<'a> {
         let what = format!("{count} line{}", if count == 1 { "" } else { "s" });
 
         let copied = text::copy(code, &what);
+        let is_copied = copied.is_ok();
+
+        self.say(match copied {
+            Ok(message) => message.green(),
+            Err(err) => format!("can't copy, {err}").red(),
+        });
+
+        if let Some(notice) = self.notice.as_mut().filter(|_| is_copied) {
+            notice.copied = Some(block);
+        }
+    }
+
+    fn say(&mut self, message: Span<'static>) {
+        let text = text::printable(&message.content, 0).into_owned();
 
         self.notice = Some(Notice {
-            copied: copied.is_ok().then_some(block),
-            line: match copied {
-                Ok(message) => Line::raw(format!(" {message} ")).green(),
-                Err(err) => Line::raw(format!(" can't copy, {err} ")).red(),
-            },
+            message: Span::styled(text, message.style),
+            copied: None,
             shown_at: Instant::now(),
         });
+    }
+
+    fn follow(&mut self, target: &Target) -> Go {
+        match target {
+            Target::Heading(name) => self.jump_to(name),
+            Target::Web(address) => self.say(address.clone().blue()),
+            Target::Unknown(address) => self.say(format!("can't open {address}").red()),
+            Target::File { path, heading } => {
+                let folder = self.file.parent().unwrap_or(Path::new(""));
+                let file = file_in(folder, path);
+
+                if file != self.file {
+                    return self.go_to_file(&file, heading.as_deref());
+                }
+
+                self.jump_to(heading.as_deref().unwrap_or_default());
+            }
+        }
+
+        Go::Nowhere
+    }
+
+    fn go_to_file(&mut self, file: &Path, heading: Option<&str>) -> Go {
+        let document = match Document::open(file) {
+            Ok(document) => document,
+            Err(err) => {
+                let name = file.file_name().unwrap_or(file.as_os_str());
+                self.say(format!("{}: {err}", name.to_string_lossy()).red());
+
+                return Go::Nowhere;
+            }
+        };
+
+        let mut view = View::of(document);
+        view.is_first = false;
+
+        view.resized(self.area.width, self.area.height);
+        view.lay_out(view.area);
+
+        if let Some(heading) = heading {
+            view.jump_to(heading);
+            view.jumps.clear();
+        }
+
+        Go::To(Box::new(view))
+    }
+
+    fn jump_to(&mut self, name: &str) {
+        let Some(block) = self.sheet.heading_named(name) else {
+            self.say(format!("there is no heading #{name}").red());
+            return;
+        };
+
+        if self.jumps.len() == JUMPS_MAX {
+            self.jumps.remove(0);
+        }
+
+        self.jumps.push(self.sheet.place());
+        self.sheet.go_to_block(block);
+    }
+
+    fn back(&mut self) -> After {
+        let Some(place) = self.jumps.pop() else {
+            return After::Back;
+        };
+
+        self.sheet.return_to(place);
+
+        After::Nothing
     }
 
     fn notice_time(&self) -> Duration {
@@ -526,6 +689,7 @@ impl<'a> View<'a> {
             KeyCode::Char(']') => self.go_to_heading(true),
             KeyCode::Char('[') => self.go_to_heading(false),
             KeyCode::Char('t') => self.outline.toggle(),
+            KeyCode::Backspace => return self.back(),
             KeyCode::Char('/') => self.start_find(),
             KeyCode::Char('?') => self.help = Some(0),
             KeyCode::Char('n') => {
@@ -676,6 +840,10 @@ impl<'a> View<'a> {
                     return After::Copy(block);
                 }
 
+                if let Some(target) = self.link_at(mouse) {
+                    return After::Follow(target);
+                }
+
                 if let Some(summary) = self.summary_at(mouse) {
                     self.sheet.toggle(summary);
                 }
@@ -700,6 +868,18 @@ impl<'a> View<'a> {
         self.shown_rows(self.column)
             .find(|(index, area)| is_on_button(&self.sheet.rows[*index], *area, spot))
             .map(|(index, _)| self.sheet.rows[index].block)
+    }
+
+    fn link_at(&self, mouse: MouseEvent) -> Option<Arc<Target>> {
+        let spot = Position::new(mouse.column, mouse.row);
+        let mut rows = self.shown_rows(self.column);
+
+        rows.find_map(|(index, line)| {
+            let mut links = self.sheet.rows[index].links.iter();
+            let link = links.find(|link| link.area(line).contains(spot))?;
+
+            Some(Arc::clone(&link.target))
+        })
     }
 
     fn summary_at(&self, mouse: MouseEvent) -> Option<usize> {
@@ -744,13 +924,13 @@ mod tests {
     use ratatui::{Terminal, backend::TestBackend};
 
     use super::*;
-    use crate::markdown::blocks;
+    use crate::{markdown::blocks, page::Block};
 
-    fn view_of(name: &str, sheet: Sheet, is_alone: bool) -> View<'_> {
+    fn view_of(name: &str, sheet: Sheet, is_alone: bool) -> View {
         View::new(name, sheet, Outline::new(&[]), is_alone)
     }
 
-    fn new_view(name: &str, blocks: Vec<Block>) -> View<'_> {
+    fn new_view(name: &str, blocks: Vec<Block>) -> View {
         let outline = Outline::new(&blocks);
         let sheet = Sheet::new(blocks, "".as_ref(), Album::new(false));
 
@@ -1139,7 +1319,7 @@ mod tests {
         assert_eq!(view.sheet.code_in(2), "ls\npwd");
 
         view.notice = Some(Notice {
-            line: Line::raw(" copied 2 lines "),
+            message: Span::raw("copied 2 lines"),
             copied: Some(2),
             shown_at: Instant::now(),
         });
@@ -1223,5 +1403,84 @@ mod tests {
         assert!(draw(&mut view, 60, 8).contains("inner"));
         assert!(view.sheet.folds.is_open(1));
         assert!(!view.sheet.folds.is_open(4));
+    }
+
+    #[test]
+    fn a_link_to_a_heading_jumps_and_backspace_returns() {
+        let far = "x\n\n".repeat(30);
+        let source = format!("go [there](#the-end) or [away](#gone)\n\n{far}## The end\n\n{far}");
+        let mut view = new_view("a.md", blocks(&source));
+        draw(&mut view, 60, 20);
+
+        let click = |view: &mut View, column| {
+            view.handle(Event::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column,
+                row: 1,
+                modifiers: KeyModifiers::NONE,
+            }))
+        };
+
+        press(&mut view, "j");
+        press(&mut view, "k");
+        click(&mut view, 2);
+        assert_eq!(view.sheet.top, 0);
+
+        click(&mut view, 6);
+        assert!(
+            draw(&mut view, 60, 20)
+                .lines()
+                .nth(1)
+                .is_some_and(|row| row.contains("The end"))
+        );
+
+        view.on_key(KeyCode::Backspace.into());
+        assert_eq!(view.sheet.top, 0);
+        view.on_key(KeyCode::Backspace.into());
+
+        click(&mut view, 15);
+        assert_eq!(view.sheet.top, 0);
+        let screen = draw(&mut view, 60, 20);
+        assert!(screen.contains("there is no heading #gone"));
+    }
+
+    #[test]
+    fn a_file_opens_at_its_heading_and_others_are_refused() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let far = "x\n\n".repeat(30);
+        let other = format!("{far}## Second\n\n[c](a.md#first)\n\n{far}");
+
+        std::fs::write(folder.path().join("b.md"), other).expect("a written file");
+        std::fs::write(folder.path().join("c.command"), "x").expect("a written file");
+
+        let mut view = new_view("a.md", blocks("a"));
+        view.file = folder.path().join("a.md");
+        view.area = Rect::new(0, 0, 60, 20);
+
+        let target = |source: &str| crate::link::target_of(source).expect("a link");
+        let Go::To(mut other) = view.follow(&target("b.md#second")) else {
+            panic!("another file");
+        };
+
+        let screen = draw(&mut other, 60, 20);
+        assert!(screen.contains(" b.md "));
+        assert!(
+            screen
+                .lines()
+                .nth(1)
+                .is_some_and(|row| row.contains("Second"))
+        );
+        assert!(screen.contains("backspace back"));
+        assert_eq!(other.on_key(KeyCode::Backspace.into()), After::Back);
+
+        for (source, message) in [
+            ("c.command", "c.command: can't show .command files yet"),
+            ("gone.md", "gone.md: No such file"),
+            (".", "this is a folder"),
+            ("file:///x.md", "can't open file:///x.md"),
+        ] {
+            assert!(matches!(view.follow(&target(source)), Go::Nowhere));
+            assert!(draw(&mut view, 90, 20).contains(message), "{source}");
+        }
     }
 }

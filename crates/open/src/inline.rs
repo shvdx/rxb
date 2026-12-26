@@ -1,4 +1,4 @@
-use std::{mem, ops::Range};
+use std::{mem, ops::Range, sync::Arc};
 
 use ratatui::{
     style::{Color, Style},
@@ -7,6 +7,7 @@ use ratatui::{
 
 use crate::{
     html::{Tag, Token, decoded},
+    link::{Target, addresses_in, target_of},
     picture::{Picture, Width, address_of},
 };
 
@@ -24,6 +25,7 @@ pub struct Inline {
     items: Vec<Item>,
     by_scheme: ByScheme,
     styles: Vec<Open>,
+    anchors: Vec<String>,
 }
 
 #[derive(Default)]
@@ -35,6 +37,7 @@ struct ByScheme {
 struct Item {
     span: Span<'static>,
     kind: Kind,
+    link: Option<Arc<Target>>,
 }
 
 enum Kind {
@@ -52,11 +55,13 @@ pub enum Part {
 pub struct Text {
     pub spans: Vec<Span<'static>>,
     pub pictures: Vec<(usize, Picture)>,
+    pub links: Vec<(usize, Arc<Target>)>,
 }
 
 struct Open {
     tag: Option<String>,
     style: Style,
+    link: Option<Arc<Target>>,
 }
 
 impl Inline {
@@ -66,8 +71,18 @@ impl Inline {
             .map_or_else(Style::new, |open| open.style)
     }
 
-    pub fn open(&mut self, style: Style) {
-        self.styles.push(Open { tag: None, style });
+    fn link(&self) -> Option<Arc<Target>> {
+        self.styles.last().and_then(|open| open.link.clone())
+    }
+
+    pub fn open(&mut self, style: Style, link: Option<Target>) {
+        let link = link.map(Arc::new).or_else(|| self.link());
+
+        self.styles.push(Open {
+            tag: None,
+            style,
+            link,
+        });
     }
 
     pub fn close(&mut self) {
@@ -79,13 +94,37 @@ impl Inline {
     }
 
     pub fn add_text(&mut self, text: &str) {
-        self.add(Span::styled(clean(text), self.style()));
+        let text = clean(text);
+        let link = self.link();
+
+        let addresses = if link.is_none() {
+            addresses_in(&text)
+        } else {
+            Vec::new()
+        };
+        let mut start = 0;
+
+        for address in addresses {
+            if start < address.start {
+                self.add(&text[start..address.start], self.style(), None);
+            }
+
+            let target = target_of(&text[address.clone()]).map(Arc::new);
+            self.add(&text[address.clone()], self.style().blue(), target);
+
+            start = address.end;
+        }
+
+        if start < text.len() || text.is_empty() {
+            self.add(&text[start..], self.style(), link);
+        }
     }
 
-    fn add(&mut self, span: Span<'static>) {
+    fn add(&mut self, text: &str, style: Style, link: Option<Arc<Target>>) {
         self.items.push(Item {
-            span,
+            span: Span::styled(text.to_owned(), style),
             kind: Kind::Text,
+            link,
         });
     }
 
@@ -112,12 +151,11 @@ impl Inline {
     }
 
     pub fn code(&mut self, text: &str) {
-        let style = self.style().yellow();
-        self.add(Span::styled(clean(text), style));
+        self.add(&clean(text), self.style().yellow(), self.link());
     }
 
     pub fn break_line(&mut self) {
-        self.add(Span::raw("\n"));
+        self.add("\n", Style::new(), None);
     }
 
     pub fn image(&mut self, alt: &str, source: &str, width: Option<Width>) {
@@ -126,14 +164,17 @@ impl Inline {
         let address =
             |by_scheme: Option<String>| address_of(by_scheme.as_deref().unwrap_or(source));
 
+        let link = self.link();
         let picture = Picture {
             width,
+            link: link.clone(),
             ..Picture::new(address(dark), address(light), label.clone())
         };
 
         self.items.push(Item {
             span: Span::styled(label, Style::new().fg(MUTED)),
             kind: Kind::Picture(picture),
+            link,
         });
     }
 
@@ -162,14 +203,32 @@ impl Inline {
 
                 self.image(&alt, &source, width.or(height));
             }
+            "a" => {
+                let link = tag.attribute("href").as_deref().and_then(target_of);
+                let style = self.style();
+
+                self.anchors
+                    .extend(tag.attribute("id").or_else(|| tag.attribute("name")));
+                self.open_style(
+                    "a",
+                    if link.is_some() { style.blue() } else { style },
+                    link.map(Arc::new),
+                );
+            }
             name => match html_style(name, self.style()) {
-                Some(style) if self.styles.len() < HTML_STYLES_MAX => self.styles.push(Open {
-                    tag: Some(name.to_owned()),
-                    style,
-                }),
-                Some(_) => {}
+                Some(style) => self.open_style(name, style, self.link()),
                 None => self.unless_known(tag),
             },
+        }
+    }
+
+    fn open_style(&mut self, name: &str, style: Style, link: Option<Arc<Target>>) {
+        if self.styles.len() < HTML_STYLES_MAX {
+            self.styles.push(Open {
+                tag: Some(name.to_owned()),
+                style,
+                link,
+            });
         }
     }
 
@@ -218,6 +277,10 @@ impl Inline {
 
     pub fn text(&self) -> Text {
         text_of(&self.items)
+    }
+
+    pub fn take_anchors(&mut self) -> Vec<String> {
+        mem::take(&mut self.anchors)
     }
 
     pub fn take_text(&mut self) -> Text {
@@ -288,9 +351,14 @@ fn text_of(items: &[Item]) -> Text {
             _ => None,
         });
 
+    let links = items.iter().enumerate();
+
     let mut text = Text {
         spans: items.iter().map(|item| item.span.clone()).collect(),
         pictures: pictures.collect(),
+        links: links
+            .filter_map(|(at, item)| Some((at, item.link.clone()?)))
+            .collect(),
     };
     text.trim();
 
@@ -317,14 +385,26 @@ impl Text {
             let size = last.content.trim_end().len();
             last.content.to_mut().truncate(size);
         }
+
+        let kept = start..start + self.spans.len();
+        self.links.retain(|(at, _)| kept.contains(at));
+
+        for (at, _) in &mut self.links {
+            *at -= start;
+        }
     }
 
     pub fn part(&self, range: Range<usize>) -> Text {
         let pictures = self.pictures.iter().filter(|(at, _)| range.contains(at));
 
+        let links = self.links.iter().filter(|(at, _)| range.contains(at));
+
         let mut part = Text {
             pictures: pictures
                 .map(|(at, picture)| (at - range.start, picture.clone()))
+                .collect(),
+            links: links
+                .map(|(at, link)| (at - range.start, Arc::clone(link)))
                 .collect(),
             spans: self.spans[range].to_vec(),
         };
@@ -359,7 +439,7 @@ impl From<Vec<Span<'static>>> for Text {
     fn from(spans: Vec<Span<'static>>) -> Text {
         Text {
             spans,
-            pictures: Vec::new(),
+            ..Text::default()
         }
     }
 }
@@ -367,7 +447,7 @@ impl From<Vec<Span<'static>>> for Text {
 pub fn is_known(name: &str) -> bool {
     let is_plain = PLAIN_TAGS.split(' ').any(|plain| plain == name);
 
-    is_plain || matches!(name, "br" | "img") || html_style(name, Style::new()).is_some()
+    is_plain || matches!(name, "a" | "br" | "img") || html_style(name, Style::new()).is_some()
 }
 
 fn html_style(name: &str, style: Style) -> Option<Style> {
@@ -376,7 +456,6 @@ fn html_style(name: &str, style: Style) -> Option<Style> {
         "i" | "em" | "cite" | "dfn" | "var" => Some(style.italic()),
         "s" | "del" | "strike" => Some(style.crossed_out()),
         "code" | "kbd" | "samp" | "tt" => Some(style.yellow()),
-        "a" => Some(style.blue()),
         _ => None,
     }
 }

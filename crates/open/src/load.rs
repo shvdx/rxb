@@ -16,6 +16,7 @@ use theme::Tints;
 use crate::{
     code,
     diagram::{Drawing, Pen},
+    link::file_in,
     page::{Block, Content},
     picture::{Address, Found, Source, Width},
     shrink::shrunk,
@@ -112,7 +113,7 @@ impl Loader {
             return Found::Nothing;
         };
 
-        match size_of(&self.folder.join(name)) {
+        match size_of(&file_in(&self.folder, name)) {
             Ok(size) => Found::Picture {
                 size,
                 fetched: None,
@@ -167,7 +168,7 @@ impl Loader {
         let Address::File(name) = &source.address else {
             return Err(io::Error::other("this picture was not fetched"));
         };
-        let file = self.folder.join(name);
+        let file = file_in(&self.folder, name);
         check_file(&file)?;
 
         self.png_from(&fs::read(file)?, wish)

@@ -77,6 +77,10 @@ impl Reader<'_> {
 
         if is_block {
             self.end_text();
+
+            if let Some(name) = tag.attribute("id") {
+                self.page.add_anchor(name);
+            }
         }
 
         match name {
@@ -165,10 +169,10 @@ impl Reader<'_> {
             return;
         }
 
-        let parts = self.inline.take_parts();
         let is_tight = self.heading.is_none() && self.page.is_in_html_item();
 
-        self.page.add_parts(parts, self.heading, is_tight);
+        self.page
+            .add_inline(&mut self.inline, self.heading, is_tight);
     }
 
     fn add_to_code(&mut self, token: &Token) {

@@ -1,4 +1,4 @@
-use std::{borrow::Cow, collections::HashMap, ops::Range, slice};
+use std::{borrow::Cow, collections::HashMap, ops::Range, slice, sync::Arc};
 
 use pulldown_cmark::HeadingLevel;
 use ratatui::{
@@ -14,9 +14,11 @@ use crate::{
     inline::{MUTED, Text},
     kitty::Cells,
     laid::{Laid, laid},
+    link::{LinkCells, Target},
     page::{Block, CODE_INDENT, Code, Content, DIAGRAM_LANGUAGE, Lead},
     picture::Room,
     shelf::{diagram_parts, in_frame, shelf_parts, strip_parts},
+    table::spans_cols,
 };
 
 const BAR: &str = "▎ ";
@@ -36,8 +38,9 @@ pub struct Row {
     pub lead: usize,
     pub line: Line<'static>,
     pub pictures: Vec<Cells>,
-    pub strip: Option<Strip>,
+    pub links: Vec<LinkCells>,
 
+    pub strip: Option<Strip>,
     pub wide: Option<usize>,
     pub frame: Option<Frame>,
 }
@@ -64,8 +67,9 @@ pub struct Part {
     pub joint: Joint,
     pub line: Line<'static>,
     pub pictures: Vec<Cells>,
-    pub strip: Option<Strip>,
+    pub links: Vec<LinkCells>,
 
+    pub strip: Option<Strip>,
     pub wide: Option<usize>,
     pub frame: Option<Frame>,
 }
@@ -186,6 +190,8 @@ fn row(block: usize, lead: &[Lead], is_first: bool, part: Part) -> Row {
         ..cells
     };
 
+    let links = part.links.iter();
+
     Row {
         block,
         joint: part.joint,
@@ -194,6 +200,8 @@ fn row(block: usize, lead: &[Lead], is_first: bool, part: Part) -> Row {
         line: with_lead(lead, is_first, part.line),
 
         pictures: part.pictures.into_iter().map(moved).collect(),
+        links: links.map(|link| link.moved(lead_cols)).collect(),
+
         strip: part.strip,
         wide: part.wide,
         frame: part.frame.map(|frame| Frame {
@@ -319,7 +327,7 @@ fn shown_diagram(
 
 fn text_parts(text: &Text, room: Room, album: &mut Album) -> Vec<Part> {
     if text.pictures.is_empty() {
-        return wrap(&text.spans, room.cols);
+        return wrap_laid(&laid(text, room, album), room.cols);
     }
 
     let mut out = Vec::new();
@@ -366,7 +374,7 @@ fn heading(level: HeadingLevel, text: &Text, room: Room, album: &mut Album) -> V
 
     let text = Text {
         spans: spans.collect(),
-        pictures: text.pictures.clone(),
+        ..text.clone()
     };
     let mut parts = text_parts(&text, room, album);
 
@@ -517,6 +525,7 @@ fn cut(laid: &Laid, text: &str, rows: &[Range<usize>]) -> Vec<Part> {
     for (nth, row) in rows.iter().enumerate() {
         let mut line = Vec::new();
         let mut pictures = Vec::new();
+        let mut links = Vec::new();
 
         while let Some((at, span)) = spans.peek() {
             let span_end = span_start + span.content.len();
@@ -531,6 +540,13 @@ fn cut(laid: &Laid, text: &str, rows: &[Range<usize>]) -> Vec<Part> {
                     Some(MUTED) => theme::muted(),
                     _ => span.style,
                 };
+
+                if let Some(target) = laid.link(*at) {
+                    let start = spans_cols(&line);
+                    let cols = start..start + text::text_cols(part);
+
+                    add_link(&mut links, cols, target);
+                }
 
                 line.push(Span::styled(part.to_owned(), style));
             }
@@ -547,6 +563,7 @@ fn cut(laid: &Laid, text: &str, rows: &[Range<usize>]) -> Vec<Part> {
             joint,
             line: Line::from(line),
             pictures,
+            links,
             ..Part::default()
         });
 
@@ -556,6 +573,18 @@ fn cut(laid: &Laid, text: &str, rows: &[Range<usize>]) -> Vec<Part> {
     }
 
     out
+}
+
+fn add_link(links: &mut Vec<LinkCells>, cols: Range<usize>, target: &Arc<Target>) {
+    match links.last_mut() {
+        Some(last) if last.cols.end == cols.start && Arc::ptr_eq(&last.target, target) => {
+            last.cols.end = cols.end;
+        }
+        _ => links.push(LinkCells {
+            cols,
+            target: Arc::clone(target),
+        }),
+    }
 }
 
 fn joint_of(between: &str) -> Joint {

@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 use ratatui::{
     style::{Style, Stylize},
@@ -10,6 +10,7 @@ use crate::{
     album::Album,
     inline::MUTED,
     kitty::{Cells, Shown},
+    link::{LinkCells, Target},
     picture::{Found, Picture, Room},
     rows::{Part, Strip, wrap},
     table::{COLUMN_FRAME, border, spans_cols},
@@ -98,6 +99,7 @@ pub fn diagram_parts(shown: Shown, start: usize, room: Room) -> Vec<Part> {
         lines: vec![Line::default(); shown.rows.into()],
         shown: Some(shown),
         cols: shown.cols.into(),
+        link: None,
     }];
 
     let spots = spots_of(&shelf);
@@ -169,6 +171,11 @@ fn moved_parts(
             .iter()
             .filter_map(|cells| cells.cut(&seen_cols))
             .collect();
+        part.links = part
+            .links
+            .iter()
+            .filter_map(|link| link.cut(&seen_cols))
+            .collect();
     }
 
     let left = if start > 0 { "‹" } else { " " };
@@ -221,6 +228,7 @@ fn in_borders(shelf: &[Framed], seen: Range<usize>) -> Vec<Part> {
     parts.extend((0..height).map(|nth| {
         let mut spans = vec![Span::styled("│", theme::rule())];
         let mut pictures = Vec::new();
+        let mut links = Vec::new();
         let mut at = COLUMN_FRAME - 1;
 
         for framed in cells {
@@ -233,11 +241,13 @@ fn in_borders(shelf: &[Framed], seen: Range<usize>) -> Vec<Part> {
             spans.push(Span::styled("│", theme::rule()));
 
             pictures.extend(framed.cells(nth, at));
+            links.extend(framed.link(nth, at));
             at += framed.cols + COLUMN_FRAME;
         }
 
         Part {
             pictures,
+            links,
             ..Part::new_line(Line::from(spans))
         }
     }));
@@ -291,6 +301,7 @@ struct Framed {
     lines: Vec<Line<'static>>,
     shown: Option<Shown>,
     cols: usize,
+    link: Option<Arc<Target>>,
 }
 
 impl Framed {
@@ -302,6 +313,15 @@ impl Framed {
             row,
             cols: 0..shown.cols.into(),
             at,
+        })
+    }
+
+    fn link(&self, row: usize, at: usize) -> Option<LinkCells> {
+        let target = self.link.as_ref().filter(|_| row < self.lines.len())?;
+
+        Some(LinkCells {
+            cols: at..at + self.cols,
+            target: Arc::clone(target),
         })
     }
 }
@@ -321,7 +341,12 @@ fn framed(picture: &Picture, room: Room, album: &mut Album) -> Framed {
 
     lines.extend(caption_lines(picture, cols));
 
-    Framed { lines, shown, cols }
+    Framed {
+        lines,
+        shown,
+        cols,
+        link: picture.link.clone(),
+    }
 }
 
 pub fn label(picture: &Picture) -> Vec<Span<'static>> {
@@ -358,6 +383,8 @@ fn side_by_side(shelf: &[Framed]) -> Vec<Part> {
         .map(|nth| {
             let mut spans = Vec::new();
             let mut pictures = Vec::new();
+            let mut links = Vec::new();
+
             let mut blank = 0;
             let mut at = 0;
 
@@ -374,11 +401,13 @@ fn side_by_side(shelf: &[Framed]) -> Vec<Part> {
                 blank += framed.cols.saturating_sub(used) + PICTURE_GAP;
 
                 pictures.extend(framed.cells(nth, at));
+                links.extend(framed.link(nth, at));
                 at += framed.cols + PICTURE_GAP;
             }
 
             Part {
                 pictures,
+                links,
                 ..Part::new_line(Line::from(spans))
             }
         })

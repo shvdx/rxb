@@ -1,11 +1,11 @@
-use std::sync::OnceLock;
+use std::{mem, sync::OnceLock};
 
 use pulldown_cmark::{BlockQuoteKind, HeadingLevel};
 use ratatui::{style::Stylize, text::Span};
 
 use crate::{
     code,
-    inline::{Part, Text, clean},
+    inline::{Inline, Part, Text, clean},
     picture::Picture,
     table::Table,
 };
@@ -22,6 +22,7 @@ const NO_SUMMARY: &str = "Details";
 
 #[derive(Debug, PartialEq)]
 pub struct Block {
+    pub anchors: Vec<String>,
     pub lead: Vec<Lead>,
     pub content: Content,
     pub gap: Option<usize>,
@@ -83,6 +84,7 @@ pub struct Code {
 #[derive(Default)]
 pub struct Page {
     blocks: Vec<Block>,
+    anchors: Vec<String>,
     lead: Vec<Lead>,
 
     lists: Vec<List>,
@@ -131,7 +133,14 @@ impl Page {
         }
     }
 
-    pub fn add_parts(&mut self, parts: Vec<Part>, level: Option<HeadingLevel>, is_tight: bool) {
+    pub fn add_anchor(&mut self, name: String) {
+        self.anchors.push(name);
+    }
+
+    pub fn add_inline(&mut self, inline: &mut Inline, level: Option<HeadingLevel>, is_tight: bool) {
+        self.anchors.append(&mut inline.take_anchors());
+
+        let parts = inline.take_parts();
         let count = parts.len();
 
         for (nth, part) in parts.into_iter().enumerate() {
@@ -176,6 +185,7 @@ impl Page {
 
     fn push(&mut self, content: Content, gap: Option<usize>) {
         self.blocks.push(Block {
+            anchors: mem::take(&mut self.anchors),
             lead: self.lead[..self.depth()].to_vec(),
             content,
             gap,

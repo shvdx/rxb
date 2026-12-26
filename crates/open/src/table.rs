@@ -94,6 +94,7 @@ impl Table {
             .map(|nth| {
                 let mut spans = vec![Span::styled("│", theme::rule())];
                 let mut pictures = Vec::new();
+                let mut links = Vec::new();
                 let mut column_start = 1;
 
                 for (column, (width, align)) in widths.iter().zip(&self.aligns).enumerate() {
@@ -107,12 +108,16 @@ impl Table {
                         Alignment::Left | Alignment::None => 0,
                     };
 
-                    let text_start = column_start + left + 1;
-                    let found = part.map_or(&[][..], |part| &part.pictures);
-                    pictures.extend(found.iter().map(|cells| Cells {
-                        at: cells.at + text_start,
-                        ..cells.clone()
-                    }));
+                    if let Some(part) = part {
+                        let text_start = column_start + left + 1;
+                        let moved = |cells: &Cells| Cells {
+                            at: cells.at + text_start,
+                            ..cells.clone()
+                        };
+
+                        pictures.extend(part.pictures.iter().map(moved));
+                        links.extend(part.links.iter().map(|link| link.moved(text_start)));
+                    }
 
                     spans.push(Span::raw(" ".repeat(left + 1)));
                     spans.extend_from_slice(line);
@@ -123,6 +128,7 @@ impl Table {
 
                 Part {
                     pictures,
+                    links,
                     ..Part::new_line(Line::from(spans))
                 }
             })
@@ -175,7 +181,12 @@ fn picture_in(cell: &Inline, title: Option<&Inline>) -> Option<Option<Picture>> 
     };
 
     picture.caption = match parts.next() {
-        Some(inline::Part::Text(text)) => text.spans,
+        Some(inline::Part::Text(text)) => {
+            let link = text.links.into_iter().next().map(|(_, target)| target);
+            picture.link = picture.link.or(link);
+
+            text.spans
+        }
         Some(inline::Part::Pictures(_)) => return None,
         None => title.map(|title| title.text().spans).unwrap_or_default(),
     };

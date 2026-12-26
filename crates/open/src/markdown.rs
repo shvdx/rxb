@@ -1,25 +1,28 @@
 use std::iter::Peekable;
 
-use pulldown_cmark::{CodeBlockKind, Event, OffsetIter, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{
+    CodeBlockKind, Event, LinkType, OffsetIter, Options, Parser, Tag, TagEnd, TextMergeWithOffset,
+};
 use ratatui::style::Style;
 
 use crate::{
     html::tokens,
     html_blocks::add_html,
     inline::Inline,
+    link::{Target, target_of},
     page::{Block, Content, Element, Origin, Page},
     table::{Table, pictures_in, text_of},
 };
 
-type Events<'a> = Peekable<OffsetIter<'a>>;
+type Events<'a> = Peekable<TextMergeWithOffset<'a, OffsetIter<'a>>>;
 
 pub fn blocks(source: &str) -> Vec<Block> {
     let parser = Parser::new_ext(source, options());
-    let mut events = parser.into_offset_iter().peekable();
+    let mut events = TextMergeWithOffset::new(parser.into_offset_iter()).peekable();
     let mut page = Page::default();
 
     loop {
-        page.add_parts(inline(&mut events).take_parts(), None, true);
+        page.add_inline(&mut inline(&mut events), None, true);
 
         let Some((event, range)) = events.next() else {
             break;
@@ -27,7 +30,7 @@ pub fn blocks(source: &str) -> Vec<Block> {
 
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
-                page.add_parts(inline(&mut events).take_parts(), Some(level), false);
+                page.add_inline(&mut inline(&mut events), Some(level), false);
             }
             Event::Start(Tag::Paragraph) => {
                 page.loosen_list();
@@ -36,7 +39,7 @@ pub fn blocks(source: &str) -> Vec<Block> {
                     page.mark_task(is_done);
                 }
 
-                page.add_parts(inline(&mut events).take_parts(), None, false);
+                page.add_inline(&mut inline(&mut events), None, false);
             }
             Event::Start(Tag::List(number)) => page.start_list(number, Origin::Markdown),
             Event::Start(Tag::Item) => page.start_item(Origin::Markdown),
@@ -144,7 +147,7 @@ fn inline(events: &mut Events) -> Inline {
             Event::Start(Tag::Image { dest_url, .. }) => {
                 inline.image(&inner_text(events), &dest_url, None);
             }
-            Event::Start(tag) => inline.open(styled(&tag, inline.style())),
+            Event::Start(tag) => inline.open(styled(&tag, inline.style()), link_of(&tag)),
             Event::End(_) => inline.close(),
             Event::Text(text) => inline.add_text(&text),
             Event::InlineHtml(html) => {
@@ -187,6 +190,18 @@ fn is_inline_tag(tag: TagEnd) -> bool {
     )
 }
 
+fn link_of(tag: &Tag) -> Option<Target> {
+    match tag {
+        Tag::Link {
+            link_type: LinkType::Email,
+            dest_url,
+            ..
+        } => target_of(&format!("mailto:{dest_url}")),
+        Tag::Link { dest_url, .. } => target_of(dest_url),
+        _ => None,
+    }
+}
+
 fn styled(tag: &Tag, style: Style) -> Style {
     match tag {
         Tag::Strong => style.bold(),
@@ -199,6 +214,8 @@ fn styled(tag: &Tag, style: Style) -> Style {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use pulldown_cmark::{Alignment, HeadingLevel};
     use ratatui::style::Stylize;
 
@@ -210,6 +227,7 @@ mod tests {
 
     fn apart(content: Content) -> Block {
         Block {
+            anchors: Vec::new(),
             lead: Vec::new(),
             content,
             gap: Some(0),
@@ -226,16 +244,20 @@ mod tests {
                 level: HeadingLevel::H1,
                 text: vec!["rxb".yellow()].into(),
             },
-            Content::Paragraph(Text::from(vec![
-                "One ".into(),
-                "two".bold(),
-                " ".bold(),
-                "three".bold(),
-                " ".into(),
-                "four".blue(),
-                "\n".into(),
-                "five".into(),
-            ])),
+            Content::Paragraph(Text {
+                spans: vec![
+                    "One ".into(),
+                    "two".bold(),
+                    " ".bold(),
+                    "three".bold(),
+                    " ".into(),
+                    "four".blue(),
+                    "\n".into(),
+                    "five".into(),
+                ],
+                links: vec![(5, Arc::new(target_of("u").expect("a file")))],
+                ..Text::default()
+            }),
             Content::Rule,
             Content::Table(Table {
                 aligns: vec![Alignment::Center],

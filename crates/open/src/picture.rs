@@ -2,7 +2,7 @@ use std::sync::{Arc, OnceLock};
 
 use ratatui::text::Span;
 
-use crate::{kitty::SIDE_CELLS_MAX, view::TEXT_COLS_MAX, web::is_address};
+use crate::{kitty::SIDE_CELLS_MAX, link::Target, view::TEXT_COLS_MAX, web::is_address};
 
 const PX_PER_COL: u32 = 8;
 const SHRINK_MIN: f64 = 0.8;
@@ -15,6 +15,7 @@ pub struct Picture {
     pub light: Arc<Source>,
 
     pub label: String,
+    pub link: Option<Arc<Target>>,
     pub width: Option<Width>,
     pub caption: Vec<Span<'static>>,
 }
@@ -78,6 +79,7 @@ impl Picture {
             dark,
 
             label,
+            link: None,
             width: None,
             caption: Vec::new(),
         }
@@ -222,7 +224,7 @@ fn web_address(address: String) -> Address {
     }
 }
 
-fn without_percents(path: &str) -> String {
+pub fn without_percents(path: &str) -> String {
     let mut out = Vec::with_capacity(path.len());
     let mut rest = path.as_bytes();
 

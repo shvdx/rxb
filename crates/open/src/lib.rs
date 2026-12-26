@@ -1,7 +1,7 @@
 use std::{
     fs::{self, File},
     io::{self, IsTerminal, Read},
-    path::Path,
+    path::{Path, PathBuf},
 };
 
 mod album;
@@ -16,6 +16,7 @@ mod html_blocks;
 mod inline;
 mod kitty;
 mod laid;
+mod link;
 mod load;
 mod markdown;
 mod outline;
@@ -44,8 +45,14 @@ enum Kind {
     Picture,
 }
 
+struct Document {
+    file: PathBuf,
+    blocks: Vec<Block>,
+    is_alone: bool,
+}
+
 pub fn run(file: &Path) -> io::Result<()> {
-    let (kind, blocks) = blocks(file).map_err(|err| {
+    let document = Document::open(file).map_err(|err| {
         let name = file.to_string_lossy();
         io::Error::other(format!("{}: {err}", text::printable(&name, 0)))
     })?;
@@ -54,33 +61,34 @@ pub fn run(file: &Path) -> io::Result<()> {
         return Err(io::Error::other("this screen needs a terminal"));
     }
 
-    let name = file.file_name().unwrap_or(file.as_os_str());
-    let name = name.to_string_lossy();
-
-    let folder = file.parent().unwrap_or(Path::new(""));
-    let is_alone = kind != Kind::Markdown;
-
-    view::run(&text::printable(&name, 0), blocks, folder, is_alone)
+    view::run(document)
 }
 
-fn blocks(file: &Path) -> io::Result<(Kind, Vec<Block>)> {
-    let kind = kind_of(file)?;
+impl Document {
+    fn open(file: &Path) -> io::Result<Document> {
+        let kind = kind_of(file)?;
 
-    let blocks = match kind {
-        Kind::Diagram => vec![diagram_block(read(file)?)],
-        Kind::Markdown => markdown::blocks(&read(file)?),
-        Kind::Picture => {
-            check_picture(file)?;
+        let blocks = match kind {
+            Kind::Diagram => vec![diagram_block(read(file)?)],
+            Kind::Markdown => markdown::blocks(&read(file)?),
+            Kind::Picture => {
+                check_picture(file)?;
 
-            vec![picture_block(file)]
-        }
-    };
+                vec![picture_block(file)]
+            }
+        };
 
-    Ok((kind, blocks))
+        Ok(Document {
+            file: file.to_owned(),
+            blocks,
+            is_alone: kind != Kind::Markdown,
+        })
+    }
 }
 
 fn diagram_block(source: String) -> Block {
     Block {
+        anchors: Vec::new(),
         lead: Vec::new(),
         content: Content::Diagram(source),
         gap: None,
@@ -96,6 +104,7 @@ fn picture_block(file: &Path) -> Block {
     let picture = Picture::new(file.clone(), file, label);
 
     Block {
+        anchors: Vec::new(),
         lead: Vec::new(),
         content: Content::Pictures(vec![picture]),
         gap: None,

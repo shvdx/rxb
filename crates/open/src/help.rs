@@ -15,6 +15,7 @@ const KEYS: [(&str, &[(&str, &str)]); 4] = [
             ("gg / G", "top / bottom"),
             ("] / [", "next / previous heading"),
             ("t", "show or hide the contents"),
+            ("backspace", "back to where you clicked the last link"),
             (
                 "h / l",
                 "move pictures or a wide diagram sideways; the arrows too",
@@ -34,7 +35,10 @@ const KEYS: [(&str, &[(&str, &str)]); 4] = [
         "mouse",
         &[
             ("wheel", "scroll; sideways moves pictures and diagrams"),
-            ("click", "go to a heading, open a section, copy code"),
+            (
+                "click",
+                "open a link or a section, go to a heading, copy code",
+            ),
             ("shift drag", "select text"),
         ],
     ),

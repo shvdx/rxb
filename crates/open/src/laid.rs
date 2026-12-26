@@ -1,4 +1,4 @@
-use std::{borrow::Cow, ops::Range};
+use std::{borrow::Cow, ops::Range, sync::Arc};
 
 use ratatui::text::Span;
 
@@ -6,6 +6,7 @@ use crate::{
     album::Album,
     inline::Text,
     kitty::{Cells, Shown},
+    link::Target,
     picture::Room,
     shelf::label,
     table::spans_cols,
@@ -17,34 +18,48 @@ const BLANK: &str = "\u{a0}";
 pub struct Laid<'a> {
     pub spans: Cow<'a, [Span<'static>]>,
     pub shown: Vec<(usize, Shown)>,
+    pub links: Cow<'a, [(usize, Arc<Target>)]>,
 }
 
 pub fn laid<'a>(text: &'a Text, room: Room, album: &mut Album) -> Laid<'a> {
     if text.pictures.is_empty() {
-        return Laid::from(text.spans.as_slice());
+        return Laid {
+            links: Cow::Borrowed(&text.links),
+            ..Laid::from(text.spans.as_slice())
+        };
     }
 
     let mut spans = Vec::with_capacity(text.spans.len());
     let mut shown = Vec::new();
+    let mut links = Vec::new();
+
     let mut pictures = text.pictures.iter().peekable();
+    let mut targets = text.links.iter().peekable();
 
     for (at, span) in text.spans.iter().enumerate() {
-        let Some((_, picture)) = pictures.next_if(|(picture_at, _)| *picture_at == at) else {
-            spans.push(span.clone());
-            continue;
-        };
+        let picture = pictures.next_if(|(picture_at, _)| *picture_at == at);
+        let start = spans.len();
 
-        if let Some(cells) = album.show_in_line(picture, room) {
-            shown.push((spans.len(), cells));
-            spans.push(Span::raw(BLANK.repeat(cells.cols.into())));
+        if let Some((_, picture)) = picture {
+            if let Some(cells) = album.show_in_line(picture, room) {
+                shown.push((start, cells));
+                spans.push(Span::raw(BLANK.repeat(cells.cols.into())));
+            } else {
+                spans.extend(label(picture));
+            }
         } else {
-            spans.extend(label(picture));
+            spans.push(span.clone());
+        }
+
+        if let Some((_, target)) = targets.next_if(|(link_at, _)| *link_at == at) {
+            links.extend((start..spans.len()).map(|at| (at, Arc::clone(target))));
         }
     }
 
     Laid {
         spans: spans.into(),
         shown,
+        links: links.into(),
     }
 }
 
@@ -53,20 +68,27 @@ impl<'a> From<&'a [Span<'static>]> for Laid<'a> {
         Laid {
             spans: spans.into(),
             shown: Vec::new(),
+            links: Cow::Borrowed(&[]),
         }
     }
 }
 
 impl Laid<'_> {
     pub fn cells(&self, span: usize, bytes: &Range<usize>, before: &[Span]) -> Option<Cells> {
-        let (_, shown) = self.shown.iter().find(|(place, _)| *place == span)?;
+        let at = self.shown.binary_search_by_key(&span, |(at, _)| *at).ok()?;
 
         Some(Cells {
-            shown: *shown,
+            shown: self.shown[at].1,
             row: 0,
             cols: bytes.start / BLANK.len()..bytes.end / BLANK.len(),
             at: spans_cols(before),
         })
+    }
+
+    pub fn link(&self, span: usize) -> Option<&Arc<Target>> {
+        let at = self.links.binary_search_by_key(&span, |(at, _)| *at).ok()?;
+
+        Some(&self.links[at].1)
     }
 }
 
