@@ -22,7 +22,14 @@ const PLAIN_TAGS: &str = "abbr address article aside audio bdi bdo blockquote bo
 #[derive(Default)]
 pub struct Inline {
     items: Vec<Item>,
+    by_scheme: ByScheme,
     styles: Vec<Open>,
+}
+
+#[derive(Default)]
+struct ByScheme {
+    dark: Option<String>,
+    light: Option<String>,
 }
 
 struct Item {
@@ -66,7 +73,7 @@ impl Inline {
         }
     }
 
-    pub fn text(&mut self, text: &str) {
+    pub fn add_text(&mut self, text: &str) {
         self.add(Span::styled(clean(text), self.style()));
     }
 
@@ -95,7 +102,7 @@ impl Inline {
         }
 
         if !line.is_empty() {
-            self.text(&decoded(&line));
+            self.add_text(&decoded(&line));
         }
     }
 
@@ -110,13 +117,20 @@ impl Inline {
 
     pub fn image(&mut self, alt: &str, source: &str, width: Option<Width>) {
         let label = clean(&image_label(alt, source));
-        let kind = match local_source(source) {
-            Some(source) => Kind::Picture(Picture {
-                source,
+        let ByScheme { dark, light } = mem::take(&mut self.by_scheme);
+        let local =
+            |by_scheme: Option<String>| local_source(by_scheme.as_deref().unwrap_or(source));
+
+        let kind = match (local(dark), local(light)) {
+            (Some(dark), Some(light)) => Kind::Picture(Picture {
+                dark,
+                light,
+
                 label: label.clone(),
                 width,
+                caption: Vec::new(),
             }),
-            None => Kind::OtherImage,
+            _ => Kind::OtherImage,
         };
 
         self.items.push(Item {
@@ -129,13 +143,15 @@ impl Inline {
         match token {
             Token::Open(tag) => self.open_html(tag),
             Token::Close(tag) => self.close_html(tag),
-            Token::Text(text) => self.text(text),
+            Token::Text(text) => self.add_text(text),
         }
     }
 
     fn open_html(&mut self, tag: &Tag) {
         match tag.name.as_str() {
             "br" => self.break_line(),
+            "picture" => self.by_scheme = ByScheme::default(),
+            "source" => self.add_scheme(tag),
             "img" => {
                 let alt = tag.attribute("alt").unwrap_or_default();
                 let source = tag.attribute("src").unwrap_or_default();
@@ -151,6 +167,22 @@ impl Inline {
                 Some(_) => {}
                 None => self.unless_known(tag),
             },
+        }
+    }
+
+    fn add_scheme(&mut self, tag: &Tag) {
+        let media = tag.attribute("media").unwrap_or_default();
+        let sources = tag.attribute("srcset").unwrap_or_default();
+        let first = sources.split([' ', ',']).find(|source| !source.is_empty());
+
+        if !media.contains("prefers-color-scheme") {
+            return;
+        }
+
+        if media.contains("dark") {
+            self.by_scheme.dark = first.map(str::to_owned);
+        } else if media.contains("light") {
+            self.by_scheme.light = first.map(str::to_owned);
         }
     }
 
@@ -171,32 +203,42 @@ impl Inline {
 
     fn unless_known(&mut self, tag: &Tag) {
         if !is_known(&tag.name) {
-            self.text(tag.source);
+            self.add_text(tag.source);
         }
     }
 
-    pub fn take(&mut self) -> Vec<Span<'static>> {
-        let items = mem::take(&mut self.items);
+    pub fn has_picture(&self) -> bool {
+        self.items
+            .iter()
+            .any(|item| matches!(item.kind, Kind::Picture(_)))
+    }
 
-        trimmed(items.into_iter().map(|item| item.span).collect())
+    pub fn text(&self) -> Vec<Span<'static>> {
+        trimmed(self.items.iter().map(|item| item.span.clone()).collect())
     }
 
     pub fn take_parts(&mut self) -> Vec<Part> {
-        let items = mem::take(&mut self.items);
+        let parts = self.parts();
+        self.items.clear();
+
+        parts
+    }
+
+    pub fn parts(&self) -> Vec<Part> {
         let mut parts = Vec::new();
         let mut text = Vec::new();
 
-        for line in items.split_inclusive(|item| item.span.content == "\n") {
+        for line in self.items.split_inclusive(|item| item.span.content == "\n") {
             match pictures_in(line) {
                 Some(pictures) => {
-                    add_text(&mut parts, mem::take(&mut text));
+                    push_text(&mut parts, mem::take(&mut text));
                     parts.push(Part::Pictures(pictures));
                 }
                 None => text.extend(line.iter().map(|item| item.span.clone())),
             }
         }
 
-        add_text(&mut parts, text);
+        push_text(&mut parts, text);
 
         parts
     }
@@ -216,7 +258,7 @@ fn pictures_in(line: &[Item]) -> Option<Vec<Picture>> {
     (!pictures.is_empty()).then_some(pictures)
 }
 
-fn add_text(parts: &mut Vec<Part>, spans: Vec<Span<'static>>) {
+fn push_text(parts: &mut Vec<Part>, spans: Vec<Span<'static>>) {
     let spans = trimmed(spans);
 
     if !spans.is_empty() {
@@ -350,6 +392,31 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_has_a_file_for_light_and_dark() {
+        let picture = |source: &str| -> Picture {
+            let blocks = blocks(source);
+            let [block] = blocks.as_slice() else {
+                panic!("one block, not {blocks:?}");
+            };
+            let Content::Pictures(pictures) = &block.content else {
+                panic!("pictures, not {block:?}");
+            };
+
+            pictures[0].clone()
+        };
+
+        let both = picture(
+            "<p><picture>\n<source media='(prefers-color-scheme: light)' srcset='l.png 2x, x'>\n\
+             <img src=d.png width=49%></picture></p>",
+        );
+        assert_eq!((&*both.dark, &*both.light), ("d.png", "l.png"));
+        assert_eq!(both.width, Some(Width::Percent(49)));
+
+        let plain = picture("<p><picture><source srcset=x.webp><img src=d.png></picture></p>");
+        assert_eq!((&*plain.dark, &*plain.light), ("d.png", "d.png"));
+    }
+
+    #[test]
     fn lines_of_only_local_images_are_pictures() {
         let parts = |source: &str| -> Vec<String> {
             blocks(source)
@@ -357,7 +424,7 @@ mod tests {
                 .map(|block| match &block.content {
                     Content::Pictures(pictures) => {
                         let sources: Vec<&str> =
-                            pictures.iter().map(|picture| &*picture.source).collect();
+                            pictures.iter().map(|picture| &*picture.dark).collect();
                         format!("+{}", sources.join("+"))
                     }
                     Content::Heading { text, .. } | Content::Paragraph(text) => {

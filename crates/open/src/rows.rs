@@ -15,6 +15,7 @@ use crate::{
 };
 
 const BAR: &str = "▎ ";
+const PICTURE_GAP: usize = 2;
 
 #[derive(Debug)]
 pub struct Row {
@@ -23,7 +24,7 @@ pub struct Row {
 
     pub lead: usize,
     pub line: Line<'static>,
-    pub picture: Option<Shown>,
+    pub pictures: Vec<Shown>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,7 +38,7 @@ pub enum Joint {
 pub struct Part {
     pub joint: Joint,
     pub line: Line<'static>,
-    pub picture: Option<Shown>,
+    pub pictures: Vec<Shown>,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -72,7 +73,7 @@ pub fn rows(blocks: &[Block], room: Room, album: &mut Album) -> Vec<Row> {
 
             lead: lead.len(),
             line: with_lead(lead, nth == 0, part.line),
-            picture: part.picture,
+            pictures: part.pictures,
         }));
 
         if let Some(depth) = block.gap
@@ -86,7 +87,7 @@ pub fn rows(blocks: &[Block], room: Room, album: &mut Album) -> Vec<Row> {
 
                 lead: lead.len(),
                 line: with_lead(lead, false, Line::default()),
-                picture: None,
+                pictures: Vec::new(),
             });
         }
     }
@@ -105,7 +106,7 @@ impl Part {
         Part {
             joint: Joint::NewLine,
             line,
-            picture: None,
+            pictures: Vec::new(),
         }
     }
 }
@@ -158,10 +159,7 @@ fn content_parts(content: &Content, room: Room, album: &mut Album) -> Vec<Part> 
             Some(lines) => lines.into_iter().map(Part::new_line).collect(),
             None => source_parts(&table.source, cols),
         },
-        Content::Pictures(pictures) => pictures
-            .iter()
-            .flat_map(|picture| picture_parts(picture, room, album))
-            .collect(),
+        Content::Pictures(pictures) => shelf_parts(pictures, room, album),
         Content::Rule => vec![rule(cols)],
         Content::Source(source) => source_parts(source, cols),
     }
@@ -212,19 +210,95 @@ fn code(language: &str, lines: &[Vec<Span<'static>>], cols: usize) -> Vec<Part> 
     out
 }
 
-fn picture_parts(picture: &Picture, room: Room, album: &mut Album) -> Vec<Part> {
-    let Some(shown) = album.show(picture, room) else {
-        let label = Span::styled(picture.label.clone(), Style::new().fg(MUTED));
+fn shelf_parts(pictures: &[Picture], room: Room, album: &mut Album) -> Vec<Part> {
+    let mut out = Vec::new();
+    let mut shelf: Vec<Framed> = Vec::new();
+    let mut used = 0;
 
-        return wrap(&[label], room.cols);
+    for picture in pictures {
+        let framed = framed(picture, room, album);
+
+        if !shelf.is_empty() && used + PICTURE_GAP + framed.cols > room.cols {
+            out.extend(side_by_side(&shelf));
+            out.push(Part::new_line(Line::default()));
+
+            shelf.clear();
+        }
+
+        used = if shelf.is_empty() {
+            framed.cols
+        } else {
+            used + PICTURE_GAP + framed.cols
+        };
+        shelf.push(framed);
+    }
+
+    out.extend(side_by_side(&shelf));
+
+    out
+}
+
+struct Framed {
+    cols: usize,
+    shown: Option<Shown>,
+    lines: Vec<Line<'static>>,
+}
+
+fn framed(picture: &Picture, room: Room, album: &mut Album) -> Framed {
+    let shown = album.show(picture, room);
+
+    let (cols, mut lines) = match shown {
+        Some(shown) => (shown.cols.into(), shown.lines()),
+        None => {
+            let label = Span::styled(picture.label.clone(), Style::new().fg(MUTED));
+            let cols = text::text_cols(&label.content).clamp(1, room.cols);
+
+            (cols, lines_of(&[label], cols))
+        }
     };
 
-    shown
-        .lines()
+    if !picture.caption.is_empty() {
+        lines.extend(lines_of(&picture.caption, cols));
+    }
+
+    Framed { cols, shown, lines }
+}
+
+fn lines_of(spans: &[Span<'static>], cols: usize) -> Vec<Line<'static>> {
+    wrap(spans, cols)
         .into_iter()
-        .map(|line| Part {
-            picture: Some(shown),
-            ..Part::new_line(line)
+        .map(|part| part.line)
+        .collect()
+}
+
+fn side_by_side(shelf: &[Framed]) -> Vec<Part> {
+    let height = shelf.iter().map(|framed| framed.lines.len()).max();
+
+    (0..height.unwrap_or(0))
+        .map(|nth| {
+            let mut spans = Vec::new();
+            let mut pictures = Vec::new();
+            let mut blank = 0;
+
+            for framed in shelf {
+                let line = framed.lines.get(nth).map_or(&[][..], |line| &line.spans);
+                let used: usize = line.iter().map(|span| text::text_cols(&span.content)).sum();
+
+                if used > 0 {
+                    spans.push(Span::raw(" ".repeat(blank)));
+                    spans.extend_from_slice(line);
+                    blank = 0;
+                }
+
+                blank += framed.cols.saturating_sub(used) + PICTURE_GAP;
+
+                pictures.extend(framed.shown.filter(|shown| nth < shown.rows.into()));
+            }
+
+            Part {
+                pictures,
+                ..Part::new_line(Line::from(spans))
+            }
         })
         .collect()
 }
@@ -333,7 +407,7 @@ fn cut(spans: &[Span<'static>], text: &str, rows: &[Range<usize>]) -> Vec<Part> 
         out.push(Part {
             joint,
             line: Line::from(line),
-            picture: None,
+            pictures: Vec::new(),
         });
 
         if let Some(next) = rows.get(nth + 1) {
@@ -502,6 +576,40 @@ mod tests {
         assert_eq!(shown("> > > abc", 4), ["▎ ab", "▎ c"]);
         assert_eq!(shown("- a\n  - [x] b", 7), ["• a", "☑ b"]);
         assert_eq!(shown("- abc", 1), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn pictures_share_rows_and_keep_their_captions() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        for (name, height) in [("a.png", 48), ("b.png", 16)] {
+            image::DynamicImage::new_rgb8(40, height)
+                .save(folder.path().join(name))
+                .expect("a saved picture");
+        }
+
+        let blocks = blocks("| one | two |\n|---|---|\n| ![](a.png) | ![](b.png) |");
+        let mut album = Album::new(folder.path(), true);
+        let mut rows_in = |cols| {
+            let room = Room {
+                cols,
+                rows: 40,
+                cell_ratio: 0.5,
+            };
+
+            rows(&blocks, room, &mut album)
+        };
+
+        let wide = rows_in(12);
+        let counts: Vec<usize> = wide.iter().map(|row| row.pictures.len()).collect();
+        assert_eq!(counts, [2, 1, 1, 0]);
+
+        let used: Vec<usize> = wide.iter().map(|row| row.line.width()).collect();
+        assert_eq!(used, [12, 10, 5, 3]);
+        assert!(wide[1].line.to_string().ends_with("  two"));
+        assert_eq!(wide[3].line.to_string(), "one");
+
+        let counts: Vec<usize> = rows_in(11).iter().map(|row| row.pictures.len()).collect();
+        assert_eq!(counts, [1, 1, 1, 0, 0, 1, 0]);
     }
 
     #[test]

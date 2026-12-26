@@ -8,7 +8,7 @@ use crate::{
     html_blocks::add_html,
     inline::Inline,
     page::{Block, Content, Element, Origin, Page},
-    table::{Cell, Table},
+    table::{Table, pictures_in, text_of},
 };
 
 type Events<'a> = Peekable<OffsetIter<'a>>;
@@ -49,12 +49,19 @@ pub fn blocks(source: &str) -> Vec<Block> {
 
                 page.add_code(info, &inner_text(&mut events));
             }
-            Event::Start(Tag::Table(aligns)) => page.add(Content::Table(Table {
-                aligns,
-                rows: table_rows(&mut events),
-                has_head: true,
-                source: source[range].trim_end().to_owned(),
-            })),
+            Event::Start(Tag::Table(aligns)) => {
+                let rows = table_rows(&mut events);
+
+                match pictures_in(&rows, true) {
+                    Some(pictures) => page.add_pictures(pictures),
+                    None => page.add(Content::Table(Table {
+                        aligns,
+                        rows: text_of(&rows),
+                        has_head: true,
+                        source: source[range].trim_end().to_owned(),
+                    })),
+                }
+            }
             Event::Start(Tag::HtmlBlock) => add_html(&mut page, &inner_text(&mut events)),
             Event::Start(_) => {
                 inner_text(&mut events);
@@ -111,15 +118,15 @@ fn inner_text(events: &mut Events) -> String {
     out
 }
 
-fn table_rows(events: &mut Events) -> Vec<Vec<Cell>> {
-    let mut rows: Vec<Vec<Cell>> = Vec::new();
+fn table_rows(events: &mut Events) -> Vec<Vec<Inline>> {
+    let mut rows: Vec<Vec<Inline>> = Vec::new();
 
     while let Some((event, _)) = events.next() {
         match event {
             Event::Start(Tag::TableHead | Tag::TableRow) => rows.push(Vec::new()),
             Event::Start(Tag::TableCell) => {
                 let row = rows.last_mut().expect("a cell is in a row");
-                row.push(inline(events).take());
+                row.push(inline(events));
             }
             Event::End(TagEnd::Table) => break,
             _ => {}
@@ -139,7 +146,7 @@ fn inline(events: &mut Events) -> Inline {
             }
             Event::Start(tag) => inline.open(styled(&tag, inline.style())),
             Event::End(_) => inline.close(),
-            Event::Text(text) => inline.text(&text),
+            Event::Text(text) => inline.add_text(&text),
             Event::InlineHtml(html) => {
                 for token in tokens(&html) {
                     inline.token(&token);
@@ -148,8 +155,8 @@ fn inline(events: &mut Events) -> Inline {
             Event::Code(text) | Event::InlineMath(text) | Event::DisplayMath(text) => {
                 inline.code(&text);
             }
-            Event::FootnoteReference(name) => inline.text(&format!("[^{name}]")),
-            Event::SoftBreak => inline.text(" "),
+            Event::FootnoteReference(name) => inline.add_text(&format!("[^{name}]")),
+            Event::SoftBreak => inline.add_text(" "),
             Event::HardBreak => inline.break_line(),
             Event::Html(_) | Event::Rule | Event::TaskListMarker(_) => {}
         }

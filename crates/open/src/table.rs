@@ -4,7 +4,11 @@ use ratatui::{
     text::{Line, Span},
 };
 
-use crate::rows::{Part, wrap};
+use crate::{
+    inline::{self, Inline},
+    picture::Picture,
+    rows::{Part, wrap},
+};
 
 const COLUMN_GAP: usize = 2;
 const COLUMN_COLS_MIN: usize = 4;
@@ -97,6 +101,59 @@ impl Table {
             })
             .collect()
     }
+}
+
+pub fn text_of(rows: &[Vec<Inline>]) -> Vec<Vec<Cell>> {
+    rows.iter()
+        .map(|row| row.iter().map(Inline::text).collect())
+        .collect()
+}
+
+pub fn pictures_in(rows: &[Vec<Inline>], has_head: bool) -> Option<Vec<Vec<Picture>>> {
+    let (head, body) = rows.split_at(usize::from(has_head).min(rows.len()));
+    let has_picture = |rows: &[Vec<Inline>]| rows.iter().flatten().any(Inline::has_picture);
+
+    let (head, body) = if has_picture(head) {
+        (None, rows)
+    } else {
+        (head.first(), body)
+    };
+
+    if !has_picture(body) {
+        return None;
+    }
+
+    body.iter()
+        .map(|row| {
+            let mut pictures = Vec::new();
+
+            for (column, cell) in row.iter().enumerate() {
+                let title = head.and_then(|head| head.get(column));
+                pictures.extend(picture_in(cell, title)?);
+            }
+
+            Some(pictures)
+        })
+        .filter(|row| row.as_ref().is_none_or(|row| !row.is_empty()))
+        .collect()
+}
+
+fn picture_in(cell: &Inline, title: Option<&Inline>) -> Option<Option<Picture>> {
+    let mut parts = cell.parts().into_iter();
+
+    let mut picture = match parts.next() {
+        Some(inline::Part::Pictures(mut pictures)) if pictures.len() == 1 => pictures.remove(0),
+        Some(_) => return None,
+        None => return Some(None),
+    };
+
+    picture.caption = match parts.next() {
+        Some(inline::Part::Text(text)) => text,
+        Some(inline::Part::Pictures(_)) => return None,
+        None => title.map(Inline::text).unwrap_or_default(),
+    };
+
+    parts.next().is_none().then_some(Some(picture))
 }
 
 fn cell_cols(cell: &Cell) -> usize {

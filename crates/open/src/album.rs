@@ -13,7 +13,7 @@ use image::{
 
 use crate::{
     kitty::{Shown, delete_command, send_command},
-    picture::{Picture, Room},
+    picture::{Picture, Room, Width},
 };
 
 const FILE_SIZE_MAX: u64 = 64 * 1024 * 1024;
@@ -29,7 +29,7 @@ pub struct Album {
     is_on: bool,
 
     images: Vec<Image>,
-    by_source: HashMap<String, usize>,
+    by_source: HashMap<(String, Option<Width>), usize>,
     sent: Vec<usize>,
 }
 
@@ -56,7 +56,13 @@ impl Album {
             return None;
         }
 
-        let index = self.index_of(&picture.source)?;
+        let source = if theme::tints().is_light {
+            &picture.light
+        } else {
+            &picture.dark
+        };
+
+        let index = self.index_of(source, picture.width)?;
         let size = self.images[index].size?;
         let (cols, rows) = room.fit(size, picture.width);
 
@@ -67,8 +73,10 @@ impl Album {
         })
     }
 
-    fn index_of(&mut self, source: &str) -> Option<usize> {
-        if let Some(index) = self.by_source.get(source) {
+    fn index_of(&mut self, source: &str, width: Option<Width>) -> Option<usize> {
+        let key = (source.to_owned(), width);
+
+        if let Some(index) = self.by_source.get(&key) {
             return Some(*index);
         }
 
@@ -84,7 +92,7 @@ impl Album {
             file,
             placed: None,
         });
-        self.by_source.insert(source.to_owned(), index);
+        self.by_source.insert(key, index);
 
         Some(index)
     }
@@ -285,9 +293,12 @@ mod tests {
 
     fn picture(source: &str) -> Picture {
         Picture {
-            source: source.to_owned(),
+            dark: source.to_owned(),
+            light: "gone.png".to_owned(),
+
             label: String::new(),
             width: None,
+            caption: Vec::new(),
         }
     }
 

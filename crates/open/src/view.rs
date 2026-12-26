@@ -153,14 +153,14 @@ impl<'a> View<'a> {
         loop {
             self.lay_out(area);
 
-            let mut wanted: Vec<Shown> = self
-                .rows
-                .iter()
-                .skip(self.top)
-                .take(self.height)
-                .filter_map(|row| row.picture)
-                .collect();
-            wanted.dedup();
+            let shown = self.rows.iter().skip(self.top).take(self.height);
+            let mut wanted: Vec<Shown> = Vec::new();
+
+            for picture in shown.flat_map(|row| &row.pictures) {
+                if !wanted.contains(picture) {
+                    wanted.push(*picture);
+                }
+            }
 
             match self.album.send(&wanted, out)? {
                 Sent::All => return Ok(()),

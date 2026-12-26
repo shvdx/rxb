@@ -86,6 +86,12 @@ impl Page {
         self.push(Content::Paragraph(text), None);
     }
 
+    pub fn add_pictures(&mut self, rows: Vec<Vec<Picture>>) {
+        for row in rows {
+            self.add(Content::Pictures(row));
+        }
+    }
+
     pub fn add_parts(&mut self, parts: Vec<Part>, level: Option<HeadingLevel>, is_tight: bool) {
         let count = parts.len();
 

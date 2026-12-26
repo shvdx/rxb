@@ -1,15 +1,20 @@
+use ratatui::text::Span;
+
 use crate::kitty::SIDE_CELLS_MAX;
 
 const PX_PER_COL: u32 = 8;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Picture {
-    pub source: String,
+    pub dark: String,
+    pub light: String,
+
     pub label: String,
     pub width: Option<Width>,
+    pub caption: Vec<Span<'static>>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Width {
     Pixels(u32),
     Percent(u32),
