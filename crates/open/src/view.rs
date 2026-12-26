@@ -712,15 +712,15 @@ mod tests {
         let album = Album::new(folder.path(), true);
         let mut view = View::new("a.md", &blocks, album, false);
 
-        assert!(draw(&mut view, 50, 14).contains(" 1-2/4 ›"));
+        assert!(draw(&mut view, 52, 16).contains(" 1-2/4 ›"));
         press(&mut view, "jl");
-        assert!(draw(&mut view, 50, 14).contains("‹ 2-3/4 ›"));
+        assert!(draw(&mut view, 52, 16).contains("‹ 2-3/4 ›"));
         assert_eq!(view.top, 1);
 
         press(&mut view, "llh");
-        draw(&mut view, 50, 14);
+        draw(&mut view, 52, 16);
         press(&mut view, "h");
-        let screen = draw(&mut view, 50, 14);
+        let screen = draw(&mut view, 52, 16);
         assert!(screen.contains("h/l pictures"));
         assert_eq!(view.top, 1);
 
@@ -735,19 +735,19 @@ mod tests {
 
         view.on_event(wheel(MouseEventKind::ScrollRight, KeyModifiers::NONE));
         assert_eq!(view.strips.values().copied().max(), Some(WHEEL_COLS));
-        assert!(draw(&mut view, 50, 14).contains("‹ 2/4 ›"));
+        assert!(draw(&mut view, 52, 16).contains("‹ 2/4 ›"));
 
         for _ in 0..50 {
             view.on_event(wheel(MouseEventKind::ScrollDown, KeyModifiers::SHIFT));
         }
-        assert!(draw(&mut view, 50, 14).contains("‹ 3-4/4"));
+        assert!(draw(&mut view, 52, 16).contains("‹ 3-4/4"));
         assert_eq!(view.top, 1);
 
         view.on_event(wheel(MouseEventKind::ScrollDown, KeyModifiers::NONE));
         assert_eq!(view.top, 1 + WHEEL_ROWS);
 
         press(&mut view, "Gl");
-        assert!(!draw(&mut view, 50, 14).contains("h/l pictures"));
+        assert!(!draw(&mut view, 52, 16).contains("h/l pictures"));
     }
 
     #[test]

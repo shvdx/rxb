@@ -12,6 +12,7 @@ use crate::{
     kitty::Shown,
     picture::{Picture, Room},
     rows::{Part, Strip, wrap},
+    table::{COLUMN_FRAME, border, cols_of},
 };
 
 const PICTURE_GAP: usize = 2;
@@ -45,16 +46,25 @@ pub fn shelf_parts(pictures: &[Picture], room: Room, album: &mut Album) -> Vec<P
 }
 
 pub fn strip_parts(pictures: &[Picture], start: usize, room: Room, album: &mut Album) -> Vec<Part> {
+    let inner = Room {
+        cols: room.cols.saturating_sub(COLUMN_FRAME + 1).max(1),
+        ..room
+    };
     let shelf: Vec<Framed> = pictures
         .iter()
-        .map(|picture| framed(picture, room, album))
+        .map(|picture| framed(picture, inner, album))
         .collect();
 
     let spots = spots_of(&shelf);
     let cols = spots.last().map_or(0, |spot| spot.end);
+
+    if cols <= room.cols {
+        return in_borders(&shelf, 0..shelf.len());
+    }
+
     let has_picture = shelf.iter().any(|framed| framed.shown.is_some());
 
-    if cols <= room.cols || !has_picture {
+    if !has_picture || room.cols <= COLUMN_FRAME + 1 {
         return shelf_parts(pictures, room, album);
     }
 
@@ -74,18 +84,13 @@ pub fn strip_parts(pictures: &[Picture], start: usize, room: Room, album: &mut A
             .map_or(start_max, |spot| spot.start.min(start_max)),
     };
 
-    let seen = spots.partition_point(|spot| spot.end <= shown.start);
-    let count = spots[seen..].partition_point(|spot| spot.start < shown.end);
-    let shift = shown.start.saturating_sub(spots[seen].start);
-    let indent = spots[seen].start.saturating_sub(shown.start);
+    let seen = spots.partition_point(|spot| spot.end <= shown.start + 1);
+    let seen_end = spots.partition_point(|spot| spot.start < shown.end);
 
-    let mut parts = side_by_side(&shelf[seen..seen + count]);
-    let height = shelf.iter().map(|framed| framed.height).max();
-    parts.resize_with(height.unwrap_or(0), || Part::new_line(Line::default()));
+    let mut parts = in_borders(&shelf, seen..seen_end);
 
     for part in &mut parts {
-        part.line = cut_cols(&part.line, shift, room.cols - indent);
-        part.line.spans.insert(0, Span::raw(" ".repeat(indent)));
+        part.line = cut_cols(&part.line, start - spots[seen].start, room.cols);
     }
 
     parts.push(Part::new_line(position(&spots, &shown)));
@@ -103,12 +108,56 @@ fn spots_of(shelf: &[Framed]) -> Vec<Range<usize>> {
     shelf
         .iter()
         .map(|framed| {
-            let spot = start..start + framed.cols;
-            start = spot.end + PICTURE_GAP;
+            let spot = start..start + framed.cols + COLUMN_FRAME + 1;
+            start = spot.end - 1;
 
             spot
         })
         .collect()
+}
+
+fn in_borders(shelf: &[Framed], seen: Range<usize>) -> Vec<Part> {
+    let height = shelf.iter().map(|framed| framed.height).max().unwrap_or(0);
+    let is_whole = (seen.start == 0, seen.end == shelf.len());
+
+    let cells = &shelf[seen];
+    let widths: Vec<usize> = cells.iter().map(|framed| framed.cols).collect();
+    let lines: Vec<Vec<Line>> = cells.iter().map(Framed::lines).collect();
+
+    let edge = |left, cross, right| {
+        let left = if is_whole.0 { left } else { cross };
+        let right = if is_whole.1 { right } else { cross };
+
+        Part::new_line(border(&widths, [left, cross, right]))
+    };
+
+    let mut parts = vec![edge("╭", "┬", "╮")];
+
+    parts.extend((0..height).map(|nth| {
+        let mut spans = vec![Span::styled("│", theme::rule())];
+        let mut pictures = Vec::new();
+
+        for (framed, lines) in cells.iter().zip(&lines) {
+            let line = lines.get(nth).map_or(&[][..], |line| &line.spans);
+            let free = framed.cols.saturating_sub(cols_of(line));
+
+            spans.push(Span::raw(" "));
+            spans.extend_from_slice(line);
+            spans.push(Span::raw(" ".repeat(free + 1)));
+            spans.push(Span::styled("│", theme::rule()));
+
+            pictures.extend(framed.shown.filter(|shown| nth < shown.rows.into()));
+        }
+
+        Part {
+            pictures,
+            ..Part::new_line(Line::from(spans))
+        }
+    }));
+
+    parts.push(edge("╰", "┴", "╯"));
+
+    parts
 }
 
 fn position(spots: &[Range<usize>], shown: &Range<usize>) -> Line<'static> {
@@ -258,7 +307,7 @@ mod tests {
     use super::*;
 
     const ROOM: Room = Room {
-        cols: 12,
+        cols: 17,
         rows: 40,
         cell_ratio: 0.5,
     };
@@ -288,7 +337,7 @@ mod tests {
     }
 
     fn below(parts: &[Part]) -> Vec<String> {
-        parts[1..]
+        parts[2..]
             .iter()
             .map(|part| part.line.to_string().trim_end().to_owned())
             .collect()
@@ -303,43 +352,62 @@ mod tests {
         };
 
         let start = strip(&widths, 0);
-        assert_eq!(below(&start), ["p0     p1", "  1-2/4 ›"]);
-        assert_eq!(start[0].pictures.len(), 2);
-        assert_eq!(steps(0), (0, 0, 7));
+        assert_eq!(start[0].line.to_string(), "╭───────┬───────┬");
+        assert_eq!(
+            below(&start),
+            ["│ p0    │ p1    │", "╰───────┴───────┴", "  1-2/4 ›"]
+        );
+        assert_eq!(steps(0), (0, 0, 8));
 
-        assert_eq!(below(&strip(&widths, 7)), ["p1     p2", "‹ 2-3/4 ›"]);
-        assert_eq!(steps(7), (7, 0, 14));
-        assert_eq!(steps(9), (9, 7, 14));
+        let middle = strip(&widths, 8);
+        assert_eq!(middle[0].line.to_string(), "┬───────┬───────┬");
+        assert_eq!(below(&middle)[2], "‹ 2-3/4 ›");
+        assert_eq!(steps(8), (8, 0, 16));
+        assert_eq!(steps(9), (9, 8, 16));
 
-        for start in [14, 15, 99] {
-            assert_eq!(below(&strip(&widths, start)), ["p2     p3", "‹ 3-4/4"]);
-            assert_eq!(steps(start), (14, 7, 14));
+        for start in [16, 17, 99] {
+            let end = strip(&widths, start);
+
+            assert_eq!(end[0].line.to_string(), "┬───────┬───────╮");
+            assert_eq!(
+                below(&end),
+                ["│ p2    │ p3    │", "┴───────┴───────╯", "‹ 3-4/4"]
+            );
+            assert_eq!(steps(start), (16, 8, 16));
         }
     }
 
     #[test]
-    fn pictures_at_the_edges_are_cut() {
+    fn pictures_at_the_edges_are_cut_with_their_border() {
         let widths = [9, 9, 9];
 
         let start = strip(&widths, 0);
-        assert_eq!(below(&start), ["p0         p", "  1/3 ›"]);
-        assert_eq!(start[0].pictures.len(), 2);
-        assert_eq!(start[0].line.width(), 12);
+        assert_eq!(start[0].line.to_string(), "╭───────────┬────");
+        assert_eq!(below(&start)[0], "│ p0        │ p1");
+        assert_eq!(below(&start)[2], "  1/3 ›");
+        assert_eq!(start[1].pictures.len(), 2);
 
-        let middle = strip(&widths, 1);
-        assert_eq!(below(&middle), ["0         p1", "‹ 1/3 ›"]);
+        let middle = strip(&widths, 3);
+        assert_eq!(below(&middle)[0], "0        │ p1");
 
         let end = strip(&widths, 99);
-        assert_eq!(below(&end), ["   p2", "‹ 3/3"]);
-        assert_eq!(end[0].pictures.len(), 2);
-        assert_eq!(end[0].line.width(), 12);
+        assert_eq!(end[0].line.to_string(), "────┬───────────╮");
+        assert_eq!(below(&end)[0], "    │ p2        │");
+        assert_eq!(below(&end)[2], "‹ 3/3");
+
+        for start in 0..30 {
+            for part in &strip(&widths, start)[..4] {
+                assert_eq!(part.line.width(), 17);
+            }
+        }
     }
 
     #[test]
-    fn pictures_that_fit_are_no_strip() {
+    fn pictures_that_fit_have_borders_and_do_not_move() {
         let parts = strip(&[5, 5], 3);
 
-        assert_eq!(below(&parts), ["p0     p1"]);
+        assert_eq!(parts[0].line.to_string(), "╭───────┬───────╮");
+        assert_eq!(below(&parts), ["│ p0    │ p1    │", "╰───────┴───────╯"]);
         assert!(parts.iter().all(|part| part.strip.is_none()));
     }
 

@@ -553,17 +553,18 @@ mod tests {
             rows(&blocks, room, &mut album, &HashMap::new())
         };
 
-        let wide = rows_in(12);
+        let wide = rows_in(17);
         let counts: Vec<usize> = wide.iter().map(|row| row.pictures.len()).collect();
-        assert_eq!(counts, [2, 1, 1, 0]);
+        assert_eq!(counts, [0, 2, 1, 1, 0, 0]);
 
-        let used: Vec<usize> = wide.iter().map(|row| row.line.width()).collect();
-        assert_eq!(used, [12, 10, 5, 3]);
-        assert!(wide[1].line.to_string().ends_with("  two"));
-        assert_eq!(wide[3].line.to_string(), "one");
+        assert!(wide.iter().all(|row| row.line.width() == 17));
+        assert!(wide[2].line.to_string().ends_with("│ two   │"));
+        assert_eq!(wide[4].line.to_string(), "│ one   │       │");
+        assert!(wide.iter().all(|row| row.strip.is_none()));
 
-        let counts: Vec<usize> = rows_in(11).iter().map(|row| row.pictures.len()).collect();
-        assert_eq!(counts, [2, 1, 1, 0, 0]);
+        let narrow = rows_in(16);
+        assert!(narrow.iter().all(|row| row.strip.is_some()));
+        assert_eq!(narrow.len(), wide.len() + 1);
     }
 
     #[test]

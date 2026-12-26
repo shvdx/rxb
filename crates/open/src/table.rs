@@ -10,7 +10,7 @@ use crate::{
     rows::{Part, wrap},
 };
 
-const COLUMN_FRAME: usize = 3;
+pub const COLUMN_FRAME: usize = 3;
 const COLUMN_COLS_MIN: usize = 4;
 
 pub type Cell = Vec<Span<'static>>;
@@ -168,14 +168,14 @@ fn cell_cols(cell: &Cell) -> usize {
     text.split('\n').map(text::text_cols).max().unwrap_or(0)
 }
 
-fn cols_of(spans: &[Span]) -> usize {
+pub fn cols_of(spans: &[Span]) -> usize {
     spans
         .iter()
         .map(|span| text::text_cols(&span.content))
         .sum()
 }
 
-fn border(widths: &[usize], [left, cross, right]: [&str; 3]) -> Line<'static> {
+pub fn border(widths: &[usize], [left, cross, right]: [&str; 3]) -> Line<'static> {
     let parts: Vec<String> = widths.iter().map(|width| "─".repeat(width + 2)).collect();
     let text = format!("{left}{}{right}", parts.join(cross));
 

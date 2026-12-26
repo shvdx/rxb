@@ -352,8 +352,13 @@ mod tests {
     #[test]
     fn a_markdown_table_of_images_uses_its_head_as_captions() {
         let source = "| iOS | Android |\n|---|---|\n| ![a](a.png) | ![b](b.png) |";
-        let expected = ["[image: a]  [image: b]", "iOS         Android   "];
-        assert_eq!(shown(source, 30), expected.map(str::trim_end));
+        let expected = [
+            "╭────────────┬────────────╮",
+            "│ [image: a] │ [image: b] │",
+            "│ iOS        │ Android    │",
+            "╰────────────┴────────────╯",
+        ];
+        assert_eq!(shown(source, 30), expected);
 
         let mixed = "| a | b |\n|---|---|\n| ![a](a.png) x | c |";
         assert_eq!(shown(mixed, 30)[3], "│ [image: a] x │ c │");
