@@ -231,6 +231,7 @@ mod tests {
             lead: Vec::new(),
             content,
             gap: Some(0),
+            is_centered: false,
         }
     }
 

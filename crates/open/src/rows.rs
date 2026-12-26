@@ -1,4 +1,4 @@
-use std::{borrow::Cow, collections::HashMap, ops::Range, slice, sync::Arc};
+use std::{borrow::Cow, collections::HashMap, iter, ops::Range, slice, sync::Arc};
 
 use pulldown_cmark::HeadingLevel;
 use ratatui::{
@@ -147,9 +147,16 @@ pub fn block_rows(
     };
     assert!(!parts.is_empty());
 
-    let rows = parts.into_iter().enumerate();
+    let is_plain = lead.iter().all(|lead| matches!(lead, Lead::Bar));
+    let shifts = if block.is_centered && is_plain {
+        centering(&block.content, &parts, cols)
+    } else {
+        vec![0; parts.len()]
+    };
+
+    let rows = parts.into_iter().zip(shifts).enumerate();
     let mut out: Vec<Row> = rows
-        .map(|(nth, part)| row(index, lead, nth == 0, part))
+        .map(|(nth, (part, shift))| row(index, lead, nth == 0, shift, part))
         .collect();
 
     let next = folds.next_shown(index);
@@ -170,6 +177,22 @@ pub fn block_rows(
     out
 }
 
+fn centering(content: &Content, parts: &[Part], cols: usize) -> Vec<usize> {
+    let is_shelf = matches!(content, Content::Pictures(_));
+    let are_together = |a: &Part, b: &Part| is_shelf && a.cols() > 0 && b.cols() > 0;
+
+    parts
+        .chunk_by(are_together)
+        .flat_map(|chunk| {
+            let is_free = chunk.iter().all(|part| part.wide.is_none());
+            let widest = chunk.iter().map(Part::cols).max().unwrap_or(0);
+            let shift = cols.saturating_sub(widest) / 2;
+
+            iter::repeat_n(if is_free { shift } else { 0 }, chunk.len())
+        })
+        .collect()
+}
+
 fn leads(block: &Block, is_open: bool) -> Cow<'_, [Lead]> {
     if !matches!(block.content, Content::Summary { .. }) {
         return Cow::Borrowed(&block.lead);
@@ -181,9 +204,18 @@ fn leads(block: &Block, is_open: bool) -> Cow<'_, [Lead]> {
     Cow::Owned(leads)
 }
 
-fn row(block: usize, lead: &[Lead], is_first: bool, part: Part) -> Row {
+fn row(block: usize, lead: &[Lead], is_first: bool, shift: usize, part: Part) -> Row {
     let lead = if part.wide.is_some() { &[] } else { lead };
-    let lead_cols: usize = lead.iter().map(cols_of).sum();
+    let lead_cols = lead.iter().map(cols_of).sum::<usize>() + shift;
+
+    let mut line = with_lead(lead, is_first, Line::default());
+
+    if shift > 0 {
+        line.push_span(" ".repeat(shift));
+    }
+
+    let lead = line.spans.len();
+    line.spans.extend(part.line.spans);
 
     let moved = |cells: Cells| Cells {
         at: cells.at + lead_cols,
@@ -196,8 +228,8 @@ fn row(block: usize, lead: &[Lead], is_first: bool, part: Part) -> Row {
         block,
         joint: part.joint,
 
-        lead: lead.len(),
-        line: with_lead(lead, is_first, part.line),
+        lead,
+        line,
 
         pictures: part.pictures.into_iter().map(moved).collect(),
         links: links.map(|link| link.moved(lead_cols)).collect(),
@@ -211,11 +243,15 @@ fn row(block: usize, lead: &[Lead], is_first: bool, part: Part) -> Row {
     }
 }
 
+fn cols_used(line: &Line, pictures: &[Cells]) -> usize {
+    let end = pictures.iter().map(Cells::end).max().unwrap_or(0);
+
+    line.width().max(end)
+}
+
 impl Row {
     pub fn cols(&self) -> usize {
-        let end = self.pictures.iter().map(Cells::end).max().unwrap_or(0);
-
-        self.line.width().max(end)
+        cols_used(&self.line, &self.pictures)
     }
 
     pub fn content(&self) -> &[Span<'static>] {
@@ -229,6 +265,10 @@ impl Part {
             line,
             ..Part::default()
         }
+    }
+
+    fn cols(&self) -> usize {
+        cols_used(&self.line, &self.pictures)
     }
 }
 

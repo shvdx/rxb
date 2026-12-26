@@ -92,6 +92,7 @@ fn diagram_block(source: String) -> Block {
         lead: Vec::new(),
         content: Content::Diagram(source),
         gap: None,
+        is_centered: false,
     }
 }
 
@@ -108,6 +109,7 @@ fn picture_block(file: &Path) -> Block {
         lead: Vec::new(),
         content: Content::Pictures(vec![picture]),
         gap: None,
+        is_centered: false,
     }
 }
 

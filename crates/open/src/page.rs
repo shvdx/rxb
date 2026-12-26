@@ -26,6 +26,7 @@ pub struct Block {
     pub lead: Vec<Lead>,
     pub content: Content,
     pub gap: Option<usize>,
+    pub is_centered: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -89,6 +90,9 @@ pub struct Page {
 
     lists: Vec<List>,
     details: Vec<usize>,
+    centered: Vec<bool>,
+    pub center_next: Option<bool>,
+
     open: Vec<Open>,
 
     code_size: usize,
@@ -100,6 +104,7 @@ pub enum Element {
     Item,
     Quote,
     Details,
+    Div,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -189,6 +194,7 @@ impl Page {
             lead: self.lead[..self.depth()].to_vec(),
             content,
             gap,
+            is_centered: self.center_next.unwrap_or(self.is_in_center()),
         });
 
         for lead in &mut self.lead {
@@ -280,6 +286,17 @@ impl Page {
         self.add_tight(vec![label.bold()]);
     }
 
+    pub fn start_div(&mut self, is_centered: Option<bool>) {
+        if self.opens(Element::Div, Origin::Html) {
+            let is_centered = is_centered.unwrap_or(self.is_in_center());
+            self.centered.push(is_centered);
+        }
+    }
+
+    fn is_in_center(&self) -> bool {
+        self.centered.last().is_some_and(|is_centered| *is_centered)
+    }
+
     pub fn start_details(&mut self, is_open: bool) {
         if !self.opens(Element::Details, Origin::Html) {
             return;
@@ -346,8 +363,9 @@ impl Page {
     }
 
     pub fn is_in_html_item(&self) -> bool {
-        self.open
-            .last()
+        let mut open = self.open.iter().rev();
+
+        open.find(|open| open.element != Element::Div)
             .is_some_and(|open| open.element == Element::Item && open.origin == Origin::Html)
     }
 
@@ -364,6 +382,7 @@ impl Page {
             Some(Element::List) => self.end_list(),
             Some(Element::Item | Element::Quote) => self.leave(),
             Some(Element::Details) => self.end_details(),
+            Some(Element::Div) => _ = self.centered.pop(),
             None => {}
         }
     }

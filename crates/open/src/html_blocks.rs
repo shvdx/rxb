@@ -19,6 +19,7 @@ struct Reader<'a> {
     inline: Inline,
 
     heading: Option<HeadingLevel>,
+    is_centered: Option<bool>,
     code: Option<String>,
     is_in_summary: bool,
 }
@@ -32,6 +33,7 @@ pub fn add_html(page: &mut Page, html: &str) {
         inline: Inline::default(),
 
         heading: None,
+        is_centered: None,
         code: None,
         is_in_summary: false,
     };
@@ -49,11 +51,15 @@ pub fn add_html(page: &mut Page, html: &str) {
             Token::Open(tag) if tag.name == "table" => {
                 reader.end_text();
 
+                reader.page.center_next = is_centered(tag);
+
                 if let Some((rows, after)) = table_in(rest)
                     && reader.add_table(&rows)
                 {
                     rest = after;
                 }
+
+                reader.page.center_next = None;
             }
             Token::Open(tag) => reader.open(tag, token),
             Token::Close(tag) => reader.close(tag, token),
@@ -77,6 +83,7 @@ impl Reader<'_> {
 
         if is_block {
             self.end_text();
+            self.is_centered = is_centered(tag).filter(|_| level.is_some() || name == "p");
 
             if let Some(name) = tag.attribute("id") {
                 self.page.add_anchor(name);
@@ -84,6 +91,8 @@ impl Reader<'_> {
         }
 
         match name {
+            "div" => self.page.start_div(is_centered(tag)),
+            "center" => self.page.start_div(Some(true)),
             "details" => self.page.start_details(tag.attribute("open").is_some()),
             "summary" => {
                 self.is_in_summary = true;
@@ -127,8 +136,10 @@ impl Reader<'_> {
         }
 
         self.end_text();
+        self.is_centered = None;
 
         match name {
+            "div" | "center" => self.page.end(Element::Div, Origin::Html),
             "details" => self.page.end(Element::Details, Origin::Html),
             "ul" | "ol" => self.page.end(Element::List, Origin::Html),
             "li" => self.page.end(Element::Item, Origin::Html),
@@ -171,8 +182,10 @@ impl Reader<'_> {
 
         let is_tight = self.heading.is_none() && self.page.is_in_html_item();
 
+        self.page.center_next = self.is_centered;
         self.page
             .add_inline(&mut self.inline, self.heading, is_tight);
+        self.page.center_next = None;
     }
 
     fn add_to_code(&mut self, token: &Token) {
@@ -197,6 +210,12 @@ impl Reader<'_> {
             self.page.add_code("", code);
         }
     }
+}
+
+fn is_centered(tag: &Tag) -> Option<bool> {
+    let align = tag.attribute("align")?;
+
+    Some(align.eq_ignore_ascii_case("center"))
 }
 
 fn has(names: &str, name: &str) -> bool {
@@ -328,6 +347,44 @@ mod tests {
         let source = "<div>\n\n- a\n\n<blockquote>\n\n**b**\n\n</blockquote>\n</div>\n\nend";
 
         assert_eq!(shown(source, 9), ["• a", "", "▎ b", "", "end"]);
+    }
+
+    #[test]
+    fn centered_text_and_what_a_div_goes_around() {
+        let source = "<h2 align=center>ab</h2>\n\n<div align='center'>\n\none two three\n\n\
+                      | a |\n|---|\n\n<div>c</div>\n<p align=left>d</p>\n\n</div>\n\ne\n\n\
+                      <p align=center>f<p>g</p>";
+        let expected = [
+            "    ab",
+            "──────────",
+            "",
+            " one two",
+            "  three",
+            "",
+            "  ╭───╮",
+            "  │ a │",
+            "  ╰───╯",
+            "",
+            "    c",
+            "",
+            "d",
+            "",
+            "e",
+            "",
+            "    f",
+            "",
+            "g",
+        ];
+
+        assert_eq!(shown(source, 10), expected);
+    }
+
+    #[test]
+    fn lists_and_code_are_never_centered() {
+        let source = "<center>\n\n- a\n\n```\nb\n```\n\n> c\n\n</center>";
+        let expected = ["• a", "", "  ", "  b", "  ", "", "▎      c"];
+
+        assert_eq!(shown(source, 14), expected);
     }
 
     #[test]
