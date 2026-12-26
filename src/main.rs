@@ -24,7 +24,12 @@ enum Commands {
         open: Option<DiffOpen>,
     },
     Open {
-        file: PathBuf,
+        #[arg(help = "The file, leave it out to show what is piped in")]
+        file: Option<PathBuf>,
+        #[arg(long = "as", value_name = "KIND", help = open::KIND_HELP)]
+        kind: Option<open::Kind>,
+        #[arg(long, value_name = "PATH", help = open::AT_HELP)]
+        at: Option<String>,
         #[arg(
             long,
             value_name = "SIDE",
@@ -95,7 +100,17 @@ fn main() {
 
             pr.and_then(|pr| diff::diff(tab, pr))
         }
-        Commands::Open { file, split } => open::run(&file, split),
+        Commands::Open {
+            file,
+            kind,
+            at,
+            split,
+        } => open::run(open::Options {
+            file,
+            kind,
+            at,
+            side: split,
+        }),
         Commands::Sim { cmd } => sim::run(cmd),
         Commands::Task { cmd } => task::run(cmd),
         Commands::Rex {

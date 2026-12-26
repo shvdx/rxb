@@ -55,7 +55,7 @@ fn blocks_of<'a>(
     source: &str,
     events: impl Iterator<Item = (Event<'a>, Range<usize>)> + 'a,
 ) -> Vec<Block> {
-    let mut page = Page::default();
+    let mut page = Page::of(source);
     let mut notes = Notes::default();
 
     add_events(&mut page, source, &mut boxed(events), &mut notes);
@@ -97,11 +97,16 @@ fn add_notes<'a>(page: &mut Page, source: &str, notes: &mut Notes<'a>) {
 
 fn add_events<'a>(page: &mut Page, source: &str, events: &mut Events<'a>, notes: &mut Notes<'a>) {
     loop {
+        if let Some((_, range)) = events.peek() {
+            page.go_to(range.start);
+        }
+
         page.add_inline(&mut inline(events, notes), None, true);
 
         let Some((event, range)) = events.next() else {
             break;
         };
+        page.go_to(range.start);
 
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
@@ -316,13 +321,14 @@ mod tests {
         rows::text_rows,
     };
 
-    fn apart(content: Content) -> Block {
+    fn apart((line, content): (u32, Content)) -> Block {
         Block {
             anchors: Vec::new(),
             lead: Vec::new(),
             content,
             gap: Some(0),
             is_centered: false,
+            line,
         }
     }
 
@@ -359,7 +365,9 @@ mod tests {
             }),
         ];
 
-        assert_eq!(blocks(source), expected.map(apart));
+        let lines = [1, 3, 7, 9].into_iter();
+        let expected: Vec<Block> = lines.zip(expected).map(apart).collect();
+        assert_eq!(blocks(source), expected);
     }
 
     #[test]

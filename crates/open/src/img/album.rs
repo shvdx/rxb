@@ -2,16 +2,14 @@ use std::{
     collections::{BTreeMap, HashMap},
     env,
     io::{self, Write},
-    mem,
-    path::Path,
-    process,
+    mem, process,
     sync::Arc,
 };
 
 use crate::{
     diagram::Drawing,
     img::{
-        decode::{Origin, Sendable, size_of},
+        decode::{Origin, Sendable},
         kitty::{ID_BITS, REX_MEMORY, Shown, Upload, delete_command},
         picture::{Address, Found, Picture, Room, Width},
     },
@@ -457,14 +455,14 @@ pub fn can_show_pictures() -> bool {
     env::var_os("TMUX").is_none() && (is_known("TERM") || is_known("TERM_PROGRAM"))
 }
 
-pub fn check_picture(file: &Path) -> io::Result<()> {
-    if !can_show_pictures() {
-        return Err(io::Error::other(
-            "this terminal can't show pictures, Rex, Ghostty and kitty can",
-        ));
+pub fn check_terminal() -> io::Result<()> {
+    if can_show_pictures() {
+        return Ok(());
     }
 
-    size_of(file).map(|_| ())
+    Err(io::Error::other(
+        "this terminal can't show pictures, Rex, Ghostty and kitty can",
+    ))
 }
 
 #[cfg(test)]

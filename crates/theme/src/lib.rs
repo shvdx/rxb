@@ -3,9 +3,11 @@ use std::sync::RwLock;
 use ratatui::style::{Color, Style};
 
 mod events;
+mod keyboard;
 mod signals;
 
 pub use events::Events;
+pub use keyboard::take_keyboard;
 pub use signals::{is_asked_to_end, watch_end};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
