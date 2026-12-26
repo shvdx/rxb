@@ -18,7 +18,7 @@ use crate::{
 pub const MUTED: Color = Color::Indexed(text::COMMENT);
 
 const HTML_STYLES_MAX: usize = 64;
-const VIDEO_ENDINGS: [&str; 3] = ["mp4", "mov", "webm"];
+const VIDEO_ENDINGS: &[&str] = &["mp4", "mov", "webm"];
 
 const KEY_START: &str = "▏";
 const KEY_END: &str = "▕";

@@ -17,7 +17,7 @@ use crate::{
 };
 
 const ADDRESS_LENGTH_MAX: usize = 2048;
-const SCHEMES: [&str; 2] = ["https://", "http://"];
+const SCHEMES: &[&str] = &["https://", "http://"];
 const ANCHOR_PREFIX: &str = "user-content-";
 
 #[derive(Debug, Clone, PartialEq, Eq)]

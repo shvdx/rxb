@@ -17,11 +17,12 @@ use crate::page::Block;
 use crate::{
     diagram::Drawing,
     img::{
-        picture::{Address, Found, Source, Width},
+        picture::{Address, Found, PIXELS_PER_PX, PX_PER_COL, Source, Width},
         shrink::shrunk,
         svg, web,
     },
     link::file_in,
+    view::TEXT_COLS_MAX,
 };
 
 const FILE_SIZE_MAX: u64 = 64 * 1024 * 1024;
@@ -31,8 +32,19 @@ const DECODED_SIZE_LARGE: u64 = 64 * 1024 * 1024;
 const SENT_SIZE_MAX: usize = 8 * 1024 * 1024;
 const START_SIZE: u64 = 64;
 const PNG_SIDE_MAX: u32 = 2400;
-const PNG_WIDTH_AT: usize = 16;
-const SENT_SIDES: [u32; 4] = [1600, 800, 400, 200];
+
+const SENT_SIDE_MAX: u32 = TEXT_COLS_MAX as u32 * PX_PER_COL * PIXELS_PER_PX;
+const SENT_SIDES: [u32; 4] = [
+    SENT_SIDE_MAX,
+    SENT_SIDE_MAX / 2,
+    SENT_SIDE_MAX / 4,
+    SENT_SIDE_MAX / 8,
+];
+
+const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+const PNG_NUMBER_SIZE: usize = 4;
+const PNG_WIDTH_AT: usize = PNG_SIGNATURE.len() + PNG_NUMBER_SIZE + b"IHDR".len();
+const PNG_HEIGHT_AT: usize = PNG_WIDTH_AT + PNG_NUMBER_SIZE;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Origin {
@@ -287,12 +299,14 @@ fn too_large() -> io::Error {
 
 fn pixels_of(png: &[u8]) -> u64 {
     let side = |at: usize| {
-        let bytes = png[at..at + 4].try_into().expect("four bytes");
+        let bytes = png[at..at + PNG_NUMBER_SIZE]
+            .try_into()
+            .expect("four bytes");
 
         u64::from(u32::from_be_bytes(bytes))
     };
 
-    side(PNG_WIDTH_AT) * side(PNG_WIDTH_AT + 4)
+    side(PNG_WIDTH_AT) * side(PNG_HEIGHT_AT)
 }
 
 fn png_of(picture: &DynamicImage) -> io::Result<Vec<u8>> {
@@ -343,7 +357,7 @@ mod tests {
                 .expect("a png");
             let read = image::load_from_memory(&png).expect("a picture");
 
-            assert!(png.starts_with(b"\x89PNG"));
+            assert!(png.starts_with(PNG_SIGNATURE));
             assert_eq!((read.width(), read.height()), (1600, 64));
         }
     }

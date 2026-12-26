@@ -1,6 +1,6 @@
-const ENTITY_SIZE_MAX: usize = 10;
+const ENTITY_SIZE_MAX: usize = "&#x10FFFF;".len();
 
-const ENTITIES: [(&str, char); 20] = [
+const ENTITIES: &[(&str, char)] = &[
     ("amp", '&'),
     ("apos", '\''),
     ("bull", '•'),

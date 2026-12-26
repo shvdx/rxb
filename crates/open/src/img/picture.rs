@@ -9,6 +9,7 @@ use crate::{
 };
 
 pub const PX_PER_COL: u32 = 8;
+pub const PIXELS_PER_PX: u32 = 2;
 const SECOND_ROW_MIN: f64 = 1.5;
 
 #[derive(Debug, Clone, PartialEq)]

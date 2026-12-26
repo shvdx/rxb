@@ -12,15 +12,19 @@ use crate::{
     diagram::Drawing,
     img::{
         decode::{Origin, Sendable, size_of},
-        kitty::{Shown, Upload, delete_command},
+        kitty::{ID_BITS, Shown, TERMINAL_MEMORY, Upload, delete_command},
         picture::{Address, Found, Picture, Room, Width},
     },
     load::Job,
 };
 
-const IMAGES_MAX: usize = 4095;
+const NUMBER_BITS: u32 = ID_BITS / 2;
+const IMAGES_MAX: u32 = (1 << NUMBER_BITS) - 1;
+
 const SENT_MAX: usize = 16;
-const SENT_PIXELS_MAX: u64 = 64_000_000;
+const BYTES_PER_PIXEL: u64 = 4;
+pub const SENT_PIXELS_MAX: u64 = TERMINAL_MEMORY / BYTES_PER_PIXEL / 5 * 4;
+
 const FRAME_SIZE_MAX: usize = 512 * 1024;
 const LINE_ROWS_MAX: u16 = 3;
 
@@ -183,10 +187,10 @@ impl Album {
     }
 
     fn free_id(&mut self) -> Option<u32> {
-        let own = (process::id() & 0xfff) << 12;
+        let own = (process::id() & IMAGES_MAX) << NUMBER_BITS;
 
         for _ in 0..IMAGES_MAX {
-            self.last_id = self.last_id % IMAGES_MAX as u32 + 1;
+            self.last_id = self.last_id % IMAGES_MAX + 1;
 
             if !self.images.contains_key(&(own | self.last_id)) {
                 return Some(own | self.last_id);

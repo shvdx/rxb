@@ -10,17 +10,20 @@ pub mod layout;
 
 use crate::{
     diagram::colors::selection,
-    img::svg::{drawn, parsed, png, tree, whole_size},
+    img::{
+        album::SENT_PIXELS_MAX,
+        picture::PIXELS_PER_PX,
+        svg::{drawn, parsed, png, tree, whole_size},
+    },
 };
 
 const HTML_LABEL: &str = "<foreignObject";
 const SOURCE_SIZE_MAX: usize = 50_000;
 const REASON_LENGTH_MAX: usize = 120;
 
-const ZOOM: f32 = 2.0;
 const WIDTH_MAX: f32 = 4800.0;
 const HEIGHT_MAX: f32 = 8000.0;
-const PIXELS_MAX: f32 = 16_000_000.0;
+const PIXELS_MAX: f32 = SENT_PIXELS_MAX as f32 / 4.0;
 
 pub struct Pen {
     pub tints: Tints,
@@ -130,7 +133,7 @@ impl Drawing {
         let tree = tree(&parsed(&self.svg)?, resolvers)?;
 
         let (width, height) = (tree.size().width(), tree.size().height());
-        let zoom = ZOOM
+        let zoom = (PIXELS_PER_PX as f32)
             .min(WIDTH_MAX / width)
             .min(HEIGHT_MAX / height)
             .min((PIXELS_MAX / width / height).sqrt());

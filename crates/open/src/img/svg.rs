@@ -13,7 +13,7 @@ use resvg::{
     },
 };
 
-use crate::img::picture::Width;
+use crate::img::picture::{PIXELS_PER_PX, Width};
 
 const SOURCE_SIZE_MAX: usize = 8 * 1024 * 1024;
 const NESTING_MAX: usize = 100;
@@ -23,7 +23,6 @@ const FILTER_WORK: u64 = 1000;
 const BYTES_PER_WORK: usize = 64;
 const RULES_PER_WORK: u64 = 100;
 
-const ZOOM: f32 = 2.0;
 const SIDE_MAX: f32 = 2400.0;
 
 pub fn is_svg(bytes: &[u8]) -> bool {
@@ -51,7 +50,7 @@ pub fn png_of(bytes: &[u8], wish: Option<Width>, fonts: &FontdbResolver) -> io::
 
     let wished = wish.map_or(1.0, |wish| wish.zoom(whole_size(&tree)));
     let longer_side = tree.size().width().max(tree.size().height());
-    let zoom = (ZOOM * wished.max(1.0)).min(SIDE_MAX / longer_side);
+    let zoom = (PIXELS_PER_PX as f32 * wished.max(1.0)).min(SIDE_MAX / longer_side);
 
     let pixels = drawn(&tree, zoom)?;
 

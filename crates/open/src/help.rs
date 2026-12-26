@@ -6,7 +6,7 @@ use ratatui::{
     widgets::{Block as Border, BorderType, Clear, Paragraph},
 };
 
-const KEYS: [(&str, &[(&str, &str)]); 4] = [
+const KEYS: &[(&str, &[(&str, &str)])] = &[
     (
         "move",
         &[

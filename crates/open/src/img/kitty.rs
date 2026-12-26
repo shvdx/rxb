@@ -11,12 +11,14 @@ use ratatui::{
     style::Color,
 };
 
-pub const SIDE_CELLS_MAX: usize = 297;
+pub const ID_BITS: u32 = 24;
+pub const SIDE_CELLS_MAX: usize = count_of(POSITIONS);
+pub const TERMINAL_MEMORY: u64 = 320_000_000;
 
 const PLACEHOLDER: char = '\u{10eeee}';
 const CHUNK_SIZE: usize = 4096;
 
-const POSITIONS: [(u32, u32); 86] = [
+const POSITIONS: &[(u32, u32)] = &[
     (0x0305, 0x0305),
     (0x030d, 0x030e),
     (0x0310, 0x0310),
@@ -178,6 +180,20 @@ impl Cells {
     }
 }
 
+const fn count_of(ranges: &[(u32, u32)]) -> usize {
+    let mut count = 0;
+    let mut at = 0;
+
+    while at < ranges.len() {
+        let (first, last) = ranges[at];
+
+        count += (last - first + 1) as usize;
+        at += 1;
+    }
+
+    count
+}
+
 fn position_letters() -> &'static [char] {
     static LETTERS: OnceLock<Vec<char>> = OnceLock::new();
 
@@ -277,6 +293,11 @@ mod tests {
             [" ", first, " ", third, next, first, next, next, next, first]
         );
         assert_eq!(buffer[(1, 0)].fg, Color::Rgb(1, 2, 3));
+    }
+
+    #[test]
+    fn there_is_a_letter_for_every_position_kitty_knows() {
+        assert_eq!(SIDE_CELLS_MAX, 297);
         assert_eq!(position_letters().len(), SIDE_CELLS_MAX);
     }
 
