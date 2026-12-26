@@ -14,7 +14,7 @@ use ratatui::{
         },
         execute,
         style::Print,
-        terminal::{Clear, ClearType, window_size},
+        terminal::{BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate, window_size},
     },
     layout::{Constraint, Margin, Rect},
     style::{Color, Style, Stylize},
@@ -37,8 +37,8 @@ const REFRESH: Duration = Duration::from_secs(1);
 const FRAME: Duration = Duration::from_millis(16);
 const FRAME_EVENTS_MAX: usize = 1000;
 
-const WHEEL_ROWS: usize = 3;
-const WHEEL_COLS: usize = 4;
+const WHEEL_ROWS: usize = 1;
+const WHEEL_COLS: usize = 2;
 const MOUSE_WHEEL: &str = "\x1b[?1000h\x1b[?1006h";
 
 const TEXT_COLS_MAX: u16 = 100;
@@ -133,7 +133,7 @@ fn event_loop(terminal: &mut DefaultTerminal, view: &mut View) -> io::Result<()>
     while !theme::is_asked_to_end() {
         terminal.autoresize()?;
         view.send_pictures(terminal.size()?.into(), &mut io::stdout())?;
-        terminal.draw(|frame| view.draw(frame))?;
+        draw_at_once(terminal, view)?;
 
         let drawn_at = Instant::now();
 
@@ -161,6 +161,15 @@ fn event_loop(terminal: &mut DefaultTerminal, view: &mut View) -> io::Result<()>
     }
 
     events.settle()
+}
+
+fn draw_at_once(terminal: &mut DefaultTerminal, view: &mut View) -> io::Result<()> {
+    execute!(io::stdout(), BeginSynchronizedUpdate)?;
+
+    let drawn = terminal.draw(|frame| view.draw(frame)).map(|_| ());
+    let shown = execute!(io::stdout(), EndSynchronizedUpdate);
+
+    drawn.and(shown)
 }
 
 impl<'a> View<'a> {
