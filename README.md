@@ -104,6 +104,7 @@ rxb diff                    # in a repository
 rxb diff -t commits         # starts on another tab: diff, commits or prs
 rxb diff pr 12              # opens a pull request
 rxb diff pr 12 owner/repo   # from any folder
+rxb diff pr LINK            # the same, by its GitHub link
 ```
 
 Pull requests need the [GitHub CLI](https://cli.github.com), logged in.
