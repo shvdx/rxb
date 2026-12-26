@@ -33,9 +33,28 @@ use crate::{
 type Events<'a> = Peekable<Box<dyn Iterator<Item = (Event<'a>, Range<usize>)> + 'a>>;
 
 pub fn blocks(source: &str) -> Vec<Block> {
-    let parser = Parser::new_ext(source, options());
-    let events = TextMergeWithOffset::new(parser.into_offset_iter());
+    blocks_of(source, events_of(source))
+}
 
+pub fn blocks_with_breaks(source: &str) -> Vec<Block> {
+    let events = events_of(source).map(|(event, range)| match event {
+        Event::SoftBreak => (Event::HardBreak, range),
+        event => (event, range),
+    });
+
+    blocks_of(source, events)
+}
+
+fn events_of(source: &str) -> impl Iterator<Item = (Event<'_>, Range<usize>)> {
+    let parser = Parser::new_ext(source, options());
+
+    TextMergeWithOffset::new(parser.into_offset_iter())
+}
+
+fn blocks_of<'a>(
+    source: &str,
+    events: impl Iterator<Item = (Event<'a>, Range<usize>)> + 'a,
+) -> Vec<Block> {
     let mut page = Page::default();
     let mut notes = Notes::default();
 

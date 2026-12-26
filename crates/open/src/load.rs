@@ -11,7 +11,6 @@ use crate::{
         decode::{Decoder, Origin, Sendable, fetched},
         picture::Source,
     },
-    markdown::code,
     page::{Block, Content},
 };
 
@@ -68,8 +67,7 @@ impl Loader {
 
     fn color(&self, block: usize) {
         if let Content::Code(code) = &self.blocks[block].content {
-            code.colored
-                .get_or_init(|| code::painted(&code.language, &code.source));
+            code.color();
         }
     }
 

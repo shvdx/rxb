@@ -14,6 +14,7 @@ mod find;
 mod folds;
 mod help;
 mod img;
+mod lines;
 mod link;
 mod load;
 mod markdown;
@@ -32,6 +33,7 @@ use img::{
 };
 use page::{Block, Content};
 
+pub use lines::markdown_lines;
 pub use split::{HELP as SPLIT_HELP, Side};
 
 const FILE_SIZE_MAX: u64 = 16 * 1024 * 1024;

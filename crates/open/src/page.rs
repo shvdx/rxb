@@ -94,6 +94,11 @@ impl Code {
             colored: OnceLock::new(),
         }
     }
+
+    pub fn color(&self) {
+        self.colored
+            .get_or_init(|| code::painted(&self.language, &self.source));
+    }
 }
 
 impl PartialEq for Code {
