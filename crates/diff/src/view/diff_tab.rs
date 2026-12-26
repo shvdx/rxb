@@ -558,7 +558,7 @@ mod tests {
         let screen = Screen::new(patch);
 
         let branches = diff::parse_branches("*\0refs/heads/main\n \0refs/heads/feat");
-        let history = History::new(Vec::new(), &branches);
+        let history = History::new(Log::new(LogPage::default()), &branches);
         let part = Some((&history, &branches[..], false));
 
         let buffer = rendered(30, 12, |f| {

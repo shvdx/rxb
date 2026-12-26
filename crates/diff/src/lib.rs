@@ -27,7 +27,8 @@ pub use view::Tab;
 
 const UNTRACKED_MAX: usize = 200;
 const COMMANDS_MAX: usize = 200;
-const LOG_MAX: u32 = 500;
+const LOG_FIRST: u32 = 500;
+const LOG_MAX: u32 = 50_000;
 
 const CONFLICT_CONTEXT: usize = 3;
 
@@ -64,6 +65,12 @@ struct Commit {
     age: String,
     refs: String,
     subject: String,
+}
+
+#[derive(Debug, Default)]
+struct LogPage {
+    commits: Vec<Commit>,
+    is_cut: bool,
 }
 
 #[derive(Debug)]
@@ -171,7 +178,14 @@ pub fn diff(tab: Tab, pr: Option<PrTarget>) -> io::Result<()> {
     let branches = branches()?;
     let fetched = fetch_missing(&branches)?;
 
-    view::run(tab, work()?, log("HEAD")?, branches, fetched, opening)
+    view::run(
+        tab,
+        work()?,
+        log("HEAD", LOG_FIRST)?,
+        branches,
+        fetched,
+        opening,
+    )
 }
 
 fn pr_only(number: u32, repo: String) -> io::Result<()> {
@@ -190,7 +204,14 @@ fn pr_only(number: u32, repo: String) -> io::Result<()> {
         prs_only: true,
     };
 
-    view::run(Tab::Prs, Vec::new(), Vec::new(), Vec::new(), None, opening)
+    view::run(
+        Tab::Prs,
+        Vec::new(),
+        LogPage::default(),
+        Vec::new(),
+        None,
+        opening,
+    )
 }
 
 fn is_repo_name(repo: &str) -> bool {
@@ -281,12 +302,19 @@ fn parse_branches(out: &str) -> Vec<Branch> {
         .collect()
 }
 
-fn log(rev: &str) -> io::Result<Vec<Commit>> {
+fn log(rev: &str, max: u32) -> io::Result<LogPage> {
+    assert!(max > 0);
+
     if rev == "HEAD" && !git::has_commits(root())? {
-        return Ok(Vec::new());
+        return Ok(LogPage::default());
     }
 
-    Ok(parse_log(&git::log(root(), rev, LOG_MAX)?))
+    let mut commits = parse_log(&git::log(root(), rev, max + 1)?);
+    let is_cut = commits.len() > max as usize;
+
+    commits.truncate(max as usize);
+
+    Ok(LogPage { commits, is_cut })
 }
 
 fn parse_log(log: &str) -> Vec<Commit> {

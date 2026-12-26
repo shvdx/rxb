@@ -323,7 +323,7 @@ mod tests {
         let branches = diff::parse_branches(
             "*\0refs/heads/main\n \0refs/heads/feat/x\n \0refs/remotes/origin/main",
         );
-        let mut history = History::new(Vec::new(), &branches);
+        let mut history = History::new(Log::new(LogPage::default()), &branches);
         let names = |history: &History| -> Vec<String> {
             let rows = history.rows();
 
