@@ -6,15 +6,19 @@ use std::{
 };
 
 use ratatui::{
-    DefaultTerminal, Frame,
+    DefaultTerminal, Frame, Terminal, TerminalOptions, Viewport,
+    backend::CrosstermBackend,
     crossterm::{
+        cursor::MoveTo,
         event::{
             DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
             Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind,
         },
         execute,
         style::Print,
-        terminal::{BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate, window_size},
+        terminal::{
+            BeginSynchronizedUpdate, Clear, ClearType, EndSynchronizedUpdate, size, window_size,
+        },
     },
     layout::{Constraint, Margin, Rect},
     style::{Color, Style, Stylize},
@@ -66,6 +70,7 @@ struct View<'a> {
     is_picture: bool,
 
     album: Album,
+    area: Rect,
     cell_ratio: f64,
     strips: HashMap<usize, usize>,
     moved_strips: Vec<usize>,
@@ -93,12 +98,12 @@ pub fn run(name: &str, blocks: &[Block], album: Album, is_picture: bool) -> io::
     let mut view = View::new(name, blocks, album, is_picture);
 
     theme::watch_end();
-    let mut terminal = ratatui::try_init()?;
+    ratatui::try_init()?;
     let_go_on_panic();
 
     let result = execute!(io::stdout(), Clear(ClearType::All), EnableBracketedPaste)
         .and_then(|()| take_wheel())
-        .and_then(|()| event_loop(&mut terminal, &mut view));
+        .and_then(|()| event_loop(&mut view));
 
     let deleted = view.album.delete_sent(&mut io::stdout());
     let released = let_go();
@@ -128,18 +133,20 @@ fn let_go_on_panic() {
     }));
 }
 
-fn event_loop(terminal: &mut DefaultTerminal, view: &mut View) -> io::Result<()> {
+fn event_loop(view: &mut View) -> io::Result<()> {
     let mut events = Events::start()?;
 
+    let (cols, rows) = size()?;
+    view.resized(cols, rows);
+    let mut terminal = empty_terminal(view.area)?;
+
     while !theme::is_asked_to_end() {
-        terminal.autoresize()?;
-        view.send_pictures(terminal.size()?.into(), &mut io::stdout())?;
-        draw_at_once(terminal, view)?;
+        view.send_pictures(&mut io::stdout())?;
+        draw_at_once(&mut terminal, view)?;
 
         let drawn_at = Instant::now();
 
-        let Some(event) = events.next(REFRESH)? else {
-            events.ask_again()?;
+        let Some(event) = next_event(&mut events)? else {
             continue;
         };
         let mut after = view.on_event(event);
@@ -164,13 +171,50 @@ fn event_loop(terminal: &mut DefaultTerminal, view: &mut View) -> io::Result<()>
     events.settle()
 }
 
+fn empty_terminal(area: Rect) -> io::Result<DefaultTerminal> {
+    execute!(io::stdout(), MoveTo(0, 0), Clear(ClearType::FromCursorDown))?;
+
+    Terminal::with_options(
+        CrosstermBackend::new(io::stdout()),
+        TerminalOptions {
+            viewport: Viewport::Fixed(area),
+        },
+    )
+}
+
+fn next_event(events: &mut Events) -> io::Result<Option<Event>> {
+    let drawn_in = theme::tints();
+
+    while !theme::is_asked_to_end() {
+        if let Some(event) = events.next(REFRESH)? {
+            return Ok(Some(event));
+        }
+
+        if theme::tints() != drawn_in {
+            break;
+        }
+
+        events.ask_again()?;
+    }
+
+    Ok(None)
+}
+
 fn draw_at_once(terminal: &mut DefaultTerminal, view: &mut View) -> io::Result<()> {
     execute!(io::stdout(), BeginSynchronizedUpdate)?;
 
-    let drawn = terminal.draw(|frame| view.draw(frame)).map(|_| ());
+    let drawn = draw(terminal, view);
     let shown = execute!(io::stdout(), EndSynchronizedUpdate);
 
     drawn.and(shown)
+}
+
+fn draw(terminal: &mut DefaultTerminal, view: &mut View) -> io::Result<()> {
+    if terminal.get_frame().area() != view.area {
+        *terminal = empty_terminal(view.area)?;
+    }
+
+    terminal.draw(|frame| view.draw(frame)).map(|_| ())
 }
 
 impl<'a> View<'a> {
@@ -181,7 +225,8 @@ impl<'a> View<'a> {
             is_picture,
 
             album,
-            cell_ratio: cell_ratio(),
+            area: Rect::default(),
+            cell_ratio: CELL_RATIO,
             strips: HashMap::new(),
             moved_strips: Vec::new(),
 
@@ -200,14 +245,14 @@ impl<'a> View<'a> {
         }
     }
 
-    fn resized(&mut self) {
-        self.album.forget_sent();
+    fn resized(&mut self, cols: u16, rows: u16) {
+        self.area = Rect::new(0, 0, cols, rows);
         self.cell_ratio = cell_ratio();
     }
 
-    fn send_pictures(&mut self, area: Rect, out: &mut impl Write) -> io::Result<()> {
+    fn send_pictures(&mut self, out: &mut impl Write) -> io::Result<()> {
         loop {
-            self.lay_out(area);
+            self.lay_out(self.area);
 
             let shown = self.rows.iter().skip(self.top).take(self.height);
             let mut wanted: Vec<Shown> = Vec::new();
@@ -383,7 +428,7 @@ impl<'a> View<'a> {
     fn on_event(&mut self, event: Event) -> After {
         match event {
             Event::Paste(text) => self.paste(&text),
-            Event::Resize(..) => self.resized(),
+            Event::Resize(cols, rows) => self.resized(cols, rows),
             Event::Mouse(mouse) => self.on_mouse(mouse),
             Event::Key(key) if key.kind != KeyEventKind::Release => return self.on_key(key),
             _ => {}

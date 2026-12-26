@@ -36,6 +36,8 @@ pub struct Album {
     images: Vec<Image>,
     by_source: HashMap<(String, Option<Width>), usize>,
     sent: Vec<usize>,
+    free: Vec<usize>,
+    leaving: Vec<u32>,
 
     pen: Option<Pen>,
     fonts: FontdbResolver,
@@ -79,6 +81,8 @@ impl Album {
             images: Vec::new(),
             by_source: HashMap::new(),
             sent: Vec::new(),
+            free: Vec::new(),
+            leaving: Vec::new(),
 
             pen: None,
             fonts: FontdbResolver::system(),
@@ -125,21 +129,27 @@ impl Album {
     }
 
     fn add(&mut self, origin: Origin, size: Option<(u32, u32)>) -> Option<usize> {
-        let index = self.images.len();
-
-        if index >= IMAGES_MAX {
-            return None;
-        }
-
-        self.images.push(Image {
+        let image = Image {
             origin,
             size,
 
             placed: None,
             pixels: 0,
-        });
+        };
 
-        Some(index)
+        if let Some(index) = self.free.pop() {
+            self.images[index] = image;
+
+            return Some(index);
+        }
+
+        if self.images.len() >= IMAGES_MAX {
+            return None;
+        }
+
+        self.images.push(image);
+
+        Some(self.images.len() - 1)
     }
 
     pub fn show_diagram(&mut self, source: &str, room: Room) -> Option<Result<Shown, String>> {
@@ -165,7 +175,7 @@ impl Album {
         let pen = match self.pen.take() {
             Some(pen) if pen.tints == tints => pen,
             _ => {
-                self.diagrams.clear();
+                self.free_diagrams();
                 Pen::new(tints)
             }
         };
@@ -186,7 +196,23 @@ impl Album {
         drawn
     }
 
+    fn free_diagrams(&mut self) {
+        for index in self.diagrams.drain().filter_map(|(_, drawn)| drawn.ok()) {
+            self.images[index].origin = Origin::File(PathBuf::new());
+            self.free.push(index);
+
+            if let Some(at) = self.sent.iter().position(|&sent| sent == index) {
+                self.sent.remove(at);
+                self.leaving.push(id_of(index));
+            }
+        }
+    }
+
     pub fn send(&mut self, wanted: &[Shown], out: &mut impl Write) -> io::Result<Sent> {
+        for id in self.leaving.drain(..) {
+            out.write_all(delete_command(id).as_bytes())?;
+        }
+
         for &shown in wanted {
             let index = index_from(shown.id);
 
@@ -239,18 +265,11 @@ impl Album {
         self.sent.len() < SENT_MAX && used + pixels <= SENT_PIXELS_MAX
     }
 
-    pub fn forget_sent(&mut self) {
+    pub fn delete_sent(&mut self, out: &mut impl Write) -> io::Result<()> {
         for index in self.sent.drain(..) {
             self.images[index].placed = None;
-        }
-    }
-
-    pub fn delete_sent(&mut self, out: &mut impl Write) -> io::Result<()> {
-        for &index in &self.sent {
             out.write_all(delete_command(id_of(index)).as_bytes())?;
         }
-
-        self.forget_sent();
 
         out.flush()
     }
@@ -461,7 +480,7 @@ mod tests {
         assert!(!again.contains("a=t"));
         assert!(again.contains(",c=10,r=3,"));
 
-        album.forget_sent();
+        album.delete_sent(&mut Vec::new()).expect("deleted");
         assert!(sent(&mut album, &[smaller]).contains("a=t"));
     }
 
