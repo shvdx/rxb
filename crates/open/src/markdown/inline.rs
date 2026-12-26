@@ -126,7 +126,7 @@ impl Inline {
             }
 
             let target = target_of(&text[address.clone()]).map(Arc::new);
-            self.add(&text[address.clone()], self.style().blue(), target);
+            self.add(&text[address.clone()], link_style(self.style()), target);
 
             start = address.end;
         }
@@ -229,7 +229,7 @@ impl Inline {
         let label = clean(&format!("[video: {}]", file_name(source)));
         let target = target_of(source).map(Arc::new);
 
-        self.add(&label, self.style().blue(), target);
+        self.add(&label, link_style(self.style()), target);
     }
 
     pub fn token(&mut self, token: &Token) {
@@ -279,7 +279,11 @@ impl Inline {
                     .extend(tag.attribute("id").or_else(|| tag.attribute("name")));
                 self.open_style(
                     "a",
-                    if link.is_some() { style.blue() } else { style },
+                    if link.is_some() {
+                        link_style(style)
+                    } else {
+                        style
+                    },
                     link.map(Arc::new),
                 );
             }
@@ -532,6 +536,10 @@ pub fn is_known(name: &str) -> bool {
     is_plain || matches!(name, "a" | "br" | "img") || html_style(name, Style::new()).is_some()
 }
 
+pub fn link_style(style: Style) -> Style {
+    style.blue().underlined()
+}
+
 fn html_style(name: &str, style: Style) -> Option<Style> {
     match name {
         "b" | "strong" | "summary" => Some(style.bold()),
@@ -648,7 +656,7 @@ mod tests {
             ]
         );
 
-        let video = "[video: a.mp4]".blue();
+        let video = "[video: a.mp4]".blue().underlined();
         assert_eq!(spans("![demo](https://x.y/a.mp4?b)")[0], video);
         assert_eq!(
             spans("z <video controls><source src='c/a.mp4'><source src=b.webm></video>"),

@@ -20,6 +20,7 @@ use crate::{
     link::heading_named,
     load::{Done, Job, Loader},
     markdown::code,
+    moves::Moves,
     page::{Block, Content},
     rows::{Place, Row, Strip, block_rows, rows, rows_of},
     workers::Workers,
@@ -85,6 +86,19 @@ impl Sheet {
             place: Place::default(),
             picked: None,
         }
+    }
+
+    pub fn follow(&mut self, before: &Sheet) -> Moves {
+        let moves = Moves::between(&before.blocks, &self.blocks);
+        let strips = before.strips.iter();
+
+        self.place = before.place().moved(&moves);
+        self.folds.keep(&before.folds, &moves);
+        self.strips = strips
+            .filter_map(|(&block, &start)| Some((moves.exact(block)?, start)))
+            .collect();
+
+        moves
     }
 
     pub fn measure_cells(&mut self) {
@@ -476,12 +490,10 @@ impl Sheet {
         shown.find_map(|row| Some((row.block, row.strip?)))
     }
 
-    pub fn swipe(&mut self, pointed: Option<usize>, is_right: bool) {
-        let pointed = pointed
-            .and_then(|row| self.rows.get(row))
-            .and_then(|row| Some((row.block, row.strip?)));
+    pub fn swipe(&mut self, row: usize, is_right: bool) {
+        let pointed = self.rows.get(row);
 
-        let Some((block, strip)) = pointed.or_else(|| self.shown_strip()) else {
+        let Some((block, strip)) = pointed.and_then(|row| Some((row.block, row.strip?))) else {
             return;
         };
 
@@ -500,6 +512,24 @@ impl Sheet {
 
         if let Some((block, strip)) = self.shown_strip() {
             self.move_strip(block, if is_right { strip.next } else { strip.previous });
+        }
+    }
+
+    pub fn show_text(&mut self, row: usize, bytes: &Range<usize>) {
+        let row = &self.rows[row];
+
+        let (Some(seen), Some(strip)) = (&row.seen, row.strip) else {
+            return;
+        };
+
+        let text = row.text();
+        let col = |at: usize| text::text_cols(&text[..at]);
+        let (start, end) = (col(bytes.start), col(bytes.end));
+
+        if start < seen.start || end > seen.end {
+            let start = start.saturating_sub(seen.len() / 3);
+
+            self.move_strip(row.block, start.min(strip.start_max));
         }
     }
 

@@ -5,19 +5,20 @@ use ratatui::text::{Line, Span};
 use crate::{
     diagram::layout::shown_diagram,
     folds::Folds,
-    img::{album::Album, kitty::Cells, picture::Room},
+    img::{album::Album, kitty::Cells, picture::Room, shelf::cut_cols},
     link::{LinkCells, Target},
     markdown::{
         frame::Frame,
         inline::MUTED,
         laid::Laid,
-        parts::{code_parts, content_parts, plain_code},
+        parts::{code_parts, content_parts},
         table::spans_cols,
     },
-    page::{Block, CODE_INDENT, Content, DIAGRAM_LANGUAGE, Lead},
+    moves::Moves,
+    page::{Block, CODE_INDENT, Code, Content, DIAGRAM_LANGUAGE, Lead},
 };
 
-const BAR: &str = "▎ ";
+pub const BAR: &str = "▎ ";
 const OPEN: &str = "▼ ";
 const CLOSED: &str = "▶ ";
 const FOLD_COLS: usize = 2;
@@ -34,6 +35,7 @@ pub struct Row {
     pub links: Vec<LinkCells>,
 
     pub strip: Option<Strip>,
+    pub seen: Option<Range<usize>>,
     pub wide: Option<usize>,
     pub frame: Option<Frame>,
 }
@@ -63,6 +65,7 @@ pub struct Part {
     pub links: Vec<LinkCells>,
 
     pub strip: Option<Strip>,
+    pub seen: Option<Range<usize>>,
     pub wide: Option<usize>,
     pub frame: Option<Frame>,
 }
@@ -103,44 +106,19 @@ pub fn block_rows(
     strip_start: usize,
     folds: &Folds,
 ) -> Vec<Row> {
-    let cols = room.cols;
-    assert!(cols > 0);
+    assert!(room.cols > 0);
 
     let block = &blocks[index];
     let all_leads = leads(block, folds.is_open(index));
-    let hidden = hidden_leads(&all_leads, cols);
+    let hidden = hidden_leads(&all_leads, room.cols);
     let lead = &all_leads[hidden..];
 
-    let lead_cols: usize = lead.iter().map(cols_of).sum();
-    let has_marks = lead.iter().any(|lead| !matches!(lead, Lead::Space(_)));
+    let is_plain = lead.iter().all(|lead| matches!(lead, Lead::Bar));
+    let cols = room_beside(lead, room).cols;
 
-    let cols = cols - lead_cols;
-    let room = Room {
-        cols,
-        wide_cols: if has_marks { cols } else { room.wide_cols },
-        ..room
-    };
-
-    let has_indent = lead.last() == Some(&Lead::Space(CODE_INDENT));
-    let has_frame = has_indent && cols >= CODE_COLS_MIN;
-
-    let parts = match &block.content {
-        Content::Code(code) => code_parts(code, cols, has_frame),
-        Content::Diagram(source) => {
-            let shown = shown_diagram(source, index, strip_start, room, album);
-
-            shown.unwrap_or_else(|reason| {
-                let mut parts = reason.map_or_else(Vec::new, |reason| wrap(&[reason], cols));
-                parts.extend(plain_code(DIAGRAM_LANGUAGE, source, cols, has_frame));
-
-                parts
-            })
-        }
-        content => content_parts(content, strip_start, room, album),
-    };
+    let (lead, parts) = block_parts(&block.content, index, lead, room, strip_start, album);
     assert!(!parts.is_empty());
 
-    let is_plain = lead.iter().all(|lead| matches!(lead, Lead::Bar));
     let shifts = if block.is_centered && is_plain {
         centering(&block.content, &parts, cols)
     } else {
@@ -161,6 +139,53 @@ pub fn block_rows(
     }
 
     out
+}
+
+fn room_beside(lead: &[Lead], room: Room) -> Room {
+    let lead_cols: usize = lead.iter().map(cols_of).sum();
+    let has_marks = lead.iter().any(|lead| !matches!(lead, Lead::Space(_)));
+
+    let cols = room.cols - lead_cols;
+
+    Room {
+        cols,
+        wide_cols: if has_marks { cols } else { room.wide_cols },
+        ..room
+    }
+}
+
+fn block_parts<'a>(
+    content: &Content,
+    index: usize,
+    lead: &'a [Lead],
+    pane: Room,
+    strip_start: usize,
+    album: &mut Album,
+) -> (&'a [Lead], Vec<Part>) {
+    let room = room_beside(lead, pane);
+
+    let outside = lead.strip_suffix(&[Lead::Space(CODE_INDENT)]);
+    let has_frame = outside.is_some() && room.cols >= CODE_COLS_MIN;
+
+    match content {
+        Content::Code(code) => (lead, code_parts(code, room.cols, has_frame, strip_start)),
+        Content::Diagram(source) => {
+            let outside = outside.unwrap_or(lead);
+            let outside_room = room_beside(outside, pane);
+
+            match shown_diagram(source, index, strip_start, outside_room, album) {
+                Ok(parts) => (outside, parts),
+                Err(reason) => {
+                    let code = Code::plain(DIAGRAM_LANGUAGE, source);
+                    let mut parts = reason.map_or_else(Vec::new, |it| wrap(&[it], room.cols));
+                    parts.extend(code_parts(&code, room.cols, has_frame, strip_start));
+
+                    (lead, parts)
+                }
+            }
+        }
+        content => (lead, content_parts(content, strip_start, room, album)),
+    }
 }
 
 fn gap_row(block: usize, lead: &[Lead]) -> Row {
@@ -230,6 +255,7 @@ fn row(block: usize, lead: &[Lead], is_first: bool, shift: usize, part: Part) ->
         links: links.map(|link| link.moved(lead_cols)).collect(),
 
         strip: part.strip,
+        seen: part.seen,
         wide: part.wide,
         frame: part.frame.map(|frame| Frame {
             at: lead_cols - CODE_INDENT,
@@ -244,6 +270,21 @@ fn cols_used(line: &Line, pictures: &[Cells]) -> usize {
     line.width().max(end)
 }
 
+impl Strip {
+    pub fn by_half(start: usize, start_max: usize, cols: usize) -> Strip {
+        let start = start.min(start_max);
+        let step = cols / 2;
+
+        Strip {
+            start,
+            start_max,
+
+            previous: start.saturating_sub(step),
+            next: (start + step).min(start_max),
+        }
+    }
+}
+
 impl Row {
     pub fn cols(&self) -> usize {
         cols_used(&self.line, &self.pictures)
@@ -251,6 +292,32 @@ impl Row {
 
     pub fn content(&self) -> &[Span<'static>] {
         &self.line.spans[self.lead..]
+    }
+
+    pub fn text(&self) -> String {
+        let spans = self.content().iter();
+
+        spans.map(|span| span.content.as_ref()).collect()
+    }
+
+    pub fn seen_of(&self, line: Line<'static>) -> Line<'static> {
+        let Some(seen) = &self.seen else {
+            return line;
+        };
+
+        let (lead, content) = line.spans.split_at(self.lead);
+        let mut out = lead.to_vec();
+        out.extend(cut_cols(content, seen));
+
+        Line::from(out)
+    }
+
+    pub fn hidden_cols(&self) -> usize {
+        self.seen.as_ref().map_or(0, |seen| seen.start)
+    }
+
+    pub fn lead_cols(&self) -> usize {
+        spans_cols(&self.line.spans[..self.lead])
     }
 }
 
@@ -456,6 +523,13 @@ impl Place {
             block: row.block,
             offset: top - range.start,
             count: range.len(),
+        }
+    }
+
+    pub fn moved(self, moves: &Moves) -> Place {
+        Place {
+            block: moves.nearest(self.block),
+            ..self
         }
     }
 

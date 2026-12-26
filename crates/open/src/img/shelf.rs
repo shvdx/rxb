@@ -105,9 +105,7 @@ pub fn moved_parts(
     place: &str,
     cols: usize,
 ) -> Vec<Part> {
-    let Strip {
-        start, start_max, ..
-    } = strip;
+    let start = strip.start;
 
     let seen = spots.partition_point(|spot| spot.end <= start + 1);
     let seen_end = spots.partition_point(|spot| spot.start < start + cols);
@@ -118,7 +116,7 @@ pub fn moved_parts(
     let seen_cols = seen_start..seen_start + cols;
 
     for part in &mut parts {
-        part.line = cut_cols(&part.line, &seen_cols);
+        part.line = Line::from(cut_cols(&part.line.spans, &seen_cols));
         part.pictures = part
             .pictures
             .iter()
@@ -131,17 +129,24 @@ pub fn moved_parts(
             .collect();
     }
 
-    let left = if start > 0 { "‹" } else { " " };
-    let right = if start < start_max { "›" } else { " " };
-    let place = Span::styled(format!("{left} {place} {right}"), theme::muted());
-
-    parts.push(Part::new_line(Line::from(place)));
+    parts.push(Part::new_line(place_of(strip, place).into()));
 
     for part in &mut parts {
         part.strip = Some(strip);
     }
 
     parts
+}
+
+pub fn place_of(strip: Strip, place: &str) -> Span<'static> {
+    let left = if strip.start > 0 { "‹" } else { " " };
+    let right = if strip.start < strip.start_max {
+        "›"
+    } else {
+        " "
+    };
+
+    Span::styled(format!("{left} {place} {right}"), theme::muted())
 }
 
 pub fn spots_of(shelf: &[Framed]) -> Vec<Range<usize>> {
@@ -222,32 +227,49 @@ fn shown_place(spots: &[Range<usize>], shown: &Range<usize>) -> String {
     }
 }
 
-fn cut_cols(line: &Line, shown: &Range<usize>) -> Line<'static> {
-    let mut at = 0;
-    let mut spans = Vec::new();
+pub fn cut_cols(spans: &[Span], shown: &Range<usize>) -> Vec<Span<'static>> {
+    let mut start = 0;
+    let mut out = Vec::new();
 
-    for span in &line.spans {
-        let mut part = String::new();
+    for span in spans {
+        let end = start + text::text_cols(&span.content);
+        let seen = shown.start.max(start)..shown.end.min(end);
 
-        for symbol in span.content.graphemes(true) {
-            let symbol_end = at + text::symbol_cols(symbol);
-
-            if at >= shown.start && symbol_end <= shown.end {
-                part.push_str(symbol);
-            } else {
-                let cut = symbol_end
-                    .min(shown.end)
-                    .saturating_sub(at.max(shown.start));
-                part.push_str(&" ".repeat(cut));
-            }
-
-            at = symbol_end;
+        if !seen.is_empty() {
+            let part = cut_text(&span.content, &(seen.start - start..seen.end - start));
+            out.push(Span::styled(part, span.style));
         }
 
-        spans.push(Span::styled(part, span.style));
+        start = end;
     }
 
-    Line::from(spans)
+    out
+}
+
+fn cut_text(text: &str, shown: &Range<usize>) -> String {
+    if text::text_cols(text) == text.len() && text.is_ascii() {
+        return text[shown.clone()].to_owned();
+    }
+
+    let mut at = 0;
+    let mut out = String::new();
+
+    for symbol in text.graphemes(true) {
+        let symbol_end = at + text::symbol_cols(symbol);
+
+        if at >= shown.start && symbol_end <= shown.end {
+            out.push_str(symbol);
+        } else {
+            let cut = symbol_end
+                .min(shown.end)
+                .saturating_sub(at.max(shown.start));
+            out.push_str(&" ".repeat(cut));
+        }
+
+        at = symbol_end;
+    }
+
+    out
 }
 
 pub struct Framed {
@@ -478,9 +500,10 @@ mod tests {
     #[test]
     fn wide_symbols_are_never_cut_in_half() {
         let line = Line::from("a漢字b");
+        let cut = |shown| Line::from(cut_cols(&line.spans, shown));
 
-        assert_eq!(cut_cols(&line, &(0..9)).to_string(), "a漢字b");
-        assert_eq!(cut_cols(&line, &(2..5)).to_string(), " 字");
-        assert_eq!(cut_cols(&line, &(0..4)).to_string(), "a漢 ");
+        assert_eq!(cut(&(0..9)).to_string(), "a漢字b");
+        assert_eq!(cut(&(2..5)).to_string(), " 字");
+        assert_eq!(cut(&(0..4)).to_string(), "a漢 ");
     }
 }

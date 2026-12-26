@@ -106,19 +106,9 @@ fn diagram_parts(shown: Shown, start: usize, room: Room) -> Vec<Part> {
         return wide(in_borders(&shelf, 0..1), cols);
     }
 
-    let start_max = cols - room_cols;
-    let start = start.min(start_max);
-    let step = room_cols / 2;
+    let strip = Strip::by_half(start, cols - room_cols, room_cols);
 
-    let strip = Strip {
-        start,
-        start_max,
-
-        previous: start.saturating_sub(step),
-        next: (start + step).min(start_max),
-    };
-
-    let seen = format!("{}%", (start + room_cols) * 100 / cols);
+    let seen = format!("{}%", (strip.start + room_cols) * 100 / cols);
     let parts = moved_parts(&shelf, &spots, strip, &seen, room_cols);
 
     if room_cols > room.cols {
@@ -231,6 +221,22 @@ mod tests {
 
         assert_eq!(lines[0], "  can't draw this diagram, line 2: nothing");
         assert_eq!(lines[1..], ["  mermaid", "  pie", "   x y", "  "]);
+    }
+
+    #[test]
+    fn a_diagram_starts_where_the_text_does() {
+        let mut album = Album::new(true);
+        album.keep_diagram(0, Pen::new(theme::tints()).draw("flowchart LR\nA --> B"));
+
+        let mut first = |source: &str| {
+            let rows = all_rows(&blocks(source), ROOM, &mut album);
+
+            rows[0].line.to_string()
+        };
+
+        assert!(first("```mermaid\nflowchart LR\nA --> B\n```").starts_with("╭─"));
+        assert!(first("- ```mermaid\n  flowchart LR\n  A --> B\n  ```").starts_with("• ╭─"));
+        assert!(first("> ```mermaid\n> flowchart LR\n> A --> B\n> ```").starts_with("▎ ╭─"));
     }
 
     #[test]

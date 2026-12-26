@@ -13,7 +13,7 @@ use ratatui::{
 
 pub const ID_BITS: u32 = 24;
 pub const SIDE_CELLS_MAX: usize = count_of(POSITIONS);
-pub const TERMINAL_MEMORY: u64 = 320_000_000;
+pub const REX_MEMORY: u64 = 128 * 1024 * 1024;
 
 const PLACEHOLDER: char = '\u{10eeee}';
 const CHUNK_SIZE: usize = 4096;

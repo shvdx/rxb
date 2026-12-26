@@ -23,7 +23,7 @@ const REASON_LENGTH_MAX: usize = 120;
 
 const WIDTH_MAX: f32 = 4800.0;
 const HEIGHT_MAX: f32 = 8000.0;
-const PIXELS_MAX: f32 = SENT_PIXELS_MAX as f32 / 4.0;
+const PIXELS_MAX: f32 = SENT_PIXELS_MAX as f32 / 2.0;
 
 pub struct Pen {
     pub tints: Tints,

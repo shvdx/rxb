@@ -23,7 +23,7 @@ use crate::{
         facts::Facts,
         html::tokens,
         html_blocks::add_html,
-        inline::Inline,
+        inline::{Inline, link_style},
         notes::{NoteEvents, Notes, anchor},
         table::{Table, pictures_in, text_of},
     },
@@ -277,7 +277,7 @@ fn styled(tag: &Tag, style: Style) -> Style {
         Tag::Strong => style.bold(),
         Tag::Emphasis => style.italic(),
         Tag::Strikethrough => style.crossed_out(),
-        Tag::Link { .. } => style.blue(),
+        Tag::Link { .. } => link_style(style),
         _ => style,
     }
 }
@@ -324,7 +324,7 @@ mod tests {
                     " ".bold(),
                     "three".bold(),
                     " ".into(),
-                    "four".blue(),
+                    "four".blue().underlined(),
                     "\n".into(),
                     "five".into(),
                 ],

@@ -51,17 +51,13 @@ pub fn draw_frame(buffer: &mut Buffer, row: &Row, line: Rect, button: &str) {
         Edge::Top => draw_top(buffer, row, line, area, button),
         Edge::Side => draw_side(buffer, area),
         Edge::Bottom => {
-            draw_edge(buffer, area, area.x, ["╰", "─", "╯"]);
+            draw_edge(buffer, area, label_end(row, line), ["╰", "─", "╯"]);
         }
     }
 }
 
 fn draw_top(buffer: &mut Buffer, row: &Row, line: Rect, area: Rect, button: &str) {
-    let has_label = !row.content().is_empty();
-    let label_end = line.x + u16::try_from(row.line.width()).unwrap_or(u16::MAX);
-    let start = if has_label { label_end + 1 } else { area.x };
-
-    draw_edge(buffer, area, start, ["╭", "─", "╮"]);
+    draw_edge(buffer, area, label_end(row, line), ["╭", "─", "╮"]);
 
     if let Some(button_area) = button_area(row, line, button) {
         let style = if button == COPIED {
@@ -77,6 +73,16 @@ fn draw_top(buffer: &mut Buffer, row: &Row, line: Rect, area: Rect, button: &str
             button_area.width,
         );
     }
+}
+
+fn label_end(row: &Row, line: Rect) -> u16 {
+    if row.content().is_empty() {
+        return line.x;
+    }
+
+    let cols = u16::try_from(row.line.width()).unwrap_or(u16::MAX);
+
+    line.x.saturating_add(cols).saturating_add(1)
 }
 
 fn draw_edge(buffer: &mut Buffer, area: Rect, line_start: u16, [left, line, right]: [&str; 3]) {

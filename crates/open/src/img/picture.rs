@@ -23,10 +23,16 @@ pub struct Picture {
     pub caption: Vec<Span<'static>>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct Source {
     pub address: Address,
     pub found: OnceLock<Found>,
+}
+
+impl PartialEq for Source {
+    fn eq(&self, other: &Source) -> bool {
+        self.address == other.address
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
