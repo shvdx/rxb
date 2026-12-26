@@ -3,26 +3,11 @@ use std::{
     io::{self, IsTerminal},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    time::Duration,
 };
 
-use crate::{
-    Side,
-    common::{device::Device, program::answer_within},
-};
+use clap::ValueEnum;
 
-const ANSWER_WAIT_MAX: Duration = Duration::from_secs(20);
-
-const PASSED_ON: [&str; 6] = [
-    "ANDROID_HOME",
-    "ANDROID_SDK_ROOT",
-    "ANDROID_USER_HOME",
-    "ANDROID_EMULATOR_HOME",
-    "ANDROID_AVD_HOME",
-    "DEVELOPER_DIR",
-];
-
-const OPEN: &str = "\"$0\" sim open \"$1\" || \
+const OPEN: &str = "\"$0\" \"$@\" || \
     { printf 'enter closes this pane '; read -r _; }";
 
 const GHOSTTY: &str = r#"
@@ -44,6 +29,14 @@ on run {place, side, shown}
     end tell
 end run
 "#;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Side {
+    Up,
+    Down,
+    Left,
+    Right,
+}
 
 enum Terminal {
     Rex { block: String },
@@ -72,17 +65,11 @@ impl Split {
         Ok(Split { side, terminal })
     }
 
-    pub fn show(&self, device: &Device) -> io::Result<()> {
-        let shown = open_command(&env::current_exe()?, &device.udid);
-
-        let mut command = match &self.terminal {
-            Terminal::Rex { block } => rex(block, self.side, &shown),
-            Terminal::Ghostty { tty } => ghostty(tty, self.side, &shown),
-        };
-
-        answer_within(&mut command, ANSWER_WAIT_MAX)
-            .map(drop)
-            .map_err(|err| io::Error::other(format!("could not split the pane: {err}")))
+    pub fn command(&self, shown: &[String]) -> Command {
+        match &self.terminal {
+            Terminal::Rex { block } => rex(block, self.side, shown),
+            Terminal::Ghostty { tty } => ghostty(tty, self.side, shown),
+        }
     }
 }
 
@@ -101,15 +88,16 @@ fn own_tty() -> io::Result<String> {
     }
 }
 
-fn open_command(program: &Path, id: &str) -> Vec<String> {
-    let set = PASSED_ON
+pub fn kept_open(program: &Path, args: &[&str], passed_on: &[&str]) -> Vec<String> {
+    let set = passed_on
         .iter()
         .filter_map(|name| Some(format!("{name}={}", text_in(name)?)));
 
     let mut command = vec!["/usr/bin/env".to_owned()];
     command.extend(set);
     command.extend(["/bin/sh", "-c", OPEN].map(str::to_owned));
-    command.extend([program.display().to_string(), id.to_owned()]);
+    command.push(program.display().to_string());
+    command.extend(args.iter().map(|&arg| arg.to_owned()));
 
     command
 }
@@ -170,11 +158,15 @@ mod tests {
     }
 
     #[test]
-    fn the_new_pane_opens_the_same_phone() {
-        let shown = open_command(Path::new("/my tools/rxb"), "emulator-5554");
+    fn the_new_pane_runs_what_it_was_given() {
+        let args = ["sim", "open", "emulator-5554"];
+        let shown = kept_open(Path::new("/my tools/rxb"), &args, &[]);
 
         assert_eq!(shown[0], "/usr/bin/env");
-        assert_eq!(shown[shown.len() - 2..], ["/my tools/rxb", "emulator-5554"]);
+        assert_eq!(
+            shown[shown.len() - 4..],
+            ["/my tools/rxb", "sim", "open", "emulator-5554"]
+        );
 
         let rex = words(&rex("block:1", Side::Up, &shown));
         assert_eq!(

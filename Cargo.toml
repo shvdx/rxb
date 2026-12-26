@@ -5,7 +5,7 @@ edition = "2024"
 license-file = "LICENSE"
 
 [workspace]
-members = ["crates/diff", "crates/open", "crates/sim", "crates/task", "crates/text", "crates/theme"]
+members = ["crates/diff", "crates/open", "crates/sim", "crates/split", "crates/task", "crates/text", "crates/theme"]
 exclude = [".stream"]
 
 [workspace.dependencies]

@@ -13,7 +13,7 @@ use std::{
     path::Path,
 };
 
-use clap::{Args, Subcommand, ValueEnum};
+use clap::{Args, Subcommand};
 
 use android::{edit, sdk::Sdk};
 use common::{
@@ -24,11 +24,13 @@ use common::{
     create::{self, Wish},
     device::{self, Device, Platform, State},
     memory::{ram_in, storage_in},
+    pane,
     prompt::{agrees, print},
     screen::open,
-    setup, split,
+    setup,
 };
 use ios::{NO_DEVICES, act};
+use split::{Side, Split};
 
 const ALL_RUNNING: &str = "every simulator is running already";
 const NONE_EDITABLE: &str = "no Android phone is shut down";
@@ -117,14 +119,6 @@ pub struct With {
         help = "With --choices, also the Android versions you would have to download"
     )]
     all: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum Side {
-    Up,
-    Down,
-    Left,
-    Right,
 }
 
 #[derive(Debug, Subcommand)]
@@ -315,11 +309,11 @@ fn boot_and_show(device: &Device, place: &Place) -> io::Result<()> {
     }
 }
 
-struct Place(Option<split::Split>);
+struct Place(Option<Split>);
 
 impl Place {
     fn new(side: Option<Side>) -> io::Result<Place> {
-        side.map(split::Split::new).transpose().map(Place)
+        side.map(Split::new).transpose().map(Place)
     }
 
     fn is_elsewhere(&self) -> bool {
@@ -328,7 +322,7 @@ impl Place {
 
     fn show(&self, device: &Device) -> io::Result<()> {
         match &self.0 {
-            Some(split) => split.show(device),
+            Some(split) => pane::show(split, device),
             None => open::run(device),
         }
     }
