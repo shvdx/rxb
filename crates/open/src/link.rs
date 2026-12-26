@@ -226,16 +226,19 @@ impl LinkCells {
     }
 
     pub fn area(&self, line: Rect) -> Rect {
-        let side = |col: usize| u16::try_from(col).unwrap_or(u16::MAX);
-        let start = line.x.saturating_add(side(self.cols.start));
-
-        Rect {
-            x: start,
-            width: side(self.cols.len()),
-            ..line
-        }
-        .intersection(line)
+        cols_of(line, &self.cols)
     }
+}
+
+pub fn cols_of(line: Rect, cols: &Range<usize>) -> Rect {
+    let side = |col: usize| u16::try_from(col).unwrap_or(u16::MAX);
+
+    Rect {
+        x: line.x.saturating_add(side(cols.start)),
+        width: side(cols.len()),
+        ..line
+    }
+    .intersection(line)
 }
 
 pub fn draw_address(buffer: &mut Buffer, area: Rect, address: &str, covered: Rect) {

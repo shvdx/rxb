@@ -18,7 +18,7 @@ use crate::{
     page::{Block, CODE_INDENT, Content, DIAGRAM_LANGUAGE, Lead},
 };
 
-const BAR: &str = "▎ ";
+pub const BAR: &str = "▎ ";
 const OPEN: &str = "▼ ";
 const CLOSED: &str = "▶ ";
 const FOLD_COLS: usize = 2;
@@ -280,6 +280,16 @@ impl Row {
 
     pub fn content(&self) -> &[Span<'static>] {
         &self.line.spans[self.lead..]
+    }
+
+    pub fn text(&self) -> String {
+        let spans = self.content().iter();
+
+        spans.map(|span| span.content.as_ref()).collect()
+    }
+
+    pub fn lead_cols(&self) -> usize {
+        spans_cols(&self.line.spans[..self.lead])
     }
 }
 

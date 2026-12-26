@@ -21,6 +21,7 @@ mod moves;
 mod outline;
 mod page;
 mod rows;
+mod select;
 mod sheet;
 mod view;
 mod workers;
