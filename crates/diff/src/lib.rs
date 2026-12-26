@@ -720,9 +720,9 @@ fn opener() -> process::Command {
 
 #[cfg(target_os = "windows")]
 fn opener() -> process::Command {
-    let mut cmd = process::Command::new("cmd");
+    let mut cmd = process::Command::new("rundll32");
 
-    cmd.args(["/C", "start", ""]);
+    cmd.arg("url.dll,FileProtocolHandler");
 
     cmd
 }
