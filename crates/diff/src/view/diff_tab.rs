@@ -1,7 +1,5 @@
 use super::*;
 
-use crate::comments::Comment;
-
 const PANE_COLS_MIN: usize = 24;
 const PANE_COLS_MAX: usize = 40;
 const _: () = assert!(PANE_COLS_MIN <= PANE_COLS_MAX);
@@ -66,7 +64,41 @@ pub fn files_under(tree: &[Entry], entry: usize) -> Vec<usize> {
         .collect()
 }
 
-pub fn reload_work(work: &mut Screen, comments: &[Comment], keep_file: bool) -> io::Result<()> {
+pub fn hidden_under(patch: &Patch, entry: usize) -> Vec<&str> {
+    let is_change = (patch.changes_at..patch.staged_at).contains(&entry);
+
+    if !is_change || patch.tree[entry].file.is_some() || patch.is_more(entry) {
+        return Vec::new();
+    }
+
+    let folder = format!("{}/", folder_path(&patch.tree, entry));
+
+    patch
+        .hidden
+        .iter()
+        .map(String::as_str)
+        .filter(|path| path.starts_with(&folder))
+        .collect()
+}
+
+fn folder_path(tree: &[Entry], entry: usize) -> String {
+    let mut depth = tree[entry].depth;
+    let mut names = vec![tree[entry].name.as_str()];
+
+    for above in tree[..entry].iter().rev() {
+        if above.depth < depth {
+            depth = above.depth;
+            names.push(&above.name);
+        }
+    }
+
+    names.reverse();
+
+    names.join("/")
+}
+
+pub fn reload_work(state: &mut State, keep_file: bool) -> io::Result<()> {
+    let State { work, comments, .. } = state;
     let new_files_max = work.patch.new_files_max;
     let mut patch = Patch::of_work(diff::work(new_files_max)?, new_files_max);
 
@@ -158,39 +190,6 @@ fn more_label(patch: &Patch) -> Line<'static> {
         format!("   … {count} more · enter loads {page}"),
         palette::muted(),
     )
-}
-
-pub fn hidden_under(patch: &Patch, entry: usize) -> Vec<&str> {
-    let is_change = (patch.changes_at..patch.staged_at).contains(&entry);
-
-    if !is_change || patch.tree[entry].file.is_some() || patch.more_at() == Some(entry) {
-        return Vec::new();
-    }
-
-    let folder = format!("{}/", folder_path(&patch.tree, entry));
-
-    patch
-        .hidden
-        .iter()
-        .map(String::as_str)
-        .filter(|path| path.starts_with(&folder))
-        .collect()
-}
-
-fn folder_path(tree: &[Entry], entry: usize) -> String {
-    let mut depth = tree[entry].depth;
-    let mut names = vec![tree[entry].name.as_str()];
-
-    for above in tree[..entry].iter().rev() {
-        if above.depth < depth {
-            depth = above.depth;
-            names.push(&above.name);
-        }
-    }
-
-    names.reverse();
-
-    names.join("/")
 }
 
 fn entry_label<'a>(
@@ -473,7 +472,7 @@ fn draw_entries(
         let rect = row_rect(area, y);
         let entry = &patch.tree[k];
         let is_current = entry.file == Some(nav.selected);
-        let label = if patch.more_at() == Some(k) {
+        let label = if patch.is_more(k) {
             more_label(patch)
         } else {
             entry_label(entry, patch, is_current, collapsed[k], find)
@@ -527,7 +526,7 @@ mod tests {
         let names: Vec<&str> = patch.tree.iter().map(|e| e.name.as_str()).collect();
 
         assert_eq!(names, ["src", "a.rs", "new", "b.rs", "", "src/new", "s.rs"]);
-        assert_eq!(patch.more_at(), Some(4));
+        assert!((0..patch.tree.len()).all(|k| patch.is_more(k) == (k == 4)));
         assert_eq!(patch.staged_at, 5);
         assert_eq!(
             more_label(&patch).to_string(),

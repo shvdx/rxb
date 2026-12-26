@@ -156,6 +156,7 @@ pub struct Loaded {
     pub threads_error: Option<io::Error>,
 }
 
+#[derive(Debug, Default)]
 pub struct Threads {
     pub list: Vec<Thread>,
     pub hidden: usize,
@@ -185,16 +186,8 @@ pub struct PrDetail {
     pub hidden_commits: usize,
 
     pub notes: Vec<Note>,
-    pub threads: Vec<Thread>,
-    pub hidden_threads: usize,
+    pub threads: Threads,
     pub runs: Vec<Run>,
-}
-
-impl PrDetail {
-    pub fn set_threads(&mut self, threads: Threads) {
-        self.threads = threads.list;
-        self.hidden_threads = threads.hidden;
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -521,7 +514,6 @@ pub fn answer<T>(receiver: &Receiver<io::Result<T>>) -> Option<io::Result<T>> {
 
 fn page_of(root: &Path, state: PrState, after: Option<String>) -> io::Result<PrPage> {
     let state_arg = format!("states[]={}", state_name(state));
-    let query = format!("query={PRS_QUERY}");
     let mut page = PrPage {
         state,
         prs: Vec::new(),
@@ -531,25 +523,8 @@ fn page_of(root: &Path, state: PrState, after: Option<String>) -> io::Result<PrP
     };
 
     for _ in 0..PRS_PAGE / PRS_REQUEST {
-        let after = page.next.as_ref().map(|cursor| format!("after={cursor}"));
-        let mut args = vec![
-            "api",
-            "graphql",
-            "-F",
-            "owner={owner}",
-            "-F",
-            "repo={repo}",
-            "-F",
-            &state_arg,
-            "-f",
-            &query,
-        ];
-
-        if let Some(after) = &after {
-            args.extend(["-f", after]);
-        }
-
-        let (prs, total, next) = parse_pr_page(&gh(root, &args)?, now_seconds())?;
+        let json = graphql(root, PRS_QUERY, &state_arg, page.next.as_deref())?;
+        let (prs, total, next) = parse_pr_page(&json, now_seconds())?;
 
         page.prs
             .extend(prs.into_iter().filter(|pr| pr.state == state));
@@ -562,6 +537,30 @@ fn page_of(root: &Path, state: PrState, after: Option<String>) -> io::Result<PrP
     }
 
     Ok(page)
+}
+
+fn graphql(root: &Path, query: &str, arg: &str, after: Option<&str>) -> io::Result<String> {
+    let query = format!("query={query}");
+    let after = after.map(|cursor| format!("after={cursor}"));
+
+    let mut args = vec![
+        "api",
+        "graphql",
+        "-F",
+        "owner={owner}",
+        "-F",
+        "repo={repo}",
+        "-F",
+        arg,
+        "-f",
+        &query,
+    ];
+
+    if let Some(after) = &after {
+        args.extend(["-f", after]);
+    }
+
+    gh(root, &args)
 }
 
 fn state_name(state: PrState) -> &'static str {
@@ -589,13 +588,6 @@ fn parse_pr_page(json: &str, now: u64) -> io::Result<(Vec<Pr>, u32, Option<Strin
         .and_then(Value::as_u64)
         .and_then(|total| u32::try_from(total).ok())
         .ok_or_else(|| missing("totalCount"))?;
-    let has_next = page.pointer("/pageInfo/hasNextPage") == Some(&Value::Bool(true));
-    let next = page
-        .pointer("/pageInfo/endCursor")
-        .and_then(Value::as_str)
-        .filter(|_| has_next)
-        .map(str::to_owned);
-
     let prs = list(page, "nodes")
         .iter()
         .map(|node| parse_pr(node, now, "createdAt", rollup_checks(node)))
@@ -603,7 +595,16 @@ fn parse_pr_page(json: &str, now: u64) -> io::Result<(Vec<Pr>, u32, Option<Strin
 
     assert!(prs.len() <= PRS_REQUEST as usize);
 
-    Ok((prs, total, next))
+    Ok((prs, total, next_of(page)))
+}
+
+fn next_of(page: &Value) -> Option<String> {
+    let has_next = page.pointer("/pageInfo/hasNextPage") == Some(&Value::Bool(true));
+
+    page.pointer("/pageInfo/endCursor")
+        .and_then(Value::as_str)
+        .filter(|_| has_next)
+        .map(str::to_owned)
 }
 
 fn rollup_checks(node: &Value) -> Checks {
@@ -757,7 +758,7 @@ fn pr_with_diff(root: &Path, number: u32) -> io::Result<Loaded> {
     });
     let mut detail = parse_pr_detail(&json?, now_seconds())?;
 
-    let threads_error = threads.map(|threads| detail.set_threads(threads)).err();
+    let threads_error = threads.map(|threads| detail.threads = threads).err();
     let commits_error = add_commits(root, &number, &mut detail).err();
 
     Ok(Loaded {
@@ -783,37 +784,19 @@ fn add_commits(root: &Path, number: &str, detail: &mut PrDetail) -> io::Result<(
 
 fn pr_nodes(root: &Path, number: &str, query: &str, field: &str) -> io::Result<Paged> {
     let number = format!("number={number}");
-    let query = format!("query={query}");
-
     let mut nodes = Vec::new();
     let mut total = 0;
-    let mut next: Option<String> = None;
+    let mut after: Option<String> = None;
 
     for _ in 0..PR_PAGES_MAX {
-        let after = next.as_ref().map(|cursor| format!("after={cursor}"));
-        let mut args = vec![
-            "api",
-            "graphql",
-            "-F",
-            "owner={owner}",
-            "-F",
-            "repo={repo}",
-            "-F",
-            &number,
-            "-f",
-            &query,
-        ];
+        let json = graphql(root, query, &number, after.as_deref())?;
+        let (page, count, next) = parse_nodes(&json, field)?;
 
-        if let Some(after) = &after {
-            args.extend(["-f", after]);
-        }
-
-        let page;
-
-        (page, total, next) = parse_nodes(&gh(root, &args)?, field)?;
         nodes.extend(page);
+        total = count;
+        after = next;
 
-        if next.is_none() {
+        if after.is_none() {
             break;
         }
     }
@@ -834,14 +817,8 @@ fn parse_nodes(json: &str, field: &str) -> io::Result<(Vec<Value>, usize, Option
         .get("nodes")
         .and_then(Value::as_array)
         .ok_or_else(|| missing(field))?;
-    let has_next = page.pointer("/pageInfo/hasNextPage") == Some(&Value::Bool(true));
-    let next = page
-        .pointer("/pageInfo/endCursor")
-        .and_then(Value::as_str)
-        .filter(|_| has_next)
-        .map(str::to_owned);
 
-    Ok((nodes.clone(), total_of(page, nodes.len()), next))
+    Ok((nodes.clone(), total_of(page, nodes.len()), next_of(page)))
 }
 
 fn total_of(page: &Value, count: usize) -> usize {
@@ -890,8 +867,7 @@ fn parse_pr_detail(json: &str, now: u64) -> io::Result<PrDetail> {
         commits: commits_of(list(&item, "commits"), now)?,
         hidden_commits: 0,
         notes: notes_of(&item, now)?,
-        threads: Vec::new(),
-        hidden_threads: 0,
+        threads: Threads::default(),
         runs: list(&item, "statusCheckRollup")
             .iter()
             .map(run_of)

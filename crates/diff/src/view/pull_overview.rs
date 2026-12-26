@@ -1,7 +1,5 @@
 use super::*;
 
-use std::ops::Range;
-
 pub type PageItem = (Range<usize>, OverviewItem);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

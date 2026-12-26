@@ -2,8 +2,6 @@ use super::*;
 
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
-use crate::LogPage;
-
 const WIDTH_ROWS: usize = 500;
 
 pub struct Log {
@@ -56,9 +54,9 @@ impl Log {
     }
 
     fn starts_with(&self, first: &[Commit]) -> bool {
-        let shas = |commits: &[Commit]| commits.iter().map(|c| c.sha.clone()).collect::<Vec<_>>();
+        let mut pairs = self.commits.iter().zip(first);
 
-        self.commits.len() >= first.len() && shas(&self.commits[..first.len()]) == shas(first)
+        self.commits.len() >= first.len() && pairs.all(|(old, new)| old.sha == new.sha)
     }
 }
 
@@ -96,8 +94,13 @@ impl History {
         };
 
         self.log.rest = Rest::Idle;
-        self.replace(landed?);
-        self.log.rest = Rest::Idle;
+
+        let log = Log {
+            rest: Rest::Idle,
+            ..landed?
+        };
+
+        self.replace(log);
 
         Ok(())
     }

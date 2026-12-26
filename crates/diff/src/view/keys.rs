@@ -142,9 +142,9 @@ fn commit_staged(terminal: &mut DefaultTerminal, state: &mut State) -> io::Resul
         state.notice = Some(ending(&ended));
         mouse(true)?;
 
-        if let Err(err) = reload_all(state) {
-            state.notice = Some(failure(&err));
-        }
+        let reloaded = reload_all(state);
+
+        note_failed(state, reloaded);
     } else {
         state.notice = Some("nothing staged".to_owned());
     }
@@ -371,7 +371,7 @@ fn take_conflict_side(state: &mut State, side: char) -> String {
     let count = paths.len();
     let taken = diff::take_side(&paths, side == 'o');
 
-    match taken.and(reload_work(&mut state.work, &state.comments, false)) {
+    match taken.and(reload_work(state, false)) {
         Ok(()) => format!("took {name}: {count} file(s)"),
         Err(err) => failure(&err),
     }
@@ -404,9 +404,7 @@ fn list_focus_key(state: &mut State, code: KeyCode) {
         return;
     }
 
-    let is_on_more = patch.more_at() == Some(nav.entry);
-
-    if is_on_more && matches!(code, KeyCode::Enter | KeyCode::Char('l')) {
+    if patch.is_more(nav.entry) && matches!(code, KeyCode::Enter | KeyCode::Char('l')) {
         load_new_files(state);
         return;
     }
@@ -424,20 +422,18 @@ fn list_focus_key(state: &mut State, code: KeyCode) {
         && !patch.stages.is_empty()
     {
         let staged = toggle_stage(patch, &picked, hidden_under(patch, nav.entry));
-        let reloaded = reload_work(&mut state.work, &state.comments, false);
+        let reloaded = reload_work(state, false);
 
-        if let Err(err) = staged.and(reloaded) {
-            state.notice = Some(failure(&err));
-        }
+        note_failed(state, staged.and(reloaded));
     }
 }
 
 fn load_new_files(state: &mut State) {
     state.work.patch.new_files_max += diff::NEW_FILES_PAGE;
 
-    if let Err(err) = reload_work(&mut state.work, &state.comments, false) {
-        state.notice = Some(failure(&err));
-    }
+    let reloaded = reload_work(state, false);
+
+    note_failed(state, reloaded);
 }
 
 fn list_key(
@@ -549,11 +545,9 @@ fn diff_focus_key(state: &mut State, layout: &Layout, key: KeyEvent) {
         && !patch.stages.is_empty()
     {
         let staged = stage_lines(patch, nav.selected, &picked);
-        let reloaded = reload_work(&mut state.work, &state.comments, true);
+        let reloaded = reload_work(state, true);
 
-        if let Err(err) = staged.and(reloaded) {
-            state.notice = Some(failure(&err));
-        }
+        note_failed(state, staged.and(reloaded));
     }
 }
 
@@ -796,7 +790,7 @@ fn click(state: &mut State, layout: &Layout, spot: Spot) -> io::Result<()> {
                 &mut state.work,
             );
 
-            let is_more = patch.more_at() == Some(k);
+            let is_more = patch.is_more(k);
 
             if patch.tree[k].file.is_none() && !is_more {
                 collapsed[k] = !collapsed[k];
