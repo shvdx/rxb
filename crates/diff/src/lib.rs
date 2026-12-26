@@ -28,6 +28,7 @@ pub use view::Tab;
 const NEW_FILES_PAGE: usize = 200;
 const PATHS_PER_CALL: usize = 200;
 const READERS: usize = 8;
+
 const COMMANDS_MAX: usize = 200;
 const LOG_FIRST: u32 = 500;
 const LOG_MAX: u32 = 50_000;

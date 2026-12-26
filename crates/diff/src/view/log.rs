@@ -142,6 +142,7 @@ mod tests {
         let commit = |sha: usize| Commit {
             sha: sha.to_string(),
             parents: vec![(sha + 1).to_string()],
+
             author: String::new(),
             age: String::new(),
             refs: String::new(),
