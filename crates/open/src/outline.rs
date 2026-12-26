@@ -48,6 +48,10 @@ impl Outline {
         }
     }
 
+    pub fn keep_wish(&mut self, before: &Outline) {
+        self.wish = before.wish;
+    }
+
     pub fn is_useful(&self) -> bool {
         self.headings.len() > 1
     }

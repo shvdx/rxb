@@ -14,6 +14,7 @@ use crate::{
         parts::{code_parts, content_parts, plain_code},
         table::spans_cols,
     },
+    moves::Moves,
     page::{Block, CODE_INDENT, Content, DIAGRAM_LANGUAGE, Lead},
 };
 
@@ -484,6 +485,13 @@ impl Place {
             block: row.block,
             offset: top - range.start,
             count: range.len(),
+        }
+    }
+
+    pub fn moved(self, moves: &Moves) -> Place {
+        Place {
+            block: moves.nearest(self.block),
+            ..self
         }
     }
 

@@ -77,12 +77,14 @@ enum After {
     Copy(usize),
     Follow(Arc<Target>),
     Back,
+    Reload,
     Quit,
 }
 
 enum Go {
     Nowhere,
     To(Box<View>),
+    Again(Box<View>),
     Back,
     Quit,
 }
@@ -204,6 +206,10 @@ fn event_loop(view: &mut View) -> io::Result<()> {
                 }
 
                 behind.push(mem::replace(view, *next));
+            }
+            Go::Again(next) => {
+                view.sheet.leave(&mut io::stdout())?;
+                *view = *next;
             }
             Go::Back => {
                 if let Some(mut previous) = behind.pop() {
@@ -523,6 +529,7 @@ impl View {
             }
             After::Follow(target) => self.follow(&target),
             After::Back => Go::Back,
+            After::Reload => self.reload(),
             After::Quit => Go::Quit,
         }
     }
@@ -598,6 +605,30 @@ impl View {
         }
 
         Go::To(Box::new(view))
+    }
+
+    fn reload(&mut self) -> Go {
+        let document = match Document::open(&self.file) {
+            Ok(document) => document,
+            Err(err) => {
+                self.say(format!("can't reload: {err}").red());
+                return Go::Nowhere;
+            }
+        };
+
+        let mut view = View::of(document);
+        let moves = view.sheet.follow(&self.sheet);
+        let jumps = self.jumps.iter();
+
+        view.is_first = self.is_first;
+        view.jumps = jumps.map(|place| place.moved(&moves)).collect();
+        view.find = mem::take(&mut self.find);
+        view.outline.keep_wish(&self.outline);
+
+        view.resized(self.area.width, self.area.height);
+        view.say("reloaded".green());
+
+        Go::Again(Box::new(view))
     }
 
     fn jump_to(&mut self, name: &str) {
@@ -677,6 +708,7 @@ impl View {
 
         match key.code {
             KeyCode::Char('q') => return After::Quit,
+            KeyCode::Char('r') => return After::Reload,
             KeyCode::Char('j') | KeyCode::Down => self.sheet.scroll_down(1),
             KeyCode::Char('k') | KeyCode::Up => self.sheet.scroll_up(1),
             KeyCode::Char('g') if !after_g => self.pending_g = true,
@@ -922,6 +954,8 @@ fn hint_text(hints: &[&str], room: usize) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use ratatui::{Terminal, backend::TestBackend};
 
     use super::*;
@@ -1456,13 +1490,50 @@ mod tests {
     }
 
     #[test]
+    fn reloading_keeps_the_place_the_sections_and_the_search() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let file = folder.path().join("a.md");
+        let write = |text: &str| fs::write(&file, text).expect("a written file");
+
+        let ends = "end\n\n".repeat(20);
+        let section = "<details><summary>one</summary>\n\napple\n\n</details>\n\n";
+        write(&format!("top\n\n{section}# two\n\n{ends}"));
+
+        let mut view = View::of(Document::open(&file).expect("a document"));
+        draw(&mut view, 40, 12);
+        click_on(&mut view, "one");
+        press(&mut view, "]/end");
+        view.on_key(KeyCode::Enter.into());
+        let before = draw(&mut view, 40, 12);
+        assert!(before.contains("two") && !before.contains("apple"));
+
+        write(&format!("new\n\ntop\n\nnew\n\n{section}# two\n\n{ends}"));
+        let Go::Again(mut again) = view.reload() else {
+            panic!("a new view");
+        };
+
+        let after = draw(&mut again, 40, 12);
+        let rows = |screen: &str| screen.lines().take(11).skip(1).collect::<String>();
+        assert_eq!(rows(&after), rows(&before));
+        assert!(after.contains("reloaded"));
+        assert_eq!(again.find.query, "end");
+
+        press(&mut again, "gg");
+        assert!(draw(&mut again, 40, 12).contains("apple"));
+
+        fs::remove_file(&file).expect("a removed file");
+        assert!(matches!(again.reload(), Go::Nowhere));
+        assert!(draw(&mut again, 80, 12).contains("can't reload: No such file"));
+    }
+
+    #[test]
     fn a_file_opens_at_its_heading_and_others_are_refused() {
         let folder = tempfile::tempdir().expect("a temporary folder");
         let far = "x\n\n".repeat(30);
         let other = format!("{far}## Second\n\n[c](a.md#first)\n\n{far}");
 
-        std::fs::write(folder.path().join("b.md"), other).expect("a written file");
-        std::fs::write(folder.path().join("c.command"), "x").expect("a written file");
+        fs::write(folder.path().join("b.md"), other).expect("a written file");
+        fs::write(folder.path().join("c.command"), "x").expect("a written file");
 
         let mut view = new_view("a.md", blocks("a"));
         view.file = folder.path().join("a.md");

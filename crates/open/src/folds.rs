@@ -1,6 +1,9 @@
 use std::{iter, ops::Range};
 
-use crate::page::{Block, Content};
+use crate::{
+    moves::Moves,
+    page::{Block, Content},
+};
 
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Folds {
@@ -35,6 +38,16 @@ impl Folds {
         }
 
         folds
+    }
+
+    pub fn keep(&mut self, before: &Folds, moves: &Moves) {
+        for fold in &before.all {
+            let moved = moves.exact(fold.summary);
+
+            if let Some(at) = moved.and_then(|summary| self.fold_of(summary)) {
+                self.all[at].is_open = fold.is_open;
+            }
+        }
     }
 
     fn around(&self, block: usize) -> Option<usize> {

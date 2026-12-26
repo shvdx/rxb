@@ -16,6 +16,7 @@ mod img;
 mod link;
 mod load;
 mod markdown;
+mod moves;
 mod outline;
 mod page;
 mod rows;

@@ -79,11 +79,17 @@ fn pictures_in(text: &Text) -> impl Iterator<Item = &Picture> {
     text.pictures.iter().map(|(_, picture)| picture)
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub struct Code {
     pub language: String,
     pub source: String,
     pub colored: OnceLock<Vec<Vec<Span<'static>>>>,
+}
+
+impl PartialEq for Code {
+    fn eq(&self, other: &Code) -> bool {
+        self.language == other.language && self.source == other.source
+    }
 }
 
 #[derive(Default)]

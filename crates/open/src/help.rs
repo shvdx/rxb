@@ -42,7 +42,10 @@ const KEYS: &[(&str, &[(&str, &str)])] = &[
             ("shift drag", "select text"),
         ],
     ),
-    ("other", &[("?", "this help"), ("q", "quit")]),
+    (
+        "other",
+        &[("r", "reload the file"), ("?", "this help"), ("q", "quit")],
+    ),
 ];
 
 pub fn draw_help(frame: &mut Frame, top: &mut usize) -> Rect {

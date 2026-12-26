@@ -20,6 +20,7 @@ use crate::{
     link::heading_named,
     load::{Done, Job, Loader},
     markdown::code,
+    moves::Moves,
     page::{Block, Content},
     rows::{Place, Row, Strip, block_rows, rows, rows_of},
     workers::Workers,
@@ -85,6 +86,19 @@ impl Sheet {
             place: Place::default(),
             picked: None,
         }
+    }
+
+    pub fn follow(&mut self, before: &Sheet) -> Moves {
+        let moves = Moves::between(&before.blocks, &self.blocks);
+        let strips = before.strips.iter();
+
+        self.place = before.place().moved(&moves);
+        self.folds.keep(&before.folds, &moves);
+        self.strips = strips
+            .filter_map(|(&block, &start)| Some((moves.exact(block)?, start)))
+            .collect();
+
+        moves
     }
 
     pub fn measure_cells(&mut self) {
