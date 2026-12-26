@@ -57,9 +57,15 @@ impl Find {
     }
 
     pub fn row(&self) -> Option<usize> {
+        self.place().map(|(row, _)| row)
+    }
+
+    pub fn place(&self) -> Option<(usize, Range<usize>)> {
         let first = self.marks.partition_point(|mark| mark.hit < self.current);
 
-        self.marks.get(first).map(|mark| mark.row)
+        self.marks
+            .get(first)
+            .map(|mark| (mark.row, mark.range.clone()))
     }
 
     pub fn go_down_from(&mut self, row: usize) {

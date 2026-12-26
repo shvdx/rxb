@@ -18,7 +18,7 @@ const KEYS: &[(&str, &[(&str, &str)])] = &[
             ("backspace", "back to where you clicked the last link"),
             (
                 "h / l",
-                "move pictures or a wide diagram sideways; the arrows too",
+                "move pictures, diagrams or long code sideways; the arrows too",
             ),
         ],
     ),
@@ -34,7 +34,7 @@ const KEYS: &[(&str, &[(&str, &str)])] = &[
     (
         "mouse",
         &[
-            ("wheel", "scroll; sideways moves pictures and diagrams"),
+            ("wheel", "scroll; sideways moves what is under the pointer"),
             (
                 "click",
                 "open a link or a section, go to a heading, copy code",

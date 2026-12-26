@@ -515,6 +515,24 @@ impl Sheet {
         }
     }
 
+    pub fn show_text(&mut self, row: usize, bytes: &Range<usize>) {
+        let row = &self.rows[row];
+
+        let (Some(seen), Some(strip)) = (&row.seen, row.strip) else {
+            return;
+        };
+
+        let text = row.text();
+        let col = |at: usize| text::text_cols(&text[..at]);
+        let (start, end) = (col(bytes.start), col(bytes.end));
+
+        if start < seen.start || end > seen.end {
+            let start = start.saturating_sub(seen.len() / 3);
+
+            self.move_strip(row.block, start.min(strip.start_max));
+        }
+    }
+
     fn move_strip(&mut self, block: usize, start: usize) {
         let before = self.strips.insert(block, start).unwrap_or(0);
 

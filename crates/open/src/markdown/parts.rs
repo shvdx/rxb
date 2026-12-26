@@ -1,4 +1,4 @@
-use std::slice;
+use std::{borrow::Cow, slice};
 
 use pulldown_cmark::HeadingLevel;
 use ratatui::{
@@ -10,16 +10,17 @@ use crate::{
     img::{
         album::Album,
         picture::Room,
-        shelf::{shelf_parts, strip_parts},
+        shelf::{place_of, shelf_parts, strip_parts},
     },
     markdown::{
         code,
         frame::{Edge, Frame},
         inline::Text,
         laid::laid,
+        table::spans_cols,
     },
     page::{CODE_INDENT, Code, Content},
-    rows::{Part, cut, wrap_laid},
+    rows::{Part, Strip, cut, wrap_laid},
 };
 
 pub fn content_parts(
@@ -109,39 +110,46 @@ fn heading(level: HeadingLevel, text: &Text, room: Room, album: &mut Album) -> V
     parts
 }
 
-pub fn code_parts(code: &Code, cols: usize, has_frame: bool) -> Vec<Part> {
-    match code.colored.get() {
-        Some(lines) => code_lines(&code.language, lines, cols, has_frame),
-        None => plain_code(&code.language, &code.source, cols, has_frame),
+pub fn code_parts(code: &Code, cols: usize, has_frame: bool, start: usize) -> Vec<Part> {
+    let plain = || code::painted("", &code.source);
+    let lines = code
+        .colored
+        .get()
+        .map_or_else(|| Cow::Owned(plain()), Cow::Borrowed);
+
+    if has_frame {
+        framed_code(&code.language, &lines, cols, start)
+    } else {
+        bare_code(&code.language, &lines, cols)
     }
 }
 
-pub fn plain_code(language: &str, source: &str, cols: usize, has_frame: bool) -> Vec<Part> {
-    code_lines(language, &code::painted("", source), cols, has_frame)
+fn bare_code(language: &str, lines: &[Vec<Span<'static>>], cols: usize) -> Vec<Part> {
+    let label = (!language.is_empty()).then(|| Part::new_line(label(language, cols)));
+
+    let code = lines.iter().flat_map(|line| {
+        let source = words(line);
+
+        cut(&line[..].into(), &source, &text::breaks(&source, cols))
+    });
+
+    label.into_iter().chain(code).collect()
 }
 
-fn code_lines(
+fn framed_code(
     language: &str,
     lines: &[Vec<Span<'static>>],
     cols: usize,
-    has_frame: bool,
+    start: usize,
 ) -> Vec<Part> {
-    let text_cols = if has_frame { cols - CODE_INDENT } else { cols };
-    let label = Span::styled(text::clip(language, text_cols).to_owned(), theme::muted());
+    let room = cols - CODE_INDENT;
+    let widest = lines.iter().map(|line| spans_cols(line)).max().unwrap_or(0);
 
-    let code = lines.iter().flat_map(|line| {
-        let source: String = line.iter().map(|span| span.content.as_ref()).collect();
-
-        cut(&line[..].into(), &source, &text::breaks(&source, text_cols))
-    });
-
-    if !has_frame {
-        let label = (!language.is_empty()).then(|| Part::new_line(label.into()));
-
-        return label.into_iter().chain(code).collect();
-    }
+    let strip = (widest > room).then(|| Strip::by_half(start, widest - room, room));
+    let seen = strip.map(|strip| strip.start..strip.start + room);
 
     let framed = |edge, part| Part {
+        strip,
         frame: Some(Frame {
             edge,
             at: 0,
@@ -150,17 +158,41 @@ fn code_lines(
         ..part
     };
 
-    let top = if language.is_empty() {
-        Line::default()
-    } else {
-        label.into()
-    };
-    let mut parts = vec![framed(Edge::Top, Part::new_line(top))];
+    let place = strip.map_or_else(Line::default, |strip| {
+        let percent = (strip.start + room) * 100 / widest;
 
-    parts.extend(code.map(|part| framed(Edge::Side, part)));
-    parts.push(framed(Edge::Bottom, Part::default()));
+        Line::from(place_of(strip, &format!("{percent}%")))
+    });
+
+    let top = Part::new_line(label(language, room));
+    let mut parts = vec![framed(Edge::Top, top)];
+
+    parts.extend(lines.iter().flat_map(|line| {
+        let source = words(line);
+        let whole = 0..source.len();
+
+        cut(&line[..].into(), &source, &[whole])
+            .into_iter()
+            .map(|part| Part {
+                seen: seen.clone(),
+                ..framed(Edge::Side, part)
+            })
+    }));
+    parts.push(framed(Edge::Bottom, Part::new_line(place)));
 
     parts
+}
+
+fn label(language: &str, cols: usize) -> Line<'static> {
+    if language.is_empty() {
+        return Line::default();
+    }
+
+    Span::styled(text::clip(language, cols).to_owned(), theme::muted()).into()
+}
+
+fn words(line: &[Span]) -> String {
+    line.iter().map(|span| span.content.as_ref()).collect()
 }
 
 fn rule(cols: usize, style: Style) -> Part {
@@ -184,10 +216,7 @@ fn source_parts(source: &str, cols: usize) -> Vec<Part> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        markdown::blocks,
-        rows::{Joint, text_rows},
-    };
+    use crate::{markdown::blocks, rows::text_rows};
 
     #[test]
     fn code_wraps_under_its_language() {
@@ -221,9 +250,8 @@ mod tests {
 
         let expected = [
             ("▎   sh", Some(Edge::Top)),
-            ("▎   echo 12345", Some(Edge::Side)),
-            ("▎   678", Some(Edge::Side)),
-            ("▎   ", Some(Edge::Bottom)),
+            ("▎   echo 12345678", Some(Edge::Side)),
+            ("▎     76% ›", Some(Edge::Bottom)),
             ("", None),
             ("end", None),
         ];
@@ -233,7 +261,8 @@ mod tests {
 
         let frame = rows[0].frame.expect("a frame");
         assert_eq!((frame.at, frame.cols), (2, 14));
-        assert_eq!(rows[2].joint, Joint::None);
+        assert_eq!(rows[1].seen, Some(0..10));
+        assert_eq!(rows[1].strip.map(|strip| strip.start_max), Some(3));
 
         let narrow = text_rows(&blocks("```sh\nls\n```"), 11);
         assert!(narrow.iter().all(|row| row.frame.is_none()));

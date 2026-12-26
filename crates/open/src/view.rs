@@ -400,7 +400,7 @@ impl View {
     fn draw_text(&self, buffer: &mut Buffer, column: Rect) {
         for (index, area) in self.shown_rows(column) {
             let row = &self.sheet.rows[index];
-            let line = self.find.painted(index, row);
+            let line = row.seen_of(self.find.painted(index, row));
             buffer.set_line(area.x, area.y, &line, area.width);
 
             let notice = self.notice.as_ref();
@@ -918,6 +918,10 @@ impl View {
             self.sheet
                 .scroll_to(row.saturating_sub(self.sheet.height / 3));
         }
+
+        if let Some((row, bytes)) = self.find.place() {
+            self.sheet.show_text(row, &bytes);
+        }
     }
 
     fn on_mouse(&mut self, mouse: MouseEvent) -> After {
@@ -1433,6 +1437,33 @@ mod tests {
 
         press(&mut view, "Gl");
         assert!(!draw(&mut view, 52, 16).contains("h/l pictures"));
+    }
+
+    #[test]
+    fn code_moves_sideways_and_find_shows_its_match() {
+        let words: Vec<String> = (0..40).map(|nth| format!("word{nth}")).collect();
+        let source = format!("```sh\n{}\nls\n```", words.join(" "));
+        let mut view = new_view("a.md", blocks(&source));
+
+        let screen = draw(&mut view, 40, 8);
+        assert!(screen.contains("word3"));
+        assert!(screen.contains("% › ─"));
+
+        view.on_event(mouse(MouseEventKind::ScrollRight, 10, 2));
+        assert!(draw(&mut view, 40, 8).contains("│ rd0 word1"));
+
+        press(&mut view, "h/word30");
+        let screen = draw(&mut view, 40, 8);
+        assert!(screen.contains(" word30 word31"));
+        assert!(!screen.contains("word0"));
+
+        view.on_key(KeyCode::Enter.into());
+        press(&mut view, &"l".repeat(20));
+        let screen = draw(&mut view, 40, 8);
+        assert!(screen.contains("word39 │"));
+        assert!(screen.contains("╰ ‹ 100% "));
+
+        assert!(view.sheet.code_in(0).starts_with("word0 word1 "));
     }
 
     #[test]

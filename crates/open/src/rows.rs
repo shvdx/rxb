@@ -5,17 +5,17 @@ use ratatui::text::{Line, Span};
 use crate::{
     diagram::layout::shown_diagram,
     folds::Folds,
-    img::{album::Album, kitty::Cells, picture::Room},
+    img::{album::Album, kitty::Cells, picture::Room, shelf::cut_cols},
     link::{LinkCells, Target},
     markdown::{
         frame::Frame,
         inline::MUTED,
         laid::Laid,
-        parts::{code_parts, content_parts, plain_code},
+        parts::{code_parts, content_parts},
         table::spans_cols,
     },
     moves::Moves,
-    page::{Block, CODE_INDENT, Content, DIAGRAM_LANGUAGE, Lead},
+    page::{Block, CODE_INDENT, Code, Content, DIAGRAM_LANGUAGE, Lead},
 };
 
 pub const BAR: &str = "▎ ";
@@ -35,6 +35,7 @@ pub struct Row {
     pub links: Vec<LinkCells>,
 
     pub strip: Option<Strip>,
+    pub seen: Option<Range<usize>>,
     pub wide: Option<usize>,
     pub frame: Option<Frame>,
 }
@@ -64,6 +65,7 @@ pub struct Part {
     pub links: Vec<LinkCells>,
 
     pub strip: Option<Strip>,
+    pub seen: Option<Range<usize>>,
     pub wide: Option<usize>,
     pub frame: Option<Frame>,
 }
@@ -166,30 +168,24 @@ fn block_parts<'a>(
     let has_frame = outside.is_some() && room.cols >= CODE_COLS_MIN;
 
     match content {
-        Content::Code(code) => (lead, code_parts(code, room.cols, has_frame)),
+        Content::Code(code) => (lead, code_parts(code, room.cols, has_frame, strip_start)),
         Content::Diagram(source) => {
             let outside = outside.unwrap_or(lead);
             let outside_room = room_beside(outside, pane);
 
             match shown_diagram(source, index, strip_start, outside_room, album) {
                 Ok(parts) => (outside, parts),
-                Err(reason) => (lead, diagram_code(source, reason, room.cols, has_frame)),
+                Err(reason) => {
+                    let code = Code::plain(DIAGRAM_LANGUAGE, source);
+                    let mut parts = reason.map_or_else(Vec::new, |it| wrap(&[it], room.cols));
+                    parts.extend(code_parts(&code, room.cols, has_frame, strip_start));
+
+                    (lead, parts)
+                }
             }
         }
         content => (lead, content_parts(content, strip_start, room, album)),
     }
-}
-
-fn diagram_code(
-    source: &str,
-    reason: Option<Span<'static>>,
-    cols: usize,
-    has_frame: bool,
-) -> Vec<Part> {
-    let mut parts = reason.map_or_else(Vec::new, |reason| wrap(&[reason], cols));
-    parts.extend(plain_code(DIAGRAM_LANGUAGE, source, cols, has_frame));
-
-    parts
 }
 
 fn gap_row(block: usize, lead: &[Lead]) -> Row {
@@ -259,6 +255,7 @@ fn row(block: usize, lead: &[Lead], is_first: bool, shift: usize, part: Part) ->
         links: links.map(|link| link.moved(lead_cols)).collect(),
 
         strip: part.strip,
+        seen: part.seen,
         wide: part.wide,
         frame: part.frame.map(|frame| Frame {
             at: lead_cols - CODE_INDENT,
@@ -271,6 +268,21 @@ fn cols_used(line: &Line, pictures: &[Cells]) -> usize {
     let end = pictures.iter().map(Cells::end).max().unwrap_or(0);
 
     line.width().max(end)
+}
+
+impl Strip {
+    pub fn by_half(start: usize, start_max: usize, cols: usize) -> Strip {
+        let start = start.min(start_max);
+        let step = cols / 2;
+
+        Strip {
+            start,
+            start_max,
+
+            previous: start.saturating_sub(step),
+            next: (start + step).min(start_max),
+        }
+    }
 }
 
 impl Row {
@@ -286,6 +298,22 @@ impl Row {
         let spans = self.content().iter();
 
         spans.map(|span| span.content.as_ref()).collect()
+    }
+
+    pub fn seen_of(&self, line: Line<'static>) -> Line<'static> {
+        let Some(seen) = &self.seen else {
+            return line;
+        };
+
+        let (lead, content) = line.spans.split_at(self.lead);
+        let mut out = lead.to_vec();
+        out.extend(cut_cols(content, seen));
+
+        Line::from(out)
+    }
+
+    pub fn hidden_cols(&self) -> usize {
+        self.seen.as_ref().map_or(0, |seen| seen.start)
     }
 
     pub fn lead_cols(&self) -> usize {

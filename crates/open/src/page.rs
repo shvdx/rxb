@@ -86,6 +86,16 @@ pub struct Code {
     pub colored: OnceLock<Vec<Vec<Span<'static>>>>,
 }
 
+impl Code {
+    pub fn plain(language: &str, source: &str) -> Code {
+        Code {
+            language: language.to_owned(),
+            source: source.to_owned(),
+            colored: OnceLock::new(),
+        }
+    }
+}
+
 impl PartialEq for Code {
     fn eq(&self, other: &Code) -> bool {
         self.language == other.language && self.source == other.source

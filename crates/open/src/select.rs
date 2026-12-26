@@ -34,14 +34,17 @@ impl Spot {
         let mut symbols = text.grapheme_indices(true);
         let mut used = row.lead_cols();
 
-        let bytes = match col {
-            Some(col) if col >= used => symbols
+        let hidden = row.hidden_cols();
+        let col = col.filter(|col| *col >= used);
+
+        let bytes = match col.map(|col| col.saturating_add(hidden)) {
+            Some(col) => symbols
                 .find(|(_, symbol)| {
                     used += text::symbol_cols(symbol);
                     used > col
                 })
                 .map_or(text.len()..text.len(), |(at, symbol)| at..at + symbol.len()),
-            _ => 0..0,
+            None => 0..0,
         };
 
         Spot {
@@ -109,9 +112,18 @@ impl Selection {
     pub fn cols(&self, rows: &[Row], index: usize) -> Option<Range<usize>> {
         let bytes = self.bytes(rows, index)?;
         let row = &rows[index];
-        let text = row.text();
 
-        let col = |at: usize| row.lead_cols() + text::text_cols(&text[..at]);
+        if is_edge(row) {
+            return None;
+        }
+
+        let text = row.text();
+        let room = row.seen.as_ref().map_or(usize::MAX, Range::len);
+        let col = |at: usize| {
+            let col = text::text_cols(&text[..at]).saturating_sub(row.hidden_cols());
+
+            row.lead_cols() + col.min(room)
+        };
 
         Some(col(bytes.start)..col(bytes.end))
     }
@@ -150,11 +162,9 @@ impl Selection {
 }
 
 fn words(row: &Row, bytes: &Range<usize>) -> Option<String> {
-    let is_edge = row
-        .frame
-        .is_some_and(|frame| matches!(frame.edge, Edge::Top | Edge::Bottom));
+    let is_picture = row.strip.is_some() && row.seen.is_none();
 
-    if is_edge || row.strip.is_some() {
+    if is_edge(row) || is_picture {
         return None;
     }
 
@@ -186,6 +196,11 @@ fn words(row: &Row, bytes: &Range<usize>) -> Option<String> {
     let row = row.trim_matches('\t');
 
     (!row.is_empty()).then(|| row.to_owned())
+}
+
+fn is_edge(row: &Row) -> bool {
+    row.frame
+        .is_some_and(|frame| matches!(frame.edge, Edge::Top | Edge::Bottom))
 }
 
 fn is_border(row: &Row, span: &Span) -> bool {
@@ -254,20 +269,42 @@ mod tests {
     }
 
     #[test]
-    fn an_address_in_code_is_found_over_wrapped_lines() {
-        let rows = text_rows(&blocks("```sh\ncurl https://a.b/cdefghij | sh\n```"), 14);
+    fn an_address_is_found_over_wrapped_lines() {
+        let rows = text_rows(&blocks("see `https://a.b/cdefghij` x"), 10);
         let address = |row, col| Spot::at(&rows, row, Some(col)).address(&rows);
 
         let lines: Vec<String> = rows.iter().map(Row::text).collect();
-        assert_eq!(lines, ["sh", "curl https", "://a.b/cde", "fghij | sh", ""]);
+        assert_eq!(lines, ["see", "https://a.", "b/cdefghij", "x"]);
 
-        for (row, col) in [(1, 7), (1, 11), (2, 2), (2, 9), (3, 6)] {
+        for (row, col) in [(1, 0), (1, 9), (2, 0), (2, 9)] {
             assert_eq!(address(row, col).as_deref(), Some("https://a.b/cdefghij"));
         }
 
-        for (row, col) in [(0, 2), (1, 3), (3, 7), (3, 60), (4, 0)] {
+        for (row, col) in [(0, 2), (0, 9), (3, 0), (3, 60)] {
             assert_eq!(address(row, col), None);
         }
+    }
+
+    #[test]
+    fn code_that_was_moved_gives_what_is_under_the_pointer() {
+        let mut rows = text_rows(&blocks("```\n0123456789abcdef\nxy\n```"), 14);
+        for row in &mut rows {
+            row.seen = row.seen.take().map(|seen| seen.start + 4..seen.end + 4);
+        }
+
+        let selection = |from, to| Selection {
+            anchor: Spot::at(&rows, 1, Some(from)),
+            head: Spot::at(&rows, to, Some(5)),
+        };
+
+        assert_eq!(selection(3, 1).text(&rows), "567");
+        assert_eq!(selection(3, 1).cols(&rows, 1), Some(3..6));
+
+        let both = selection(3, 2);
+        assert_eq!(both.text(&rows), "56789abcdef\nxy");
+        assert_eq!(both.cols(&rows, 1), Some(3..12));
+        assert_eq!(both.cols(&rows, 2), Some(2..2));
+        assert_eq!(selection(3, 3).cols(&rows, 3), None);
     }
 
     #[test]
