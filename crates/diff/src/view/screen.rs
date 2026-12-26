@@ -29,6 +29,9 @@ pub struct Patch {
 
     pub files: Vec<FileStat>,
     pub tree: Vec<Entry>,
+
+    pub new_files_max: usize,
+    pub hidden: Vec<String>,
 }
 
 pub struct LineNote {
@@ -45,6 +48,30 @@ pub enum NoteKind {
 }
 
 impl Patch {
+    pub fn of_work(work: Work, new_files_max: usize) -> Patch {
+        let mut patch = Patch::work(work.sections);
+
+        patch.new_files_max = new_files_max;
+        patch.hidden = work.hidden;
+
+        if !patch.hidden.is_empty() {
+            let more = Entry {
+                depth: 0,
+                name: String::new(),
+                file: None,
+            };
+
+            patch.tree.insert(patch.staged_at, more);
+            patch.staged_at += 1;
+        }
+
+        patch
+    }
+
+    pub fn more_at(&self) -> Option<usize> {
+        (!self.hidden.is_empty()).then(|| self.staged_at - 1)
+    }
+
     pub fn work(sections: Vec<(Stage, Vec<diff::Line>)>) -> Patch {
         let mut lines = Vec::new();
         let mut stages = Vec::new();
@@ -95,6 +122,9 @@ impl Patch {
 
             files,
             tree,
+
+            new_files_max: diff::NEW_FILES_PAGE,
+            hidden: Vec::new(),
         }
     }
 }

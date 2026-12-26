@@ -404,6 +404,13 @@ fn list_focus_key(state: &mut State, code: KeyCode) {
         return;
     }
 
+    let is_on_more = patch.more_at() == Some(nav.entry);
+
+    if is_on_more && matches!(code, KeyCode::Enter | KeyCode::Char('l')) {
+        load_new_files(state);
+        return;
+    }
+
     let picked = list_key(
         nav,
         code,
@@ -416,12 +423,20 @@ fn list_focus_key(state: &mut State, code: KeyCode) {
     if let Some(picked) = picked
         && !patch.stages.is_empty()
     {
-        let staged = toggle_stage(patch, &picked);
+        let staged = toggle_stage(patch, &picked, hidden_under(patch, nav.entry));
         let reloaded = reload_work(&mut state.work, &state.comments, false);
 
         if let Err(err) = staged.and(reloaded) {
             state.notice = Some(failure(&err));
         }
+    }
+}
+
+fn load_new_files(state: &mut State) {
+    state.work.patch.new_files_max += diff::NEW_FILES_PAGE;
+
+    if let Err(err) = reload_work(&mut state.work, &state.comments, false) {
+        state.notice = Some(failure(&err));
     }
 }
 
@@ -469,7 +484,7 @@ fn list_key(
     None
 }
 
-fn toggle_stage(patch: &Patch, picked: &[usize]) -> io::Result<()> {
+fn toggle_stage(patch: &Patch, picked: &[usize], hidden: Vec<&str>) -> io::Result<()> {
     for &file in picked
         .iter()
         .filter(|&&file| patch.stages[file] == Stage::Unmerged)
@@ -495,9 +510,7 @@ fn toggle_stage(patch: &Patch, picked: &[usize]) -> io::Result<()> {
             .collect()
     };
 
-    if !rest.is_empty() {
-        diff::stage(&paths(&rest))?;
-    }
+    diff::stage(&[paths(&rest), hidden].concat())?;
 
     if !staged.is_empty() {
         let mut paths = paths(&staged);
@@ -783,13 +796,19 @@ fn click(state: &mut State, layout: &Layout, spot: Spot) -> io::Result<()> {
                 &mut state.work,
             );
 
-            if patch.tree[k].file.is_none() {
+            let is_more = patch.more_at() == Some(k);
+
+            if patch.tree[k].file.is_none() && !is_more {
                 collapsed[k] = !collapsed[k];
             }
 
             state.on_branches = false;
             nav.focus = Focus::List;
             pick(nav, &patch.tree, k);
+
+            if is_more {
+                load_new_files(state);
+            }
         }
         Spot::Branch(k) if layout.in_log => {
             state.history.focus = Pane::Branches;

@@ -60,8 +60,8 @@ use unicode_width::UnicodeWidthStr;
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
 
 use crate::{
-    self as diff, Branch, Commit, Detail, Job, LogPage, Stage, comments::Comment, palette, signals,
-    tree::Entry,
+    self as diff, Branch, Commit, Detail, Job, LogPage, Stage, Work, comments::Comment, palette,
+    signals, tree::Entry,
 };
 
 use branches::*;
@@ -574,7 +574,7 @@ pub struct Opening {
 
 pub fn run(
     tab: Tab,
-    work: Vec<(Stage, Vec<diff::Line>)>,
+    work: Work,
     log: LogPage,
     branches: Vec<Branch>,
     job: Option<Job>,
@@ -589,7 +589,7 @@ pub fn run(
     release_mouse_on_panic();
 
     let mut terminal = ratatui::init();
-    let patch = Patch::work(work);
+    let patch = Patch::of_work(work, diff::NEW_FILES_PAGE);
     let result = event_loop(&mut terminal, tab, patch, log, branches, job, opening);
     let released = mouse(false);
 
@@ -629,7 +629,7 @@ fn event_loop(
     }
 
     if !state.prs_only {
-        stamp = diff::stamp().ok();
+        stamp = diff::stamp(state.work.patch.new_files_max).ok();
         state.history.head = diff::head_branch();
         state.history.sync = diff::ahead_behind();
         load_comments(&mut state);
@@ -1325,7 +1325,7 @@ fn row_id(entry: &Entry, branches: &[Branch]) -> (usize, String, Option<String>)
 }
 
 fn reload_if_changed(state: &mut State, stamp: &mut Option<u64>) {
-    let now = diff::stamp().ok();
+    let now = diff::stamp(state.work.patch.new_files_max).ok();
 
     if now.is_none() || now == *stamp {
         return;

@@ -25,7 +25,9 @@ mod view;
 
 pub use view::Tab;
 
-const UNTRACKED_MAX: usize = 200;
+const NEW_FILES_PAGE: usize = 200;
+const PATHS_PER_CALL: usize = 200;
+const READERS: usize = 8;
 const COMMANDS_MAX: usize = 200;
 const LOG_FIRST: u32 = 500;
 const LOG_MAX: u32 = 50_000;
@@ -54,6 +56,12 @@ enum Stage {
     Staged,
     Unstaged,
     Untracked,
+}
+
+#[derive(Debug, Default)]
+struct Work {
+    sections: Vec<(Stage, Vec<Line>)>,
+    hidden: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -180,7 +188,7 @@ pub fn diff(tab: Tab, pr: Option<PrTarget>) -> io::Result<()> {
 
     view::run(
         tab,
-        work()?,
+        work(NEW_FILES_PAGE)?,
         log("HEAD", LOG_FIRST)?,
         branches,
         fetched,
@@ -206,7 +214,7 @@ fn pr_only(number: u32, repo: String) -> io::Result<()> {
 
     view::run(
         Tab::Prs,
-        Vec::new(),
+        Work::default(),
         LogPage::default(),
         Vec::new(),
         None,
@@ -340,7 +348,9 @@ fn parse_log(log: &str) -> Vec<Commit> {
         .collect()
 }
 
-fn work() -> io::Result<Vec<(Stage, Vec<Line>)>> {
+fn work(new_files_max: usize) -> io::Result<Work> {
+    assert!(new_files_max > 0);
+
     let root = root();
     let conflicts = git::unmerged(root)?
         .iter()
@@ -349,11 +359,10 @@ fn work() -> io::Result<Vec<(Stage, Vec<Line>)>> {
             Err(err) => unreadable(path, &err),
         })
         .collect();
-    let untracked = git::untracked(root)?
-        .iter()
-        .take(UNTRACKED_MAX)
-        .flat_map(|path| untracked_lines(path))
-        .collect();
+
+    let mut new_files = git::untracked(root)?;
+    let hidden = new_files.split_off(new_files.len().min(new_files_max));
+    let untracked = read_new_files(&new_files);
 
     let (patch, blocked) = unstaged()?;
     let mut changed = parse(&patch);
@@ -362,12 +371,14 @@ fn work() -> io::Result<Vec<(Stage, Vec<Line>)>> {
         changed.extend(unreadable(path, err));
     }
 
-    Ok(vec![
+    let sections = vec![
         (Stage::Unmerged, conflicts),
         (Stage::Staged, parse(&git::diff(root, ["--cached"])?)),
         (Stage::Unstaged, changed),
         (Stage::Untracked, untracked),
-    ])
+    ];
+
+    Ok(Work { sections, hidden })
 }
 
 fn unstaged() -> io::Result<(String, Vec<(String, io::Error)>)> {
@@ -407,6 +418,25 @@ fn read_error(path: &str) -> Option<io::Error> {
         Err(err) if err.kind() == io::ErrorKind::NotFound => None,
         Err(err) => Some(err),
     }
+}
+
+fn read_new_files(paths: &[String]) -> Vec<Line> {
+    let read = |part: &[String]| -> Vec<Line> {
+        part.iter().flat_map(|path| untracked_lines(path)).collect()
+    };
+    let count = paths.len().div_ceil(READERS).max(1);
+
+    thread::scope(|scope| {
+        let readers: Vec<_> = paths
+            .chunks(count)
+            .map(|part| scope.spawn(move || read(part)))
+            .collect();
+
+        readers
+            .into_iter()
+            .flat_map(|reader| reader.join().expect("a reader of new files"))
+            .collect()
+    })
 }
 
 fn untracked_lines(path: &str) -> Vec<Line> {
@@ -641,7 +671,7 @@ fn job(doing: &'static str, done: &'static str, args: Vec<String>, is_live: bool
     }
 }
 
-fn stamp() -> io::Result<u64> {
+fn stamp(new_files_max: usize) -> io::Result<u64> {
     let root = root();
     let mut hasher = DefaultHasher::new();
 
@@ -656,10 +686,13 @@ fn stamp() -> io::Result<u64> {
         path.hash(&mut hasher);
     }
 
-    for path in git::untracked(root)?.iter().take(UNTRACKED_MAX) {
+    let new_files = git::untracked(root)?;
+
+    new_files.hash(&mut hasher);
+
+    for path in new_files.iter().take(new_files_max) {
         let meta = fs::symlink_metadata(path).ok();
 
-        path.hash(&mut hasher);
         meta.as_ref().map(fs::Metadata::len).hash(&mut hasher);
         meta.and_then(|meta| meta.modified().ok()).hash(&mut hasher);
     }
@@ -929,15 +962,25 @@ fn has_markers(text: &str) -> bool {
 }
 
 fn stage(paths: &[&str]) -> io::Result<()> {
-    git::stage(root(), paths).map(drop)
+    for part in paths.chunks(PATHS_PER_CALL) {
+        git::stage(root(), part)?;
+    }
+
+    Ok(())
 }
 
 fn unstage(paths: &[&str]) -> io::Result<()> {
-    if git::has_commits(root())? {
-        git::unstage(root(), paths).map(drop)
-    } else {
-        git::uncache(root(), paths).map(drop)
+    let has_commits = git::has_commits(root())?;
+
+    for part in paths.chunks(PATHS_PER_CALL) {
+        if has_commits {
+            git::unstage(root(), part)?;
+        } else {
+            git::uncache(root(), part)?;
+        }
     }
+
+    Ok(())
 }
 
 fn apply_cached(patch: &str, reverse: bool) -> io::Result<()> {
