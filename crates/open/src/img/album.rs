@@ -12,7 +12,7 @@ use crate::{
     diagram::Drawing,
     img::{
         decode::{Origin, Sendable, size_of},
-        kitty::{ID_BITS, Shown, TERMINAL_MEMORY, Upload, delete_command},
+        kitty::{ID_BITS, REX_MEMORY, Shown, Upload, delete_command},
         picture::{Address, Found, Picture, Room, Width},
     },
     load::Job,
@@ -23,7 +23,7 @@ const IMAGES_MAX: u32 = (1 << NUMBER_BITS) - 1;
 
 const SENT_MAX: usize = 16;
 const BYTES_PER_PIXEL: u64 = 4;
-pub const SENT_PIXELS_MAX: u64 = TERMINAL_MEMORY / BYTES_PER_PIXEL / 5 * 4;
+pub const SENT_PIXELS_MAX: u64 = REX_MEMORY / BYTES_PER_PIXEL;
 
 const FRAME_SIZE_MAX: usize = 512 * 1024;
 const LINE_ROWS_MAX: u16 = 3;
