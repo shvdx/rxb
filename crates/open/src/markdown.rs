@@ -1,7 +1,7 @@
 use std::iter::Peekable;
 
 use pulldown_cmark::{CodeBlockKind, Event, OffsetIter, Options, Parser, Tag, TagEnd};
-use ratatui::{style::Style, text::Span};
+use ratatui::style::Style;
 
 use crate::{
     html::tokens,
@@ -19,11 +19,7 @@ pub fn blocks(source: &str) -> Vec<Block> {
     let mut page = Page::default();
 
     loop {
-        let text = spans(&mut events);
-
-        if !text.is_empty() {
-            page.add_tight(text);
-        }
+        page.add_parts(inline(&mut events).take_parts(), None, true);
 
         let Some((event, range)) = events.next() else {
             break;
@@ -31,8 +27,7 @@ pub fn blocks(source: &str) -> Vec<Block> {
 
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
-                let text = spans(&mut events);
-                page.add(Content::Heading { level, text });
+                page.add_parts(inline(&mut events).take_parts(), Some(level), false);
             }
             Event::Start(Tag::Paragraph) => {
                 page.loosen_list();
@@ -41,11 +36,7 @@ pub fn blocks(source: &str) -> Vec<Block> {
                     page.mark_task(is_done);
                 }
 
-                let text = spans(&mut events);
-
-                if !text.is_empty() {
-                    page.add(Content::Paragraph(text));
-                }
+                page.add_parts(inline(&mut events).take_parts(), None, false);
             }
             Event::Start(Tag::List(number)) => page.start_list(number, Origin::Markdown),
             Event::Start(Tag::Item) => page.start_item(Origin::Markdown),
@@ -128,7 +119,7 @@ fn table_rows(events: &mut Events) -> Vec<Vec<Cell>> {
             Event::Start(Tag::TableHead | Tag::TableRow) => rows.push(Vec::new()),
             Event::Start(Tag::TableCell) => {
                 let row = rows.last_mut().expect("a cell is in a row");
-                row.push(spans(events));
+                row.push(inline(events).take());
             }
             Event::End(TagEnd::Table) => break,
             _ => {}
@@ -138,13 +129,13 @@ fn table_rows(events: &mut Events) -> Vec<Vec<Cell>> {
     rows
 }
 
-fn spans(events: &mut Events) -> Vec<Span<'static>> {
+fn inline(events: &mut Events) -> Inline {
     let mut inline = Inline::default();
 
     while let Some((event, _)) = events.next_if(|(event, _)| is_inline(event)) {
         match event {
             Event::Start(Tag::Image { dest_url, .. }) => {
-                inline.image(&inner_text(events), &dest_url);
+                inline.image(&inner_text(events), &dest_url, None);
             }
             Event::Start(tag) => inline.open(styled(&tag, inline.style())),
             Event::End(_) => inline.close(),
@@ -164,7 +155,7 @@ fn spans(events: &mut Events) -> Vec<Span<'static>> {
         }
     }
 
-    inline.take()
+    inline
 }
 
 fn is_inline(event: &Event) -> bool {

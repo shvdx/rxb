@@ -1,7 +1,12 @@
 use pulldown_cmark::{BlockQuoteKind, HeadingLevel};
 use ratatui::{style::Stylize, text::Span};
 
-use crate::{code, inline::clean, table::Table};
+use crate::{
+    code,
+    inline::{Part, clean},
+    picture::Picture,
+    table::Table,
+};
 
 pub const CODE_INDENT: usize = 2;
 pub const CODE_COLORED_MAX: usize = 256 * 1024;
@@ -35,6 +40,7 @@ pub enum Content {
         lines: Vec<Vec<Span<'static>>>,
     },
     Table(Table),
+    Pictures(Vec<Picture>),
     Rule,
     Source(String),
 }
@@ -78,6 +84,23 @@ impl Page {
 
     pub fn add_tight(&mut self, text: Vec<Span<'static>>) {
         self.push(Content::Paragraph(text), None);
+    }
+
+    pub fn add_parts(&mut self, parts: Vec<Part>, level: Option<HeadingLevel>, is_tight: bool) {
+        let count = parts.len();
+
+        for (nth, part) in parts.into_iter().enumerate() {
+            let is_last = nth + 1 == count;
+            let gap = (is_last && !is_tight).then_some(self.depth());
+
+            let content = match (part, level) {
+                (Part::Pictures(pictures), _) => Content::Pictures(pictures),
+                (Part::Text(text), Some(level)) => Content::Heading { level, text },
+                (Part::Text(text), None) => Content::Paragraph(text),
+            };
+
+            self.push(content, gap);
+        }
     }
 
     pub fn add_code(&mut self, info: &str, source: &str) {

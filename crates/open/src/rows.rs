@@ -7,8 +7,11 @@ use ratatui::{
 };
 
 use crate::{
+    album::Album,
     inline::MUTED,
+    kitty::Shown,
     page::{Block, Content, Lead},
+    picture::{Picture, Room},
 };
 
 const BAR: &str = "▎ ";
@@ -20,6 +23,7 @@ pub struct Row {
 
     pub lead: usize,
     pub line: Line<'static>,
+    pub picture: Option<Shown>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +37,7 @@ pub enum Joint {
 pub struct Part {
     pub joint: Joint,
     pub line: Line<'static>,
+    pub picture: Option<Shown>,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -42,7 +47,8 @@ pub struct Place {
     count: usize,
 }
 
-pub fn rows(blocks: &[Block], cols: usize) -> Vec<Row> {
+pub fn rows(blocks: &[Block], room: Room, album: &mut Album) -> Vec<Row> {
+    let cols = room.cols;
     assert!(cols > 0);
 
     let mut out = Vec::new();
@@ -52,7 +58,11 @@ pub fn rows(blocks: &[Block], cols: usize) -> Vec<Row> {
         let lead = &block.lead[hidden..];
 
         let lead_cols: usize = lead.iter().map(cols_of).sum();
-        let parts = content_parts(&block.content, cols - lead_cols);
+        let room = Room {
+            cols: cols - lead_cols,
+            ..room
+        };
+        let parts = content_parts(&block.content, room, album);
 
         assert!(!parts.is_empty());
 
@@ -62,6 +72,7 @@ pub fn rows(blocks: &[Block], cols: usize) -> Vec<Row> {
 
             lead: lead.len(),
             line: with_lead(lead, nth == 0, part.line),
+            picture: part.picture,
         }));
 
         if let Some(depth) = block.gap
@@ -75,6 +86,7 @@ pub fn rows(blocks: &[Block], cols: usize) -> Vec<Row> {
 
                 lead: lead.len(),
                 line: with_lead(lead, false, Line::default()),
+                picture: None,
             });
         }
     }
@@ -93,6 +105,7 @@ impl Part {
         Part {
             joint: Joint::NewLine,
             line,
+            picture: None,
         }
     }
 }
@@ -134,7 +147,9 @@ fn with_lead(leads: &[Lead], is_first: bool, line: Line<'static>) -> Line<'stati
     Line::from(spans)
 }
 
-fn content_parts(content: &Content, cols: usize) -> Vec<Part> {
+fn content_parts(content: &Content, room: Room, album: &mut Album) -> Vec<Part> {
+    let cols = room.cols;
+
     match content {
         Content::Heading { level, text } => heading(*level, text, cols),
         Content::Paragraph(text) => wrap(text, cols),
@@ -143,6 +158,10 @@ fn content_parts(content: &Content, cols: usize) -> Vec<Part> {
             Some(lines) => lines.into_iter().map(Part::new_line).collect(),
             None => source_parts(&table.source, cols),
         },
+        Content::Pictures(pictures) => pictures
+            .iter()
+            .flat_map(|picture| picture_parts(picture, room, album))
+            .collect(),
         Content::Rule => vec![rule(cols)],
         Content::Source(source) => source_parts(source, cols),
     }
@@ -191,6 +210,23 @@ fn code(language: &str, lines: &[Vec<Span<'static>>], cols: usize) -> Vec<Part> 
     }
 
     out
+}
+
+fn picture_parts(picture: &Picture, room: Room, album: &mut Album) -> Vec<Part> {
+    let Some(shown) = album.show(picture, room) else {
+        let label = Span::styled(picture.label.clone(), Style::new().fg(MUTED));
+
+        return wrap(&[label], room.cols);
+    };
+
+    shown
+        .lines()
+        .into_iter()
+        .map(|line| Part {
+            picture: Some(shown),
+            ..Part::new_line(line)
+        })
+        .collect()
 }
 
 fn rule(cols: usize) -> Part {
@@ -297,6 +333,7 @@ fn cut(spans: &[Span<'static>], text: &str, rows: &[Range<usize>]) -> Vec<Part> 
         out.push(Part {
             joint,
             line: Line::from(line),
+            picture: None,
         });
 
         if let Some(next) = rows.get(nth + 1) {
@@ -348,6 +385,17 @@ fn rows_of(rows: &[Row], block: usize) -> Range<usize> {
 }
 
 #[cfg(test)]
+pub fn text_rows(blocks: &[Block], cols: usize) -> Vec<Row> {
+    let room = Room {
+        cols,
+        rows: 40,
+        cell_ratio: 0.5,
+    };
+
+    rows(blocks, room, &mut Album::new("".as_ref(), false))
+}
+
+#[cfg(test)]
 mod tests {
     use ratatui::style::Stylize;
 
@@ -355,7 +403,7 @@ mod tests {
     use crate::markdown::blocks;
 
     fn shown(source: &str, cols: usize) -> Vec<String> {
-        rows(&blocks(source), cols)
+        text_rows(&blocks(source), cols)
             .iter()
             .map(|row| row.line.to_string())
             .collect()
@@ -373,7 +421,7 @@ mod tests {
 
     #[test]
     fn styles_stay_on_their_words() {
-        let rows = rows(&blocks("one **two three** `four`"), 7);
+        let rows = text_rows(&blocks("one **two three** `four`"), 7);
         let lines: Vec<Line> = rows.into_iter().map(|row| row.line).collect();
 
         let expected = [
@@ -459,7 +507,7 @@ mod tests {
     #[test]
     fn a_new_width_keeps_the_place() {
         let blocks = blocks("one two three four\n\nfive six seven eight\n\nnine");
-        let (wide, narrow) = (rows(&blocks, 40), rows(&blocks, 5));
+        let (wide, narrow) = (text_rows(&blocks, 40), text_rows(&blocks, 5));
 
         let five = Place::at(2, &wide);
         assert_eq!(narrow[five.top(&narrow)].line, "five".into());

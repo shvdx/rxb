@@ -5,6 +5,7 @@ license-file = "../../LICENSE"
 publish = false
 
 [dependencies]
+image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 pulldown-cmark = { version = "0.13.6", default-features = false }
 ratatui.workspace = true
 text = { path = "../text" }

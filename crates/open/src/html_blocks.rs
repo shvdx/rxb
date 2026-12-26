@@ -113,17 +113,10 @@ impl Reader<'_> {
     }
 
     fn end_text(&mut self) {
-        let text = self.inline.take();
+        let parts = self.inline.take_parts();
+        let is_tight = self.heading.is_none() && self.page.is_in_html_item();
 
-        if text.is_empty() {
-            return;
-        }
-
-        match self.heading {
-            Some(level) => self.page.add(Content::Heading { level, text }),
-            None if self.page.is_in_html_item() => self.page.add_tight(text),
-            None => self.page.add(Content::Paragraph(text)),
-        }
+        self.page.add_parts(parts, self.heading, is_tight);
     }
 
     fn add_to_code(&mut self, token: &Token) {
@@ -263,10 +256,10 @@ fn line_of(row: &[Cell]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use crate::{markdown::blocks, rows::rows};
+    use crate::{markdown::blocks, rows::text_rows};
 
     fn shown(source: &str, cols: usize) -> Vec<String> {
-        rows(&blocks(source), cols)
+        text_rows(&blocks(source), cols)
             .iter()
             .map(|row| row.line.to_string())
             .collect()

@@ -5,7 +5,10 @@ use ratatui::{
     text::Span,
 };
 
-use crate::html::{Tag, Token, decoded};
+use crate::{
+    html::{Tag, Token, decoded},
+    picture::{Picture, Width, local_source},
+};
 
 pub const MUTED: Color = Color::Indexed(text::COMMENT);
 
@@ -18,8 +21,25 @@ const PLAIN_TAGS: &str = "abbr address article aside audio bdi bdo blockquote bo
 
 #[derive(Default)]
 pub struct Inline {
-    spans: Vec<Span<'static>>,
+    items: Vec<Item>,
     styles: Vec<Open>,
+}
+
+struct Item {
+    span: Span<'static>,
+    kind: Kind,
+}
+
+enum Kind {
+    Text,
+    Picture(Picture),
+    OtherImage,
+}
+
+#[derive(Debug)]
+pub enum Part {
+    Text(Vec<Span<'static>>),
+    Pictures(Vec<Picture>),
 }
 
 struct Open {
@@ -47,14 +67,21 @@ impl Inline {
     }
 
     pub fn text(&mut self, text: &str) {
-        self.spans.push(Span::styled(clean(text), self.style()));
+        self.add(Span::styled(clean(text), self.style()));
+    }
+
+    fn add(&mut self, span: Span<'static>) {
+        self.items.push(Item {
+            span,
+            kind: Kind::Text,
+        });
     }
 
     pub fn html_text(&mut self, text: &str) {
         let is_after_space = self
-            .spans
+            .items
             .last()
-            .is_none_or(|span| span.content.ends_with([' ', '\n']));
+            .is_none_or(|item| item.span.content.ends_with([' ', '\n']));
 
         let words: Vec<&str> = text.split_ascii_whitespace().collect();
         let mut line = words.join(" ");
@@ -74,16 +101,28 @@ impl Inline {
 
     pub fn code(&mut self, text: &str) {
         let style = self.style().yellow();
-        self.spans.push(Span::styled(clean(text), style));
+        self.add(Span::styled(clean(text), style));
     }
 
     pub fn break_line(&mut self) {
-        self.spans.push(Span::raw("\n"));
+        self.add(Span::raw("\n"));
     }
 
-    pub fn image(&mut self, alt: &str, source: &str) {
+    pub fn image(&mut self, alt: &str, source: &str, width: Option<Width>) {
         let label = clean(&image_label(alt, source));
-        self.spans.push(Span::styled(label, Style::new().fg(MUTED)));
+        let kind = match local_source(source) {
+            Some(source) => Kind::Picture(Picture {
+                source,
+                label: label.clone(),
+                width,
+            }),
+            None => Kind::OtherImage,
+        };
+
+        self.items.push(Item {
+            span: Span::styled(label, Style::new().fg(MUTED)),
+            kind,
+        });
     }
 
     pub fn token(&mut self, token: &Token) {
@@ -100,7 +139,9 @@ impl Inline {
             "img" => {
                 let alt = tag.attribute("alt").unwrap_or_default();
                 let source = tag.attribute("src").unwrap_or_default();
-                self.image(&alt, &source);
+                let width = tag.attribute("width").as_deref().and_then(Width::read);
+
+                self.image(&alt, &source, width);
             }
             name => match html_style(name, self.style()) {
                 Some(style) if self.styles.len() < HTML_STYLES_MAX => self.styles.push(Open {
@@ -135,23 +176,70 @@ impl Inline {
     }
 
     pub fn take(&mut self) -> Vec<Span<'static>> {
-        let mut spans = mem::take(&mut self.spans);
-        let is_blank = |span: &Span| span.content.trim().is_empty();
-        let shown = spans.iter().position(|span| !is_blank(span));
+        let items = mem::take(&mut self.items);
 
-        spans.drain(..shown.unwrap_or(spans.len()));
-
-        while spans.last().is_some_and(is_blank) {
-            spans.pop();
-        }
-
-        if let Some(last) = spans.last_mut() {
-            let size = last.content.trim_end().len();
-            last.content.to_mut().truncate(size);
-        }
-
-        spans
+        trimmed(items.into_iter().map(|item| item.span).collect())
     }
+
+    pub fn take_parts(&mut self) -> Vec<Part> {
+        let items = mem::take(&mut self.items);
+        let mut parts = Vec::new();
+        let mut text = Vec::new();
+
+        for line in items.split_inclusive(|item| item.span.content == "\n") {
+            match pictures_in(line) {
+                Some(pictures) => {
+                    add_text(&mut parts, mem::take(&mut text));
+                    parts.push(Part::Pictures(pictures));
+                }
+                None => text.extend(line.iter().map(|item| item.span.clone())),
+            }
+        }
+
+        add_text(&mut parts, text);
+
+        parts
+    }
+}
+
+fn pictures_in(line: &[Item]) -> Option<Vec<Picture>> {
+    let mut pictures = Vec::new();
+
+    for item in line {
+        match &item.kind {
+            Kind::Picture(picture) => pictures.push(picture.clone()),
+            Kind::Text if item.span.content.trim().is_empty() => {}
+            Kind::Text | Kind::OtherImage => return None,
+        }
+    }
+
+    (!pictures.is_empty()).then_some(pictures)
+}
+
+fn add_text(parts: &mut Vec<Part>, spans: Vec<Span<'static>>) {
+    let spans = trimmed(spans);
+
+    if !spans.is_empty() {
+        parts.push(Part::Text(spans));
+    }
+}
+
+fn trimmed(mut spans: Vec<Span<'static>>) -> Vec<Span<'static>> {
+    let is_blank = |span: &Span| span.content.trim().is_empty();
+    let shown = spans.iter().position(|span| !is_blank(span));
+
+    spans.drain(..shown.unwrap_or(spans.len()));
+
+    while spans.last().is_some_and(is_blank) {
+        spans.pop();
+    }
+
+    if let Some(last) = spans.last_mut() {
+        let size = last.content.trim_end().len();
+        last.content.to_mut().truncate(size);
+    }
+
+    spans
 }
 
 pub fn is_known(name: &str) -> bool {
@@ -254,10 +342,46 @@ mod tests {
             span.content.to_string()
         };
 
-        assert_eq!(label("![a `b`\nc](d.png)"), "[image: a b c]");
-        assert_eq!(label("![](x/d.png?raw=true)"), "[image: d.png]");
+        assert_eq!(label("![a `b`\nc](//d.png)"), "[image: a b c]");
+        assert_eq!(label("![](//x/d.png?raw=true)"), "[image: d.png]");
         assert_eq!(label("[![CI](a.svg)](b)"), "[image: CI]");
-        assert_eq!(label("*<img src='x/y.png'>*"), "[image: y.png]");
+        assert_eq!(label("*<img src='//x/y.png'>*"), "[image: y.png]");
         assert_eq!(label("*<img src='data:image/png;base64,a/b'>*"), "[image]");
+    }
+
+    #[test]
+    fn lines_of_only_local_images_are_pictures() {
+        let parts = |source: &str| -> Vec<String> {
+            blocks(source)
+                .iter()
+                .map(|block| match &block.content {
+                    Content::Pictures(pictures) => {
+                        let sources: Vec<&str> =
+                            pictures.iter().map(|picture| &*picture.source).collect();
+                        format!("+{}", sources.join("+"))
+                    }
+                    Content::Heading { text, .. } | Content::Paragraph(text) => {
+                        text.iter().map(|span| span.content.as_ref()).collect()
+                    }
+                    _ => panic!("text or pictures, not {block:?}"),
+                })
+                .collect()
+        };
+
+        assert_eq!(
+            parts("a  \n![](b.png)\n[![](c.png)](x)<br>\nd  \ne"),
+            ["a", "+b.png+c.png", "d\ne"]
+        );
+        assert_eq!(parts("# ![](b.png)"), ["+b.png"]);
+        assert_eq!(parts("- ![](b.png)"), ["+b.png"]);
+        assert_eq!(parts("see ![](b.png)"), ["see [image: b.png]"]);
+        assert_eq!(
+            parts("![](b.png) ![](https://a.b/c.svg)"),
+            ["[image: b.png] [image: c.svg]"]
+        );
+        assert_eq!(
+            parts("<p align=center>\n<img src=b.png width=9><br>\n<b>c</b>\n</p>"),
+            ["+b.png", "c"]
+        );
     }
 }

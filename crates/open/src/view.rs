@@ -1,4 +1,8 @@
-use std::{io, mem, time::Duration};
+use std::{
+    io::{self, Write},
+    mem,
+    time::Duration,
+};
 
 use ratatui::{
     DefaultTerminal, Frame,
@@ -8,9 +12,9 @@ use ratatui::{
             KeyModifiers,
         },
         execute,
-        terminal::{Clear, ClearType},
+        terminal::{Clear, ClearType, window_size},
     },
-    layout::{Constraint, Margin},
+    layout::{Constraint, Margin, Rect},
     style::{Color, Style, Stylize},
     text::Line,
     widgets::{Block as Border, BorderType, Paragraph},
@@ -18,14 +22,18 @@ use ratatui::{
 use theme::{Events, Tints};
 
 use crate::{
+    album::{Album, Sent},
     find::Find,
     help::draw_help,
+    kitty::Shown,
     page::Block,
+    picture::Room,
     rows::{Place, Row, rows},
 };
 
 const REFRESH: Duration = Duration::from_secs(1);
 const TEXT_COLS_MAX: u16 = 100;
+const CELL_RATIO: f64 = 0.5;
 const HINTS_KEPT: usize = 2;
 
 const HINTS: &[&str] = &["j/k", "^d/^u", "gg/G", "/ find", "? help", "q quit"];
@@ -41,9 +49,11 @@ enum After {
 struct View<'a> {
     name: &'a str,
     blocks: &'a [Block],
+    album: Album,
+    cell_ratio: f64,
 
     rows: Vec<Row>,
-    rows_for: Option<(usize, Tints)>,
+    rows_for: Option<(Room, Tints)>,
 
     top: usize,
     place: Place,
@@ -60,8 +70,8 @@ struct Before {
     top: usize,
 }
 
-pub fn run(name: &str, blocks: &[Block]) -> io::Result<()> {
-    let mut view = View::new(name, blocks);
+pub fn run(name: &str, blocks: &[Block], album: Album) -> io::Result<()> {
+    let mut view = View::new(name, blocks, album);
 
     theme::watch_end();
     let mut terminal = ratatui::try_init()?;
@@ -69,16 +79,19 @@ pub fn run(name: &str, blocks: &[Block]) -> io::Result<()> {
     let result = execute!(io::stdout(), Clear(ClearType::All), EnableBracketedPaste)
         .and_then(|()| event_loop(&mut terminal, &mut view));
 
+    let deleted = view.album.delete_sent(&mut io::stdout());
     let pasting = execute!(io::stdout(), DisableBracketedPaste);
     let restored = ratatui::try_restore();
 
-    result.and(pasting).and(restored)
+    result.and(deleted).and(pasting).and(restored)
 }
 
 fn event_loop(terminal: &mut DefaultTerminal, view: &mut View) -> io::Result<()> {
     let mut events = Events::start()?;
 
     while !theme::is_asked_to_end() {
+        terminal.autoresize()?;
+        view.send_pictures(terminal.size()?.into(), &mut io::stdout())?;
         terminal.draw(|frame| view.draw(frame))?;
 
         let Some(event) = events.next(REFRESH)? else {
@@ -86,8 +99,10 @@ fn event_loop(terminal: &mut DefaultTerminal, view: &mut View) -> io::Result<()>
             continue;
         };
 
-        if let Event::Paste(text) = &event {
-            view.paste(text);
+        match &event {
+            Event::Paste(text) => view.paste(text),
+            Event::Resize(..) => view.resized(),
+            _ => {}
         }
 
         let Event::Key(key) = event else {
@@ -108,10 +123,12 @@ fn event_loop(terminal: &mut DefaultTerminal, view: &mut View) -> io::Result<()>
 }
 
 impl<'a> View<'a> {
-    fn new(name: &'a str, blocks: &'a [Block]) -> View<'a> {
+    fn new(name: &'a str, blocks: &'a [Block], album: Album) -> View<'a> {
         View {
             name,
             blocks,
+            album,
+            cell_ratio: cell_ratio(),
 
             rows: Vec::new(),
             rows_for: None,
@@ -127,15 +144,34 @@ impl<'a> View<'a> {
         }
     }
 
+    fn resized(&mut self) {
+        self.album.forget_sent();
+        self.cell_ratio = cell_ratio();
+    }
+
+    fn send_pictures(&mut self, area: Rect, out: &mut impl Write) -> io::Result<()> {
+        loop {
+            self.lay_out(area);
+
+            let mut wanted: Vec<Shown> = self
+                .rows
+                .iter()
+                .skip(self.top)
+                .take(self.height)
+                .filter_map(|row| row.picture)
+                .collect();
+            wanted.dedup();
+
+            match self.album.send(&wanted, out)? {
+                Sent::All => return Ok(()),
+                Sent::Broken => self.rows_for = None,
+            }
+        }
+    }
+
     fn draw(&mut self, frame: &mut Frame) {
         let area = frame.area();
-        let column = area
-            .inner(Margin::new(2, 1))
-            .centered_horizontally(Constraint::Max(TEXT_COLS_MAX));
-
-        self.lay_out(column.width.max(1).into());
-        self.height = column.height.into();
-        self.top = self.top.min(self.last_top());
+        let column = self.lay_out(area);
 
         let shown = self.rows.iter().enumerate();
         let lines: Vec<Line> = shown
@@ -158,17 +194,29 @@ impl<'a> View<'a> {
         }
     }
 
-    fn lay_out(&mut self, cols: usize) {
-        let rows_for = Some((cols, theme::tints()));
+    fn lay_out(&mut self, area: Rect) -> Rect {
+        let column = area
+            .inner(Margin::new(2, 1))
+            .centered_horizontally(Constraint::Max(TEXT_COLS_MAX));
 
-        if self.rows_for == rows_for {
-            return;
+        let room = Room {
+            cols: column.width.max(1).into(),
+            rows: column.height.max(1).into(),
+            cell_ratio: self.cell_ratio,
+        };
+        let rows_for = Some((room, theme::tints()));
+
+        if self.rows_for != rows_for {
+            self.rows = rows(self.blocks, room, &mut self.album);
+            self.rows_for = rows_for;
+            self.top = self.place.top(&self.rows);
+            self.find.search(&self.rows);
         }
 
-        self.rows = rows(self.blocks, cols);
-        self.rows_for = rows_for;
-        self.top = self.place.top(&self.rows);
-        self.find.search(&self.rows);
+        self.height = column.height.into();
+        self.top = self.top.min(self.last_top());
+
+        column
     }
 
     fn border(&self, cols: usize) -> Border<'static> {
@@ -373,6 +421,21 @@ impl<'a> View<'a> {
     }
 }
 
+fn cell_ratio() -> f64 {
+    let Ok(size) = window_size() else {
+        return CELL_RATIO;
+    };
+
+    let cell_width = f64::from(size.width) / f64::from(size.columns.max(1));
+    let cell_height = f64::from(size.height) / f64::from(size.rows.max(1));
+
+    if cell_width > 0.0 && cell_height > 0.0 {
+        cell_width / cell_height
+    } else {
+        CELL_RATIO
+    }
+}
+
 fn hint_text(hints: &[&str], room: usize) -> Option<String> {
     let (optional, kept) = hints.split_at(hints.len().saturating_sub(HINTS_KEPT));
 
@@ -390,6 +453,10 @@ mod tests {
 
     use super::*;
     use crate::markdown::blocks;
+
+    fn new_view<'a>(name: &'a str, blocks: &'a [Block]) -> View<'a> {
+        View::new(name, blocks, Album::new("".as_ref(), false))
+    }
 
     fn draw(view: &mut View, cols: u16, rows: u16) -> String {
         let backend = TestBackend::new(cols, rows);
@@ -409,7 +476,7 @@ mod tests {
     #[test]
     fn keys_scroll_and_stop_at_both_ends() {
         let blocks = blocks("one\n\ntwo\n\nthree\n\nfour");
-        let mut view = View::new("a.md", &blocks);
+        let mut view = new_view("a.md", &blocks);
         assert!(draw(&mut view, 40, 5).contains("one"));
 
         press(&mut view, "k");
@@ -438,7 +505,7 @@ mod tests {
             "top\n\n{}Needle one\n\nneedle two",
             "x\n\n".repeat(40)
         ));
-        let mut view = View::new("a.md", &blocks);
+        let mut view = new_view("a.md", &blocks);
         draw(&mut view, 60, 12);
 
         press(&mut view, "jj/needleq");
@@ -473,7 +540,7 @@ mod tests {
     #[test]
     fn help_opens_scrolls_and_closes_without_quitting() {
         let blocks = blocks("text");
-        let mut view = View::new("a.md", &blocks);
+        let mut view = new_view("a.md", &blocks);
 
         press(&mut view, "?");
         let screen = draw(&mut view, 60, 24);
@@ -492,7 +559,7 @@ mod tests {
     fn the_text_is_in_the_middle_of_a_wide_pane() {
         let blocks = blocks("***");
         let line_in = |cols| {
-            let screen = draw(&mut View::new("a.md", &blocks), cols, 3);
+            let screen = draw(&mut new_view("a.md", &blocks), cols, 3);
             let row = screen.lines().nth(1).expect("a row").trim_matches('"');
             let text = row.trim_matches('│');
 
@@ -512,7 +579,7 @@ mod tests {
             "start\n\n- a{}\n\nend",
             " long item\n- b".repeat(40)
         ));
-        let mut view = View::new("a.md", &blocks);
+        let mut view = new_view("a.md", &blocks);
 
         draw(&mut view, 60, 12);
         press(&mut view, "jjjjjjjjjjj");
@@ -530,7 +597,7 @@ mod tests {
         let blocks = blocks("# a title\n\nsome text ❤️\n\n- a");
 
         for (cols, rows) in [(1, 1), (2, 2), (4, 3), (5, 4), (300, 80)] {
-            let mut view = View::new("a.md", &blocks);
+            let mut view = new_view("a.md", &blocks);
             draw(&mut view, cols, rows);
             press(&mut view, "jG");
             draw(&mut view, cols, rows);
@@ -538,7 +605,7 @@ mod tests {
             draw(&mut view, cols, rows);
         }
 
-        let mut empty = View::new("a.md", &[]);
+        let mut empty = new_view("a.md", &[]);
         assert!(draw(&mut empty, 60, 5).contains("this file has no text to show"));
         press(&mut empty, "jGgg");
     }

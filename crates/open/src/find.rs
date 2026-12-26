@@ -268,10 +268,10 @@ fn whole_symbols(text: &str, range: Range<usize>) -> Range<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{markdown::blocks, rows::rows};
+    use crate::{markdown::blocks, rows::text_rows};
 
     fn found(source: &str, cols: usize, query: &str) -> Vec<(usize, String)> {
-        let rows = rows(&blocks(source), cols);
+        let rows = text_rows(&blocks(source), cols);
 
         marks(&rows, query)
             .iter()
@@ -321,7 +321,7 @@ mod tests {
 
     #[test]
     fn a_painted_row_keeps_its_text_and_marks_every_match() {
-        let rows = rows(&blocks("- ab**ab**ab"), 20);
+        let rows = text_rows(&blocks("- ab**ab**ab"), 20);
         let mut find = Find::default();
         find.add("ba");
         find.search(&rows);
@@ -348,7 +348,7 @@ mod tests {
 
     #[test]
     fn next_and_back_go_around_and_start_from_what_is_shown() {
-        let rows = rows(&blocks(&"x\n\n".repeat(5)), 9);
+        let rows = text_rows(&blocks(&"x\n\n".repeat(5)), 9);
         let mut find = Find::default();
         find.add("x");
         find.search(&rows);

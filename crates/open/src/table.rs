@@ -123,10 +123,10 @@ fn rule(widths: &[usize]) -> Line<'static> {
 
 #[cfg(test)]
 mod tests {
-    use crate::{markdown::blocks, rows::rows};
+    use crate::{markdown::blocks, rows::text_rows};
 
     fn shown(source: &str, cols: usize) -> Vec<String> {
-        rows(&blocks(source), cols)
+        text_rows(&blocks(source), cols)
             .iter()
             .map(|row| row.line.to_string())
             .collect()

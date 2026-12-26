@@ -1,0 +1,159 @@
+use crate::kitty::SIDE_CELLS_MAX;
+
+const PX_PER_COL: u32 = 8;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Picture {
+    pub source: String,
+    pub label: String,
+    pub width: Option<Width>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Width {
+    Pixels(u32),
+    Percent(u32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Room {
+    pub cols: usize,
+    pub rows: usize,
+    pub cell_ratio: f64,
+}
+
+impl Width {
+    pub fn read(text: &str) -> Option<Width> {
+        let text = text.trim();
+
+        if let Some(percent) = text.strip_suffix('%') {
+            return percent.trim().parse().ok().map(Width::Percent);
+        }
+
+        let pixels = text.strip_suffix("px").unwrap_or(text);
+
+        pixels.trim().parse().ok().map(Width::Pixels)
+    }
+
+    fn cols(self, room: usize) -> usize {
+        match self {
+            Width::Pixels(pixels) => pixels.div_ceil(PX_PER_COL) as usize,
+            Width::Percent(percent) => room * percent.min(100) as usize / 100,
+        }
+    }
+}
+
+impl Room {
+    pub fn fit(self, (width, height): (u32, u32), wish: Option<Width>) -> (u16, u16) {
+        assert!(width > 0);
+        assert!(height > 0);
+        assert!(self.cell_ratio > 0.0);
+
+        let cols_max = self.cols.min(SIDE_CELLS_MAX) as f64;
+        let rows_max = self.rows.min(SIDE_CELLS_MAX) as f64;
+
+        let wish = wish.unwrap_or(Width::Pixels(width)).cols(self.cols);
+        let rows_per_col = f64::from(height) / f64::from(width) * self.cell_ratio;
+
+        let cols = (wish as f64).min(cols_max).min(rows_max / rows_per_col);
+        let rows = cols * rows_per_col;
+
+        let cells = |count: f64, max: f64| count.round().min(max).max(1.0) as u16;
+
+        (cells(cols, cols_max), cells(rows, rows_max))
+    }
+}
+
+pub fn local_source(source: &str) -> Option<String> {
+    let path = source.split(['?', '#']).next().unwrap_or_default();
+    let is_remote = source.contains("://") || source.starts_with("//");
+    let is_data = source.starts_with("data:");
+    let is_svg = path.to_ascii_lowercase().ends_with(".svg");
+
+    if path.is_empty() || is_remote || is_data || is_svg {
+        return None;
+    }
+
+    Some(without_percents(path))
+}
+
+fn without_percents(path: &str) -> String {
+    let mut out = Vec::with_capacity(path.len());
+    let mut rest = path.as_bytes();
+
+    while let Some((&byte, after)) = rest.split_first() {
+        let code = after
+            .get(..2)
+            .filter(|code| byte == b'%' && code.iter().all(u8::is_ascii_hexdigit))
+            .and_then(|code| str::from_utf8(code).ok())
+            .and_then(|code| u8::from_str_radix(code, 16).ok());
+
+        out.push(code.unwrap_or(byte));
+        rest = if code.is_some() { &after[2..] } else { after };
+    }
+
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ROOM: Room = Room {
+        cols: 100,
+        rows: 40,
+        cell_ratio: 0.5,
+    };
+
+    #[test]
+    fn pictures_fit_the_room_and_keep_their_shape() {
+        assert_eq!(ROOM.fit((2268, 1287), None), (100, 28));
+        assert_eq!(ROOM.fit((960, 1242), None), (62, 40));
+        assert_eq!(ROOM.fit((960, 1242), Some(Width::Pixels(333))), (42, 27));
+        assert_eq!(ROOM.fit((2268, 1287), Some(Width::Percent(49))), (49, 14));
+        assert_eq!(ROOM.fit((16, 16), None), (2, 1));
+    }
+
+    #[test]
+    fn odd_pictures_have_at_least_one_cell() {
+        assert_eq!(ROOM.fit((100_000, 1), None), (100, 1));
+        assert_eq!(ROOM.fit((1, 100_000), None), (1, 40));
+        assert_eq!(ROOM.fit((9, 9), Some(Width::Pixels(0))), (1, 1));
+
+        let large = Room {
+            cols: 900,
+            rows: 900,
+            cell_ratio: 0.5,
+        };
+        assert_eq!(large.fit((90_000, 90_000), None), (297, 149));
+    }
+
+    #[test]
+    fn widths_are_pixels_or_percent() {
+        assert_eq!(Width::read("333"), Some(Width::Pixels(333)));
+        assert_eq!(Width::read(" 20px "), Some(Width::Pixels(20)));
+        assert_eq!(Width::read("49%"), Some(Width::Percent(49)));
+        assert_eq!(Width::read("auto"), None);
+        assert_eq!(Width::read("-3"), None);
+    }
+
+    #[test]
+    fn only_files_on_this_machine_are_pictures() {
+        let local = |source| local_source(source);
+
+        assert_eq!(local("a/b%20c.png?raw=true").as_deref(), Some("a/b c.png"));
+        assert_eq!(local("100%.png").as_deref(), Some("100%.png"));
+        assert_eq!(local("%C3%A9%2.png").as_deref(), Some("é%2.png"));
+
+        for source in [
+            "",
+            "#a",
+            "https://a.b/c.png",
+            "//a.b/c.png",
+            "data:image/png,a",
+            "a.SVG",
+        ] {
+            assert_eq!(local(source), None);
+        }
+    }
+}

@@ -4,17 +4,22 @@ use std::{
     path::Path,
 };
 
+mod album;
 mod code;
 mod find;
 mod help;
 mod html;
 mod html_blocks;
 mod inline;
+mod kitty;
 mod markdown;
 mod page;
+mod picture;
 mod rows;
 mod table;
 mod view;
+
+use album::{Album, can_show_pictures};
 
 const FILE_SIZE_MAX: u64 = 16 * 1024 * 1024;
 
@@ -31,7 +36,14 @@ pub fn run(file: &Path) -> io::Result<()> {
     let name = file.file_name().unwrap_or(file.as_os_str());
     let name = name.to_string_lossy();
 
-    view::run(&text::printable(&name, 0), &markdown::blocks(&source))
+    let folder = file.parent().unwrap_or(Path::new(""));
+    let album = Album::new(folder, can_show_pictures());
+
+    view::run(
+        &text::printable(&name, 0),
+        &markdown::blocks(&source),
+        album,
+    )
 }
 
 fn read(file: &Path) -> io::Result<String> {
