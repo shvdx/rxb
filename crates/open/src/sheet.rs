@@ -32,7 +32,7 @@ const FETCH_REFRESH: Duration = Duration::from_millis(100);
 
 const BLOCK_JOBS_MAX: usize = 32;
 const WHEEL_COLS: usize = 2;
-const CELL_RATIO: f64 = 0.5;
+pub const CELL_RATIO: f64 = 0.5;
 
 pub struct Sheet {
     blocks: Arc<Vec<Block>>,
@@ -111,6 +111,7 @@ impl Sheet {
             wide_cols: wide_cols.max(1).into(),
             rows: rows.max(1).into(),
             cell_ratio: self.cell_ratio,
+            has_frames: true,
         };
         let tints = theme::tints();
 

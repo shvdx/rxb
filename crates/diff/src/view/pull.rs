@@ -1099,12 +1099,13 @@ fn overview_page(view: &PullView, width: usize) -> (Vec<Line<'static>>, Vec<Page
     lines.extend(pending);
 
     let body_start = lines.len();
+    let body = markdown(&detail.body, 0, width);
 
-    if detail.body.is_empty() {
+    if body.is_empty() {
         lines.push(Line::from(Span::styled("no description", muted)));
     }
 
-    lines.extend(word_wrap(&detail.body, width).into_iter().map(Line::raw));
+    lines.extend(body);
 
     let head_end = lines.len();
 
@@ -1137,6 +1138,17 @@ fn overview_page(view: &PullView, width: usize) -> (Vec<Line<'static>>, Vec<Page
     assert!(items.iter().all(|(range, _)| range.end <= lines.len()));
 
     (lines, items)
+}
+
+fn markdown(text: &str, indent: usize, width: usize) -> Vec<Line<'static>> {
+    let cols = width.saturating_sub(indent).max(1);
+    let mut lines = open::markdown_lines(text, cols);
+
+    for line in &mut lines {
+        line.spans.insert(0, Span::raw(" ".repeat(indent)));
+    }
+
+    lines
 }
 
 fn shifted(items: Vec<PageItem>, base: usize) -> impl Iterator<Item = PageItem> {
@@ -1197,7 +1209,6 @@ fn draft_span(draft: &Draft) -> LineSpan {
 
 fn notes_lines(detail: &PrDetail, width: usize) -> (Vec<Line<'static>>, Vec<PageItem>) {
     let muted = palette::muted();
-    let indent = " ".repeat(NOTE_INDENT);
 
     let mut lines = Vec::new();
     let mut items = Vec::new();
@@ -1216,10 +1227,7 @@ fn notes_lines(detail: &PrDetail, width: usize) -> (Vec<Line<'static>>, Vec<Page
 
         head.push(Span::styled(format!(" · {}", note.age), muted));
         lines.push(Line::from(head));
-
-        for row in word_wrap(&note.body, width.saturating_sub(NOTE_INDENT)) {
-            lines.push(Line::raw(format!("{indent}{row}")));
-        }
+        lines.extend(markdown(&note.body, NOTE_INDENT, width));
 
         items.push((start..lines.len(), OverviewItem::Note));
 
@@ -1286,9 +1294,7 @@ fn review_comment_lines(
                 lines.extend(hunk_lines(thread, &body_indent, room));
             }
 
-            for row in word_wrap(&comment.body, room) {
-                lines.push(Line::raw(format!("{body_indent}{row}")));
-            }
+            lines.extend(markdown(&comment.body, NOTE_INDENT * 2, width));
 
             items.push((start..lines.len(), OverviewItem::Comment(index)));
         }
@@ -2460,6 +2466,56 @@ mod tests {
         let line = tabs_line([0, 2, 3], 2).to_string();
 
         assert_eq!(line, "  Overview 0   Checks 2   Changes 3  ");
+    }
+
+    #[test]
+    fn the_overview_draws_markdown() {
+        let mut detail = reviewed();
+
+        detail.body = "## Why\n\n- [x] **done** in `q`\n\n<!-- hidden -->".to_owned();
+        detail.notes[0].body = "| a |\n|---|\n| b |".to_owned();
+
+        let opened = landed(detail, "");
+        let view = opened.view.as_ref().expect("view");
+
+        for width in [0, 1, 7, 40] {
+            let (lines, items) = overview_page(view, width);
+
+            assert!(items.iter().all(|(range, _)| range.end <= lines.len()));
+        }
+
+        let lines: Vec<String> = overview_page(view, 40)
+            .0
+            .iter()
+            .map(Line::to_string)
+            .collect();
+        let text = lines.join("\n");
+
+        assert!(text.contains("☑ done in q"), "{text}");
+        assert!(text.contains("│ a │"), "{text}");
+
+        for source in ["**", "`", "##", "[x]", "|--", "hidden"] {
+            assert!(!text.contains(source), "{source} in {text}");
+        }
+    }
+
+    #[test]
+    fn a_description_with_nothing_to_show_says_so() {
+        for body in ["", "<!-- a template -->"] {
+            let mut detail = detail(12);
+
+            detail.body = body.to_owned();
+
+            let opened = landed(detail, "");
+            let (lines, _) = overview_page(opened.view.as_ref().expect("view"), 40);
+
+            assert!(
+                lines
+                    .iter()
+                    .any(|line| line.to_string() == "no description"),
+                "{body:?}"
+            );
+        }
     }
 
     #[test]

@@ -165,7 +165,7 @@ fn block_parts<'a>(
     let room = room_beside(lead, pane);
 
     let outside = lead.strip_suffix(&[Lead::Space(CODE_INDENT)]);
-    let has_frame = outside.is_some() && room.cols >= CODE_COLS_MIN;
+    let has_frame = room.has_frames && outside.is_some() && room.cols >= CODE_COLS_MIN;
 
     match content {
         Content::Code(code) => (lead, code_parts(code, room.cols, has_frame, strip_start)),
@@ -555,6 +555,7 @@ pub fn text_rows(blocks: &[Block], cols: usize) -> Vec<Row> {
         wide_cols: cols,
         rows: 40,
         cell_ratio: 0.5,
+        has_frames: true,
     };
 
     all_rows(blocks, room, &mut Album::new(false))
@@ -683,6 +684,7 @@ mod tests {
                 wide_cols: cols,
                 rows: 40,
                 cell_ratio: 0.5,
+                has_frames: true,
             };
 
             all_rows(&blocks, room, &mut album)

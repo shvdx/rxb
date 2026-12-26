@@ -65,6 +65,7 @@ pub struct Room {
     pub wide_cols: usize,
     pub rows: usize,
     pub cell_ratio: f64,
+    pub has_frames: bool,
 }
 
 impl Picture {
@@ -228,6 +229,7 @@ mod tests {
         wide_cols: 200,
         rows: 40,
         cell_ratio: 0.5,
+        has_frames: true,
     };
 
     #[test]
@@ -258,6 +260,7 @@ mod tests {
             wide_cols: 900,
             rows: 900,
             cell_ratio: 0.5,
+            has_frames: true,
         };
         assert_eq!(large.fit((90_000, 90_000), None), (297, 149));
     }
