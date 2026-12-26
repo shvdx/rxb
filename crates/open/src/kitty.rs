@@ -1,4 +1,7 @@
+use std::sync::OnceLock;
+
 use ratatui::{
+    buffer::{Buffer, Cell},
     style::{Color, Style},
     text::{Line, Span},
 };
@@ -134,10 +137,64 @@ impl Shown {
 }
 
 fn positions() -> impl Iterator<Item = char> {
-    POSITIONS
-        .iter()
-        .flat_map(|&(first, last)| first..=last)
-        .filter_map(char::from_u32)
+    position_letters().iter().copied()
+}
+
+fn position_letters() -> &'static [char] {
+    static LETTERS: OnceLock<Vec<char>> = OnceLock::new();
+
+    LETTERS.get_or_init(|| {
+        POSITIONS
+            .iter()
+            .flat_map(|&(first, last)| first..=last)
+            .filter_map(char::from_u32)
+            .collect()
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Spot {
+    picture: Color,
+    row: char,
+    col: usize,
+}
+
+pub fn shorten_placeholders(buffer: &mut Buffer) {
+    let cols = usize::from(buffer.area.width.max(1));
+
+    for line in buffer.content.chunks_mut(cols) {
+        let mut expected = None;
+
+        for cell in line {
+            let spot = spot_in(cell);
+
+            if spot.is_some() && spot == expected {
+                cell.set_char(PLACEHOLDER);
+            }
+
+            expected = spot.map(|spot| Spot {
+                col: spot.col + 1,
+                ..spot
+            });
+        }
+    }
+}
+
+fn spot_in(cell: &Cell) -> Option<Spot> {
+    let mut letters = cell.symbol().chars();
+
+    if letters.next() != Some(PLACEHOLDER) {
+        return None;
+    }
+
+    let row = letters.next()?;
+    let col = position_letters().binary_search(&letters.next()?).ok()?;
+
+    Some(Spot {
+        picture: cell.fg,
+        row,
+        col,
+    })
 }
 
 pub fn send_command(id: u32, png: &[u8]) -> String {
@@ -185,6 +242,8 @@ fn base64(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use ratatui::layout::Rect;
+
     use super::*;
 
     #[test]
@@ -204,6 +263,35 @@ mod tests {
         assert_eq!(lines[0].spans[0].style.fg, Some(Color::Rgb(1, 2, 3)));
         assert_eq!(text::text_cols(&lines[0].to_string()), 2);
         assert_eq!(positions().count(), SIDE_CELLS_MAX);
+    }
+
+    #[test]
+    fn only_the_first_cell_of_a_run_keeps_its_position() {
+        let picture = |id| Shown {
+            id,
+            cols: 4,
+            rows: 1,
+        };
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 10, 2));
+
+        for y in 0..2 {
+            buffer.set_line(1, y, &picture(1).lines()[0], 10);
+            buffer.set_line(5, y, &picture(2).lines()[0], 10);
+        }
+
+        buffer.set_string(2, 1, "x", Style::new());
+        shorten_placeholders(&mut buffer);
+
+        let has_position = |x: u16, y: u16| {
+            let count = buffer[(x, y)].symbol().chars().count();
+            count == 3
+        };
+        let full = |y| -> Vec<u16> { (0..10).filter(|&x| has_position(x, y)).collect() };
+
+        assert_eq!(full(0), [1, 5]);
+        assert_eq!(full(1), [1, 3, 5]);
+        assert_eq!(buffer[(2, 0)].symbol(), PLACEHOLDER.to_string());
+        assert_eq!(buffer[(2, 1)].symbol(), "x");
     }
 
     #[test]

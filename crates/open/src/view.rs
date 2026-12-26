@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     io::{self, Write},
     mem,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use ratatui::{
@@ -26,13 +26,16 @@ use crate::{
     album::{Album, Sent},
     find::Find,
     help::draw_help,
-    kitty::Shown,
+    kitty::{Shown, shorten_placeholders},
     page::Block,
     picture::Room,
     rows::{Place, Row, Strip, rows},
 };
 
 const REFRESH: Duration = Duration::from_secs(1);
+const FRAME: Duration = Duration::from_millis(16);
+const FRAME_EVENTS_MAX: usize = 1000;
+
 const TEXT_COLS_MAX: u16 = 100;
 const CELL_RATIO: f64 = 0.5;
 const HINTS_KEPT: usize = 2;
@@ -45,6 +48,7 @@ const FOUND_HINTS: &[&str] = &["j/k", "n/N match", "esc clear", "? help", "q qui
 const HELP_HINTS: &[&str] = &["j/k", "esc close"];
 const TYPING_HINTS: &[&str] = &["enter keep", "esc cancel"];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum After {
     Nothing,
     Quit,
@@ -101,28 +105,28 @@ fn event_loop(terminal: &mut DefaultTerminal, view: &mut View) -> io::Result<()>
         view.send_pictures(terminal.size()?.into(), &mut io::stdout())?;
         terminal.draw(|frame| view.draw(frame))?;
 
+        let drawn_at = Instant::now();
+
         let Some(event) = events.next(REFRESH)? else {
             events.ask_again()?;
             continue;
         };
+        let mut after = view.on_event(event);
 
-        match &event {
-            Event::Paste(text) => view.paste(text),
-            Event::Resize(..) => view.resized(),
-            _ => {}
+        for _ in 0..FRAME_EVENTS_MAX {
+            if after == After::Quit {
+                break;
+            }
+
+            let wait = FRAME.saturating_sub(drawn_at.elapsed());
+            let Some(event) = events.next(wait)? else {
+                break;
+            };
+            after = view.on_event(event);
         }
 
-        let Event::Key(key) = event else {
-            continue;
-        };
-
-        if key.kind == KeyEventKind::Release {
-            continue;
-        }
-
-        match view.on_key(key) {
-            After::Nothing => {}
-            After::Quit => break,
+        if after == After::Quit {
+            break;
         }
     }
 
@@ -202,6 +206,8 @@ impl<'a> View<'a> {
         if let Some(top) = &mut self.help {
             draw_help(frame, top);
         }
+
+        shorten_placeholders(frame.buffer_mut());
     }
 
     fn lay_out(&mut self, area: Rect) -> Rect {
@@ -297,6 +303,17 @@ impl<'a> View<'a> {
 
     fn last_top(&self) -> usize {
         self.rows.len().saturating_sub(self.height)
+    }
+
+    fn on_event(&mut self, event: Event) -> After {
+        match event {
+            Event::Paste(text) => self.paste(&text),
+            Event::Resize(..) => self.resized(),
+            Event::Key(key) if key.kind != KeyEventKind::Release => return self.on_key(key),
+            _ => {}
+        }
+
+        After::Nothing
     }
 
     fn on_key(&mut self, key: KeyEvent) -> After {
@@ -448,13 +465,14 @@ impl<'a> View<'a> {
             return;
         };
 
+        let before = self.strips.get(&block).copied().unwrap_or(0);
         let first = if is_right {
-            (strip.first + 1).min(strip.first_max)
+            (before + 1).min(strip.first_max)
         } else {
-            strip.first.saturating_sub(1)
+            before.min(strip.first_max).saturating_sub(1)
         };
 
-        if first != strip.first {
+        if first != before {
             self.strips.insert(block, first);
             self.rows_for = None;
         }
