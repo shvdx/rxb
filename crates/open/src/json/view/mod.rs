@@ -333,7 +333,7 @@ impl View {
 
     fn value_to_copy(&self) -> After {
         self.row().map_or(After::Nothing, |row| After::Copy {
-            text: self.tree.text(row.node()).into_owned(),
+            text: safe_to_paste(&self.tree.text(row.node())),
             what: self.tree.path(row.node()),
         })
     }
@@ -629,6 +629,12 @@ impl Screen for View {
     }
 }
 
+fn safe_to_paste(text: &str) -> String {
+    let is_safe = |letter: &char| !letter.is_control() || matches!(letter, '\n' | '\t');
+
+    text.chars().filter(is_safe).collect()
+}
+
 fn end_of(path: &str, cols: usize) -> String {
     if text::text_cols(path) <= cols {
         return path.to_owned();
@@ -880,6 +886,10 @@ mod tests {
 
         press(&mut view, "j");
         assert_eq!(copied(&mut view, 'y'), both("[1,  2]", ".c"));
+
+        let source = r#""a\u001b[201~\r\n\tb\u007f\u009b""#;
+        let mut view = view_of(source, 40, 40);
+        assert_eq!(copied(&mut view, 'y'), both("a[201~\n\tb", "."));
     }
 
     #[test]
