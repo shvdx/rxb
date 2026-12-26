@@ -375,7 +375,14 @@ pub fn sync_pull(opened: &mut Opened) -> Option<Synced> {
     if let Some(view) = opened.view.as_mut() {
         sync_commit(view);
         sync_checklist(&mut view.checks);
-        acted = sync_acting(&mut view.acting, &mut view.detail.threads);
+
+        let PrDetail {
+            threads,
+            hidden_threads,
+            ..
+        } = &mut view.detail;
+
+        acted = sync_acting(&mut view.acting, threads, hidden_threads);
 
         if acted.is_some() {
             place_notes(view);
@@ -485,6 +492,7 @@ fn land_pull(opened: &mut Opened, loaded: io::Result<Loaded>) -> Option<Synced> 
     let Loaded {
         detail,
         diff,
+        commits_error,
         threads_error,
     } = match loaded {
         Ok(loaded) => loaded,
@@ -507,9 +515,11 @@ fn land_pull(opened: &mut Opened, loaded: io::Result<Loaded>) -> Option<Synced> 
     opened.view = Some(view);
     opened.error = None;
 
-    let reason = gh_failure(&threads_error?);
+    let (what, err) = threads_error
+        .map(|err| ("comments not loaded", err))
+        .or(commits_error.map(|err| ("only the first commits loaded", err)))?;
 
-    Some(Synced::Notice(format!("comments not loaded: {reason}")))
+    Some(Synced::Notice(format!("{what}: {}", gh_failure(&err))))
 }
 
 fn pull_view(detail: PrDetail, diff: io::Result<String>) -> PullView {
@@ -756,7 +766,10 @@ fn summary_line(view: &PullView) -> Line<'static> {
     let detail = &view.detail;
     let muted = palette::muted();
     let files = file_count(view);
-    let commits = detail.commits.len();
+    let commits = match (detail.commits.len(), detail.hidden_commits) {
+        (count, 0) => count.to_string(),
+        (count, hidden) => format!("{count} of {}", count + hidden),
+    };
     let checks: Vec<Checks> = detail.runs.iter().map(|run| run.checks).collect();
 
     let mut spans = vec![Span::raw(" ")];
@@ -1090,6 +1103,11 @@ fn overview_page(view: &PullView, width: usize) -> (Vec<Line<'static>>, Vec<Page
     }
 
     lines.push(Line::from(Span::styled(detail.url.clone(), muted)));
+
+    if let Some(hidden) = hidden_label(detail) {
+        lines.push(Line::styled(hidden, Style::new().fg(Color::Yellow)));
+    }
+
     lines.push(Line::raw(""));
 
     let top = (0..lines.len(), OverviewItem::Top);
@@ -1138,6 +1156,21 @@ fn overview_page(view: &PullView, width: usize) -> (Vec<Line<'static>>, Vec<Page
     assert!(items.iter().all(|(range, _)| range.end <= lines.len()));
 
     (lines, items)
+}
+
+fn hidden_label(detail: &PrDetail) -> Option<String> {
+    let comments = detail.threads.iter().map(|thread| thread.hidden_comments);
+    let parts: Vec<String> = [
+        (detail.hidden_commits, "commit"),
+        (detail.hidden_threads, "review thread"),
+        (comments.sum(), "thread comment"),
+    ]
+    .into_iter()
+    .filter(|&(count, _)| count > 0)
+    .map(|(count, noun)| plural(count, noun))
+    .collect();
+
+    (!parts.is_empty()).then(|| format!("too many to load, see GitHub: {}", parts.join(", ")))
 }
 
 fn markdown(text: &str, indent: usize, width: usize) -> Vec<Line<'static>> {
@@ -1870,8 +1903,11 @@ mod tests {
             labels: Vec::new(),
 
             commits: Vec::new(),
+            hidden_commits: 0,
+
             notes: Vec::new(),
             threads: Vec::new(),
+            hidden_threads: 0,
             runs: Vec::new(),
         }
     }
@@ -1902,6 +1938,7 @@ mod tests {
         Ok(Loaded {
             detail,
             diff: Ok(patch),
+            commits_error: None,
             threads_error: None,
         })
     }
@@ -1923,6 +1960,7 @@ mod tests {
                 ..detail(12)
             },
             diff: Err(failed("HTTP 406: too long")),
+            commits_error: None,
             threads_error: Some(failed("no such field")),
         };
 
@@ -2497,6 +2535,31 @@ mod tests {
         for source in ["**", "`", "##", "[x]", "|--", "hidden"] {
             assert!(!text.contains(source), "{source} in {text}");
         }
+    }
+
+    #[test]
+    fn what_is_not_loaded_is_counted() {
+        let mut detail = reviewed();
+
+        assert_eq!(hidden_label(&detail), None);
+
+        detail.hidden_commits = 312;
+        detail.hidden_threads = 1;
+        detail.threads[0].hidden_comments = 7;
+
+        let commits = detail.commits.len();
+        let opened = landed(detail, "");
+        let view = opened.view.as_ref().expect("view");
+        let summary = summary_line(view).to_string();
+        let label = "too many to load, see GitHub: 312 commits, 1 review thread, 7 thread comments";
+
+        assert!(summary.contains(&format!("{commits} of {} commits", commits + 312)));
+        assert!(
+            overview_page(view, 100)
+                .0
+                .iter()
+                .any(|line| line.to_string() == label)
+        );
     }
 
     #[test]

@@ -174,9 +174,9 @@ fn prompt_seek(
             }
         }
         Target::Log => {
-            let hit = |k: usize| commit_hit(&history.commits[k], query);
+            let hit = |k: usize| commit_hit(&history.log.commits[k], query);
 
-            if let Some(k) = seek_list(history.commits.len(), history.at, true, hit) {
+            if let Some(k) = seek_list(history.log.commits.len(), history.at, true, hit) {
                 history.at = k;
             }
         }
@@ -304,8 +304,8 @@ pub fn search_count(
                 name_hit(&history.tree[shown[k]], query)
             })
         }
-        Target::Log => tally(history.commits.len(), history.at, |k| {
-            commit_hit(&history.commits[k], query)
+        Target::Log => tally(history.log.commits.len(), history.at, |k| {
+            commit_hit(&history.log.commits[k], query)
         }),
         Target::Pulls => unreachable!("pulls count in prs.rs"),
     }

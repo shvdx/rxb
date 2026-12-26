@@ -2,7 +2,7 @@ use super::*;
 
 use std::{ops::Range, sync::mpsc::Receiver};
 
-use crate::gh::{self, Posted, Thread, ThreadAct};
+use crate::gh::{self, Posted, Thread, ThreadAct, Threads};
 
 const THREAD_COLS_MAX: u16 = 84;
 const THREAD_MARK_COLS: usize = 2;
@@ -19,7 +19,7 @@ pub struct Acting {
     failed: &'static str,
 
     body: String,
-    receiver: Receiver<Posted<Vec<Thread>>>,
+    receiver: Receiver<Posted<Threads>>,
 }
 
 impl ThreadPick {
@@ -67,7 +67,11 @@ pub fn acting(number: u32, thread: &Thread, act: ThreadAct) -> Acting {
     }
 }
 
-pub fn sync_acting(acting: &mut Option<Acting>, threads: &mut Vec<Thread>) -> Option<Synced> {
+pub fn sync_acting(
+    acting: &mut Option<Acting>,
+    threads: &mut Vec<Thread>,
+    hidden: &mut usize,
+) -> Option<Synced> {
     let acted = gh::answer(&acting.as_ref()?.receiver)?;
     let Acting {
         done, failed, body, ..
@@ -75,7 +79,7 @@ pub fn sync_acting(acting: &mut Option<Acting>, threads: &mut Vec<Thread>) -> Op
 
     Some(match acted {
         Ok(Ok(fresh)) => {
-            *threads = fresh;
+            (*threads, *hidden) = (fresh.list, fresh.hidden);
             Synced::Notice(done.to_owned())
         }
         Ok(Err(err)) => Synced::Notice(stale(done, &err)),
@@ -384,12 +388,17 @@ mod tests {
             receiver,
         });
 
-        assert_eq!(sync_acting(&mut acting, &mut threads), None);
+        assert_eq!(sync_acting(&mut acting, &mut threads, &mut 0), None);
 
-        sender.send(Ok(Ok(Vec::new()))).expect("send");
+        let fresh = Threads {
+            list: Vec::new(),
+            hidden: 0,
+        };
+
+        sender.send(Ok(Ok(fresh))).expect("send");
 
         assert_eq!(
-            sync_acting(&mut acting, &mut threads),
+            sync_acting(&mut acting, &mut threads, &mut 0),
             Some(Synced::Notice("thread resolved".to_owned()))
         );
         assert!(threads.is_empty());
@@ -410,7 +419,7 @@ mod tests {
             .expect("send");
 
         assert_eq!(
-            sync_acting(&mut acting, &mut threads),
+            sync_acting(&mut acting, &mut threads, &mut 0),
             Some(Synced::Failed {
                 title: "reply not sent".to_owned(),
                 text: "GraphQL: no".to_owned(),

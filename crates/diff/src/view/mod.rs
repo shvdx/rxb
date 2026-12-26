@@ -3,6 +3,7 @@ mod commits;
 mod copy;
 mod diff_tab;
 mod keys;
+mod log;
 mod popups;
 mod prs;
 mod pull;
@@ -24,6 +25,7 @@ use std::{
     ops::{Range, RangeInclusive},
     panic,
     process::ExitStatus,
+    thread,
     time::{Duration, Instant},
 };
 
@@ -58,8 +60,8 @@ use unicode_width::UnicodeWidthStr;
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
 
 use crate::{
-    self as diff, Branch, Commit, Detail, Job, Stage, comments::Comment, palette, signals,
-    tree::Entry,
+    self as diff, Branch, Commit, Detail, Job, LogPage, Stage, Work, comments::Comment, palette,
+    signals, tree::Entry,
 };
 
 use branches::*;
@@ -67,6 +69,7 @@ use commits::*;
 use copy::*;
 use diff_tab::*;
 use keys::*;
+use log::*;
 use popups::*;
 use prs::*;
 use pull::*;
@@ -509,13 +512,7 @@ struct State {
 }
 
 impl State {
-    fn new(
-        tab: Tab,
-        patch: Patch,
-        commits: Vec<Commit>,
-        branches: Vec<Branch>,
-        job: Option<Job>,
-    ) -> State {
+    fn new(tab: Tab, patch: Patch, log: LogPage, branches: Vec<Branch>, job: Option<Job>) -> State {
         let (commands, notice) = match diff::load_commands() {
             Ok(commands) => (commands, None),
             Err(err) => (Vec::new(), Some(format!("command history not read: {err}"))),
@@ -528,7 +525,7 @@ impl State {
             opened: None,
             tab,
 
-            history: History::new(commits, &branches),
+            history: History::new(Log::new(log), &branches),
             branches,
             pulls: Pulls::new(),
 
@@ -577,8 +574,8 @@ pub struct Opening {
 
 pub fn run(
     tab: Tab,
-    work: Vec<(Stage, Vec<diff::Line>)>,
-    commits: Vec<Commit>,
+    work: Work,
+    log: LogPage,
     branches: Vec<Branch>,
     job: Option<Job>,
     opening: Opening,
@@ -592,8 +589,8 @@ pub fn run(
     release_mouse_on_panic();
 
     let mut terminal = ratatui::init();
-    let patch = Patch::work(work);
-    let result = event_loop(&mut terminal, tab, patch, commits, branches, job, opening);
+    let patch = Patch::of_work(work, diff::NEW_FILES_PAGE);
+    let result = event_loop(&mut terminal, tab, patch, log, branches, job, opening);
     let released = mouse(false);
 
     ratatui::restore();
@@ -614,12 +611,12 @@ fn event_loop(
     terminal: &mut DefaultTerminal,
     tab: Tab,
     patch: Patch,
-    commits: Vec<Commit>,
+    log: LogPage,
     branches: Vec<Branch>,
     job: Option<Job>,
     opening: Opening,
 ) -> io::Result<()> {
-    let mut state = State::new(tab, patch, commits, branches, job);
+    let mut state = State::new(tab, patch, log, branches, job);
     let mut stamp = None;
 
     execute!(io::stdout(), Clear(ClearType::All))?;
@@ -632,7 +629,7 @@ fn event_loop(
     }
 
     if !state.prs_only {
-        stamp = diff::stamp().ok();
+        stamp = diff::stamp(state.work.patch.new_files_max).ok();
         state.history.head = diff::head_branch();
         state.history.sync = diff::ahead_behind();
         load_comments(&mut state);
@@ -646,6 +643,7 @@ fn event_loop(
     while !signals::is_asked_to_end() {
         finish_job(&mut state)?;
         land_synced(&mut state)?;
+        land_log(&mut state);
 
         let layout = layout(&mut state, terminal.size()?);
 
@@ -733,6 +731,12 @@ fn land_synced(state: &mut State) -> io::Result<()> {
     }
 }
 
+fn land_log(state: &mut State) {
+    if let Err(err) = state.history.land_rest() {
+        state.notice = Some(format!("older commits not read: {}", failure(&err)));
+    }
+}
+
 fn tell(state: &mut State, synced: Synced) -> io::Result<()> {
     match synced {
         Synced::Notice(note) => state.notice = Some(note),
@@ -767,7 +771,10 @@ fn tick_of(state: &State) -> Duration {
 }
 
 fn is_waiting(state: &State) -> bool {
-    state.job.is_some() || state.pulls.is_loading()
+    let log = &state.history.log;
+    let wants_log = state.tab == Tab::Commits && log.wants_rest();
+
+    state.job.is_some() || state.pulls.is_loading() || wants_log || log.is_loading()
 }
 
 fn on_idle(
@@ -778,6 +785,12 @@ fn on_idle(
 ) -> io::Result<()> {
     if !is_waiting(state) {
         state.events.ask_again()?;
+    }
+
+    if state.tab == Tab::Commits && state.history.log.wants_rest() {
+        let rev = state.history.rev(&state.branches);
+
+        state.history.load_rest(rev);
     }
 
     if !state.prs_only
@@ -1056,14 +1069,14 @@ fn status_bar(state: &State, layout: &Layout) -> Line<'static> {
 fn log_status(history: &History, notice: Option<&str>) -> Line<'static> {
     let note = notice.map_or(String::new(), |notice| format!(" · {notice}"));
 
-    if history.commits.is_empty() {
+    if history.log.commits.is_empty() {
         return Line::from(format!(" no commits yet{note} "));
     }
 
     Line::from(format!(
         " commit {}/{}{note} ",
         history.at + 1,
-        history.commits.len()
+        history.log.count()
     ))
 }
 
@@ -1296,14 +1309,9 @@ fn reload_all(state: &mut State) -> io::Result<()> {
         }
     }
 
-    let at = history.at;
-    let rev = history.branch.map_or_else(
-        || "HEAD".to_owned(),
-        |branch| branches[branch].refname.clone(),
-    );
+    let rev = history.rev(branches);
 
-    history.commits = diff::log(&rev)?;
-    history.at = at.min(history.commits.len().saturating_sub(1));
+    history.refresh(diff::log(&rev, diff::LOG_FIRST)?);
     history.head = diff::head_branch();
     history.sync = diff::ahead_behind();
 
@@ -1317,7 +1325,7 @@ fn row_id(entry: &Entry, branches: &[Branch]) -> (usize, String, Option<String>)
 }
 
 fn reload_if_changed(state: &mut State, stamp: &mut Option<u64>) {
-    let now = diff::stamp().ok();
+    let now = diff::stamp(state.work.patch.new_files_max).ok();
 
     if now.is_none() || now == *stamp {
         return;

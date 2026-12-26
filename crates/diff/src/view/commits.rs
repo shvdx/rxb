@@ -16,7 +16,7 @@ const LANE_COLORS: [Color; 6] = [
 
 const TRAILER_WORDS: [&str; 4] = ["Closes", "Fixes", "Refs", "Resolves"];
 
-type Cell = (&'static str, &'static str, usize);
+pub type Cell = (&'static str, &'static str, usize);
 
 #[derive(Debug, Clone, Copy)]
 struct LogCols {
@@ -26,7 +26,7 @@ struct LogCols {
 }
 
 pub struct History {
-    pub commits: Vec<Commit>,
+    pub log: Log,
     pub at: usize,
     pub top: usize,
 
@@ -45,13 +45,13 @@ pub struct History {
 }
 
 impl History {
-    pub fn new(commits: Vec<Commit>, branches: &[Branch]) -> History {
+    pub fn new(log: Log, branches: &[Branch]) -> History {
         let head = branches
             .iter()
             .find(|branch| branch.is_head)
             .map(|branch| branch.refname.as_str());
         let mut history = History {
-            commits,
+            log,
             at: 0,
             top: 0,
 
@@ -133,7 +133,7 @@ pub fn draw_log(
     spots.extend(draw_commits(
         frame,
         log,
-        &history.commits,
+        &history.log,
         history.top,
         history.at,
         find,
@@ -143,16 +143,21 @@ pub fn draw_log(
 fn draw_commits(
     frame: &mut Frame,
     area: Rect,
-    commits: &[Commit],
+    log: &Log,
     top: usize,
     at: usize,
     find: &str,
 ) -> Vec<(Rect, Spot)> {
-    let graph = graph_rows(commits);
+    let Log { commits, graph, .. } = log;
+    let near = log.width_rows(top..top + area.height as usize);
     let cols = LogCols {
-        graph: graph.iter().map(Vec::len).max().unwrap_or(0),
-        age: commits.iter().map(|c| c.age.len()).max().unwrap_or(0),
-        author: commits
+        graph: graph[near.clone()].iter().map(Vec::len).max().unwrap_or(0),
+        age: commits[near.clone()]
+            .iter()
+            .map(|c| c.age.len())
+            .max()
+            .unwrap_or(0),
+        author: commits[near]
             .iter()
             .map(|c| c.author.len())
             .max()
@@ -227,7 +232,7 @@ fn commit_line(
     (Line::from(spans), refs)
 }
 
-fn graph_rows(commits: &[Commit]) -> Vec<Vec<Cell>> {
+pub fn graph_rows(commits: &[Commit]) -> Vec<Vec<Cell>> {
     let mut lanes: Vec<Option<&str>> = Vec::new();
     let mut out = Vec::with_capacity(commits.len());
 
@@ -380,7 +385,7 @@ pub fn log_key(state: &mut State, code: KeyCode) {
 
     match history_key(&mut state.history, code, &state.branches, &mut state.find) {
         Ok(Act::Open) => {
-            if let Some(commit) = state.history.commits.get(state.history.at) {
+            if let Some(commit) = state.history.log.commits.get(state.history.at) {
                 match open_commit(commit) {
                     Ok(screen) => state.opened = Some(screen),
                     Err(err) => state.notice = Some(failure(&err)),
@@ -417,10 +422,10 @@ pub fn history_key(
         Pane::Commits => match code {
             KeyCode::Enter => return Ok(Act::Open),
             KeyCode::Char('n') | KeyCode::Char('N') => {
-                let hit = |k: usize| commit_hit(&history.commits[k], find);
+                let hit = |k: usize| commit_hit(&history.log.commits[k], find);
                 let forward = code == KeyCode::Char('n');
 
-                if let Some(k) = step(history.commits.len(), history.at, forward, hit) {
+                if let Some(k) = step(history.log.commits.len(), history.at, forward, hit) {
                     history.at = k;
                 }
             }
@@ -428,7 +433,7 @@ pub fn history_key(
             KeyCode::Esc | KeyCode::Char('h') if history.show_branches => {
                 history.focus = Pane::Branches
             }
-            _ => history.at = commit_key(history.at, code, history.commits.len()),
+            _ => history.at = commit_key(history.at, code, history.log.commits.len()),
         },
         Pane::Branches => {
             if let Some(branch) = branch_key(history, code, branches, find)? {
@@ -465,7 +470,7 @@ pub fn follow_branch(history: &mut History, branches: &[Branch]) -> io::Result<(
 }
 
 pub fn show_branch(history: &mut History, branches: &[Branch], branch: usize) -> io::Result<()> {
-    history.commits = diff::log(&branches[branch].refname)?;
+    history.log = Log::new(diff::log(&branches[branch].refname, diff::LOG_FIRST)?);
     history.branch = Some(branch);
     history.at = 0;
     history.top = 0;
@@ -571,7 +576,7 @@ fn tags(refs: &str) -> String {
 }
 
 pub fn scroll_log(history: &mut History, height: usize, down: bool) {
-    let top_max = history.commits.len().saturating_sub(height);
+    let top_max = history.log.commits.len().saturating_sub(height);
 
     history.top = if down {
         (history.top + WHEEL_ROWS).min(top_max)

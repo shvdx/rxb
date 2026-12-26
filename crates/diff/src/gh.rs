@@ -59,14 +59,39 @@ const PR_DETAIL_FIELDS: &str = "number,title,author,state,isDraft,headRefName,up
     statusCheckRollup,body,baseRefName,headRefOid,url,additions,deletions,reviewDecision,labels,\
     commits,reviews,comments,changedFiles";
 
-const THREADS_QUERY: &str = "query($owner: String!, $repo: String!, $number: Int!) {
+const PR_PAGE: usize = 100;
+const PR_PAGES_MAX: usize = 10;
+
+const COMMITS_QUERY: &str = "query($owner: String!, $repo: String!, $number: Int!,
+    $after: String) {
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
-      reviewThreads(first: 100) {
+      commits(first: 100, after: $after) {
+        totalCount
+        pageInfo { hasNextPage endCursor }
+        nodes {
+          commit {
+            oid messageHeadline messageBody committedDate
+            authors(first: 1) { nodes { name user { login } } }
+          }
+        }
+      }
+    }
+  }
+}";
+
+const THREADS_QUERY: &str = "query($owner: String!, $repo: String!, $number: Int!,
+    $after: String) {
+  repository(owner: $owner, name: $repo) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100, after: $after) {
+        totalCount
+        pageInfo { hasNextPage endCursor }
         nodes {
           path line startLine originalLine originalStartLine diffSide startDiffSide isOutdated
           id isResolved viewerCanReply viewerCanResolve viewerCanUnresolve
           comments(first: 100) {
+            totalCount
             nodes { author { login } body state createdAt diffHunk pullRequestReview { id } }
           }
         }
@@ -127,7 +152,18 @@ pub struct PrPage {
 pub struct Loaded {
     pub detail: PrDetail,
     pub diff: io::Result<String>,
+    pub commits_error: Option<io::Error>,
     pub threads_error: Option<io::Error>,
+}
+
+pub struct Threads {
+    pub list: Vec<Thread>,
+    pub hidden: usize,
+}
+
+struct Paged {
+    nodes: Vec<Value>,
+    hidden: usize,
 }
 
 #[derive(Debug)]
@@ -146,9 +182,19 @@ pub struct PrDetail {
     pub labels: Vec<String>,
 
     pub commits: Vec<PrCommit>,
+    pub hidden_commits: usize,
+
     pub notes: Vec<Note>,
     pub threads: Vec<Thread>,
+    pub hidden_threads: usize,
     pub runs: Vec<Run>,
+}
+
+impl PrDetail {
+    pub fn set_threads(&mut self, threads: Threads) {
+        self.threads = threads.list;
+        self.hidden_threads = threads.hidden;
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -224,6 +270,7 @@ pub struct Thread {
 
     pub hunk: String,
     pub comments: Vec<ThreadComment>,
+    pub hidden_comments: usize,
 }
 
 #[derive(Debug)]
@@ -256,6 +303,7 @@ impl Thread {
                 body: body.to_owned(),
                 review: "PRR_1".to_owned(),
             }],
+            hidden_comments: 0,
         }
     }
 }
@@ -709,13 +757,98 @@ fn pr_with_diff(root: &Path, number: u32) -> io::Result<Loaded> {
     });
     let mut detail = parse_pr_detail(&json?, now_seconds())?;
 
-    let threads_error = threads.map(|threads| detail.threads = threads).err();
+    let threads_error = threads.map(|threads| detail.set_threads(threads)).err();
+    let commits_error = add_commits(root, &number, &mut detail).err();
 
     Ok(Loaded {
         detail,
         diff,
+        commits_error,
         threads_error,
     })
+}
+
+fn add_commits(root: &Path, number: &str, detail: &mut PrDetail) -> io::Result<()> {
+    if detail.commits.len() < PR_PAGE {
+        return Ok(());
+    }
+
+    let Paged { nodes, hidden } = pr_nodes(root, number, COMMITS_QUERY, "commits")?;
+
+    detail.commits = paged_commits(&nodes, now_seconds())?;
+    detail.hidden_commits = hidden;
+
+    Ok(())
+}
+
+fn pr_nodes(root: &Path, number: &str, query: &str, field: &str) -> io::Result<Paged> {
+    let number = format!("number={number}");
+    let query = format!("query={query}");
+
+    let mut nodes = Vec::new();
+    let mut total = 0;
+    let mut next: Option<String> = None;
+
+    for _ in 0..PR_PAGES_MAX {
+        let after = next.as_ref().map(|cursor| format!("after={cursor}"));
+        let mut args = vec![
+            "api",
+            "graphql",
+            "-F",
+            "owner={owner}",
+            "-F",
+            "repo={repo}",
+            "-F",
+            &number,
+            "-f",
+            &query,
+        ];
+
+        if let Some(after) = &after {
+            args.extend(["-f", after]);
+        }
+
+        let page;
+
+        (page, total, next) = parse_nodes(&gh(root, &args)?, field)?;
+        nodes.extend(page);
+
+        if next.is_none() {
+            break;
+        }
+    }
+
+    Ok(Paged {
+        hidden: total.saturating_sub(nodes.len()),
+        nodes,
+    })
+}
+
+fn parse_nodes(json: &str, field: &str) -> io::Result<(Vec<Value>, usize, Option<String>)> {
+    let value: Value = serde_json::from_str(json).map_err(io::Error::other)?;
+    let page = value
+        .pointer(&format!("/data/repository/pullRequest/{field}"))
+        .ok_or_else(|| missing(field))?;
+
+    let nodes = page
+        .get("nodes")
+        .and_then(Value::as_array)
+        .ok_or_else(|| missing(field))?;
+    let has_next = page.pointer("/pageInfo/hasNextPage") == Some(&Value::Bool(true));
+    let next = page
+        .pointer("/pageInfo/endCursor")
+        .and_then(Value::as_str)
+        .filter(|_| has_next)
+        .map(str::to_owned);
+
+    Ok((nodes.clone(), total_of(page, nodes.len()), next))
+}
+
+fn total_of(page: &Value, count: usize) -> usize {
+    page.get("totalCount")
+        .and_then(Value::as_u64)
+        .and_then(|total| usize::try_from(total).ok())
+        .unwrap_or(count)
 }
 
 fn joined<T>(handle: thread::ScopedJoinHandle<'_, io::Result<T>>) -> io::Result<T> {
@@ -755,8 +888,10 @@ fn parse_pr_detail(json: &str, now: u64) -> io::Result<PrDetail> {
         labels,
 
         commits: commits_of(list(&item, "commits"), now)?,
+        hidden_commits: 0,
         notes: notes_of(&item, now)?,
         threads: Vec::new(),
+        hidden_threads: 0,
         runs: list(&item, "statusCheckRollup")
             .iter()
             .map(run_of)
@@ -843,35 +978,45 @@ fn took(started: Option<u64>, completed: Option<u64>) -> Option<u64> {
 fn commits_of(commits: &[Value], now: u64) -> io::Result<Vec<PrCommit>> {
     commits
         .iter()
-        .map(|commit| {
-            let sha = text(commit, "oid")?;
-            let committed = text(commit, "committedDate")?;
-            let committed = epoch_seconds(committed).ok_or_else(|| missing("committedDate"))?;
-            let author = list(commit, "authors")
-                .first()
-                .and_then(|author| {
-                    let login = text(author, "login").unwrap_or_default();
-                    let name = text(author, "name").unwrap_or_default();
+        .map(|commit| commit_of(commit, ["/authors/0/login", "/authors/0/name"], now))
+        .collect()
+}
 
-                    [login, name].into_iter().find(|text| !text.is_empty())
-                })
-                .unwrap_or_default();
+fn paged_commits(nodes: &[Value], now: u64) -> io::Result<Vec<PrCommit>> {
+    let author = ["/authors/nodes/0/user/login", "/authors/nodes/0/name"];
 
-            Ok(PrCommit {
-                oid: sha.to_owned(),
-                sha: sha.get(..SHA_COLS).unwrap_or(sha).to_owned(),
-                headline: text(commit, "messageHeadline")?.to_owned(),
-                body: text(commit, "messageBody")
-                    .unwrap_or_default()
-                    .trim()
-                    .to_owned(),
+    nodes
+        .iter()
+        .map(|node| {
+            let commit = node.get("commit").ok_or_else(|| missing("commit"))?;
 
-                author: author.to_owned(),
-                date: date_text(committed),
-                age: age_text(now.saturating_sub(committed)),
-            })
+            commit_of(commit, author, now)
         })
         .collect()
+}
+
+fn commit_of(commit: &Value, author: [&str; 2], now: u64) -> io::Result<PrCommit> {
+    let sha = text(commit, "oid")?;
+    let committed = stamp_of(commit, "committedDate")?;
+    let author = author
+        .iter()
+        .filter_map(|place| commit.pointer(place)?.as_str())
+        .find(|text| !text.is_empty())
+        .unwrap_or_default();
+
+    Ok(PrCommit {
+        oid: sha.to_owned(),
+        sha: sha.get(..SHA_COLS).unwrap_or(sha).to_owned(),
+        headline: text(commit, "messageHeadline")?.to_owned(),
+        body: text(commit, "messageBody")
+            .unwrap_or_default()
+            .trim()
+            .to_owned(),
+
+        author: author.to_owned(),
+        date: date_text(committed),
+        age: age_text(now.saturating_sub(committed)),
+    })
 }
 
 fn date_text(seconds: u64) -> String {
@@ -953,36 +1098,15 @@ fn note_of(item: &Value, at: Option<u64>, verdict: Option<Verdict>, now: u64) ->
     })
 }
 
-fn threads_of(root: &Path, number: &str) -> io::Result<Vec<Thread>> {
-    let number = format!("number={number}");
-    let query = format!("query={THREADS_QUERY}");
-    let args = [
-        "api",
-        "graphql",
-        "-F",
-        "owner={owner}",
-        "-F",
-        "repo={repo}",
-        "-F",
-        &number,
-        "-f",
-        &query,
-    ];
+fn threads_of(root: &Path, number: &str) -> io::Result<Threads> {
+    let Paged { nodes, hidden } = pr_nodes(root, number, THREADS_QUERY, "reviewThreads")?;
+    let list = threads_in(&nodes, now_seconds())?;
 
-    parse_threads(&gh(root, &args)?, now_seconds())
+    Ok(Threads { list, hidden })
 }
 
-fn parse_threads(json: &str, now: u64) -> io::Result<Vec<Thread>> {
-    let value: Value = serde_json::from_str(json).map_err(io::Error::other)?;
-    let threads = value
-        .pointer("/data/repository/pullRequest/reviewThreads/nodes")
-        .and_then(Value::as_array)
-        .ok_or_else(|| missing("reviewThreads"))?;
-
-    threads
-        .iter()
-        .map(|thread| thread_of(thread, now))
-        .collect()
+fn threads_in(nodes: &[Value], now: u64) -> io::Result<Vec<Thread>> {
+    nodes.iter().map(|thread| thread_of(thread, now)).collect()
 }
 
 fn thread_of(thread: &Value, now: u64) -> io::Result<Thread> {
@@ -1006,7 +1130,8 @@ fn thread_of(thread: &Value, now: u64) -> io::Result<Thread> {
         .or_else(|| number("originalStartLine"))
         .unwrap_or(line);
 
-    let nodes = list(thread.get("comments").unwrap_or(&Value::Null), "nodes");
+    let page = thread.get("comments").unwrap_or(&Value::Null);
+    let nodes = list(page, "nodes");
     let hunk = nodes
         .first()
         .and_then(|first| text(first, "diffHunk").ok())
@@ -1032,6 +1157,7 @@ fn thread_of(thread: &Value, now: u64) -> io::Result<Thread> {
         can_unresolve: flag("viewerCanUnresolve"),
 
         hunk: hunk.to_owned(),
+        hidden_comments: total_of(page, comments.len()).saturating_sub(comments.len()),
         comments,
     })
 }
@@ -1147,7 +1273,7 @@ pub fn act_on_thread(
     number: u32,
     thread: String,
     act: ThreadAct,
-) -> Receiver<Posted<Vec<Thread>>> {
+) -> Receiver<Posted<Threads>> {
     assert!(number > 0);
     assert!(!thread.is_empty());
 
@@ -1396,6 +1522,33 @@ mod tests {
     }
 
     #[test]
+    fn a_page_of_commits_says_where_the_next_one_starts() {
+        let json = r#"{"data": {"repository": {"pullRequest": {"commits": {
+            "totalCount": 424, "pageInfo": {"hasNextPage": true, "endCursor": "MTAw"},
+            "nodes": [
+                {"commit": {"oid": "08732b17357d", "messageHeadline": "Remove", "messageBody": "",
+                 "committedDate": "2026-12-20T17:20:00Z",
+                 "authors": {"nodes": [{"name": "Al B", "user": {"login": "al"}}]}}},
+                {"commit": {"oid": "a955e6883f52", "messageHeadline": "Add", "messageBody": "b\n",
+                 "committedDate": "2026-12-20T17:21:00Z",
+                 "authors": {"nodes": [{"name": "Bo C", "user": null}]}}}
+            ]}}}}}"#;
+
+        let (nodes, total, next) = parse_nodes(json, "commits").unwrap();
+        let commits = paged_commits(&nodes, NOW).unwrap();
+
+        assert_eq!((total, next.as_deref()), (424, Some("MTAw")));
+        assert_eq!(commits[0].author, "al");
+        assert_eq!(commits[1].author, "Bo C");
+        assert_eq!(commits[1].body, "b");
+
+        let last = json.replace("true", "false");
+
+        assert_eq!(parse_nodes(&last, "commits").unwrap().2, None);
+        assert!(parse_nodes(json, "reviewThreads").is_err());
+    }
+
+    #[test]
     fn review_threads_keep_their_lines_and_reviews() {
         let json = r#"{"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": [
             {"path": "src/a.rs", "line": 368, "startLine": 368, "originalLine": 368,
@@ -1410,12 +1563,16 @@ mod tests {
              ]}},
             {"path": "src/b.rs", "line": null, "startLine": null, "originalLine": 14,
              "originalStartLine": 10, "diffSide": "RIGHT", "startDiffSide": "RIGHT",
-             "isOutdated": true, "id": "PRRT_2", "comments": {"nodes": []}}
+             "isOutdated": true, "id": "PRRT_2", "comments": {"totalCount": 7, "nodes": []}}
         ]}}}}}"#;
 
-        let threads = parse_threads(json, NOW).unwrap();
+        let (nodes, total, next) = parse_nodes(json, "reviewThreads").unwrap();
+        let threads = threads_in(&nodes, NOW).unwrap();
+
+        assert_eq!((total, next), (2, None));
 
         assert_eq!(threads.len(), 2);
+        assert_eq!([0, 1].map(|k| threads[k].hidden_comments), [0, 7]);
         assert_eq!(threads[0].start, (Side::Left, 368));
         assert_eq!(threads[0].end, (Side::Left, 368));
         assert!(!threads[0].is_outdated);
@@ -1449,8 +1606,8 @@ mod tests {
         assert!(threads[1].is_outdated);
         assert!(!threads[1].is_resolved);
         assert_eq!(threads[1].hunk, "");
-        assert!(parse_threads(r#"{"errors": [{"message": "no"}]}"#, NOW).is_err());
-        assert!(parse_threads("not json", NOW).is_err());
+        assert!(parse_nodes(r#"{"errors": [{"message": "no"}]}"#, "reviewThreads").is_err());
+        assert!(parse_nodes("not json", "reviewThreads").is_err());
     }
 
     #[test]

@@ -67,7 +67,8 @@ pub fn files_under(tree: &[Entry], entry: usize) -> Vec<usize> {
 }
 
 pub fn reload_work(work: &mut Screen, comments: &[Comment], keep_file: bool) -> io::Result<()> {
-    let mut patch = Patch::work(diff::work()?);
+    let new_files_max = work.patch.new_files_max;
+    let mut patch = Patch::of_work(diff::work(new_files_max)?, new_files_max);
 
     place_comments(&mut patch, comments);
 
@@ -137,11 +138,59 @@ pub fn list_width(patch: &Patch, branch_cols: usize, width: usize) -> usize {
         .tree
         .iter()
         .map(|entry| entry_label(entry, patch, false, false, "").width())
+        .chain([more_label(patch).width()])
         .max()
         .unwrap_or(0)
         .max(branch_cols);
 
     pane_width(widest, width)
+}
+
+fn more_label(patch: &Patch) -> Line<'static> {
+    let count = patch.hidden.len();
+    let page = count.min(diff::NEW_FILES_PAGE);
+
+    if count == 0 {
+        return Line::default();
+    }
+
+    Line::styled(
+        format!("   … {count} more · enter loads {page}"),
+        palette::muted(),
+    )
+}
+
+pub fn hidden_under(patch: &Patch, entry: usize) -> Vec<&str> {
+    let is_change = (patch.changes_at..patch.staged_at).contains(&entry);
+
+    if !is_change || patch.tree[entry].file.is_some() || patch.more_at() == Some(entry) {
+        return Vec::new();
+    }
+
+    let folder = format!("{}/", folder_path(&patch.tree, entry));
+
+    patch
+        .hidden
+        .iter()
+        .map(String::as_str)
+        .filter(|path| path.starts_with(&folder))
+        .collect()
+}
+
+fn folder_path(tree: &[Entry], entry: usize) -> String {
+    let mut depth = tree[entry].depth;
+    let mut names = vec![tree[entry].name.as_str()];
+
+    for above in tree[..entry].iter().rev() {
+        if above.depth < depth {
+            depth = above.depth;
+            names.push(&above.name);
+        }
+    }
+
+    names.reverse();
+
+    names.join("/")
 }
 
 fn entry_label<'a>(
@@ -424,7 +473,11 @@ fn draw_entries(
         let rect = row_rect(area, y);
         let entry = &patch.tree[k];
         let is_current = entry.file == Some(nav.selected);
-        let label = entry_label(entry, patch, is_current, collapsed[k], find);
+        let label = if patch.more_at() == Some(k) {
+            more_label(patch)
+        } else {
+            entry_label(entry, patch, is_current, collapsed[k], find)
+        };
 
         frame.render_widget(label, rect);
 
@@ -453,6 +506,42 @@ mod tests {
             new: 1,
             line: "x".into(),
         }
+    }
+
+    #[test]
+    fn hidden_new_files_get_a_row_and_belong_to_their_folder() {
+        let sections = vec![
+            (Stage::Staged, vec![file("src/new/s.rs"), add()]),
+            (Stage::Unstaged, vec![file("src/a.rs"), add()]),
+            (Stage::Untracked, vec![file("src/new/b.rs"), add()]),
+        ];
+        let hidden = ["src/new/c.rs", "src/new2/d.rs", "srcs/e.rs"].map(String::from);
+        let patch = Patch::of_work(
+            Work {
+                sections,
+                hidden: hidden.to_vec(),
+            },
+            1,
+        );
+
+        let names: Vec<&str> = patch.tree.iter().map(|e| e.name.as_str()).collect();
+
+        assert_eq!(names, ["src", "a.rs", "new", "b.rs", "", "src/new", "s.rs"]);
+        assert_eq!(patch.more_at(), Some(4));
+        assert_eq!(patch.staged_at, 5);
+        assert_eq!(
+            more_label(&patch).to_string(),
+            "   … 3 more · enter loads 3"
+        );
+
+        assert_eq!(hidden_under(&patch, 0), ["src/new/c.rs", "src/new2/d.rs"]);
+        assert_eq!(hidden_under(&patch, 2), ["src/new/c.rs"]);
+
+        for entry in [1, 3, 4, 5, 6] {
+            assert!(hidden_under(&patch, entry).is_empty(), "{entry}");
+        }
+
+        assert!(files_under(&patch.tree, 4).is_empty());
     }
 
     #[test]
@@ -558,7 +647,7 @@ mod tests {
         let screen = Screen::new(patch);
 
         let branches = diff::parse_branches("*\0refs/heads/main\n \0refs/heads/feat");
-        let history = History::new(Vec::new(), &branches);
+        let history = History::new(Log::new(LogPage::default()), &branches);
         let part = Some((&history, &branches[..], false));
 
         let buffer = rendered(30, 12, |f| {
