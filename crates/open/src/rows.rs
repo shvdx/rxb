@@ -230,7 +230,7 @@ fn content_parts(
         },
         Content::Pictures(pictures) => shelf_parts(pictures, room, album),
         Content::Strip(pictures) => strip_parts(pictures, strip_start, room, album),
-        Content::Rule => vec![rule(cols)],
+        Content::Rule => vec![rule(cols, theme::rule())],
         Content::Source(source) => source_parts(source, cols),
     }
 }
@@ -273,7 +273,9 @@ fn drawn_parts(
 fn heading(level: HeadingLevel, text: &[Span<'static>], cols: usize) -> Vec<Part> {
     let style = match level {
         HeadingLevel::H1 | HeadingLevel::H2 => Style::new().bold().magenta(),
-        _ => Style::new().bold(),
+        HeadingLevel::H3 => Style::new().bold().blue(),
+        HeadingLevel::H4 => Style::new().bold(),
+        HeadingLevel::H5 | HeadingLevel::H6 => theme::muted().bold(),
     };
 
     let text: Vec<Span> = text
@@ -290,8 +292,10 @@ fn heading(level: HeadingLevel, text: &[Span<'static>], cols: usize) -> Vec<Part
 
     let mut parts = wrap(&text, cols);
 
-    if level == HeadingLevel::H1 {
-        parts.push(rule(cols));
+    match level {
+        HeadingLevel::H1 => parts.push(rule(cols, theme::muted())),
+        HeadingLevel::H2 => parts.push(rule(cols, theme::rule())),
+        _ => {}
     }
 
     parts
@@ -326,8 +330,8 @@ fn code_lines(language: &str, lines: &[Vec<Span<'static>>], cols: usize) -> Vec<
     out
 }
 
-fn rule(cols: usize) -> Part {
-    let line = Span::styled("─".repeat(cols), theme::rule());
+fn rule(cols: usize, style: Style) -> Part {
+    let line = Span::styled("─".repeat(cols), style);
 
     Part::new_line(Line::from(line))
 }
