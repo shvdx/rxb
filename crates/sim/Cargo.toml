@@ -6,6 +6,7 @@ publish = false
 
 [dependencies]
 clap.workspace = true
+editor = { path = "../editor" }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 split = { path = "../split" }
 

@@ -69,7 +69,7 @@ pub enum Cmd {
         #[arg(help = NAME_OR_ASK)]
         name: Option<String>,
     },
-    #[command(about = "Open an Android phone's settings in git's editor")]
+    #[command(about = "Open an Android phone's settings in your editor")]
     Edit {
         #[arg(help = NAME_OR_ASK)]
         name: Option<String>,

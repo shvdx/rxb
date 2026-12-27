@@ -1,4 +1,4 @@
-use std::{fs, io, path::Path, process::Command};
+use std::{fs, io};
 
 use crate::{
     android::{
@@ -18,7 +18,7 @@ pub fn edit(device: &Device) -> io::Result<()> {
     let (name, id) = (&device.name, &device.udid);
     let before = avd::read_config(id)?;
 
-    open_editor(&avd::config_path(id)?)?;
+    editor::edit(&avd::config_path(id)?, None)?;
     let after = avd::read_config(id)?;
 
     let has_new_storage = property(&before, STORAGE) != property(&after, STORAGE);
@@ -34,27 +34,6 @@ pub fn edit(device: &Device) -> io::Result<()> {
     avd::forget_used_config(id)?;
 
     print(&format!("{name} is changed, from its next start on\n"))
-}
-
-fn open_editor(path: &Path) -> io::Result<()> {
-    let output = Command::new("git").args(["var", "GIT_EDITOR"]).output();
-    let output = output.map_err(|err| io::Error::other(format!("could not run git: {err}")))?;
-    let editor = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-
-    if editor.is_empty() {
-        return Err(io::Error::other("git knows no editor, set one in $EDITOR"));
-    }
-
-    let status = Command::new("sh")
-        .args(["-c", &format!("{editor} \"$1\""), "sh"])
-        .arg(path)
-        .status()?;
-
-    if status.success() {
-        Ok(())
-    } else {
-        Err(io::Error::other(format!("{editor} failed, {status}")))
-    }
 }
 
 fn change_storage(device: &Device, before: &str, after: &str) -> io::Result<()> {
