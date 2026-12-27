@@ -233,17 +233,25 @@ impl Album {
     }
 
     pub fn forget_diagrams(&mut self) {
-        for (_, kept) in self.diagrams.drain() {
-            let Ok(id) = kept else {
-                continue;
-            };
-
-            self.images.remove(&id);
-
-            if let Some(at) = self.sent.iter().position(|&sent| sent == id) {
-                self.sent.remove(at);
-                self.leaving.push(id);
+        for (_, kept) in mem::take(&mut self.diagrams) {
+            if let Ok(id) = kept {
+                self.forget(id);
             }
+        }
+    }
+
+    pub fn forget_pictures(&mut self) {
+        for (_, id) in mem::take(&mut self.by_source) {
+            self.forget(id);
+        }
+    }
+
+    fn forget(&mut self, id: u32) {
+        self.images.remove(&id);
+
+        if let Some(at) = self.sent.iter().position(|&sent| sent == id) {
+            self.sent.remove(at);
+            self.leaving.push(id);
         }
     }
 
@@ -633,6 +641,24 @@ mod tests {
         let gone = Origin::File(picture("x.png").dark, None);
         album.keep(all[0].id, &gone, None);
         assert!(!album.is_broken(all[0].id));
+    }
+
+    #[test]
+    fn forgotten_pictures_are_freed_and_their_ids_not_used_again() {
+        let (mut album, all) = album(2);
+        load(&mut album, all[0], 1);
+        sent(&mut album, &all, &[]);
+
+        album.forget_pictures();
+        assert!(album.images.is_empty());
+        assert!(album.sent.is_empty());
+
+        let next = album.show(&picture("0.png"), ROOM).expect("a picture");
+        assert!(all.iter().all(|shown| shown.id != next.id));
+
+        let left = sent(&mut album, &[next], &[]);
+        assert!(left.contains(&format!("a=d,d=I,i={}", all[0].id)));
+        assert_eq!(left.matches("a=d").count(), 1);
     }
 
     #[test]
