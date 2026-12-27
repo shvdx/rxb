@@ -55,6 +55,7 @@ pub enum Kind {
     Mermaid,
     #[value(alias = "picture")]
     Image,
+    Pdf,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -92,6 +93,10 @@ impl Input {
 
         if kind == Some(Kind::Image) && !is_svg {
             return Err("a picture can't be edited".to_owned());
+        }
+
+        if kind == Some(Kind::Pdf) {
+            return Err("a PDF can't be edited".to_owned());
         }
 
         match File::options().write(true).open(file) {
@@ -134,6 +139,7 @@ pub fn kind_of(file: &Path) -> io::Result<Kind> {
         "json" | "jsonc" | "jsonl" | "ndjson" => Ok(Kind::Json),
         "md" | "markdown" => Ok(Kind::Markdown),
         "mermaid" | "mmd" => Ok(Kind::Mermaid),
+        "pdf" => Ok(Kind::Pdf),
         "gif" | "jpeg" | "jpg" | "png" | "svg" | "webp" => Ok(Kind::Image),
         _ => Err(io::Error::other(format!(
             "can't show .{} files yet",
@@ -146,6 +152,16 @@ pub fn read(file: &Path) -> io::Result<String> {
     text_of(&up_to(File::open(file)?, TEXT_SIZE_MAX)?)
 }
 
+pub fn read_pdf(file: &Path) -> io::Result<Vec<u8>> {
+    let bytes = up_to(File::open(file)?, decode::FILE_SIZE_MAX)?;
+
+    if bytes.len() as u64 > decode::FILE_SIZE_MAX {
+        return Err(too_large(decode::FILE_SIZE_MAX));
+    }
+
+    Ok(bytes)
+}
+
 fn up_to(source: impl Read, size_max: u64) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     source.take(size_max + 1).read_to_end(&mut bytes)?;
@@ -154,8 +170,8 @@ fn up_to(source: impl Read, size_max: u64) -> io::Result<Vec<u8>> {
 }
 
 pub fn text_of(bytes: &[u8]) -> io::Result<String> {
-    if bytes.starts_with(PDF_START) {
-        return Err(io::Error::other("can't show PDF files yet"));
+    if is_pdf(bytes) {
+        return Err(io::Error::other("this is a PDF, open it with --as pdf"));
     }
 
     if bytes.len() as u64 > TEXT_SIZE_MAX {
@@ -181,7 +197,7 @@ pub fn piped() -> io::Result<Vec<u8>> {
     let mut stdin = io::stdin();
     let mut bytes = up_to(&mut stdin, TEXT_SIZE_MAX)?;
 
-    if is_picture(&bytes) {
+    if is_pdf(&bytes) || is_picture(&bytes) {
         let room = decode::FILE_SIZE_MAX - bytes.len() as u64;
         bytes.extend(up_to(&mut stdin, room)?);
     }
@@ -195,6 +211,10 @@ pub fn piped() -> io::Result<Vec<u8>> {
     }
 
     Ok(bytes)
+}
+
+pub fn is_pdf(bytes: &[u8]) -> bool {
+    bytes.starts_with(PDF_START)
 }
 
 pub fn is_picture(bytes: &[u8]) -> bool {
@@ -269,6 +289,7 @@ mod tests {
     fn guess(source: &str) -> &'static str {
         match guessed(source.to_owned()) {
             Contents::Json(_) => "json",
+            Contents::Pdf(_) => "pdf",
             Contents::Page { is_alone: true, .. } => "diagram",
             Contents::Page { blocks, .. } => {
                 let start = format!("{:?}", blocks.first());
@@ -345,7 +366,8 @@ mod tests {
         assert_eq!(kind("a.mmd"), Ok(Kind::Mermaid));
         assert_eq!(kind("a.svg"), Ok(Kind::Image));
         assert_eq!(kind("a.jsonl"), Ok(Kind::Json));
-        assert_eq!(kind("a.pdf"), Err("can't show .pdf files yet".to_owned()));
+        assert_eq!(kind("a.PDF"), Ok(Kind::Pdf));
+        assert_eq!(kind("a.mp4"), Err("can't show .mp4 files yet".to_owned()));
         assert!(kind("a").is_err_and(|err| err.contains("--as")));
 
         let folder = tempfile::tempdir().expect("a temporary folder");
@@ -373,6 +395,7 @@ mod tests {
         assert!(editable("a.md", false));
         assert!(editable("a.SVG", false));
         assert!(!editable("a.png", false));
+        assert!(!editable("a.pdf", false));
         assert!(!editable("b.json", true));
 
         assert!(Input::default().editable().is_err());
@@ -412,6 +435,6 @@ mod tests {
         assert!(text_of(&large[1..]).is_ok());
 
         let error = text_of(b"%PDF-1.7 ").expect_err("a PDF");
-        assert_eq!(error.to_string(), "can't show PDF files yet");
+        assert_eq!(error.to_string(), "this is a PDF, open it with --as pdf");
     }
 }

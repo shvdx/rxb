@@ -75,7 +75,7 @@ fn opened(bytes: Vec<u8>) -> Result<Pdf, &'static str> {
     let pdf = Pdf::new(bytes).map_err(|err| match err {
         LoadPdfError::Decryption(DecryptionError::PasswordProtected) => "it needs a password",
         LoadPdfError::Decryption(_) => "its encryption is not supported",
-        LoadPdfError::Invalid => "it is damaged",
+        LoadPdfError::Invalid => "it is damaged, or not a PDF",
     })?;
 
     match pdf.pages().len() {
@@ -128,7 +128,7 @@ fn drawn(page: &Page, width: u32) -> Result<Vec<u8>, &'static str> {
     png_of(&picture)
 }
 
-fn pixels_for((width, height): (f32, f32), wish: u32) -> Option<(u16, u16)> {
+pub fn pixels_for((width, height): (f32, f32), wish: u32) -> Option<(u16, u16)> {
     if !is_side(width) || !is_side(height) || wish == 0 {
         return None;
     }
@@ -266,8 +266,8 @@ mod tests {
     #[test]
     fn what_can_not_be_opened_says_why() {
         for (source, reason) in [
-            (&b"%PDF-1.4\nnothing"[..], "it is damaged"),
-            (b"", "it is damaged"),
+            (&b"%PDF-1.4\nnothing"[..], "it is damaged, or not a PDF"),
+            (b"", "it is damaged, or not a PDF"),
         ] {
             assert_eq!(answers(source, &[]), [Err(reason.to_owned())]);
         }

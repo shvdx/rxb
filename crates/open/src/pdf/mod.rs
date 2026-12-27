@@ -5,7 +5,11 @@ use std::{
 };
 
 mod draw;
+mod glide;
+mod layout;
 mod limits;
+mod store;
+pub mod view;
 mod wire;
 
 pub use draw::draw_pdf;
@@ -16,6 +20,7 @@ use limits::Stop;
 use wire::{ANSWER_SIZE_MAX, Ask, WIRE_VERSION, read_answer, write_bytes};
 
 pub const DRAW_COMMAND: &str = "draw-pdf";
+const DAMAGED: &str = "it is damaged";
 const REPLACED: &str = "rxb was replaced while it was open, quit and open the file again";
 
 pub struct Pages {
@@ -30,6 +35,7 @@ struct Artist {
     child: Child,
     asks: Option<ChildStdin>,
     answers: BufReader<ChildStdout>,
+    has_drawn: bool,
 }
 
 impl Pages {
@@ -61,10 +67,13 @@ impl Pages {
         assert!((ask.page as usize) < self.sizes.len());
         assert!(ask.width > 0);
 
-        if let Some(artist) = self.artist.take()
-            && let Ok(drawn) = self.drawn_by(artist, ask)
-        {
-            return drawn;
+        if let Some(artist) = self.artist.take() {
+            let may_be_worn = artist.has_drawn;
+            let drawn = self.drawn_by(artist, ask);
+
+            if drawn.is_ok() || !may_be_worn {
+                return drawn?;
+            }
         }
 
         let (artist, _) = Artist::start(self.start, &self.bytes)?;
@@ -75,7 +84,9 @@ impl Pages {
     fn drawn_by(&mut self, mut artist: Artist, ask: Ask) -> io::Result<io::Result<Vec<u8>>> {
         match artist.answer(ask) {
             Ok(drawn) => {
+                artist.has_drawn = true;
                 self.artist = Some(artist);
+
                 Ok(drawn.map_err(io::Error::other))
             }
             Err(_) => Err(artist.end()),
@@ -105,6 +116,7 @@ impl Artist {
             child,
             asks,
             answers: BufReader::new(answers),
+            has_drawn: false,
         };
 
         match artist.read_sizes(bytes) {
@@ -149,7 +161,7 @@ impl Artist {
 
         let reason = match status.code().and_then(Stop::of) {
             Some(stop) => stop.reason(),
-            None => "it is damaged",
+            None => DAMAGED,
         };
 
         io::Error::other(reason)
@@ -177,7 +189,10 @@ fn own_program() -> io::Result<Command> {
 
 #[cfg(all(test, unix))]
 mod tests {
-    use std::time::{Duration, Instant};
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering},
+        time::{Duration, Instant},
+    };
 
     use super::*;
 
@@ -222,20 +237,38 @@ mod tests {
         assert!(started_at.elapsed() < Duration::from_secs(20));
     }
 
-    #[test]
-    fn a_page_is_tried_again_once() {
-        const START: &str = r"head -c 13 > /dev/null
-            printf '\000\010\000\000\000\000\000\000\000\000\000\200\077\000\000\200\077'";
+    const ONE_PAGE: &str = r"head -c 13 > /dev/null
+        printf '\000\010\000\000\000\000\000\000\000\000\000\200\077\000\000\200\077'";
 
-        let mut pages = Pages::open_with(|| shell(START), b"%PDF-".to_vec()).expect("one page");
+    #[test]
+    fn a_page_that_ends_a_new_artist_is_not_tried_again() {
+        let mut pages = Pages::open_with(|| shell(ONE_PAGE), b"%PDF-".to_vec()).expect("a page");
         assert_eq!(pages.sizes(), [(1.0, 1.0)]);
 
+        pages.start = || panic!("a second start");
         let failed = pages.draw(ASK).expect_err("nothing is drawn");
-        assert_eq!(failed.to_string(), "it is damaged");
-        assert!(pages.artist.is_none());
+        assert_eq!(failed.to_string(), DAMAGED);
 
         pages.start = || shell("head -c 13 > /dev/null; exit 41");
         let slow = pages.draw(ASK).expect_err("nothing is drawn");
         assert_eq!(slow.to_string(), Stop::Slow.reason());
+    }
+
+    #[test]
+    fn a_page_that_ends_an_artist_after_others_is_tried_again() {
+        const DRAWN: &str =
+            r"head -c 8 > /dev/null; printf '\000\002\000\000\000\000\000\000\000ab'";
+        static STARTS: AtomicUsize = AtomicUsize::new(0);
+
+        let start = || {
+            STARTS.fetch_add(1, Ordering::Relaxed);
+            shell(&format!("{ONE_PAGE}; {DRAWN}"))
+        };
+        let mut pages = Pages::open_with(start, b"%PDF-".to_vec()).expect("a page");
+
+        for starts in 1..=3 {
+            assert_eq!(pages.draw(ASK).expect("a page"), b"ab");
+            assert_eq!(STARTS.load(Ordering::Relaxed), starts);
+        }
     }
 }

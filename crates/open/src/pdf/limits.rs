@@ -60,6 +60,7 @@ impl Watch {
     pub fn start() -> Watch {
         let watch = Watch::default();
         let shared = Arc::clone(&watch.shared);
+        let parent = parent();
 
         thread::spawn(move || {
             loop {
@@ -67,6 +68,10 @@ impl Watch {
 
                 if let Some(stop) = stop_for(spent, memory_peak()) {
                     process::exit(stop.code());
+                }
+
+                if self::parent() != parent {
+                    process::exit(0);
                 }
 
                 thread::sleep(LOOK_WAIT);
@@ -118,6 +123,16 @@ fn stop_for(spent: Duration, memory: u64) -> Option<Stop> {
     } else {
         None
     }
+}
+
+#[cfg(unix)]
+fn parent() -> u32 {
+    std::os::unix::process::parent_id()
+}
+
+#[cfg(not(unix))]
+fn parent() -> u32 {
+    0
 }
 
 #[cfg(unix)]

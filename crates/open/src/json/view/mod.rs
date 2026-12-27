@@ -561,7 +561,7 @@ impl Screen for View {
 
         let mut opened = match document.contents {
             Contents::Json(tree) => Opened::Json(Box::new(self.followed(tree))),
-            Contents::Page { .. } => Opened::new(document),
+            _ => Opened::new(document),
         };
 
         opened.arrive(self.is_first, self.area);
