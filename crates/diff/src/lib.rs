@@ -8,6 +8,7 @@ use std::{
     str::FromStr,
     sync::{Arc, OnceLock, mpsc},
     thread,
+    time::Duration,
 };
 
 use theme as palette;
@@ -34,6 +35,8 @@ const LOG_FIRST: u32 = 500;
 const LOG_MAX: u32 = 50_000;
 
 const CONFLICT_CONTEXT: usize = 3;
+
+const OPENER_WAIT_MAX: Duration = Duration::from_millis(500);
 
 const EMPTY_TREE_SHA1: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const EMPTY_TREE_SHA256: &str = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
@@ -811,16 +814,35 @@ fn shell(line: &str) -> io::Result<process::ExitStatus> {
 fn open_url(url: &str) -> io::Result<()> {
     assert!(url.starts_with("https://") || url.starts_with("http://"));
 
-    let mut child = opener()
-        .arg(url)
+    let mut cmd = opener();
+
+    cmd.arg(url);
+
+    start(cmd)
+}
+
+fn start(mut cmd: process::Command) -> io::Result<()> {
+    let mut child = cmd
         .stdin(process::Stdio::null())
         .stdout(process::Stdio::null())
         .stderr(process::Stdio::null())
         .spawn()?;
+    let (sender, receiver) = mpsc::channel();
 
-    thread::spawn(move || child.wait());
+    thread::spawn(move || sender.send(child.wait()));
 
-    Ok(())
+    let Ok(ended) = receiver.recv_timeout(OPENER_WAIT_MAX) else {
+        return Ok(());
+    };
+    let status = ended?;
+
+    if status.success() || cfg!(windows) {
+        return Ok(());
+    }
+
+    let program = cmd.get_program().to_string_lossy();
+
+    Err(io::Error::other(format!("{program} failed, {status}")))
 }
 
 #[cfg(target_os = "macos")]
@@ -1136,6 +1158,26 @@ mod tests {
         ] {
             assert!(text.parse::<PrTarget>().is_err(), "{text}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_only_opened_when_the_opener_works() {
+        let sh = |line: &str| {
+            let mut cmd = process::Command::new("sh");
+
+            cmd.args(["-c", line]);
+
+            start(cmd)
+        };
+
+        assert!(sh("exit 0").is_ok());
+        assert!(sh("sleep 2; exit 3").is_ok());
+        assert_eq!(
+            sh("exit 3").unwrap_err().to_string(),
+            "sh failed, exit status: 3"
+        );
+        assert!(start(process::Command::new("rxb-no-such-opener")).is_err());
     }
 
     #[test]
