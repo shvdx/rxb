@@ -10,10 +10,6 @@ pub mod memory;
 pub mod pane;
 pub mod program;
 pub mod prompt;
-#[cfg(target_os = "macos")]
-pub mod screen;
-#[cfg(not(target_os = "macos"))]
-#[path = "no_screen.rs"]
 pub mod screen;
 pub mod setup;
 pub mod shape;

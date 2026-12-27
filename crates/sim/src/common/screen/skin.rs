@@ -2,48 +2,34 @@ use std::io;
 
 use crate::common::{
     button::Usage,
-    screen::canvas::{Artwork, Canvas, Color},
+    screen::{
+        canvas::Canvas,
+        picture::Picture,
+        shell::{plain_corner, plain_shell, rounded_hole},
+    },
     shape::Rect,
     turn::Turn,
 };
 
-const BUTTON_LIGHT: f64 = 0.25;
 const BUTTON_REACH: f64 = 8.0;
-
 const PLAIN_BORDER: f64 = 0.04;
-const PLAIN_RIM: f64 = 0.2;
-const PLAIN_CORNER: f64 = 0.055;
-const GLASS_EDGE: f64 = 1.0;
-const RIM_COLOR: Color = (72, 72, 76);
 
 pub struct Button {
     pub usage: Usage,
-    pub artwork: Artwork,
+    pub picture: Picture,
     pub place: Rect,
 
-    pub pressed_artwork: Artwork,
+    pub pressed_picture: Picture,
     pub pressed_place: Rect,
 
     pub is_on_top: bool,
     pub is_pressed_under: bool,
 }
 
-pub enum Shell {
-    Tiles(Vec<Artwork>),
-    Whole(Artwork),
-    Plain,
-}
-
-pub enum Hole {
-    Square,
-    Masked(Artwork),
-    Rounded { corner: f64, cover: Option<Artwork> },
-}
-
 pub struct Skin {
-    pub shell: Shell,
+    pub shell: Picture,
     pub buttons: Vec<Button>,
-    pub hole: Hole,
+    pub hole: Option<Picture>,
 
     pub body: Rect,
     pub screen: Rect,
@@ -78,12 +64,13 @@ impl Skin {
         let size = (width + 2.0 * border, height + 2.0 * border);
 
         Skin {
-            shell: Shell::Plain,
+            shell: plain_shell(size, border),
             buttons: Vec::new(),
-            hole: Hole::Rounded {
-                corner: width.min(height) * PLAIN_CORNER,
-                cover: None,
-            },
+            hole: Some(rounded_hole(
+                (width, height),
+                plain_corner((width, height)),
+                None,
+            )),
 
             body: Rect {
                 x: 0.0,
@@ -134,16 +121,16 @@ impl Skin {
 
     pub fn draw(&self, canvas: &mut Canvas, position: Position, blur: f64, pressed: Option<Usage>) {
         for button in self.buttons.iter().filter(|button| !button.is_on_top) {
-            let (artwork, place) = match pressed == Some(button.usage) {
-                true => (&button.pressed_artwork, button.pressed_place),
-                false => (&button.artwork, button.place),
+            let (picture, place) = match pressed == Some(button.usage) {
+                true => (&button.pressed_picture, button.pressed_place),
+                false => (&button.picture, button.place),
             };
 
-            canvas.lit_artwork(artwork, position.place(place), BUTTON_LIGHT);
+            canvas.picture(picture, position.place(place));
         }
 
         canvas.shadowed(blur / 3.0, blur, 0.4, |canvas| {
-            self.draw_body(canvas, position);
+            canvas.picture(&self.shell, position.place(self.body));
         });
 
         for button in self.buttons.iter().filter(|button| button.is_on_top) {
@@ -151,91 +138,13 @@ impl Skin {
             let place = position.place(button.place);
 
             if is_pressed {
-                canvas.artwork(&button.pressed_artwork, place);
+                canvas.picture(&button.pressed_picture, place);
             }
 
             if !is_pressed || button.is_pressed_under {
-                canvas.artwork(&button.artwork, place);
+                canvas.picture(&button.picture, place);
             }
         }
-    }
-
-    fn draw_body(&self, canvas: &mut Canvas, position: Position) {
-        match &self.shell {
-            Shell::Tiles(tiles) => self.draw_tiles(tiles, canvas, position),
-            Shell::Whole(artwork) => {
-                self.draw_glass(canvas, position);
-                canvas.artwork(artwork, position.place(self.body));
-            }
-            Shell::Plain => self.draw_plain(canvas, position),
-        }
-    }
-
-    fn draw_glass(&self, canvas: &mut Canvas, position: Position) {
-        let Hole::Rounded { corner, .. } = self.hole else {
-            return;
-        };
-
-        let glass = position.place(self.screen).grown(GLASS_EDGE);
-        let corner = corner * position.scale + GLASS_EDGE;
-
-        canvas.rounded(glass, corner, (0, 0, 0), 1.0);
-    }
-
-    fn draw_plain(&self, canvas: &mut Canvas, position: Position) {
-        let body = position.place(self.body);
-        let screen = position.place(self.screen);
-
-        let border = screen.x - body.x;
-        let rim = border * PLAIN_RIM;
-        let corner = body.width.min(body.height) * PLAIN_CORNER + border;
-        let inside = Rect {
-            x: body.x + rim,
-            y: body.y + rim,
-            width: body.width - 2.0 * rim,
-            height: body.height - 2.0 * rim,
-        };
-
-        canvas.rounded(body, corner, RIM_COLOR, 1.0);
-        canvas.rounded(inside, corner - rim, (0, 0, 0), 1.0);
-    }
-
-    fn draw_tiles(&self, tiles: &[Artwork], canvas: &mut Canvas, position: Position) {
-        let corner = tiles[0].size();
-        let corner = (
-            corner.0.min(self.body.width / 2.0),
-            corner.1.min(self.body.height / 2.0),
-        );
-
-        let widths = [corner.0, self.body.width - 2.0 * corner.0, corner.0];
-        let heights = [corner.1, self.body.height - 2.0 * corner.1, corner.1];
-        let mut tiles = tiles.iter();
-        let mut y = self.body.y;
-
-        for (row, height) in heights.into_iter().enumerate() {
-            let mut x = self.body.x;
-
-            for (column, width) in widths.into_iter().enumerate() {
-                let place = position.place(Rect {
-                    x,
-                    y,
-                    width,
-                    height,
-                });
-
-                if (row, column) == (1, 1) {
-                    canvas.fill(place, (0, 0, 0));
-                } else if let Some(tile) = tiles.next() {
-                    canvas.artwork(tile, place);
-                }
-
-                x += width;
-            }
-
-            y += height;
-        }
-
-        assert!(tiles.next().is_none());
     }
 
     pub fn corners(
@@ -243,9 +152,9 @@ impl Skin {
         (width, height): (usize, usize),
         turn: Turn,
     ) -> io::Result<Option<Vec<u8>>> {
-        if matches!(self.hole, Hole::Square) {
+        let Some(hole) = &self.hole else {
             return Ok(None);
-        }
+        };
 
         let mut canvas = Canvas::new(width, height)?;
         let (width, height) = turn.size((width as f64, height as f64));
@@ -255,19 +164,8 @@ impl Skin {
             width,
             height,
         };
-        let scale = width / self.screen.width;
 
-        canvas.turned(turn, |canvas| match &self.hole {
-            Hole::Square => {}
-            Hole::Masked(mask) => canvas.artwork(mask, whole),
-            Hole::Rounded { corner, cover } => {
-                canvas.rounded(whole, corner * scale, (0, 0, 0), 1.0);
-
-                if let Some(cover) = cover {
-                    canvas.cut_out(cover, whole);
-                }
-            }
-        });
+        canvas.turned(turn, |canvas| canvas.picture(hole, whole));
 
         Ok(Some(canvas.alpha()))
     }

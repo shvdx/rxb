@@ -16,7 +16,8 @@ use crate::{
             input::{Action, Event, Input},
             labels::Status,
             pane::Pane,
-            phone::{self, Phone},
+            phone::Phone,
+            screenshot::saved_note,
             toolbar::Tool,
         },
         typist::Typist,
@@ -55,7 +56,7 @@ struct Hand {
 }
 
 impl Hand {
-    fn new(device: &Device, phone: &Phone) -> Hand {
+    fn new(device: &Device, phone: &dyn Phone) -> Hand {
         Hand {
             finger: Finger::default(),
 
@@ -64,12 +65,12 @@ impl Hand {
             buttons: Vec::new(),
 
             keys: phone.keys(),
-            typist: Typist::new(phone.clipboard(device)),
-            errands: Errands::new(device),
+            typist: Typist::new(phone.clipboard()),
+            errands: Errands::new(device, platforms::run_errand),
         }
     }
 
-    fn point(&mut self, event: Event, phone: &mut Phone, pane: &mut Pane) -> io::Result<()> {
+    fn point(&mut self, event: Event, phone: &mut dyn Phone, pane: &mut Pane) -> io::Result<()> {
         let now = Instant::now();
         let Some(point) = pane.point_of(event) else {
             return Ok(());
@@ -140,7 +141,7 @@ impl Hand {
         self.typist.strokes(self.keys.lift());
     }
 
-    fn act(&mut self, phone: &mut Phone, pane: &mut Pane) -> bool {
+    fn act(&mut self, phone: &mut dyn Phone, pane: &mut Pane) -> bool {
         let now = Instant::now();
         let touches = self.finger.touches(now);
         let buttons = mem::take(&mut self.buttons);
@@ -165,7 +166,7 @@ impl Hand {
         has_input
     }
 
-    fn finish(&mut self, phone: &mut Phone, pane: &mut Pane) -> io::Result<()> {
+    fn finish(&mut self, phone: &mut dyn Phone, pane: &mut Pane) -> io::Result<()> {
         self.let_go(pane);
 
         if self.act(phone, pane) {
@@ -177,7 +178,7 @@ impl Hand {
 
     fn show_errands(&mut self, now: Instant, pane: &mut Pane) {
         match self.errands.finished(now) {
-            Some(Ok(Done::Saved)) => pane.show_done("Screenshot saved to Desktop"),
+            Some(Ok(Done::Saved(path))) => pane.show_done(&saved_note(&path)),
             Some(Ok(Done::Turned(turn))) => pane.show_turn(turn),
             Some(Ok(Done::Switched)) | None => {}
             Some(Err(err)) => pane.show_error(err.to_string()),
@@ -188,7 +189,8 @@ impl Hand {
 }
 
 pub fn run(device: &Device) -> io::Result<()> {
-    let mut pane = Pane::open(device, phone::skin(device)?)?;
+    let tools = platforms::tools(device.platform)?;
+    let mut pane = Pane::open(device, platforms::skin(device)?, tools)?;
 
     let shown = show(device, &mut pane);
     let closed = pane.close();
@@ -203,7 +205,7 @@ fn show(device: &Device, pane: &mut Pane) -> io::Result<()> {
 
     let (end, finished) = match pane.status() {
         Status::ShuttingDown => (End::ShutDown, Ok(())),
-        _ => show_live(&device, &mut Phone::connect(&device)?, pane)?,
+        _ => show_live(&device, &mut *platforms::connect(&device)?, pane)?,
     };
 
     let shut_down = match end {
@@ -288,7 +290,7 @@ fn has_left(pane: &mut Pane) -> io::Result<bool> {
 
 fn show_live(
     device: &Device,
-    phone: &mut Phone,
+    phone: &mut dyn Phone,
     pane: &mut Pane,
 ) -> io::Result<(End, io::Result<()>)> {
     let opened_at = Instant::now();
@@ -354,7 +356,7 @@ fn show_live(
     }
 }
 
-fn take_inputs(hand: &mut Hand, phone: &mut Phone, pane: &mut Pane) -> io::Result<Option<End>> {
+fn take_inputs(hand: &mut Hand, phone: &mut dyn Phone, pane: &mut Pane) -> io::Result<Option<End>> {
     for input in pane.inputs()? {
         match input {
             Input::Leave => return Ok(Some(End::Left)),

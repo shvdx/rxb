@@ -6,7 +6,15 @@ use std::{
 };
 
 use crate::{
-    common::{turn::Turn, typist::Clipboard},
+    common::{
+        device::Device,
+        screen::{
+            errands::{Done, Errand},
+            screenshot,
+        },
+        turn::Turn,
+        typist::Clipboard,
+    },
     ios::simctl::{output_of, simctl, simctl_command, start_error, xcrun_error},
 };
 
@@ -70,11 +78,33 @@ fn is_us_keyboard(entry: &str) -> bool {
     }
 }
 
-pub fn save_screenshot(udid: &str, path: &Path) -> io::Result<()> {
+pub fn run_errand(errand: Errand, device: &Device) -> io::Result<Done> {
+    let udid = &device.udid;
+
+    match errand {
+        Errand::Screenshot => {
+            let path = screenshot::free_path("Simulator", &device.name)?;
+            save_screenshot(udid, &path)?;
+
+            return Ok(Done::Saved(path));
+        }
+        Errand::Appearance => {
+            switch_appearance(udid)?;
+
+            return Ok(Done::Switched);
+        }
+        Errand::Rotation => rotate_right(udid)?,
+        Errand::Direction => {}
+    }
+
+    turn(udid).map(Done::Turned)
+}
+
+fn save_screenshot(udid: &str, path: &Path) -> io::Result<()> {
     simctl(&["io", udid, "screenshot", &path.to_string_lossy()]).map(drop)
 }
 
-pub fn switch_appearance(udid: &str) -> io::Result<()> {
+fn switch_appearance(udid: &str) -> io::Result<()> {
     let appearance = simctl(&["ui", udid, "appearance"])?;
 
     let next = match appearance.trim_ascii() {
@@ -89,7 +119,7 @@ pub fn switch_appearance(udid: &str) -> io::Result<()> {
     simctl(&["ui", udid, "appearance", next]).map(drop)
 }
 
-pub fn turn(udid: &str) -> io::Result<Turn> {
+fn turn(udid: &str) -> io::Result<Turn> {
     let output = simctl(&["spawn", udid, "notifyutil", "-g", ORIENTATION])?;
 
     parse_turn(&String::from_utf8_lossy(&output))
@@ -107,7 +137,7 @@ fn parse_turn(text: &str) -> io::Result<Turn> {
     }
 }
 
-pub fn rotate_right(udid: &str) -> io::Result<()> {
+fn rotate_right(udid: &str) -> io::Result<()> {
     let mut command = Command::new("xcrun");
     command
         .args(["devicectl", "device", "orientation", "rotate", "right"])

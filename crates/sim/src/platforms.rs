@@ -15,6 +15,12 @@ use crate::{
         act::Act,
         create::{System, Wish},
         device::{Device, Platform, Say, State},
+        screen::{
+            errands::{Done, Errand},
+            phone::Phone,
+            skin::Skin,
+            toolbar::Item,
+        },
     },
 };
 
@@ -136,5 +142,33 @@ pub fn act(device: &Device, act: Act) -> io::Result<()> {
     match device.platform {
         Platform::Ios => ios::act(device, act),
         Platform::Android => Err(android::live::act_hint(device)),
+    }
+}
+
+pub fn skin(device: &Device) -> io::Result<Skin> {
+    match device.platform {
+        Platform::Ios => ios::skin(device),
+        Platform::Android => android::skin::skin(&android::live::look(device)?),
+    }
+}
+
+pub fn tools(platform: Platform) -> io::Result<Vec<Item>> {
+    match platform {
+        Platform::Ios => ios::tools(),
+        Platform::Android => android::icons::tools(),
+    }
+}
+
+pub fn connect(device: &Device) -> io::Result<Box<dyn Phone>> {
+    match device.platform {
+        Platform::Ios => ios::connect(device),
+        Platform::Android => Ok(Box::new(android::phone::AndroidPhone::connect(device)?)),
+    }
+}
+
+pub fn run_errand(errand: Errand, device: &Device) -> io::Result<Done> {
+    match device.platform {
+        Platform::Ios => ios::run_errand(errand, device),
+        Platform::Android => android::live::run_errand(errand, device),
     }
 }

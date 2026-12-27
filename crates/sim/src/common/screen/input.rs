@@ -1,11 +1,13 @@
 use std::{
-    fs::{File, OpenOptions},
+    fs::File,
     io::{self, Read},
     mem,
-    os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
 };
 
-use crate::common::keys::{self, Key, KeyPhase, tapped};
+use crate::common::{
+    keys::{self, Key, KeyPhase, tapped},
+    screen::system::{forget_input, open_terminal},
+};
 
 const READS_MAX: usize = 16;
 const SEQUENCE_MAX: usize = 256;
@@ -75,13 +77,8 @@ struct Parser {
 
 impl Reader {
     pub fn open() -> io::Result<Reader> {
-        let tty = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-            .open("/dev/tty")?;
-
         Ok(Reader {
-            tty,
+            tty: open_terminal()?,
             parser: Parser::default(),
         })
     }
@@ -103,7 +100,7 @@ impl Reader {
     }
 
     pub fn discard(&self) {
-        unsafe { libc::tcflush(self.tty.as_raw_fd(), libc::TCIFLUSH) };
+        forget_input(&self.tty);
     }
 
     pub fn cell(&self) -> Option<(f64, f64)> {

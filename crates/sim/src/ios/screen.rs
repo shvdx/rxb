@@ -22,7 +22,7 @@ use objc2_foundation::{NSSize, NSString, NSUUID};
 
 use crate::{
     common::{
-        screen::picture::{ImageBuffer, check, rotate, to_rgb, vImageScale_ARGB8888},
+        screen::scale_mac::{ImageBuffer, check, to_rgb, vImageScale_ARGB8888},
         shape::Point,
         turn::Turn,
     },
@@ -33,6 +33,7 @@ use crate::{
             Object, caught, description, developer_folder, items, load, missing, new_queue,
             reason_of, responds, text_of, value_of,
         },
+        picture::rotate,
     },
 };
 
@@ -41,6 +42,7 @@ const CORE_SIMULATOR: &CStr =
 const DISPLAY_PORT: &str = "com.apple.framebuffer.display";
 const BGRA: u32 = u32::from_be_bytes(*b"BGRA");
 const READ_ONLY: u32 = 1;
+const HOME_EDGE: f64 = 0.035;
 
 #[link(name = "IOSurface", kind = "framework")]
 unsafe extern "C" {
@@ -224,9 +226,11 @@ impl Screen {
             return Ok(None);
         };
 
-        Ok(self
-            .picture_turn()?
-            .home_edge(at, (width as f64, height as f64)))
+        Ok(home_edge(
+            self.picture_turn()?,
+            at,
+            (width as f64, height as f64),
+        ))
     }
 
     pub fn picture_turn(&self) -> io::Result<Turn> {
@@ -261,6 +265,21 @@ impl Screen {
 
         Ok(&self.colors)
     }
+}
+
+fn home_edge(turn: Turn, at: Point, (width, height): (f64, f64)) -> Option<Turn> {
+    assert!(width > 0.0);
+    assert!(height > 0.0);
+
+    let (distance, length) = match turn {
+        Turn::Upright => (1.0 - at.y, height),
+        Turn::Left => (at.x, width),
+        Turn::Down => (at.y, height),
+        Turn::Right => (1.0 - at.x, width),
+    };
+    let reach = HOME_EDGE * width.max(height);
+
+    (distance * length <= reach).then_some(turn)
 }
 
 pub fn model(udid: &str) -> io::Result<Model> {
@@ -449,4 +468,23 @@ fn scale(
 
 fn callback(run: impl Fn() + 'static) -> Callback {
     RcBlock::with_encoding::<_, _, _, NoArguments>(run)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_home_edge_is_as_deep_on_every_side() {
+        let size = (1000.0, 2000.0);
+        let edge = |turn: Turn, x, y| home_edge(turn, Point { x, y }, size);
+
+        assert_eq!(edge(Turn::Upright, 0.5, 0.97), Some(Turn::Upright));
+        assert_eq!(edge(Turn::Upright, 0.5, 0.96), None);
+        assert_eq!(edge(Turn::Left, 0.06, 0.5), Some(Turn::Left));
+        assert_eq!(edge(Turn::Left, 0.08, 0.5), None);
+        assert_eq!(edge(Turn::Down, 0.5, 0.03), Some(Turn::Down));
+        assert_eq!(edge(Turn::Right, 0.94, 0.5), Some(Turn::Right));
+        assert_eq!(edge(Turn::Right, 0.5, 0.99), None);
+    }
 }

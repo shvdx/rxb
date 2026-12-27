@@ -1,7 +1,5 @@
 use crate::common::shape::{Point, Rect};
 
-const HOME_EDGE: f64 = 0.035;
-
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Turn {
     #[default]
@@ -77,21 +75,6 @@ impl Turn {
             turn => turn,
         }
     }
-
-    pub fn home_edge(self, at: Point, (width, height): (f64, f64)) -> Option<Turn> {
-        assert!(width > 0.0);
-        assert!(height > 0.0);
-
-        let (distance, length) = match self {
-            Turn::Upright => (1.0 - at.y, height),
-            Turn::Left => (at.x, width),
-            Turn::Down => (at.y, height),
-            Turn::Right => (1.0 - at.x, width),
-        };
-        let reach = HOME_EDGE * width.max(height);
-
-        (distance * length <= reach).then_some(self)
-    }
 }
 
 #[cfg(test)]
@@ -158,19 +141,5 @@ mod tests {
                 (end.x - start.x, end.y - start.y)
             );
         }
-    }
-
-    #[test]
-    fn the_home_edge_is_as_deep_on_every_side() {
-        let size = (1000.0, 2000.0);
-        let edge = |turn: Turn, x, y| turn.home_edge(Point { x, y }, size);
-
-        assert_eq!(edge(Turn::Upright, 0.5, 0.97), Some(Turn::Upright));
-        assert_eq!(edge(Turn::Upright, 0.5, 0.96), None);
-        assert_eq!(edge(Turn::Left, 0.06, 0.5), Some(Turn::Left));
-        assert_eq!(edge(Turn::Left, 0.08, 0.5), None);
-        assert_eq!(edge(Turn::Down, 0.5, 0.03), Some(Turn::Down));
-        assert_eq!(edge(Turn::Right, 0.94, 0.5), Some(Turn::Right));
-        assert_eq!(edge(Turn::Right, 0.5, 0.99), None);
     }
 }

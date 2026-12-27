@@ -1,6 +1,16 @@
 use std::io;
 
-use crate::common::{act::Act, create::System, device::Device};
+use crate::common::{
+    act::Act,
+    create::System,
+    device::Device,
+    screen::{
+        errands::{Done, Errand},
+        phone::Phone,
+        skin::Skin,
+        toolbar::Item,
+    },
+};
 
 pub const NO_DEVICES: &str = "there is no simulator yet, create one with: \
     rxb sim create android";
@@ -44,5 +54,21 @@ pub fn delete(_: &Device) -> io::Result<()> {
 }
 
 pub fn act(_: &Device, _: Act) -> io::Result<()> {
+    needs_mac()
+}
+
+pub fn skin(_: &Device) -> io::Result<Skin> {
+    needs_mac()
+}
+
+pub fn tools() -> io::Result<Vec<Item>> {
+    needs_mac()
+}
+
+pub fn connect(_: &Device) -> io::Result<Box<dyn Phone>> {
+    needs_mac()
+}
+
+pub fn run_errand(_: Errand, _: &Device) -> io::Result<Done> {
     needs_mac()
 }

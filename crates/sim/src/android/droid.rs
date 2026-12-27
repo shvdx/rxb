@@ -146,17 +146,14 @@ impl Droid {
         lock(&self.picture).turn
     }
 
-    pub fn show(
-        &mut self,
-        draw: impl FnOnce(&[u8], (usize, usize)) -> io::Result<()>,
-    ) -> io::Result<()> {
+    pub fn show(&mut self, draw: impl FnOnce(&[u8], (usize, usize))) -> io::Result<()> {
         let picture = lock(&self.picture);
 
         if picture.colors.is_empty() {
             return Err(io::Error::other("the emulator has no screen yet"));
         }
 
-        draw(&picture.colors, picture.size)?;
+        draw(&picture.colors, picture.size);
         self.copied = picture.count;
 
         Ok(())

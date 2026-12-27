@@ -15,20 +15,20 @@ use ratatui::{
 
 use crate::common::{
     button::Usage,
-    device::{Device, Platform},
+    device::Device,
     prompt::print,
     screen::{
         canvas::{Canvas, Color},
         errands::Errand,
         grid::Grid,
-        hangup,
         input::{ASK_CELL, Event, Input, KEYS_OFF, KEYS_ON, MOUSE_OFF, MOUSE_ON, Reader},
-        kitty::{CLEAR_IMAGES, Format, SharedImage},
+        kitty::{CLEAR_IMAGES, Format, SentImage},
         labels::{self, FOOTER_ROWS, Status},
         phone::Phone,
         reduced::Reduced,
         skin::{Position, Skin},
-        toolbar::{Tool, Toolbar},
+        system,
+        toolbar::{Item, Tool, Toolbar},
     },
     shape::{Point, Rect},
     turn::Turn,
@@ -49,6 +49,7 @@ const NO_THEME: Color = (128, 128, 128);
 const MOVING_ROWS: f64 = 0.25;
 const MOVING: Duration = Duration::from_millis(150);
 
+const CHECK_ID: u32 = 4;
 const BODY_ID: u32 = 1;
 const BODY_LEVEL: u32 = i32::MAX as u32;
 const SCREEN_IDS: [u32; 2] = [2, 3];
@@ -81,10 +82,10 @@ struct Note {
 }
 
 pub struct Pane {
-    platform: Platform,
     title: String,
     system: String,
     skin: Skin,
+    tools: Vec<Item>,
     reader: Reader,
 
     grid: Grid,
@@ -105,12 +106,12 @@ pub struct Pane {
     last_reduced: Vec<u8>,
     next_reduced: Vec<u8>,
 
-    sent: Vec<SharedImage>,
+    sent: Vec<SentImage>,
     sent_count: u32,
 }
 
 impl Pane {
-    pub fn open(device: &Device, skin: Skin) -> io::Result<Pane> {
+    pub fn open(device: &Device, skin: Skin, tools: Vec<Item>) -> io::Result<Pane> {
         if !io::stdout().is_terminal() {
             return Err(io::Error::other("the screen needs a terminal"));
         }
@@ -122,10 +123,10 @@ impl Pane {
         theme::load();
 
         let mut pane = Pane {
-            platform: device.platform,
             title: device.name.clone(),
             system: device.runtime.clone(),
             skin,
+            tools,
             reader,
 
             grid,
@@ -163,11 +164,11 @@ impl Pane {
     }
 
     fn check_images(&mut self) -> io::Result<()> {
-        let image = self.share(&[0; 4])?;
+        let image = self.send(CHECK_ID, &[0; 4])?;
         print(&image.check_command())?;
 
         while !image.is_read() {
-            if image.sent_at.elapsed() >= CHECK_WAIT_MAX {
+            if image.is_older_than(CHECK_WAIT_MAX) {
                 image.remove();
 
                 return Err(io::Error::other(
@@ -205,14 +206,14 @@ impl Pane {
         print(theme::ASK_COLORS)
     }
 
-    fn share(&mut self, pixels: &[u8]) -> io::Result<SharedImage> {
+    fn send(&mut self, id: u32, pixels: &[u8]) -> io::Result<SentImage> {
         self.sent_count += 1;
 
-        SharedImage::new(self.sent_count, pixels)
+        SentImage::new(id, self.sent_count, pixels)
     }
 
     pub fn inputs(&mut self) -> io::Result<Vec<Input>> {
-        if hangup::is_asked_to_end() {
+        if system::is_asked_to_end() {
             return Ok(vec![Input::Leave]);
         }
 
@@ -238,7 +239,7 @@ impl Pane {
             .layout
             .as_ref()
             .is_some_and(|layout| layout.cell != cell || layout.window != grid.size(cell));
-        let is_late = self.sent.iter().any(SharedImage::is_late);
+        let is_late = self.sent.iter().any(SentImage::is_late);
 
         if is_resized || is_late {
             self.remove_sent();
@@ -256,7 +257,9 @@ impl Pane {
             return None;
         }
 
-        layout.toolbar.as_ref()?.tool_at(event.x, event.y)
+        let index = layout.toolbar?.index_at(event.x, event.y)?;
+
+        Some(self.tools[index].tool)
     }
 
     pub fn button_at(&self, event: Event) -> Option<Usage> {
@@ -406,7 +409,7 @@ impl Pane {
         self.is_soft
     }
 
-    pub fn draw(&mut self, phone: Option<&mut Phone>, is_still: bool) -> io::Result<bool> {
+    pub fn draw(&mut self, phone: Option<&mut dyn Phone>, is_still: bool) -> io::Result<bool> {
         assert!(self.sent.is_empty());
 
         let phone = phone.filter(|phone| phone.size().is_some());
@@ -464,12 +467,12 @@ impl Pane {
         {
             let color = rgb(theme::tints().text);
 
-            toolbar.draw(&mut canvas, color, |tool| self.is_lit(tool))?;
+            toolbar.draw(&mut canvas, &self.tools, color, |tool| self.is_lit(tool));
         }
 
-        let image = self.share(&canvas.into_pixels()?)?;
+        let image = self.send(BODY_ID, &canvas.into_pixels())?;
         let texts = self.texts_command(&layout);
-        let body = layout.command(&image, layout.whole(), Format::Rgba, BODY_ID, BODY_LEVEL);
+        let body = layout.command(&image, layout.whole(), Format::Rgba, BODY_LEVEL);
 
         self.sent.push(image);
         self.layout = Some(layout);
@@ -517,7 +520,7 @@ impl Pane {
             height: footer,
         };
 
-        let toolbar = Toolbar::fit(self.platform, place, cell.1)?;
+        let toolbar = Toolbar::fit(self.tools.len(), place, cell.1)?;
         let left = left_column(toolbar, cell);
 
         Some(match labels::hints(self.grid.cells().0, Some(left)) {
@@ -562,7 +565,7 @@ impl Pane {
         }
     }
 
-    fn screen_command(&mut self, phone: &mut Phone, is_still: bool) -> io::Result<String> {
+    fn screen_command(&mut self, phone: &mut dyn Phone, is_still: bool) -> io::Result<String> {
         let Some(layout) = self.layout.take() else {
             return Ok(String::new());
         };
@@ -591,14 +594,14 @@ impl Pane {
 
         self.sent_count += 1;
 
-        let image = SharedImage::new(self.sent_count, colors)?;
         let [id, old_id] = match self.sent_count % 2 {
             0 => SCREEN_IDS,
             _ => [SCREEN_IDS[1], SCREEN_IDS[0]],
         };
+        let image = SentImage::new(id, self.sent_count, colors)?;
         let show = match soft {
-            Some(reduced) => reduced_command(&reduced, &image, id, self.sent_count),
-            None => layout.command(&image, place, Format::Rgb, id, self.sent_count),
+            Some(reduced) => reduced_command(&reduced, &image, self.sent_count),
+            None => layout.command(&image, place, Format::Rgb, self.sent_count),
         };
 
         self.sent.push(image);
@@ -607,7 +610,12 @@ impl Pane {
         Ok(format!("{show}\x1b_Ga=d,d=I,i={old_id},q=2\x1b\\"))
     }
 
-    fn is_moving(&mut self, phone: &mut Phone, reduced: &Reduced, turn: Turn) -> io::Result<bool> {
+    fn is_moving(
+        &mut self,
+        phone: &mut dyn Phone,
+        reduced: &Reduced,
+        turn: Turn,
+    ) -> io::Result<bool> {
         let colors = phone.copy_scaled(reduced.screen_size(), turn)?;
         let row_bytes = reduced.size().0 * 3;
 
@@ -645,7 +653,7 @@ fn enter() -> io::Result<()> {
         previous(info);
     }));
 
-    hangup::watch();
+    system::watch_hangup();
     enable_raw_mode()?;
     execute!(io::stdout(), EnterAlternateScreen, Hide)
 }
@@ -673,17 +681,11 @@ fn moved_rows(before: &[u8], after: &[u8], row_bytes: usize) -> f64 {
     moved.count() as f64 / count as f64
 }
 
-fn reduced_command(reduced: &Reduced, image: &SharedImage, id: u32, level: u32) -> String {
+fn reduced_command(reduced: &Reduced, image: &SentImage, level: u32) -> String {
     let (columns, rows) = reduced.cells();
     let place = format!("c={columns},r={rows},z={level},C=1");
 
-    image.command(
-        reduced.first_cell(),
-        Format::Rgb,
-        reduced.size(),
-        id,
-        &place,
-    )
+    image.command(reduced.first_cell(), Format::Rgb, reduced.size(), &place)
 }
 
 fn rgb(color: ThemeColor) -> Color {
@@ -713,14 +715,7 @@ impl Layout {
         }
     }
 
-    fn command(
-        &self,
-        image: &SharedImage,
-        place: Rect,
-        format: Format,
-        id: u32,
-        level: u32,
-    ) -> String {
+    fn command(&self, image: &SentImage, place: Rect, format: Format, level: u32) -> String {
         let column = (place.x / self.cell.0).floor();
         let row = (place.y / self.cell.1).floor();
         let left = (place.x - column * self.cell.0).round();
@@ -730,7 +725,7 @@ impl Layout {
         let size = (place.width as usize, place.height as usize);
         let place = format!("X={left},Y={top},z={level},C=1");
 
-        image.command(first_cell, format, size, id, &place)
+        image.command(first_cell, format, size, &place)
     }
 }
 
@@ -755,16 +750,14 @@ mod tests {
             reduced: None,
             is_live: true,
         };
-        let image = SharedImage {
-            name: c"/rxb".to_owned(),
-            size: 80_011,
-            sent_at: Instant::now(),
-        };
+        let image = SentImage::new(2, 1, &[0; 4]).unwrap();
+        let command = layout.command(&image, layout.screen, Format::Rgb, 7);
+        image.remove();
 
-        assert_eq!(
-            layout.command(&image, layout.screen, Format::Rgb, 2, 7),
-            "\x1b[3;3H\x1b_Ga=T,f=24,t=s,o=z,s=100,v=200,S=80011,i=2,p=1,X=5,Y=0,z=7,C=1,q=2;\
-             L3J4Yg==\x1b\\"
+        assert!(
+            command.starts_with(
+                "\x1b[3;3H\x1b_Ga=T,f=24,o=z,s=100,v=200,i=2,p=1,X=5,Y=0,z=7,C=1,t=s,S="
+            )
         );
     }
 

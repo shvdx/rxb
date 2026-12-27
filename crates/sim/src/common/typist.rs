@@ -60,6 +60,10 @@ impl Typist {
         }
     }
 
+    #[cfg_attr(
+        not(target_os = "macos"),
+        allow(dead_code, reason = "only rxb sim type and press wait for it")
+    )]
     pub fn is_done(&self) -> bool {
         self.items.is_empty() && self.copying.is_none() && self.resume_at.is_none()
     }

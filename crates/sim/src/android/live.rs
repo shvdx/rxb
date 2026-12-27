@@ -16,6 +16,10 @@ use crate::{
     common::{
         device::{Device, Platform, State},
         program::bytes_within,
+        screen::{
+            errands::{Done, Errand},
+            screenshot,
+        },
     },
 };
 
@@ -136,7 +140,25 @@ pub fn shell(serial: &str) -> io::Result<Command> {
     Ok(adb_command(&sdk()?, serial, &["shell", "-T"]))
 }
 
-pub fn save_screenshot(serial: &str, path: &Path) -> io::Result<()> {
+pub fn run_errand(errand: Errand, device: &Device) -> io::Result<Done> {
+    let serial = &device.udid;
+
+    match errand {
+        Errand::Screenshot => {
+            let path = screenshot::free_path("Emulator", &device.name)?;
+            save_screenshot(serial, &path)?;
+
+            return Ok(Done::Saved(path));
+        }
+        Errand::Rotation => rotate_right(serial)?,
+        Errand::Appearance => switch_appearance(serial)?,
+        Errand::Direction => {}
+    }
+
+    Ok(Done::Switched)
+}
+
+fn save_screenshot(serial: &str, path: &Path) -> io::Result<()> {
     let mut command = adb_command(&sdk()?, serial, &["exec-out", "screencap", "-p"]);
     let picture = bytes_within(&mut command, ANSWER_WAIT_MAX)?;
 
@@ -147,7 +169,7 @@ pub fn save_screenshot(serial: &str, path: &Path) -> io::Result<()> {
     }
 }
 
-pub fn switch_appearance(serial: &str) -> io::Result<()> {
+fn switch_appearance(serial: &str) -> io::Result<()> {
     let sdk = sdk()?;
     let mode = adb(&sdk, serial, &["shell", "cmd", "uimode", "night"])?;
 
@@ -160,7 +182,7 @@ pub fn switch_appearance(serial: &str) -> io::Result<()> {
     adb(&sdk, serial, &["shell", "cmd", "uimode", "night", next]).map(drop)
 }
 
-pub fn rotate_right(serial: &str) -> io::Result<()> {
+fn rotate_right(serial: &str) -> io::Result<()> {
     let answer = adb(&sdk()?, serial, &["emu", "rotate"])?;
 
     match answer.trim() {
