@@ -145,8 +145,7 @@ JSON work in any terminal.
 ## sim
 
 iOS simulators and Android emulators in a terminal pane, live, with mouse and keyboard. It needs a
-Mac, and a terminal on it that shows kitty graphics, like Rex or [Ghostty](https://ghostty.org). iOS
-also needs Xcode.
+terminal that shows kitty graphics, like Rex or [Ghostty](https://ghostty.org). iOS requires a Mac.
 
 <p>
   <img width="40%" alt="An iPhone 17 simulator in a terminal pane, with its toolbar under the phone, dark theme" src="assets/sim-ios-dark.png">
