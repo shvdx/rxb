@@ -193,6 +193,10 @@ pub fn checkout_side(root: &Path, paths: &[&str], ours: bool) -> io::Result<Stri
     })
 }
 
+pub fn blob(root: &Path, id: &str) -> io::Result<Vec<u8>> {
+    fed(root, "", |cmd| cmd.args(["cat-file", "blob", id]))
+}
+
 pub fn blob_sizes(root: &Path, ids: &[&str]) -> io::Result<Vec<Option<u64>>> {
     let mut sizes = Vec::with_capacity(ids.len());
 
@@ -414,7 +418,7 @@ mod tests {
     }
 
     #[test]
-    fn stored_files_have_a_size() {
+    fn stored_files_are_read_byte_by_byte() {
         let dir = tempfile::tempdir().expect("temp dir");
         let root = dir.path();
         let bytes = b"\x89PNG\r\n\0\xff\n\n";
@@ -435,6 +439,9 @@ mod tests {
         assert_eq!(sizes[..2], [Some(bytes.len() as u64), None]);
         assert_eq!(sizes[IDS_PER_CALL * 2], sizes[0]);
         assert_eq!(blob_sizes(root, &[]).expect("none"), []);
+
+        assert_eq!(blob(root, &id).expect("bytes"), bytes);
+        assert!(blob(root, &unknown).is_err());
     }
 
     #[test]

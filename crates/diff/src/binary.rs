@@ -1,4 +1,9 @@
-use std::{fs, path::Path, sync::Arc};
+use std::{
+    fs,
+    io::{self, Read},
+    path::Path,
+    sync::Arc,
+};
 
 use crate::{Line, git};
 
@@ -54,6 +59,36 @@ impl Binary {
             None => what.to_owned(),
         }
     }
+}
+
+impl Version {
+    pub fn size(&self) -> Option<u64> {
+        self.size
+    }
+
+    pub fn bytes(&self, root: &Path) -> io::Result<Vec<u8>> {
+        match &self.file {
+            Some(file) => read_file(Path::new(file), self.size.unwrap_or(0)),
+            None => git::blob(root, &self.id),
+        }
+    }
+}
+
+fn read_file(file: &Path, size: u64) -> io::Result<Vec<u8>> {
+    if !fs::metadata(file)?.is_file() {
+        return Err(io::Error::other("it is not a regular file"));
+    }
+
+    let mut bytes = Vec::new();
+    fs::File::open(file)?
+        .take(size + 1)
+        .read_to_end(&mut bytes)?;
+
+    if bytes.len() as u64 != size {
+        return Err(io::Error::other("it has just changed"));
+    }
+
+    Ok(bytes)
 }
 
 pub fn empty_note(old: &str, new: &str) -> Option<&'static str> {
@@ -172,6 +207,28 @@ mod tests {
             label(version(Some(5)), version(None)),
             "binary file changed"
         );
+    }
+
+    #[test]
+    fn a_file_is_read_only_while_it_is_the_one_from_the_diff() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let file = dir.path().join("a.png");
+        let reason = |size| {
+            read_file(&file, size)
+                .expect_err("not this file")
+                .to_string()
+        };
+
+        fs::write(&file, b"four").expect("write");
+        assert_eq!(read_file(&file, 4).expect("bytes"), b"four");
+        assert_eq!(reason(3), "it has just changed");
+        assert_eq!(reason(5), "it has just changed");
+
+        fs::remove_file(&file).expect("remove");
+        assert!(read_file(&file, 4).is_err());
+
+        fs::create_dir(&file).expect("folder");
+        assert_eq!(reason(4), "it is not a regular file");
     }
 
     #[test]

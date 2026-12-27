@@ -29,6 +29,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use open::Pictures;
 use ratatui::{
     DefaultTerminal, Frame,
     backend::CrosstermBackend,
@@ -43,7 +44,7 @@ use ratatui::{
             enable_raw_mode,
         },
     },
-    layout::{Position, Rect, Size},
+    layout::{Margin, Position, Rect, Size},
     style::{Color, Modifier, Style, Stylize},
     text::{Line, Span},
     widgets::{Block, BorderType, Borders},
@@ -60,8 +61,8 @@ use unicode_width::UnicodeWidthStr;
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
 
 use crate::{
-    self as diff, Branch, Commit, Detail, Job, LogPage, Stage, Work, comments::Comment, palette,
-    tree::Entry,
+    self as diff, Branch, Commit, Detail, Job, LogPage, Stage, Work, binary::Version,
+    comments::Comment, palette, tree::Entry,
 };
 
 use branches::*;
@@ -498,6 +499,7 @@ struct State {
     command: Option<CommandLine>,
     commands: Vec<String>,
 
+    pictures: Pictures<Version>,
     drawn: Vec<(usize, Rect)>,
     spots: Vec<(Rect, Spot)>,
     drag: Drag,
@@ -541,6 +543,7 @@ impl State {
             command: None,
             commands,
 
+            pictures: Pictures::new(|version: &Version| version.bytes(diff::root())),
             drawn: Vec::new(),
             spots: Vec::new(),
             drag: Drag::Idle,
@@ -586,9 +589,10 @@ pub fn run(
     }
 
     theme::watch_end();
-    release_mouse_on_panic();
 
     let mut terminal = ratatui::init();
+    release_mouse_on_panic();
+
     let patch = Patch::of_work(work, diff::NEW_FILES_PAGE);
     let result = event_loop(&mut terminal, tab, patch, log, branches, job, opening);
     let released = mouse(false);
@@ -602,6 +606,10 @@ fn release_mouse_on_panic() {
     let hook = panic::take_hook();
 
     panic::set_hook(Box::new(move |info| {
+        if open::is_working() {
+            return;
+        }
+
         _ = mouse(false);
         hook(info);
     }));
@@ -617,7 +625,6 @@ fn event_loop(
     opening: Opening,
 ) -> io::Result<()> {
     let mut state = State::new(tab, patch, log, branches, job);
-    let mut stamp = None;
 
     execute!(io::stdout(), Clear(ClearType::All))?;
 
@@ -628,34 +635,43 @@ fn event_loop(
         state.pulls.open(number);
     }
 
-    if !state.prs_only {
-        stamp = diff::stamp(state.work.patch.new_files_max).ok();
-        state.history.head = diff::head_branch();
-        state.history.sync = diff::ahead_behind();
-        load_comments(&mut state);
-    }
+    let stamp = read_checkout(&mut state);
 
     mouse(true)?;
 
+    let ended = until_quit(terminal, &mut state, stamp);
+    let left = state.pictures.leave(&mut io::stdout());
+
+    ended.and(left)?;
+    state.events.settle()
+}
+
+fn until_quit(
+    terminal: &mut DefaultTerminal,
+    state: &mut State,
+    mut stamp: Option<u64>,
+) -> io::Result<()> {
     let mut input_at = Instant::now();
     let mut checked_at = Instant::now();
 
     while !theme::is_asked_to_end() {
-        finish_job(&mut state)?;
-        land_synced(&mut state)?;
-        land_log(&mut state);
+        finish_job(state)?;
+        land_synced(state)?;
+        land_log(state);
 
-        let layout = layout(&mut state, terminal.size()?);
+        let layout = layout(state, terminal.size()?);
 
-        terminal.draw(|frame| draw_frame(frame, &mut state, &layout))?;
-
-        if state.reloading {
-            reload_now(&mut state);
+        if !draw_all(terminal, state, &layout)? {
             continue;
         }
 
-        let Some(event) = state.events.next(tick_of(&state))? else {
-            on_idle(&mut state, &mut stamp, input_at, &mut checked_at)?;
+        if state.reloading {
+            reload_now(state);
+            continue;
+        }
+
+        let Some(event) = state.events.next(tick_of(state))? else {
+            on_idle(state, &mut stamp, input_at, &mut checked_at)?;
             continue;
         };
 
@@ -664,18 +680,102 @@ fn event_loop(
         let key = match event {
             Event::Key(key) if key.kind == KeyEventKind::Press => key,
             Event::Mouse(event) => {
-                on_mouse(&mut state, &layout, event)?;
+                on_mouse(state, &layout, event)?;
                 continue;
             }
             _ => continue,
         };
 
-        if let Flow::Quit = on_key(terminal, &mut state, &layout, key)? {
+        if let Flow::Quit = on_key(terminal, state, &layout, key)? {
             break;
         }
     }
 
-    state.events.settle()
+    Ok(())
+}
+
+fn read_checkout(state: &mut State) -> Option<u64> {
+    if state.prs_only {
+        return None;
+    }
+
+    let stamp = diff::stamp(state.work.patch.new_files_max).ok();
+
+    state.history.head = diff::head_branch();
+    state.history.sync = diff::ahead_behind();
+    load_comments(state);
+
+    stamp
+}
+
+fn draw_all(
+    terminal: &mut DefaultTerminal,
+    state: &mut State,
+    layout: &Layout,
+) -> io::Result<bool> {
+    load_pictures(state, layout, terminal.size()?)?;
+
+    let area = terminal.get_frame().area();
+    let drawn = terminal.draw(|frame| draw_frame(frame, state, layout))?;
+    let was_cleared = drawn.area != area;
+
+    if was_cleared {
+        state.pictures.leave(&mut io::stdout())?;
+    }
+
+    Ok(!was_cleared)
+}
+
+fn load_pictures(state: &mut State, layout: &Layout, size: Size) -> io::Result<()> {
+    let body = Rect::from((Position::ORIGIN, size)).inner(Margin::new(1, 1));
+    let versions = shown_versions(state, layout);
+
+    state.pictures.show(versions);
+    state.pictures.lay_out(picture_area(body, layout));
+
+    state.pictures.load(&mut io::stdout())
+}
+
+fn shown_versions(state: &State, layout: &Layout) -> Vec<(&'static str, Version)> {
+    let has_file = matches!(state.tab, Tab::Diff | Tab::Commits);
+
+    if !has_file || layout.in_log || in_review(state) {
+        return Vec::new();
+    }
+
+    let Screen { patch, nav, .. } = current(state);
+
+    let range = file_range(
+        patch.lines.len(),
+        &patch.rows,
+        &patch.files,
+        nav.selected,
+        false,
+    );
+
+    let binary = patch.lines[range].iter().find_map(|line| match line {
+        diff::Line::Binary(binary) => Some(binary),
+        _ => None,
+    });
+    let Some(binary) = binary else {
+        return Vec::new();
+    };
+
+    let path = file_path(&patch.lines, patch.files[nav.selected]);
+    let can_show = |version: &&Version| {
+        version
+            .size()
+            .is_some_and(|size| state.pictures.can_show(path, size))
+    };
+
+    [("old", &binary.old), ("new", &binary.new)]
+        .into_iter()
+        .filter_map(|(name, version)| {
+            let version = version.as_ref().filter(can_show)?;
+
+            Some((name, version.clone()))
+        })
+        .collect()
 }
 
 fn finish_job(state: &mut State) -> io::Result<()> {
@@ -769,7 +869,9 @@ fn show_failure(state: &mut State, title: String, text: String) -> io::Result<()
 }
 
 fn tick_of(state: &State) -> Duration {
-    if is_waiting(state) {
+    if let Some(wait) = state.pictures.wait() {
+        wait
+    } else if is_waiting(state) {
         Duration::from_millis(100)
     } else {
         IDLE_TICK
@@ -789,7 +891,7 @@ fn on_idle(
     input_at: Instant,
     checked_at: &mut Instant,
 ) -> io::Result<()> {
-    if !is_waiting(state) {
+    if !is_waiting(state) && state.pictures.wait().is_none() {
         state.events.ask_again()?;
     }
 
@@ -968,9 +1070,20 @@ fn draw_frame(frame: &mut Frame, state: &mut State, layout: &Layout) {
         draw_pulls_popup(frame, body, &state.pulls);
     }
 
-    draw_help(frame, state.help.as_mut());
-    draw_command(frame, state.command.as_ref(), &state.commands);
-    draw_output(frame, state.output.as_mut());
+    state.pictures.draw_captions(frame.buffer_mut());
+
+    let popups = [
+        draw_help(frame, state.help.as_mut()),
+        draw_command(frame, state.command.as_ref(), &state.commands),
+        draw_output(frame, state.output.as_mut()),
+    ];
+    let covered = popups
+        .into_iter()
+        .filter(|popup| !popup.is_empty())
+        .reduce(Rect::union)
+        .unwrap_or_default();
+
+    state.pictures.draw(frame.buffer_mut(), covered);
 }
 
 fn frame_block(state: &State, layout: &Layout, width: u16) -> Block<'static> {
@@ -1416,6 +1529,20 @@ fn mouse(capture: bool) -> io::Result<()> {
     } else {
         execute!(io::stdout(), DisableMouseCapture)
     }
+}
+
+fn step_out<F>(
+    terminal: &mut DefaultTerminal,
+    state: &mut State,
+    title: Option<&str>,
+    run: F,
+) -> io::Result<io::Result<ExitStatus>>
+where
+    F: FnOnce() -> io::Result<ExitStatus>,
+{
+    state.pictures.leave(&mut io::stdout())?;
+
+    suspend(terminal, &mut state.events, title, run)
 }
 
 fn suspend<F>(
