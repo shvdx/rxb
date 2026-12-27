@@ -19,7 +19,6 @@ mod gh;
 mod git;
 mod names;
 mod review;
-mod signals;
 mod syntax;
 mod tree;
 mod view;

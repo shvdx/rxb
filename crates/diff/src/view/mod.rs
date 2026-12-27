@@ -61,7 +61,7 @@ use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
 
 use crate::{
     self as diff, Branch, Commit, Detail, Job, LogPage, Stage, Work, comments::Comment, palette,
-    signals, tree::Entry,
+    tree::Entry,
 };
 
 use branches::*;
@@ -585,7 +585,7 @@ pub fn run(
         assert!(job.is_none());
     }
 
-    signals::watch_end();
+    theme::watch_end();
     release_mouse_on_panic();
 
     let mut terminal = ratatui::init();
@@ -640,7 +640,7 @@ fn event_loop(
     let mut input_at = Instant::now();
     let mut checked_at = Instant::now();
 
-    while !signals::is_asked_to_end() {
+    while !theme::is_asked_to_end() {
         finish_job(&mut state)?;
         land_synced(&mut state)?;
         land_log(&mut state);
@@ -1463,7 +1463,7 @@ fn ending(ended: &io::Result<ExitStatus>) -> String {
 }
 
 fn wait_key(events: &mut Events) -> io::Result<()> {
-    while !signals::is_asked_to_end() {
+    while !theme::is_asked_to_end() {
         if let Some(Event::Key(key)) = events.next(IDLE_TICK)?
             && key.kind == KeyEventKind::Press
         {
