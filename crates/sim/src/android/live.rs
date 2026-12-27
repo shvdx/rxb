@@ -11,7 +11,8 @@ use crate::{
         emulator::{
             ANSWER_WAIT_MAX, adb, adb_command, parse_running, running_texts, sdk, unreadable,
         },
-        sdk::{GET_GOOGLE_TOOL, Sdk, property},
+        sdk::{Sdk, property},
+        tools,
     },
     common::{
         device::{Device, Platform, State},
@@ -206,7 +207,10 @@ fn hint(device: &Device, tool: Option<&Path>) -> String {
              {} --no-metrics layout --flat --no-idle --device={udid}",
             tool.display()
         ),
-        None => format!("{name} runs Android, that needs Google's android tool, {GET_GOOGLE_TOOL}"),
+        None => format!(
+            "{name} runs Android, that needs Google's android tool, {}",
+            tools::how_to_get()
+        ),
     }
 }
 
@@ -239,6 +243,6 @@ mod tests {
             "Pixel 9 runs Android, use Google's tool for it:\n  /sdk/bin/android \
              --no-metrics layout --flat --no-idle --device=emulator-5554"
         );
-        assert!(hint(&pixel, None).ends_with(GET_GOOGLE_TOOL));
+        assert!(hint(&pixel, None).ends_with(tools::how_to_get()));
     }
 }

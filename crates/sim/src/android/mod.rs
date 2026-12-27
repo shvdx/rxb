@@ -15,3 +15,4 @@ pub mod protobuf;
 pub mod sdk;
 pub mod setup;
 pub mod skin;
+pub mod tools;

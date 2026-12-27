@@ -11,6 +11,7 @@ image = { version = "0.25.10", default-features = false, features = ["png", "web
 ratatui.workspace = true
 resvg = { version = "0.51.0", default-features = false }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
+sha2 = "0.11.0"
 split = { path = "../split" }
 theme = { path = "../theme" }
 tiny-skia = "0.12.0"

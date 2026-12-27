@@ -1,7 +1,10 @@
 use std::io;
 
 use crate::{
-    android::sdk::{Sdk, Tool},
+    android::{
+        sdk::{Sdk, Tool},
+        tools,
+    },
     common::setup::agrees_to_download,
 };
 
@@ -29,7 +32,7 @@ fn ensure(sdk: &Sdk, missing: &[Tool]) -> io::Result<()> {
         return Ok(());
     }
 
-    sdk.check_can_install()?;
+    tools::check_can_run()?;
 
     let names: Vec<&str> = missing.iter().map(|tool| tool.name()).collect();
 
