@@ -1,4 +1,4 @@
-use std::{borrow::Cow, slice};
+use std::{borrow::Cow, iter, slice};
 
 use pulldown_cmark::HeadingLevel;
 use ratatui::{
@@ -110,7 +110,7 @@ fn heading(level: HeadingLevel, text: &Text, room: Room, album: &mut Album) -> V
     parts
 }
 
-pub fn code_parts(code: &Code, cols: usize, has_frame: bool, start: usize) -> Vec<Part> {
+pub fn code_parts(code: &Code, room: Room, has_frame: bool, start: usize) -> Vec<Part> {
     let plain = || code::painted("", &code.source);
     let lines = code
         .colored
@@ -118,9 +118,9 @@ pub fn code_parts(code: &Code, cols: usize, has_frame: bool, start: usize) -> Ve
         .map_or_else(|| Cow::Owned(plain()), Cow::Borrowed);
 
     if has_frame {
-        framed_code(&code.language, &lines, cols, start)
+        framed_code(&code.language, &lines, room, start)
     } else {
-        bare_code(&code.language, &lines, cols)
+        bare_code(&code.language, &lines, room.cols)
     }
 }
 
@@ -139,39 +139,44 @@ fn bare_code(language: &str, lines: &[Vec<Span<'static>>], cols: usize) -> Vec<P
 fn framed_code(
     language: &str,
     lines: &[Vec<Span<'static>>],
-    cols: usize,
+    room: Room,
     start: usize,
 ) -> Vec<Part> {
-    let room = cols - CODE_INDENT;
+    let cols = room.cols - CODE_INDENT;
     let widest = lines.iter().map(|line| spans_cols(line)).max().unwrap_or(0);
+    let is_cut = widest > cols && !room.wraps_code;
 
-    let strip = (widest > room).then(|| Strip::by_half(start, widest - room, room));
-    let seen = strip.map(|strip| strip.start..strip.start + room);
+    let strip = is_cut.then(|| Strip::by_half(start, widest - cols, cols));
+    let seen = strip.map(|strip| strip.start..strip.start + cols);
 
     let framed = |edge, part| Part {
         strip,
         frame: Some(Frame {
             edge,
             at: 0,
-            cols: cols + CODE_INDENT,
+            cols: room.cols + CODE_INDENT,
         }),
         ..part
     };
 
     let place = strip.map_or_else(Line::default, |strip| {
-        let percent = (strip.start + room) * 100 / widest;
+        let percent = (strip.start + cols) * 100 / widest;
 
         Line::from(place_of(strip, &format!("{percent}%")))
     });
 
-    let top = Part::new_line(label(language, room));
+    let top = Part::new_line(label(language, cols));
     let mut parts = vec![framed(Edge::Top, top)];
 
     parts.extend(lines.iter().flat_map(|line| {
         let source = words(line);
-        let whole = 0..source.len();
+        let breaks = if room.wraps_code {
+            text::breaks(&source, cols)
+        } else {
+            iter::once(0..source.len()).collect()
+        };
 
-        cut(&line[..].into(), &source, &[whole])
+        cut(&line[..].into(), &source, &breaks)
             .into_iter()
             .map(|part| Part {
                 seen: seen.clone(),

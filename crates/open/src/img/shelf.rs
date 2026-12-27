@@ -399,7 +399,7 @@ mod tests {
         wide_cols: 17,
         rows: 40,
         cell_ratio: 0.5,
-        has_frames: true,
+        wraps_code: false,
     };
 
     fn strip(widths: &[u32], start: usize) -> Vec<Part> {

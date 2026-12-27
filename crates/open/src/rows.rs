@@ -165,10 +165,10 @@ fn block_parts<'a>(
     let room = room_beside(lead, pane);
 
     let outside = lead.strip_suffix(&[Lead::Space(CODE_INDENT)]);
-    let has_frame = room.has_frames && outside.is_some() && room.cols >= CODE_COLS_MIN;
+    let has_frame = outside.is_some() && room.cols >= CODE_COLS_MIN;
 
     match content {
-        Content::Code(code) => (lead, code_parts(code, room.cols, has_frame, strip_start)),
+        Content::Code(code) => (lead, code_parts(code, room, has_frame, strip_start)),
         Content::Diagram(source) => {
             let outside = outside.unwrap_or(lead);
             let outside_room = room_beside(outside, pane);
@@ -178,7 +178,7 @@ fn block_parts<'a>(
                 Err(reason) => {
                     let code = Code::plain(DIAGRAM_LANGUAGE, source);
                     let mut parts = reason.map_or_else(Vec::new, |it| wrap(&[it], room.cols));
-                    parts.extend(code_parts(&code, room.cols, has_frame, strip_start));
+                    parts.extend(code_parts(&code, room, has_frame, strip_start));
 
                     (lead, parts)
                 }
@@ -555,7 +555,7 @@ pub fn text_rows(blocks: &[Block], cols: usize) -> Vec<Row> {
         wide_cols: cols,
         rows: 40,
         cell_ratio: 0.5,
-        has_frames: true,
+        wraps_code: false,
     };
 
     all_rows(blocks, room, &mut Album::new(false))
@@ -684,7 +684,7 @@ mod tests {
                 wide_cols: cols,
                 rows: 40,
                 cell_ratio: 0.5,
-                has_frames: true,
+                wraps_code: false,
             };
 
             all_rows(&blocks, room, &mut album)

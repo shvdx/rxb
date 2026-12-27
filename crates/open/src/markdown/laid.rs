@@ -119,7 +119,7 @@ mod tests {
             wide_cols: cols,
             rows: 40,
             cell_ratio: 0.5,
-            has_frames: true,
+            wraps_code: false,
         };
 
         all_rows(&blocks, room, &mut Album::new(true))

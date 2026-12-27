@@ -111,7 +111,7 @@ impl Sheet {
             wide_cols: wide_cols.max(1).into(),
             rows: rows.max(1).into(),
             cell_ratio: self.cell_ratio,
-            has_frames: true,
+            wraps_code: false,
         };
         let tints = theme::tints();
 

@@ -2,10 +2,10 @@ use ratatui::{
     buffer::Buffer,
     layout::{Position, Rect},
     style::Style,
-    text::Line,
+    text::{Line, Span},
 };
 
-use crate::rows::Row;
+use crate::{markdown::table::spans_cols, page::CODE_INDENT, rows::Row};
 
 pub const COPY: &str = " copy ";
 pub const COPIED: &str = " copied ";
@@ -24,6 +24,16 @@ pub enum Edge {
     Top,
     Side,
     Bottom,
+}
+
+impl Edge {
+    fn symbols(self) -> [&'static str; 3] {
+        match self {
+            Edge::Top => ["╭", "─", "╮"],
+            Edge::Side => ["│", " ", "│"],
+            Edge::Bottom => ["╰", "─", "╯"],
+        }
+    }
 }
 
 impl Frame {
@@ -51,13 +61,36 @@ pub fn draw_frame(buffer: &mut Buffer, row: &Row, line: Rect, button: &str) {
         Edge::Top => draw_top(buffer, row, line, area, button),
         Edge::Side => draw_side(buffer, area),
         Edge::Bottom => {
-            draw_edge(buffer, area, label_end(row, line), ["╰", "─", "╯"]);
+            draw_edge(buffer, area, label_end(row, line), frame.edge.symbols());
         }
     }
 }
 
+pub fn framed_line(row: Row) -> Line<'static> {
+    let Some(frame) = row.frame else {
+        return row.line;
+    };
+
+    let [left, fill, right] = frame.edge.symbols();
+    let gap = if row.content().is_empty() { fill } else { " " };
+    let end_cols = text::text_cols(gap) + text::text_cols(right);
+    let used = CODE_INDENT + spans_cols(row.content()) + end_cols;
+    let rest = fill.repeat(frame.cols.saturating_sub(used));
+
+    let mut spans = row.line.spans;
+    let content = spans.split_off(row.lead);
+    let indent = spans.pop().expect("code is indented");
+    assert_eq!(indent.width(), CODE_INDENT);
+
+    spans.push(Span::styled(format!("{left}{gap}"), theme::rule()));
+    spans.extend(content);
+    spans.push(Span::styled(format!("{gap}{rest}{right}"), theme::rule()));
+
+    Line::from(spans)
+}
+
 fn draw_top(buffer: &mut Buffer, row: &Row, line: Rect, area: Rect, button: &str) {
-    draw_edge(buffer, area, label_end(row, line), ["╭", "─", "╮"]);
+    draw_edge(buffer, area, label_end(row, line), Edge::Top.symbols());
 
     if let Some(button_area) = button_area(row, line, button) {
         let style = if button == COPIED {
@@ -108,12 +141,14 @@ fn draw_edge(buffer: &mut Buffer, area: Rect, line_start: u16, [left, line, righ
 }
 
 fn draw_side(buffer: &mut Buffer, area: Rect) {
+    let [side, ..] = Edge::Side.symbols();
+
     for x in [Some(area.left()), area.right().checked_sub(1)]
         .into_iter()
         .flatten()
     {
         if let Some(cell) = buffer.cell_mut((x, area.y)) {
-            cell.set_symbol("│").set_style(theme::rule());
+            cell.set_symbol(side).set_style(theme::rule());
         }
     }
 }
@@ -143,6 +178,8 @@ pub fn is_on_button(row: &Row, line: Rect, spot: Position) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use ratatui::style::Color;
+
     use super::*;
     use crate::{markdown::blocks, rows::text_rows};
 
@@ -181,6 +218,34 @@ mod tests {
             "• ╭─────────── copied ─╮"
         );
         assert_eq!(drawn("```rust\na\n```", 14, COPY)[0], "╭ rust ──────╮");
+    }
+
+    #[test]
+    fn a_framed_line_is_what_is_drawn() {
+        let source = "> - ```rust\n>   let a = \"漢字\";\n>\n>   ```\n\n```\n```\n\nend";
+        let seen = |buffer: &Buffer| -> Vec<(String, Option<Color>)> {
+            let cells = buffer.content.iter();
+
+            cells
+                .map(|cell| (cell.symbol(), cell.fg))
+                .map(|(symbol, color)| (symbol.to_owned(), (symbol != " ").then_some(color)))
+                .collect()
+        };
+
+        for cols in 24..60 {
+            let area = Rect::new(0, 0, cols, 1);
+
+            for row in text_rows(&blocks(source), cols.into()) {
+                let mut drawn = Buffer::empty(area);
+                drawn.set_line(0, 0, &row.line, cols);
+                draw_frame(&mut drawn, &row, area, "");
+
+                let mut framed = Buffer::empty(area);
+                framed.set_line(0, 0, &framed_line(row), cols);
+
+                assert_eq!(seen(&framed), seen(&drawn));
+            }
+        }
     }
 
     #[test]

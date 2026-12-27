@@ -140,7 +140,7 @@ mod tests {
         wide_cols: 200,
         rows: 40,
         cell_ratio: 0.5,
-        has_frames: true,
+        wraps_code: false,
     };
 
     const NARROW_ROOM: Room = Room {
@@ -215,7 +215,7 @@ mod tests {
             wide_cols: 80,
             rows: 40,
             cell_ratio: 0.5,
-            has_frames: true,
+            wraps_code: false,
         };
 
         let rows = all_rows(&blocks, room, &mut album);
@@ -252,7 +252,7 @@ mod tests {
             wide_cols: 150,
             rows: 40,
             cell_ratio: 0.5,
-            has_frames: true,
+            wraps_code: false,
         };
         let mut first = |source: &str| all_rows(&blocks(source), room, &mut album);
 

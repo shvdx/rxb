@@ -133,7 +133,7 @@ impl<Version: Clone + PartialEq + Send + 'static> Pictures<Version> {
                 wide_cols: spot.width.into(),
                 rows: rows.into(),
                 cell_ratio: self.cell_ratio,
-                has_frames: false,
+                wraps_code: false,
             };
 
             side.spot = spot;
