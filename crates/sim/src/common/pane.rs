@@ -6,13 +6,14 @@ use crate::common::{device::Device, program::answer_within};
 
 const ANSWER_WAIT_MAX: Duration = Duration::from_secs(20);
 
-const PASSED_ON: [&str; 6] = [
+const PASSED_ON: [&str; 7] = [
     "ANDROID_HOME",
     "ANDROID_SDK_ROOT",
     "ANDROID_USER_HOME",
     "ANDROID_EMULATOR_HOME",
     "ANDROID_AVD_HOME",
     "DEVELOPER_DIR",
+    "XDG_RUNTIME_DIR",
 ];
 
 pub fn show(split: &Split, device: &Device) -> io::Result<()> {
