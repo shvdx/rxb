@@ -206,7 +206,9 @@ fn code_of(usage: u32) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::common::keys::{self, Key, KeyPhase, Keys};
+    use crate::common::keys::{
+        BACKSPACE, COMMAND, CONTROL, ESCAPE, Key, KeyPhase, Keys, LEFT, SHIFT, tapped,
+    };
 
     fn commands(key: Key) -> Vec<String> {
         let mut keyboard = Keyboard::new("none");
@@ -219,18 +221,21 @@ mod tests {
 
     #[test]
     fn a_key_is_one_command() {
-        let named = |name| commands(keys::named(name).unwrap());
-        let typed = |text| commands(keys::typed(text).unwrap());
+        let named = |code, modifiers| commands(tapped(code, modifiers, None));
+        let typed = |text: char| commands(tapped(text.into(), 0, Some(text)));
 
         assert_eq!(typed('a'), ["input keyevent 29\n"]);
         assert_eq!(typed('9'), ["input keyevent 16\n"]);
         assert_eq!(typed('Z'), ["input keycombination 59 54\n"]);
         assert_eq!(typed('~'), ["input keycombination 59 68\n"]);
 
-        assert_eq!(named("escape"), ["input keyevent 4\n"]);
-        assert_eq!(named("cmd+a"), ["input keycombination 113 29\n"]);
+        assert_eq!(named(ESCAPE, 0), ["input keyevent 4\n"]);
         assert_eq!(
-            named("ctrl+shift+left"),
+            named('a'.into(), COMMAND),
+            ["input keycombination 113 29\n"]
+        );
+        assert_eq!(
+            named(LEFT, CONTROL | SHIFT),
             ["input keycombination 113 59 21\n"]
         );
     }
@@ -238,7 +243,7 @@ mod tests {
     #[test]
     fn every_printable_character_has_its_own_command() {
         let mut all: Vec<Vec<String>> = (' '..='~')
-            .map(|text| commands(keys::typed(text).unwrap()))
+            .map(|text| commands(tapped(text.into(), 0, Some(text))))
             .collect();
         all.sort_unstable();
         all.dedup();
@@ -270,7 +275,7 @@ mod tests {
         let mut count = |phase| {
             let key = Key {
                 phase,
-                ..keys::named("delete").unwrap()
+                ..tapped(BACKSPACE, 0, None)
             };
             let strokes = keys.take(key).into_iter();
 

@@ -9,7 +9,6 @@ use std::{
 use crate::{
     android::places,
     common::program::{answer_within, run},
-    ios::NO_DOWNLOAD,
 };
 
 const ABI: &str = if cfg!(target_arch = "aarch64") {
@@ -25,6 +24,8 @@ const TAGS: [&str; 4] = [
 ];
 
 const CAN_DOWNLOAD: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+const NO_DOWNLOAD: &str = "rxb can download Android's tools only on a Mac with Apple silicon, \
+    install Android Studio";
 pub const GET_GOOGLE_TOOL: &str = if CAN_DOWNLOAD {
     "get it with: rxb sim setup android"
 } else {

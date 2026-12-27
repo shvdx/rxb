@@ -11,7 +11,7 @@ use crate::{
         emulator::{
             ANSWER_WAIT_MAX, adb, adb_command, parse_running, running_texts, sdk, unreadable,
         },
-        sdk::{Sdk, property},
+        sdk::{GET_GOOGLE_TOOL, Sdk, property},
     },
     common::{
         device::{Device, Platform, State},
@@ -169,6 +169,25 @@ pub fn rotate_right(serial: &str) -> io::Result<()> {
     }
 }
 
+pub fn act_hint(device: &Device) -> io::Error {
+    let tool = Sdk::find().and_then(|sdk| sdk.google_tool());
+
+    io::Error::other(hint(device, tool.as_deref()))
+}
+
+fn hint(device: &Device, tool: Option<&Path>) -> String {
+    let Device { name, udid, .. } = device;
+
+    match tool {
+        Some(tool) => format!(
+            "{name} runs Android, use Google's tool for it:\n  \
+             {} --no-metrics layout --flat --no-idle --device={udid}",
+            tool.display()
+        ),
+        None => format!("{name} runs Android, that needs Google's android tool, {GET_GOOGLE_TOOL}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,5 +203,20 @@ mod tests {
             ["com.android.systemui.emulation.pixel_9"]
         );
         assert_eq!(switched_off(list, "pixel_8"), [""; 0]);
+    }
+
+    #[test]
+    fn an_android_phone_is_left_to_googles_tool() {
+        let pixel = Device {
+            state: State::Booted,
+            ..Device::sample(Platform::Android, "emulator-5554", "Pixel 9", "Android 16")
+        };
+
+        assert_eq!(
+            hint(&pixel, Some(Path::new("/sdk/bin/android"))),
+            "Pixel 9 runs Android, use Google's tool for it:\n  /sdk/bin/android \
+             --no-metrics layout --flat --no-idle --device=emulator-5554"
+        );
+        assert!(hint(&pixel, None).ends_with(GET_GOOGLE_TOOL));
     }
 }

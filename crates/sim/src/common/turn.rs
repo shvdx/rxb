@@ -66,15 +66,11 @@ impl Turn {
         }
     }
 
-    pub fn point_in_window(self, at: Point, window: (f64, f64)) -> Point {
-        self.back().point_on_phone(at, self.size(window))
-    }
-
     pub fn rect_in_window(self, rect: Rect, window: (f64, f64)) -> Rect {
         self.back().rect_on_phone(rect, self.size(window))
     }
 
-    fn back(self) -> Turn {
+    pub fn back(self) -> Turn {
         match self {
             Turn::Left => Turn::Right,
             Turn::Right => Turn::Left,
@@ -142,7 +138,7 @@ mod tests {
             let inside = turn.point_on_phone(Point { x: 21.0, y: 31.0 }, WINDOW);
             assert!(on_phone.has(inside.x, inside.y), "{turn:?}");
             assert_eq!(
-                turn.point_in_window(inside, WINDOW),
+                turn.back().point_on_phone(inside, turn.size(WINDOW)),
                 Point { x: 21.0, y: 31.0 }
             );
         }

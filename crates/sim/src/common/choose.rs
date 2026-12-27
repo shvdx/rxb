@@ -4,11 +4,11 @@ use serde_json::{Value, json};
 
 use crate::{
     common::{
-        device::{self, Device, Platform, State},
+        device::{Device, Platform, State},
         prompt::{ask, index_in, print},
         units::{GIBIBYTE, GIGABYTE, MEGABYTE},
     },
-    ios::{NO_DEVICES, simctl},
+    platforms::{self, NO_DEVICES},
 };
 
 const BOOT_FIRST: &str = "no simulator is running, start one with: rxb sim boot";
@@ -17,12 +17,12 @@ pub const NOTHING_DELETED: &str = "nothing was deleted";
 const SIZE_WIDTH: usize = 8;
 
 pub fn devices_or_hint() -> io::Result<Vec<Device>> {
-    let devices = device::devices()?;
+    let devices = platforms::devices()?;
     let has_ios = devices
         .iter()
         .any(|device| device.platform == Platform::Ios);
 
-    if !has_ios && let Some(problem) = simctl::problem() {
+    if !has_ios && let Some(problem) = platforms::problem() {
         eprintln!("{problem}");
     }
 
@@ -441,7 +441,7 @@ iOS 27.2
     #[test]
     fn only_started_simulators_can_be_shut_down() {
         let mut devices = devices();
-        devices[1].state = State::ShuttingDown;
+        devices[1].state = State::Other("shutting down".to_owned());
         devices[2].state = State::Booting;
 
         let started = devices.iter().filter(|device| is_started(device));

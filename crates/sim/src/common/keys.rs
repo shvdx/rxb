@@ -235,59 +235,6 @@ pub fn paste() -> Vec<Stroke> {
     strokes
 }
 
-pub fn typed(text: char) -> Option<Key> {
-    match text {
-        '\n' => Some(tapped(ENTER, 0, None)),
-        '\t' => Some(tapped(TAB, 0, None)),
-        _ if can_type(text) => Some(tapped(text.into(), 0, Some(text))),
-        _ => None,
-    }
-}
-
-pub fn named(name: &str) -> Option<Key> {
-    let (modifiers, key) = match name.rsplit_once('+') {
-        Some((modifiers, key)) if !key.is_empty() => (modifiers, key),
-        _ => ("", name),
-    };
-    let mut held = 0;
-
-    for modifier in modifiers.split('+').filter(|modifier| !modifier.is_empty()) {
-        held |= match modifier {
-            "cmd" => COMMAND,
-            "ctrl" => CONTROL,
-            "shift" => SHIFT,
-            "option" => OPTION,
-            _ => return None,
-        };
-    }
-
-    let code = match key {
-        "enter" => ENTER,
-        "delete" => BACKSPACE,
-        "tab" => TAB,
-        "escape" => ESCAPE,
-        "space" => ' '.into(),
-
-        "left" => LEFT,
-        "right" => RIGHT,
-        "up" => UP,
-        "down" => DOWN,
-
-        key => {
-            let mut letters = key.chars();
-            let letter = letters.next().filter(|letter| can_type(*letter))?;
-
-            if letters.next().is_some() {
-                return None;
-            }
-
-            letter.into()
-        }
-    };
-
-    Some(tapped(code, held, None))
-}
-
 pub fn tapped(code: u32, modifiers: u8, text: Option<char>) -> Key {
     Key {
         code,
@@ -297,11 +244,7 @@ pub fn tapped(code: u32, modifiers: u8, text: Option<char>) -> Key {
     }
 }
 
-pub fn can_type(text: char) -> bool {
-    usage_of(text).is_some()
-}
-
-fn usage_of(text: char) -> Option<(u32, bool)> {
+pub fn usage_of(text: char) -> Option<(u32, bool)> {
     if text.is_ascii_alphabetic() {
         let index = u32::from(text.to_ascii_lowercase()) - u32::from('a');
         return Some((USAGE_A + index, text.is_ascii_uppercase()));
@@ -349,23 +292,6 @@ mod tests {
     }
 
     #[test]
-    fn keys_are_found_by_name() {
-        let strokes = |name| short(&Keys::default().take(named(name).unwrap()));
-
-        assert_eq!(strokes("enter"), [(0x28, true), (0x28, false)]);
-        assert_eq!(
-            strokes("cmd+a"),
-            [(0xe3, true), (0x04, true), (0x04, false), (0xe3, false)]
-        );
-        assert_eq!(named("shift+cmd+left").unwrap().modifiers, SHIFT | COMMAND);
-        assert!(named("entr").is_none() && named("hyper+a").is_none() && named("").is_none());
-
-        assert_eq!(typed('\n').unwrap().code, ENTER);
-        assert_eq!(typed('A').unwrap().text, Some('A'));
-        assert!(typed('é').is_none());
-    }
-
-    #[test]
     fn every_printable_character_has_one_key() {
         let mut chords: Vec<(u32, bool)> =
             (' '..='~').map(|text| usage_of(text).unwrap()).collect();
@@ -377,7 +303,7 @@ mod tests {
         assert_eq!(usage_of('Z'), Some((0x1d, true)));
         assert_eq!(usage_of('?'), Some((0x38, true)));
         assert_eq!(usage_of(' '), Some((0x2c, false)));
-        assert!(!can_type('é') && !can_type('\n'));
+        assert!(usage_of('é').is_none() && usage_of('\n').is_none());
     }
 
     #[test]

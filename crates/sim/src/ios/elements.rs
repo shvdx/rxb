@@ -93,7 +93,9 @@ impl Reading {
 
         for element in &mut self.elements {
             element.area = turn.rect_in_window(element.area, self.size);
-            element.tap_at = turn.point_in_window(element.tap_at, self.size);
+            element.tap_at = turn
+                .back()
+                .point_on_phone(element.tap_at, turn.size(self.size));
         }
     }
 

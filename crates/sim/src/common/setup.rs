@@ -1,30 +1,21 @@
 use std::{io, path::Path};
 
 use crate::{
-    android,
     common::{
         device::Platform,
         machine::free_bytes,
         prompt::{agrees, print},
         units::GIGABYTE,
     },
-    ios,
+    platforms,
 };
 
 pub fn run(platform: Platform) -> io::Result<()> {
-    let system = match platform {
-        Platform::Ios => {
-            ios::setup::check_tools()?;
-            "iOS"
-        }
-        Platform::Android => {
-            android::setup::ensure_all()?;
-            "Android"
-        }
-    };
+    platforms::set_up(platform)?;
 
     print(&format!(
-        "{system} is set up, create a simulator with: rxb sim create {}\n",
+        "{} is set up, create a simulator with: rxb sim create {}\n",
+        platform.name(),
         platform.label()
     ))
 }

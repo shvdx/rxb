@@ -306,7 +306,8 @@ fn key(fields: &[u8], last: u8, has_releases: bool) -> Option<Input> {
         text: letters.next(),
         phase,
     };
-    let is_one_key = key.text.is_none_or(keys::can_type) && letters.next().is_none();
+    let is_one_key =
+        key.text.is_none_or(|text| keys::usage_of(text).is_some()) && letters.next().is_none();
 
     if key.modifiers == keys::CONTROL
         && let Some(end) = ending(code)

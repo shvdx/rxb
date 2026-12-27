@@ -5,20 +5,23 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::common::{
-    button::Usage,
-    device::{self, Device, Say},
-    finger::Finger,
-    keys::Keys,
-    screen::{
-        errands::{Done, Errand, Errands},
-        input::{Action, Event, Input},
-        labels::Status,
-        pane::Pane,
-        phone::{self, Phone},
-        toolbar::Tool,
+use crate::{
+    common::{
+        button::Usage,
+        device::{Device, Say},
+        finger::Finger,
+        keys::Keys,
+        screen::{
+            errands::{Done, Errand, Errands},
+            input::{Action, Event, Input},
+            labels::Status,
+            pane::Pane,
+            phone::{self, Phone},
+            toolbar::Tool,
+        },
+        typist::Typist,
     },
-    typist::Typist,
+    platforms,
 };
 
 const TICK: Duration = Duration::from_millis(8);
@@ -205,8 +208,8 @@ fn show(device: &Device, pane: &mut Pane) -> io::Result<()> {
 
     let shut_down = match end {
         End::Left => return finished,
-        End::ShutDown => device::shut_down,
-        End::ShutDownElsewhere => device::wait_until_shut_down,
+        End::ShutDown => platforms::shut_down,
+        End::ShutDownElsewhere => platforms::wait_until_shut_down,
     };
 
     let shut = wait_for(pane, Status::ShuttingDown, move |_| shut_down(&device));
@@ -220,7 +223,9 @@ fn boot(device: &Device, pane: &mut Pane) -> io::Result<Option<Device>> {
     if device.is_ready() {
         Ok(Some(device))
     } else {
-        wait_for(pane, Status::Booting, move |say| device::boot(&device, say))
+        wait_for(pane, Status::Booting, move |say| {
+            platforms::boot(&device, say)
+        })
     }
 }
 
