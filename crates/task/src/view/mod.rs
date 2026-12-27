@@ -26,7 +26,7 @@ use crate::{
     add_comment, add_sub, add_task,
     author::login_name,
     db::{self, Project, State, Task},
-    editor,
+    draft,
     input::Input,
     move_task,
     page::Page,
@@ -241,7 +241,7 @@ fn edit_page(terminal: &mut DefaultTerminal, conn: &Connection, view: &mut View)
     let text = format!("{}\n", text.trim_end());
 
     let result = outside(terminal, || {
-        editor::edit(&task.id, &text, |edited| save_text(conn, &task.id, edited))
+        draft::edit(&task.id, &text, |edited| save_text(conn, &task.id, edited))
     })?;
 
     view.refresh(conn);
@@ -260,7 +260,7 @@ fn write_comment(
     };
 
     let result = outside(terminal, || {
-        editor::edit(&format!("{}-comment", task.id), "", |text| {
+        draft::edit(&format!("{}-comment", task.id), "", |text| {
             add_comment(conn, &task.id, &view.author, text).map(|_| ())
         })
     })?;
