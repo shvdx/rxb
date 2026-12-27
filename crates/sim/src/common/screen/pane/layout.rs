@@ -6,12 +6,12 @@ use crate::common::{
         skin::Position,
         toolbar::Toolbar,
     },
-    shape::{Point, Rect},
+    shape::{Point, Rect, Size, whole},
     turn::Turn,
 };
 
 pub struct Layout {
-    pub window: (usize, usize),
+    pub window: Size,
     pub cell: (f64, f64),
 
     pub turn: Turn,
@@ -35,12 +35,7 @@ impl Layout {
     }
 
     pub fn whole(&self) -> Rect {
-        Rect {
-            x: 0.0,
-            y: 0.0,
-            width: self.window.0 as f64,
-            height: self.window.1 as f64,
-        }
+        whole((self.window.0 as f64, self.window.1 as f64))
     }
 
     pub fn command(&self, image: &SentImage, place: Rect, format: Format, level: u32) -> String {

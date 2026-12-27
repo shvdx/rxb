@@ -23,7 +23,7 @@ use objc2_foundation::{NSSize, NSString, NSUUID};
 use crate::{
     common::{
         screen::scale_mac::{ImageBuffer, check, to_rgb, vImageScale_ARGB8888},
-        shape::Point,
+        shape::{Point, Size},
         turn::Turn,
     },
     ios::{
@@ -207,7 +207,7 @@ impl Screen {
         Some(unsafe { (IOSurfaceGetID(surface), IOSurfaceGetSeed(surface)) })
     }
 
-    pub fn size(&self) -> Option<(usize, usize)> {
+    pub fn size(&self) -> Option<Size> {
         self.surface.as_deref().map(size_of)
     }
 
@@ -241,7 +241,7 @@ impl Screen {
         })
     }
 
-    pub fn copy_scaled(&mut self, size: (usize, usize), turn: Turn) -> io::Result<&[u8]> {
+    pub fn copy_scaled(&mut self, size: Size, turn: Turn) -> io::Result<&[u8]> {
         assert!(size.0 > 0);
         assert!(size.1 > 0);
 
@@ -404,7 +404,7 @@ fn area_of(surface: &AnyObject) -> usize {
     width * height
 }
 
-fn size_of(surface: &AnyObject) -> (usize, usize) {
+fn size_of(surface: &AnyObject) -> Size {
     unsafe { (IOSurfaceGetWidth(surface), IOSurfaceGetHeight(surface)) }
 }
 
@@ -431,12 +431,8 @@ fn turn_in_picture(orientation: u32) -> Turn {
     }
 }
 
-fn scale(
-    surface: &AnyObject,
-    pixels: &mut [u8],
-    (width, height): (usize, usize),
-) -> io::Result<()> {
-    assert!(pixels.len() == width * height * 4);
+fn scale(surface: &AnyObject, pixels: &mut [u8], size: Size) -> io::Result<()> {
+    assert!(pixels.len() == size.0 * size.1 * 4);
 
     let format = unsafe { IOSurfaceGetPixelFormat(surface) };
 
@@ -446,7 +442,7 @@ fn scale(
         )));
     }
 
-    let target = ImageBuffer::new(pixels.as_mut_ptr(), (width, height), 4);
+    let target = ImageBuffer::new(pixels.as_mut_ptr(), size, 4);
 
     if unsafe { IOSurfaceLock(surface, READ_ONLY, ptr::null_mut()) } != 0 {
         return Err(io::Error::other("could not lock the simulator's screen"));

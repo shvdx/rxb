@@ -3,9 +3,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::common::screen::{
-    system::SharedMemory,
-    zlib::{FASTEST, pack, size_max},
+use crate::common::{
+    screen::{
+        system::SharedMemory,
+        zlib::{FASTEST, pack, size_max},
+    },
+    shape::Size,
 };
 
 const READ_WAIT_MAX: Duration = Duration::from_secs(5);
@@ -62,7 +65,7 @@ impl SentImage {
         &self,
         (column, row): (usize, usize),
         format: Format,
-        (width, height): (usize, usize),
+        (width, height): Size,
         place: &str,
     ) -> String {
         let (id, bits) = (self.id, format as u32);

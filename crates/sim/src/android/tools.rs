@@ -157,7 +157,9 @@ fn sha256_of(path: &Path) -> io::Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+    use std::{env, fs, process};
 
     use super::*;
 
@@ -181,9 +183,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_missing_kvm_is_not_a_forbidden_one() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let folder = std::env::temp_dir().join(format!("rxb-kvm-{}", std::process::id()));
+        let folder = env::temp_dir().join(format!("rxb-kvm-{}", process::id()));
         fs::create_dir_all(&folder).expect("a folder");
         let device = folder.join("kvm");
         let reason = || check_kvm(&device).expect_err("a reason").to_string();
@@ -201,7 +201,7 @@ mod tests {
 
     #[test]
     fn the_checksum_is_the_usual_one() {
-        let path = std::env::temp_dir().join(format!("rxb-sum-{}", std::process::id()));
+        let path = env::temp_dir().join(format!("rxb-sum-{}", process::id()));
         fs::write(&path, "abc").expect("a file");
         let sum = sha256_of(&path).expect("a checksum");
         fs::remove_file(path).expect("a removed file");

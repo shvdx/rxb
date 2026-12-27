@@ -4,15 +4,15 @@ pub struct SharedMemory {
     pub size: usize,
 }
 
+pub fn open_terminal() -> io::Result<File> {
+    missing()
+}
+
 fn missing<T>() -> io::Result<T> {
     Err(io::Error::other(
         "rxb can't show a phone in a Windows terminal yet, it only reads the keys and the mouse \
          of a Unix terminal",
     ))
-}
-
-pub fn open_terminal() -> io::Result<File> {
-    missing()
 }
 
 pub fn forget_input(_: &File) {}

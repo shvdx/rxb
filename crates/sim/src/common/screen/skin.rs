@@ -7,7 +7,7 @@ use crate::common::{
         picture::Picture,
         shell::{plain_corner, plain_shell, rounded_hole},
     },
-    shape::Rect,
+    shape::{Rect, Size, whole},
     turn::Turn,
 };
 
@@ -62,22 +62,14 @@ impl Skin {
     pub fn plain((width, height): (f64, f64)) -> Skin {
         let border = (width.min(height) * PLAIN_BORDER).round();
         let size = (width + 2.0 * border, height + 2.0 * border);
+        let corner = plain_corner((width, height));
 
         Skin {
             shell: plain_shell(size, border),
             buttons: Vec::new(),
-            hole: Some(rounded_hole(
-                (width, height),
-                plain_corner((width, height)),
-                None,
-            )),
+            hole: Some(rounded_hole((width, height), corner, None)),
 
-            body: Rect {
-                x: 0.0,
-                y: 0.0,
-                width: size.0,
-                height: size.1,
-            },
+            body: whole(size),
             screen: Rect {
                 x: border,
                 y: border,
@@ -147,25 +139,15 @@ impl Skin {
         }
     }
 
-    pub fn corners(
-        &self,
-        (width, height): (usize, usize),
-        turn: Turn,
-    ) -> io::Result<Option<Vec<u8>>> {
+    pub fn corners(&self, (width, height): Size, turn: Turn) -> io::Result<Option<Vec<u8>>> {
         let Some(hole) = &self.hole else {
             return Ok(None);
         };
 
         let mut canvas = Canvas::new(width, height)?;
-        let (width, height) = turn.size((width as f64, height as f64));
-        let whole = Rect {
-            x: 0.0,
-            y: 0.0,
-            width,
-            height,
-        };
+        let place = whole(turn.size((width as f64, height as f64)));
 
-        canvas.turned(turn, |canvas| canvas.picture(hole, whole));
+        canvas.turned(turn, |canvas| canvas.picture(hole, place));
 
         Ok(Some(canvas.alpha()))
     }

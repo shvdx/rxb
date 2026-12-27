@@ -1,6 +1,6 @@
 use std::ffi::c_void;
 
-use crate::common::screen::picture::Picture;
+use crate::common::{screen::picture::Picture, shape::Size};
 
 const RGBA_PREMULTIPLIED: u32 = 1;
 
@@ -21,7 +21,7 @@ unsafe extern "C" {
     fn CGContextRelease(context: *mut c_void);
 }
 
-pub fn draw_bitmap(size: (usize, usize), draw: impl FnOnce(*mut c_void)) -> Picture {
+pub fn draw_bitmap(size: Size, draw: impl FnOnce(*mut c_void)) -> Picture {
     let (width, height) = size;
     assert!(width > 0);
     assert!(height > 0);

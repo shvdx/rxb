@@ -1,8 +1,6 @@
 use std::io;
 
-use crate::common::screen::scale_system;
-
-type Size = (usize, usize);
+use crate::common::{screen::scale_system, shape::Size};
 
 #[derive(Default)]
 pub struct Scaler {
@@ -12,20 +10,19 @@ pub struct Scaler {
 
 impl Scaler {
     pub fn scale(&mut self, source: &[u8], source_size: Size, size: Size) -> io::Result<()> {
+        assert!(source.len() == source_size.0 * source_size.1 * 3);
         assert!(size.0 > 0);
         assert!(size.1 > 0);
 
         self.colors.resize(size.0 * size.1 * 3, 0);
+        let (source, target) = ((source, source_size), (self.colors.as_mut_slice(), size));
 
-        if to_whole(source, source_size, &mut self.colors, size) {
-            return Ok(());
+        if is_close(source_size, size) {
+            copy_with_edge(source, target);
+            Ok(())
+        } else {
+            scale_system::scale_rgb(source, &mut self.scratch, target)
         }
-
-        scale_system::scale_rgb(
-            (source, source_size),
-            &mut self.scratch,
-            (&mut self.colors, size),
-        )
     }
 
     pub fn colors(&self) -> &[u8] {
@@ -33,18 +30,16 @@ impl Scaler {
     }
 }
 
-fn to_whole(
-    source: &[u8],
-    (source_width, source_height): (usize, usize),
-    target: &mut [u8],
-    (width, height): (usize, usize),
-) -> bool {
+fn is_close(source_size: Size, size: Size) -> bool {
+    source_size.0.abs_diff(size.0) <= 1 && source_size.1.abs_diff(size.1) <= 1
+}
+
+fn copy_with_edge(
+    (source, (source_width, source_height)): (&[u8], Size),
+    (target, (width, height)): (&mut [u8], Size),
+) {
     assert!(source.len() == source_width * source_height * 3);
     assert!(target.len() == width * height * 3);
-
-    if source_width.abs_diff(width) > 1 || source_height.abs_diff(height) > 1 {
-        return false;
-    }
 
     let shared = width.min(source_width) * 3;
     let last_row = source_height - 1;
@@ -57,8 +52,6 @@ fn to_whole(
             row.copy_within(shared - 3..shared, shared);
         }
     }
-
-    true
 }
 
 pub fn scale_rgba(source: &[u8], source_size: Size, size: Size) -> Vec<u8> {
@@ -84,15 +77,17 @@ mod tests {
         let source = [1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4];
         let mut wider = [0; 27];
 
-        assert!(to_whole(&source, (2, 2), &mut wider, (3, 3)));
+        copy_with_edge((&source, (2, 2)), (&mut wider, (3, 3)));
         assert_eq!(wider[..9], [1, 1, 1, 2, 2, 2, 2, 2, 2]);
         assert_eq!(wider[9..18], wider[18..]);
 
         let mut smaller = [0; 3];
-        assert!(to_whole(&source, (2, 2), &mut smaller, (1, 1)));
+        copy_with_edge((&source, (2, 2)), (&mut smaller, (1, 1)));
         assert_eq!(smaller, [1; 3]);
 
-        assert!(!to_whole(&source, (2, 2), &mut [0; 24], (4, 2)));
+        assert!(is_close((2, 2), (3, 1)));
+        assert!(!is_close((2, 2), (4, 2)));
+        assert!(!is_close((2, 2), (2, 4)));
     }
 
     #[test]

@@ -32,16 +32,17 @@ use crate::common::{
     turn::Turn,
 };
 
+const CHECK_ID: u32 = 4;
 const CHECK_WAIT_MAX: Duration = Duration::from_secs(1);
+const READ_CHECK: Duration = Duration::from_millis(5);
+
 const CELL_WAIT_MAX: Duration = Duration::from_millis(200);
 const THEME_CHECK: Duration = Duration::from_secs(1);
-const READ_CHECK: Duration = Duration::from_millis(5);
-const DONE_NOTE: Duration = Duration::from_secs(2);
-const QUESTION_NOTE: Duration = Duration::from_secs(3);
 const LAST_KEYS: Duration = Duration::from_millis(40);
 const CLEAR_TEXT: &str = "\x1b[2J";
 
-const CHECK_ID: u32 = 4;
+const DONE_NOTE: Duration = Duration::from_secs(2);
+const QUESTION_NOTE: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum NoteKind {

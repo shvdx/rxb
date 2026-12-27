@@ -21,13 +21,14 @@ use crate::{
         device::Device,
         finger::{Phase, Touch},
         keys::Stroke,
+        shape::Size,
         turn::Turn,
         typist::Clipboard,
     },
 };
 
 const RGB: u64 = 2;
-const FIRST_SIZE: (usize, usize) = (600, 600);
+const FIRST_SIZE: Size = (600, 600);
 
 const PRESSURE: u64 = 512;
 const NEVER_EXPIRES: u64 = 1;
@@ -42,7 +43,7 @@ struct Picture {
     call: u32,
     count: u64,
 
-    size: (usize, usize),
+    size: Size,
     turn: Turn,
     colors: Vec<u8>,
 
@@ -59,12 +60,12 @@ pub struct Droid {
     picture: Arc<Mutex<Picture>>,
     changes: Receiver<()>,
 
-    asked: (usize, usize),
+    asked: Size,
     copied: u64,
 }
 
 struct Frame<'a> {
-    size: (usize, usize),
+    size: Size,
     turn: Turn,
     colors: &'a [u8],
 }
@@ -98,7 +99,7 @@ impl Droid {
         Ok(droid)
     }
 
-    pub fn ask(&mut self, size: (usize, usize)) -> io::Result<()> {
+    pub fn ask(&mut self, size: Size) -> io::Result<()> {
         assert!(size.0 > 0);
         assert!(size.1 > 0);
 
@@ -136,7 +137,7 @@ impl Droid {
         }
     }
 
-    pub fn size(&self) -> Option<(usize, usize)> {
+    pub fn size(&self) -> Option<Size> {
         let picture = lock(&self.picture);
 
         (!picture.colors.is_empty()).then_some(picture.size)
@@ -146,7 +147,7 @@ impl Droid {
         lock(&self.picture).turn
     }
 
-    pub fn show(&mut self, draw: impl FnOnce(&[u8], (usize, usize))) -> io::Result<()> {
+    pub fn show(&mut self, draw: impl FnOnce(&[u8], Size)) -> io::Result<()> {
         let picture = lock(&self.picture);
 
         if picture.colors.is_empty() {

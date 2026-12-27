@@ -1,10 +1,12 @@
+use crate::common::shape::Size;
+
 const PASSES: usize = 3;
 const REACH_MAX: usize = 90;
 
 const BLOCK: usize = 16;
 const SHIFT: u32 = 23;
 
-pub fn blur(values: &mut [u8], (width, height): (usize, usize), spread: f64) {
+pub fn blur(values: &mut [u8], (width, height): Size, spread: f64) {
     assert!(values.len() == width * height);
     assert!(spread >= 0.0);
 

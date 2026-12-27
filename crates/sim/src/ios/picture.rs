@@ -2,6 +2,7 @@ use std::io;
 
 use crate::common::{
     screen::scale_mac::{ImageBuffer, check},
+    shape::Size,
     turn::Turn,
 };
 
@@ -16,17 +17,12 @@ unsafe extern "C" {
     ) -> isize;
 }
 
-pub fn rotate(
-    pixels: &[u8],
-    turned: &mut [u8],
-    (width, height): (usize, usize),
-    turn: Turn,
-) -> io::Result<()> {
-    assert!(pixels.len() == width * height * 4);
+pub fn rotate(pixels: &[u8], turned: &mut [u8], size: Size, turn: Turn) -> io::Result<()> {
+    assert!(pixels.len() == size.0 * size.1 * 4);
     assert!(turned.len() == pixels.len());
 
-    let source = ImageBuffer::new(pixels.as_ptr(), turn.size((width, height)), 4);
-    let target = ImageBuffer::new(turned.as_mut_ptr(), (width, height), 4);
+    let source = ImageBuffer::new(pixels.as_ptr(), turn.size(size), 4);
+    let target = ImageBuffer::new(turned.as_mut_ptr(), size, 4);
 
     let quarters = match turn {
         Turn::Upright => 0,

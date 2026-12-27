@@ -162,7 +162,7 @@ pub fn tools(platform: Platform) -> io::Result<Vec<Item>> {
 pub fn connect(device: &Device) -> io::Result<Box<dyn Phone>> {
     match device.platform {
         Platform::Ios => ios::connect(device),
-        Platform::Android => Ok(Box::new(android::phone::AndroidPhone::connect(device)?)),
+        Platform::Android => android::phone::connect(device),
     }
 }
 

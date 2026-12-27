@@ -4,7 +4,7 @@ use crate::common::{
     button::Usage,
     finger::Touch,
     keys::{Keys, Stroke},
-    shape::Point,
+    shape::{Point, Size},
     turn::Turn,
     typist::Clipboard,
 };
@@ -15,9 +15,9 @@ pub trait Phone {
 
     fn is_booted(&self) -> io::Result<bool>;
     fn has_changed(&mut self, wait: Duration) -> io::Result<bool>;
-    fn size(&self) -> Option<(usize, usize)>;
+    fn size(&self) -> Option<Size>;
 
-    fn copy_scaled(&mut self, size: (usize, usize), turn: Turn) -> io::Result<&[u8]>;
+    fn copy_scaled(&mut self, size: Size, turn: Turn) -> io::Result<&[u8]>;
 
     fn send(
         &mut self,
@@ -35,7 +35,7 @@ pub trait Phone {
         Ok(false)
     }
 
-    fn will_show(&mut self, _: (usize, usize)) -> io::Result<()> {
+    fn will_show(&mut self, _: Size) -> io::Result<()> {
         Ok(())
     }
 

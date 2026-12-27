@@ -5,7 +5,7 @@ use pic_scale::{
     ThreadingPolicy,
 };
 
-type Size = (usize, usize);
+use crate::common::shape::Size;
 
 pub fn scale_rgb(
     source: (&[u8], Size),

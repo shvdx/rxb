@@ -2,10 +2,9 @@ use std::{borrow::Cow, fs, io, path::Path};
 
 use crate::common::{
     screen::{blend::faded, scale::scale_rgba},
+    shape::Size,
     turn::Turn,
 };
-
-type Size = (usize, usize);
 
 #[derive(Clone)]
 pub struct Picture {

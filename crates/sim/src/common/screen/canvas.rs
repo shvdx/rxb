@@ -8,7 +8,7 @@ use crate::common::{
         blur::blur,
         picture::{Picture, turned},
     },
-    shape::Rect,
+    shape::{Rect, Size},
     turn::Turn,
 };
 
@@ -40,7 +40,7 @@ impl Canvas {
         })
     }
 
-    pub fn draw(size: (usize, usize), draw: impl FnOnce(&mut Canvas)) -> Picture {
+    pub fn draw(size: Size, draw: impl FnOnce(&mut Canvas)) -> Picture {
         let mut canvas = Canvas::new(size.0, size.1).expect("a size that fits on a screen");
         draw(&mut canvas);
 
@@ -50,7 +50,7 @@ impl Canvas {
         }
     }
 
-    fn size(&self) -> (usize, usize) {
+    fn size(&self) -> Size {
         (self.pixmap.width() as usize, self.pixmap.height() as usize)
     }
 
@@ -229,12 +229,12 @@ impl Canvas {
             let alpha = u32::from(pixel[3]);
 
             if (1..255).contains(&alpha) {
-                let whole = |value: u8| (u32::from(value) * 255 + alpha / 2) / alpha;
+                let solid = |value: u8| (u32::from(value) * 255 + alpha / 2) / alpha;
                 let [red, green, blue, _] = *pixel;
 
-                pixel[0] = whole(red).min(255) as u8;
-                pixel[1] = whole(green).min(255) as u8;
-                pixel[2] = whole(blue).min(255) as u8;
+                pixel[0] = solid(red).min(255) as u8;
+                pixel[1] = solid(green).min(255) as u8;
+                pixel[2] = solid(blue).min(255) as u8;
             }
         }
 

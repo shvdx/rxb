@@ -8,23 +8,22 @@ use crate::{
         finger::Touch,
         keys::{Keys, Stroke},
         screen::{phone::Phone, scale::Scaler},
+        shape::Size,
         turn::Turn,
         typist::Clipboard,
     },
 };
 
-pub struct AndroidPhone {
+struct AndroidPhone {
     droid: Droid,
     scaler: Scaler,
 }
 
-impl AndroidPhone {
-    pub fn connect(device: &Device) -> io::Result<AndroidPhone> {
-        Ok(AndroidPhone {
-            droid: Droid::connect(device)?,
-            scaler: Scaler::default(),
-        })
-    }
+pub fn connect(device: &Device) -> io::Result<Box<dyn Phone>> {
+    Ok(Box::new(AndroidPhone {
+        droid: Droid::connect(device)?,
+        scaler: Scaler::default(),
+    }))
 }
 
 impl Phone for AndroidPhone {
@@ -44,7 +43,7 @@ impl Phone for AndroidPhone {
         self.droid.has_changed(wait)
     }
 
-    fn size(&self) -> Option<(usize, usize)> {
+    fn size(&self) -> Option<Size> {
         self.droid.size()
     }
 
@@ -52,11 +51,11 @@ impl Phone for AndroidPhone {
         Some(self.droid.turn())
     }
 
-    fn will_show(&mut self, size: (usize, usize)) -> io::Result<()> {
+    fn will_show(&mut self, size: Size) -> io::Result<()> {
         self.droid.ask(size)
     }
 
-    fn copy_scaled(&mut self, size: (usize, usize), _: Turn) -> io::Result<&[u8]> {
+    fn copy_scaled(&mut self, size: Size, _: Turn) -> io::Result<&[u8]> {
         let scaler = &mut self.scaler;
         let mut scaled = Ok(());
 

@@ -1,3 +1,5 @@
+pub type Size = (usize, usize);
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point {
     pub x: f64,
@@ -40,6 +42,6 @@ pub fn whole((width, height): (f64, f64)) -> Rect {
     }
 }
 
-pub fn pixels((width, height): (f64, f64)) -> (usize, usize) {
+pub fn pixels((width, height): (f64, f64)) -> Size {
     (width.round() as usize, height.round() as usize)
 }

@@ -7,7 +7,7 @@ use crate::{
         finger::Touch,
         keys::{Keys, Stroke},
         screen::phone::Phone,
-        shape::Point,
+        shape::{Point, Size},
         turn::Turn,
         typist::Clipboard,
     },
@@ -45,7 +45,7 @@ impl Phone for Iphone {
         self.screen.has_changed(wait)
     }
 
-    fn size(&self) -> Option<(usize, usize)> {
+    fn size(&self) -> Option<Size> {
         self.screen.size()
     }
 
@@ -61,7 +61,7 @@ impl Phone for Iphone {
         self.screen.keep_keyboard()
     }
 
-    fn copy_scaled(&mut self, size: (usize, usize), turn: Turn) -> io::Result<&[u8]> {
+    fn copy_scaled(&mut self, size: Size, turn: Turn) -> io::Result<&[u8]> {
         self.screen.copy_scaled(size, turn)
     }
 

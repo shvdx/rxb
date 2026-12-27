@@ -2,6 +2,8 @@ use std::io;
 
 use ratatui::crossterm::terminal::window_size;
 
+use crate::common::shape::Size;
+
 const CELLS_SHARE_MIN: f64 = 0.75;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -44,7 +46,7 @@ impl Grid {
         }
     }
 
-    pub fn size(&self, cell: (f64, f64)) -> (usize, usize) {
+    pub fn size(&self, cell: (f64, f64)) -> Size {
         let width = f64::from(self.columns) * cell.0;
         let height = f64::from(self.rows) * cell.1;
 
