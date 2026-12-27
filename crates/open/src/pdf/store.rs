@@ -1,45 +1,42 @@
 use std::{
     collections::BTreeMap,
-    env, fs,
+    env,
     io::{self, Write},
-    path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
     time::{Duration, Instant},
 };
 
-use text::base64;
-
 use super::{
     Pages,
+    bands::{BANDS_MAX, Band, Picture},
     layout::{Layout, Part, Pixels},
     wire::Ask,
 };
 use crate::{
     img::{
         album::{IMAGES_MAX, SENT_PIXELS_MAX, image_id},
-        kitty::{Upload, delete_command},
+        kitty::delete_command,
     },
     workers::Workers,
 };
 
 const NEAR_PAGES: usize = 2;
 const SLOW_TIME: Duration = Duration::from_millis(300);
-const FILE_START: &str = "tty-graphics-protocol-";
+const PAGE_IDS: usize = (IMAGES_MAX / BANDS_MAX) as usize;
 
 pub struct Store {
-    workers: Workers<Ask, io::Result<Vec<u8>>>,
+    workers: Workers<Ask, io::Result<Vec<Band>>>,
     width: u32,
     states: BTreeMap<usize, State>,
 
-    leaving: Vec<usize>,
+    order: Vec<usize>,
+    leaving: Vec<u32>,
     placed: Vec<(u32, usize)>,
-    files: Vec<PathBuf>,
 }
 
 enum State {
     Asked(Instant),
-    Drawn(Vec<u8>),
-    Sent,
+    Drawn { bands: Vec<Band>, sent: usize },
     Failed(String),
 }
 
@@ -54,15 +51,15 @@ impl Store {
         })
     }
 
-    pub fn drawn_by(draw: impl Fn(&Ask) -> io::Result<Vec<u8>> + Send + Sync + 'static) -> Store {
+    pub fn drawn_by(draw: impl Fn(&Ask) -> io::Result<Picture> + Send + Sync + 'static) -> Store {
         Store {
-            workers: Workers::with_threads(1, draw),
+            workers: Workers::with_threads(1, move |ask| draw(ask)?.bands(is_remote())),
             width: 0,
             states: BTreeMap::new(),
 
+            order: Vec::new(),
             leaving: Vec::new(),
             placed: Vec::new(),
-            files: Vec::new(),
         }
     }
 
@@ -81,8 +78,10 @@ impl Store {
                 .or_insert_with(|| State::Asked(Instant::now()));
         }
 
-        let is_asked = |page: &usize| matches!(self.states[page], State::Asked(_));
-        let asks = wanted.into_iter().filter(is_asked).map(|page| Ask {
+        self.order = wanted;
+
+        let is_asked = |page: &&usize| matches!(self.states[*page], State::Asked(_));
+        let asks = self.order.iter().filter(is_asked).map(|&page| Ask {
             page: page as u32,
             width: self.width,
         });
@@ -94,8 +93,8 @@ impl Store {
         let states = &mut self.states;
 
         for (page, state) in states.extract_if(.., |page, state| is_unwanted(*page, state)) {
-            if matches!(state, State::Sent) {
-                self.leaving.push(page);
+            if let State::Drawn { sent, .. } = state {
+                self.leaving.extend((0..sent).map(|band| id_of(page, band)));
             }
         }
     }
@@ -112,7 +111,7 @@ impl Store {
             };
 
             *state = match drawn {
-                Some(Ok(png)) => State::Drawn(png),
+                Some(Ok(bands)) => State::Drawn { bands, sent: 0 },
                 Some(Err(err)) => State::Failed(err.to_string()),
                 None => State::Failed("it is damaged".to_owned()),
             };
@@ -127,6 +126,12 @@ impl Store {
         states.any(|state| matches!(state, State::Asked(_)))
     }
 
+    pub fn has_unsent(&self) -> bool {
+        let mut states = self.states.values();
+
+        states.any(|state| matches!(state, State::Drawn { bands, sent } if *sent < bands.len()))
+    }
+
     pub fn note(&self, page: usize) -> Option<String> {
         match self.states.get(&page)? {
             State::Asked(asked_at) if asked_at.elapsed() >= SLOW_TIME => {
@@ -137,27 +142,24 @@ impl Store {
         }
     }
 
-    pub fn send(&mut self, out: &mut dyn Write) -> io::Result<()> {
-        for page in self.leaving.drain(..) {
-            let id = id_of(page);
-
+    pub fn send(&mut self, count_max: usize, out: &mut dyn Write) -> io::Result<()> {
+        for id in self.leaving.drain(..) {
             self.placed.retain(|(placed, _)| *placed != id);
             out.write_all(delete_command(id).as_bytes())?;
         }
 
-        for (page, state) in &mut self.states {
-            if let State::Drawn(png) = state {
-                let file = if is_remote() { None } else { file_of(png) };
+        let mut left = count_max;
 
-                match file {
-                    Some(file) => {
-                        out.write_all(send_file(id_of(*page), &file).as_bytes())?;
-                        self.files.push(file);
-                    }
-                    None => send_whole(id_of(*page), png, out)?,
-                }
+        for &page in &self.order {
+            let Some(State::Drawn { bands, sent }) = self.states.get_mut(&page) else {
+                continue;
+            };
 
-                *state = State::Sent;
+            for band in bands.iter().skip(*sent).take(left) {
+                band.send(id_of(page, *sent), out)?;
+
+                *sent += 1;
+                left -= 1;
             }
         }
 
@@ -175,16 +177,21 @@ impl Store {
         let mut placed = Vec::new();
 
         for page in layout.seen(at) {
-            if !matches!(self.states.get(&page), Some(State::Sent)) {
+            let Some(State::Drawn { sent, .. }) = self.states.get(&page) else {
                 continue;
-            }
+            };
 
-            let parts = layout.part(page, at).into_iter();
-            let parts = parts.flat_map(|part| part.around(covered));
+            for (band, part) in layout.band_parts(page, at) {
+                if band as usize >= *sent {
+                    break;
+                }
 
-            for (nth, part) in parts.enumerate() {
-                commands += &place_command(id_of(page), nth + 1, part, layout);
-                placed.push((id_of(page), nth + 1));
+                let id = id_of(page, band as usize);
+
+                for (nth, part) in part.around(covered).into_iter().enumerate() {
+                    commands += &place_command(id, nth + 1, part, layout);
+                    placed.push((id, nth + 1));
+                }
             }
         }
 
@@ -201,13 +208,7 @@ impl Store {
         self.workers.want(Vec::new());
         self.forget(|_, _| true);
 
-        let sent = self.send(out);
-
-        for file in self.files.drain(..) {
-            _ = fs::remove_file(file);
-        }
-
-        sent
+        self.send(0, out)
     }
 }
 
@@ -239,36 +240,16 @@ fn wanted(layout: &Layout, at: u64, is_down: bool) -> Vec<usize> {
         .collect()
 }
 
-fn id_of(page: usize) -> u32 {
-    image_id((page % IMAGES_MAX as usize) as u32 + 1)
+fn id_of(page: usize, band: usize) -> u32 {
+    assert!(band < BANDS_MAX as usize);
+
+    let number = (page % PAGE_IDS) as u32 * BANDS_MAX + band as u32;
+
+    image_id(number + 1)
 }
 
 fn is_remote() -> bool {
     env::var_os("SSH_CONNECTION").is_some()
-}
-
-fn file_of(png: &[u8]) -> Option<PathBuf> {
-    let mut file = tempfile::Builder::new()
-        .prefix(FILE_START)
-        .suffix(".png")
-        .tempfile()
-        .ok()?;
-    file.write_all(png).ok()?;
-
-    file.into_temp_path().keep().ok()
-}
-
-fn send_file(id: u32, file: &Path) -> String {
-    let name = base64(file.as_os_str().as_encoded_bytes());
-
-    format!("\x1b_Ga=t,f=100,t=t,i={id},q=2;{name}\x1b\\")
-}
-
-fn send_whole(id: u32, png: &[u8], mut out: &mut dyn Write) -> io::Result<()> {
-    let mut upload = Upload::new(id, base64(png));
-    upload.write_some(usize::MAX, &mut out)?;
-
-    Ok(())
 }
 
 fn place_command(id: u32, nth: usize, part: Part, layout: &Layout) -> String {
@@ -301,11 +282,15 @@ mod tests {
     use ratatui::layout::Rect;
 
     use super::*;
-    use crate::pdf::layout::CellSize;
+    use crate::pdf::{bands::RGB_BYTES, layout::CellSize};
 
     const CELL: CellSize = CellSize {
         width: 10,
         height: 20,
+    };
+    const CELL_LARGE: CellSize = CellSize {
+        width: 17,
+        height: 34,
     };
     const NOWHERE: Pixels = Pixels {
         x: 0,
@@ -318,6 +303,16 @@ mod tests {
         Layout::new(&[(1.0, 1.0); 9], Rect::new(1, 1, cols, 20), CELL)
     }
 
+    fn picture(ask: &Ask) -> io::Result<Picture> {
+        let (width, height) = (ask.width, ask.width);
+
+        Ok(Picture {
+            width,
+            height,
+            colors: vec![0; (width * height) as usize * RGB_BYTES],
+        })
+    }
+
     fn settled(store: &mut Store, layout: &Layout, at: u64) -> String {
         let started_at = Instant::now();
         let mut out = Vec::new();
@@ -327,10 +322,10 @@ mod tests {
 
             store.want(layout, at, true);
             store.take_done();
-            store.send(&mut out).expect("sent");
+            store.send(1, &mut out).expect("sent");
             store.place(layout, at, NOWHERE, &mut out).expect("placed");
 
-            if !store.is_busy() {
+            if !store.is_busy() && !store.has_unsent() {
                 break;
             }
 
@@ -343,15 +338,11 @@ mod tests {
     #[test]
     fn a_page_is_sent_once_and_then_only_moved() {
         let layout = layout(40);
-        let mut store = Store::drawn_by(|_| Ok(b"png".to_vec()));
+        let mut store = Store::drawn_by(picture);
 
         let first = settled(&mut store, &layout, 0);
         assert_eq!(first.matches("a=t").count(), 3);
-        assert!(first.contains(&format!("a=p,i={},p=1,x=0,y=0,", id_of(0))));
-
-        let mut files = store.files.clone();
-        assert_eq!(files.len(), 3);
-        assert!(files.iter().all(|file| file.exists()));
+        assert!(first.contains(&format!("a=p,i={},p=1,x=0,y=0,", id_of(0, 0))));
 
         let moved = settled(&mut store, &layout, 7);
         assert!(!moved.contains("a=t"));
@@ -359,18 +350,41 @@ mod tests {
 
         let far = settled(&mut store, &layout, layout.end());
         assert_eq!(far.matches("a=d,d=I").count(), 3);
-        files.clone_from(&store.files);
 
         let mut out = Vec::new();
         store.leave(&mut out).expect("left");
         assert_eq!(String::from_utf8_lossy(&out).matches("a=d,d=I").count(), 3);
-        assert!(files.iter().all(|file| !file.exists()));
+        assert!(store.states.is_empty());
+    }
+
+    #[test]
+    fn a_large_page_is_sent_band_by_band() {
+        let layout = Layout::new(&[(1.0, 1.0)], Rect::new(1, 1, 100, 60), CELL_LARGE);
+        let mut store = Store::drawn_by(picture);
+        store.want(&layout, 0, true);
+
+        while !store.take_done() {
+            thread::sleep(Duration::from_millis(1));
+        }
+
+        let mut counts = Vec::new();
+
+        while store.has_unsent() {
+            let mut out = Vec::new();
+            store.send(1, &mut out).expect("sent");
+            assert_eq!(String::from_utf8_lossy(&out).matches("a=t").count(), 1);
+
+            store.place(&layout, 0, NOWHERE, &mut out).expect("placed");
+            counts.push(store.placed.len());
+        }
+
+        assert_eq!(counts, [1, 2, 3, 4, 5, 6]);
     }
 
     #[test]
     fn a_part_that_is_gone_is_taken_away() {
         let layout = layout(40);
-        let mut store = Store::drawn_by(|_| Ok(b"png".to_vec()));
+        let mut store = Store::drawn_by(picture);
         settled(&mut store, &layout, 0);
 
         let popup = layout.pixels_of(Rect::new(9, 5, 9, 5));
@@ -397,7 +411,7 @@ mod tests {
             gate.lock().expect("a gate").recv().expect("a go");
             asked.lock().expect("a list").push(ask.width);
 
-            Ok(b"png".to_vec())
+            picture(ask)
         });
 
         store.want(&layout(40), 0, true);
@@ -418,7 +432,7 @@ mod tests {
 
         let mut store = Store::drawn_by(move |ask| {
             if ask.page > 0 {
-                return Ok(b"png".to_vec());
+                return picture(ask);
             }
 
             *counted.lock().expect("a count") += 1;

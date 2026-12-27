@@ -8,16 +8,13 @@ use hayro::{
     hayro_interpret::InterpreterSettings,
     hayro_syntax::{DecryptionError, LoadPdfError, Pdf, page::Page},
     render,
-    vello_cpu::{Pixmap, color::palette::css::WHITE},
-};
-use image::{
-    ExtendedColorType, ImageEncoder, ImageError,
-    codecs::png::{CompressionType, FilterType, PngEncoder},
+    vello_cpu::color::palette::css::WHITE,
 };
 
 use super::{
+    bands::{Picture, RGB_BYTES},
     limits::{Stop, Watch},
-    wire::{ANSWER_SIZE_MAX, Ask, WIRE_VERSION, read_bytes, write_answer},
+    wire::{Ask, WIRE_VERSION, read_bytes, write_answer},
 };
 use crate::img::decode::FILE_SIZE_MAX;
 
@@ -26,7 +23,7 @@ pub const SIZE_BYTES: usize = 2 * size_of::<f32>();
 
 const SIDE_MAX: f32 = 10_000.0;
 const PIXELS_MAX: f32 = 16.0 * 1024.0 * 1024.0;
-const COMPRESSIONS: [CompressionType; 2] = [CompressionType::Fast, CompressionType::Default];
+pub const PICTURE_SIZE_MAX: u64 = 17 * 1024 * 1024 * RGB_BYTES as u64;
 
 const RGBA_BYTES: usize = 4;
 
@@ -125,7 +122,11 @@ fn drawn(page: &Page, width: u32) -> Result<Vec<u8>, &'static str> {
         &settings,
     );
 
-    png_of(&picture)
+    let sides = [width, height].map(u32::from).map(u32::to_le_bytes);
+    let mut answer = sides.concat();
+    answer.extend(colors_of(picture.data_as_u8_slice()));
+
+    Ok(answer)
 }
 
 pub fn pixels_for((width, height): (f32, f32), wish: u32) -> Option<(u16, u16)> {
@@ -143,39 +144,38 @@ pub fn pixels_for((width, height): (f32, f32), wish: u32) -> Option<(u16, u16)> 
     Some((pixels(width), pixels(height)))
 }
 
-fn png_of(picture: &Pixmap) -> Result<Vec<u8>, &'static str> {
-    let (pixels, _) = picture.data_as_u8_slice().as_chunks::<RGBA_BYTES>();
-    let colors: Vec<u8> = pixels
+fn colors_of(pixels: &[u8]) -> impl Iterator<Item = u8> {
+    let (pixels, _) = pixels.as_chunks::<RGBA_BYTES>();
+
+    pixels
         .iter()
         .flat_map(|&[red, green, blue, _]| [red, green, blue])
-        .collect();
-
-    for compression in COMPRESSIONS {
-        let png = encoded(&colors, picture, compression).map_err(|_| "it can't be drawn")?;
-
-        if png.len() as u64 <= ANSWER_SIZE_MAX {
-            return Ok(png);
-        }
-    }
-
-    Err("it is too large to show")
 }
 
-fn encoded(
-    colors: &[u8],
-    picture: &Pixmap,
-    compression: CompressionType,
-) -> Result<Vec<u8>, ImageError> {
-    let mut out = Vec::new();
+pub fn picture_in(mut bytes: Vec<u8>) -> Option<Picture> {
+    let ([width, height], colors) =
+        bytes
+            .split_first_chunk::<SIZE_BYTES>()
+            .map(|(size, rest)| {
+                let (sides, _) = size.as_chunks::<4>();
 
-    PngEncoder::new_with_quality(&mut out, compression, FilterType::Up).write_image(
-        colors,
-        picture.width().into(),
-        picture.height().into(),
-        ExtendedColorType::Rgb8,
-    )?;
+                ([sides[0], sides[1]].map(u32::from_le_bytes), rest)
+            })?;
 
-    Ok(out)
+    let count = u64::from(width) * u64::from(height);
+    let size = count.checked_mul(RGB_BYTES as u64)?;
+
+    if size == 0 || colors.len() as u64 != size {
+        return None;
+    }
+
+    bytes.drain(..SIZE_BYTES);
+
+    Some(Picture {
+        width,
+        height,
+        colors: bytes,
+    })
 }
 
 #[cfg(test)]
@@ -184,7 +184,6 @@ mod tests {
         super::wire::{read_answer, write_bytes},
         *,
     };
-    use crate::img::decode::size_in as picture_size;
 
     fn pdf(sizes: &[(u32, u32)]) -> Vec<u8> {
         let kids: String = (0..sizes.len())
@@ -228,7 +227,7 @@ mod tests {
         let mut answers = Vec::new();
 
         while !source.is_empty() {
-            answers.push(read_answer(&mut source, ANSWER_SIZE_MAX).expect("an answer"));
+            answers.push(read_answer(&mut source, PICTURE_SIZE_MAX).expect("an answer"));
         }
 
         answers
@@ -243,8 +242,10 @@ mod tests {
         assert_eq!(sizes, Some(vec![(100.0, 200.0), (300.0, 100.0)]));
 
         let size_of = |nth: usize| {
-            let png = answers[nth].as_ref().expect("a page");
-            picture_size(png).expect("a size")
+            let answer = answers[nth].clone().expect("a page");
+            let picture = picture_in(answer).expect("a picture");
+
+            (picture.width, picture.height)
         };
 
         assert_eq!(size_of(1), (150, 50));
@@ -255,12 +256,29 @@ mod tests {
 
     #[test]
     fn a_page_has_its_colors_on_white() {
-        let answers = answers(&pdf(&[(10, 10)]), &[(0, 10)]);
-        let png = answers[1].as_ref().expect("a page");
-        let picture = image::load_from_memory(png).expect("a picture").into_rgb8();
+        let mut answers = answers(&pdf(&[(10, 10)]), &[(0, 10)]);
+        let answer = answers.swap_remove(1).expect("a page");
+        let picture = picture_in(answer).expect("a picture");
+        let color = |x: usize, y: usize| &picture.colors[(y * 10 + x) * RGB_BYTES..][..RGB_BYTES];
 
-        assert_eq!(picture.get_pixel(2, 7).0, [255, 0, 0]);
-        assert_eq!(picture.get_pixel(9, 0).0, [255, 255, 255]);
+        assert_eq!(color(2, 7), [255, 0, 0]);
+        assert_eq!(color(9, 0), [255, 255, 255]);
+    }
+
+    #[test]
+    fn a_picture_has_as_many_colors_as_pixels() {
+        let answer = |width: u32, height: u32, count: usize| {
+            let mut answer = [width, height].map(u32::to_le_bytes).concat();
+            answer.resize(SIZE_BYTES + count, 0);
+
+            picture_in(answer)
+        };
+
+        assert!(answer(2, 3, 18).is_some());
+        assert!(answer(2, 3, 17).is_none());
+        assert!(answer(0, 3, 0).is_none());
+        assert!(answer(u32::MAX, u32::MAX, 3).is_none());
+        assert!(picture_in(vec![0; 7]).is_none());
     }
 
     #[test]

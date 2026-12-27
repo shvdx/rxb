@@ -35,6 +35,9 @@ use crate::{
 const HINTS: &[&str] = &["j/k", "^d/^u", "gg/G", "? help", "q quit"];
 const HELP_HINTS: &[&str] = &["j/k", "esc close"];
 
+const MOVING_BANDS: usize = 1;
+const RESTING_BANDS: usize = 4;
+
 const CELL: CellSize = CellSize {
     width: 8,
     height: 16,
@@ -53,6 +56,7 @@ pub struct View {
     area: Rect,
     glide: Glide,
     is_down: bool,
+    updated_at: Instant,
 
     pub is_first: bool,
     pending_g: bool,
@@ -85,6 +89,7 @@ impl View {
             area: Rect::default(),
             glide: Glide::default(),
             is_down: true,
+            updated_at: Instant::now(),
 
             is_first: true,
             pending_g: false,
@@ -218,12 +223,20 @@ impl Screen for View {
     }
 
     fn update(&mut self, out: &mut dyn Write) -> io::Result<()> {
+        self.updated_at = Instant::now();
+
         let reach = u64::from(self.layout.view_height()) * 2;
-        self.glide.advance(Instant::now(), reach);
+        self.glide.advance(self.updated_at, reach);
 
         self.store.want(&self.layout, self.glide.at(), self.is_down);
 
-        self.store.send(out)
+        let count_max = if self.glide.is_moving() {
+            MOVING_BANDS
+        } else {
+            RESTING_BANDS
+        };
+
+        self.store.send(count_max, out)
     }
 
     fn draw(&mut self, frame: &mut Frame) {
@@ -285,13 +298,13 @@ impl Screen for View {
         Go::Again(opened)
     }
 
-    fn frame(&self) -> Duration {
-        GLIDE_FRAME
+    fn frame_left(&self, _: Instant) -> Duration {
+        GLIDE_FRAME.saturating_sub(self.updated_at.elapsed())
     }
 
     fn wait(&self) -> Duration {
-        let wait = if self.glide.is_moving() {
-            GLIDE_FRAME
+        let wait = if self.glide.is_moving() || self.store.has_unsent() {
+            self.frame_left(self.updated_at)
         } else if self.store.is_busy() {
             FRAME
         } else {
@@ -302,7 +315,7 @@ impl Screen for View {
     }
 
     fn take_news(&mut self) -> bool {
-        let has_news = self.store.take_done() || self.store.is_busy();
+        let has_news = self.store.take_done() || self.store.is_busy() || self.store.has_unsent();
 
         self.notices.drop_old() || has_news || self.glide.is_moving()
     }
@@ -336,6 +349,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::pdf::bands::{Picture, RGB_BYTES};
 
     const COLS: u16 = 60;
     const ROWS: u16 = 22;
@@ -343,7 +357,11 @@ mod tests {
     fn view(page_count: usize) -> View {
         let store = Store::drawn_by(|ask| match ask.page {
             1 => Err(io::Error::other("it is damaged")),
-            _ => Ok(b"png".to_vec()),
+            _ => Ok(Picture {
+                width: ask.width,
+                height: ask.width,
+                colors: vec![0; (ask.width * ask.width) as usize * RGB_BYTES],
+            }),
         });
         let input = Input::of_file("folder/a.pdf".as_ref());
 

@@ -1,7 +1,6 @@
 use std::io::{self, ErrorKind, Read, Write};
 
 pub const WIRE_VERSION: &str = "1";
-pub const ANSWER_SIZE_MAX: u64 = 8 * 1024 * 1024;
 const REASON_SIZE_MAX: u64 = 1024;
 
 const DONE: u8 = 0;

@@ -20,6 +20,7 @@ tempfile.workspace = true
 text = { path = "../text" }
 theme = { path = "../theme" }
 unicode-segmentation.workspace = true
+zlib-rs = "0.6.10"
 
 [target."cfg(unix)".dependencies]
 libc.workspace = true

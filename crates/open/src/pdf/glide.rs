@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-pub const GLIDE_FRAME: Duration = Duration::from_millis(8);
+pub const GLIDE_FRAME: Duration = Duration::from_micros(8_333);
 const GLIDE_TIME: Duration = Duration::from_millis(45);
 const REST_PIXELS: f64 = 0.5;
 

@@ -2,7 +2,10 @@ use std::ops::Range;
 
 use ratatui::layout::{Constraint, Rect};
 
-use super::draw::pixels_for;
+use super::{
+    bands::{band_height, bands_in},
+    draw::pixels_for,
+};
 use crate::view::TEXT_COLS_MAX;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -165,6 +168,36 @@ impl Layout {
         })
     }
 
+    pub fn band_parts(&self, page: usize, at: u64) -> Vec<(u32, Part)> {
+        let Some(part) = self.part(page, at) else {
+            return Vec::new();
+        };
+
+        let Sheet { width, height, .. } = self.pages[page];
+        let each = band_height(width, height);
+
+        let first = part.from.1;
+        let last = first + part.to.height;
+
+        bands_in(width, height, first..last)
+            .map(|band| {
+                let start = first.max(band * each);
+                let end = last.min((band + 1) * each);
+
+                let band_part = Part {
+                    from: (part.from.0, start - band * each),
+                    to: Pixels {
+                        y: part.to.y + start - first,
+                        height: end - start,
+                        ..part.to
+                    },
+                };
+
+                (band, band_part)
+            })
+            .collect()
+    }
+
     pub fn pixels_of(&self, cells: Rect) -> Pixels {
         Pixels {
             x: u32::from(cells.x) * self.cell.width,
@@ -298,6 +331,38 @@ mod tests {
                 assert!(part.to.y >= pane.y);
                 assert!(part.to.y + part.to.height <= pane.y + pane.height);
                 assert!(part.from.1 + part.to.height <= sheet.height);
+            }
+        }
+    }
+
+    #[test]
+    fn bands_cover_the_part_without_gaps() {
+        let cell = CellSize {
+            width: 17,
+            height: 34,
+        };
+        let layout = Layout::new(&[(612.0, 792.0); 3], Rect::new(1, 1, 100, 60), cell);
+
+        for at in (0..=layout.end()).step_by(7) {
+            for page in layout.seen(at) {
+                let whole = layout.part(page, at).expect("a part");
+                let bands = layout.band_parts(page, at);
+                let mut y = whole.to.y;
+
+                for (band, part) in &bands {
+                    let each = band_height(whole.to.width, layout.pages[page].height);
+
+                    assert_eq!(part.to.y, y);
+                    assert_eq!(
+                        band * each + part.from.1,
+                        whole.from.1 + part.to.y - whole.to.y
+                    );
+                    assert!(part.from.1 + part.to.height <= each);
+
+                    y += part.to.height;
+                }
+
+                assert_eq!(y, whole.to.y + whole.to.height);
             }
         }
     }

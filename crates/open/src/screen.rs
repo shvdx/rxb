@@ -71,8 +71,8 @@ pub trait Screen {
     fn handle(&mut self, event: Event) -> Go;
     fn reload(&mut self) -> Go;
 
-    fn frame(&self) -> Duration {
-        FRAME
+    fn frame_left(&self, drawn_at: Instant) -> Duration {
+        FRAME.saturating_sub(drawn_at.elapsed())
     }
 
     fn wait(&self) -> Duration;
@@ -255,7 +255,7 @@ fn next_go(events: &mut Events, view: &mut dyn Screen) -> io::Result<Go> {
             break;
         }
 
-        let wait = view.frame().saturating_sub(drawn_at.elapsed());
+        let wait = view.frame_left(drawn_at);
         let Some(event) = events.next(wait)? else {
             break;
         };

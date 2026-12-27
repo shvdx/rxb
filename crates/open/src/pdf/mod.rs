@@ -4,6 +4,7 @@ use std::{
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
 };
 
+mod bands;
 mod draw;
 mod glide;
 mod layout;
@@ -15,9 +16,10 @@ mod wire;
 pub use draw::draw_pdf;
 
 use crate::img::decode::FILE_SIZE_MAX;
-use draw::{PAGES_MAX, SIZE_BYTES};
+use bands::Picture;
+use draw::{PAGES_MAX, PICTURE_SIZE_MAX, SIZE_BYTES};
 use limits::Stop;
-use wire::{ANSWER_SIZE_MAX, Ask, WIRE_VERSION, read_answer, write_bytes};
+use wire::{Ask, WIRE_VERSION, read_answer, write_bytes};
 
 pub const DRAW_COMMAND: &str = "draw-pdf";
 const DAMAGED: &str = "it is damaged";
@@ -63,7 +65,7 @@ impl Pages {
         &self.sizes
     }
 
-    pub fn draw(&mut self, ask: Ask) -> io::Result<Vec<u8>> {
+    pub fn draw(&mut self, ask: Ask) -> io::Result<Picture> {
         assert!((ask.page as usize) < self.sizes.len());
         assert!(ask.width > 0);
 
@@ -81,7 +83,7 @@ impl Pages {
         self.drawn_by(artist, ask)?
     }
 
-    fn drawn_by(&mut self, mut artist: Artist, ask: Ask) -> io::Result<io::Result<Vec<u8>>> {
+    fn drawn_by(&mut self, mut artist: Artist, ask: Ask) -> io::Result<io::Result<Picture>> {
         match artist.answer(ask) {
             Ok(drawn) => {
                 artist.has_drawn = true;
@@ -138,10 +140,17 @@ impl Artist {
         Ok(Ok(sizes))
     }
 
-    fn answer(&mut self, ask: Ask) -> io::Result<Result<Vec<u8>, String>> {
+    fn answer(&mut self, ask: Ask) -> io::Result<Result<Picture, String>> {
         ask.write(self.asks()?)?;
 
-        read_answer(&mut self.answers, ANSWER_SIZE_MAX)
+        let answer = match read_answer(&mut self.answers, PICTURE_SIZE_MAX)? {
+            Ok(answer) => answer,
+            Err(reason) => return Ok(Err(reason)),
+        };
+
+        let picture = draw::picture_in(answer).ok_or(io::ErrorKind::InvalidData)?;
+
+        Ok(Ok(picture))
     }
 
     fn asks(&mut self) -> io::Result<&mut ChildStdin> {
@@ -256,8 +265,7 @@ mod tests {
 
     #[test]
     fn a_page_that_ends_an_artist_after_others_is_tried_again() {
-        const DRAWN: &str =
-            r"head -c 8 > /dev/null; printf '\000\002\000\000\000\000\000\000\000ab'";
+        const DRAWN: &str = r"head -c 8 > /dev/null; printf '\000\013\000\000\000\000\000\000\000\001\000\000\000\001\000\000\000abc'";
         static STARTS: AtomicUsize = AtomicUsize::new(0);
 
         let start = || {
@@ -267,7 +275,7 @@ mod tests {
         let mut pages = Pages::open_with(start, b"%PDF-".to_vec()).expect("a page");
 
         for starts in 1..=3 {
-            assert_eq!(pages.draw(ASK).expect("a page"), b"ab");
+            assert_eq!(pages.draw(ASK).expect("a page").colors, b"abc");
             assert_eq!(STARTS.load(Ordering::Relaxed), starts);
         }
     }
