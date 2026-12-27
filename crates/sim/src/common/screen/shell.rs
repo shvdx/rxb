@@ -3,7 +3,7 @@ use crate::common::{
         canvas::{Canvas, Color},
         picture::Picture,
     },
-    shape::Rect,
+    shape::{pixels, whole},
 };
 
 const PLAIN_CORNER: f64 = 0.055;
@@ -34,17 +34,4 @@ pub fn rounded_hole(size: (f64, f64), corner: f64, cover: Option<&Picture>) -> P
             canvas.cut_out(cover, whole);
         }
     })
-}
-
-pub fn whole((width, height): (f64, f64)) -> Rect {
-    Rect {
-        x: 0.0,
-        y: 0.0,
-        width,
-        height,
-    }
-}
-
-pub fn pixels((width, height): (f64, f64)) -> (usize, usize) {
-    (width.round() as usize, height.round() as usize)
 }

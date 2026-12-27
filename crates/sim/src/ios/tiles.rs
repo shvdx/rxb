@@ -1,11 +1,7 @@
 use crate::{
     common::{
-        screen::{
-            canvas::Canvas,
-            picture::{Picture, faded},
-            shell::pixels,
-        },
-        shape::Rect,
+        screen::{blend::faded, canvas::Canvas, picture::Picture},
+        shape::{Rect, pixels},
     },
     ios::pdf::Pdf,
 };

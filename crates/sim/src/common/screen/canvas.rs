@@ -1,11 +1,12 @@
-use std::{array, borrow::Cow, io, mem};
+use std::{borrow::Cow, io, mem};
 
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
 
 use crate::common::{
     screen::{
+        blend::{Blend, blend_row, faded, laid_over},
         blur::blur,
-        picture::{Picture, faded},
+        picture::{Picture, turned},
     },
     shape::Rect,
     turn::Turn,
@@ -18,12 +19,6 @@ pub type Color = (u8, u8, u8);
 pub struct Canvas {
     pixmap: Pixmap,
     turn: Turn,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Blend {
-    Over,
-    CutOut,
 }
 
 impl Canvas {
@@ -313,63 +308,6 @@ fn inside(at: f64) -> (usize, usize) {
 
     (at.max(0.0) as usize, (-at).max(0.0) as usize)
 }
-
-fn blend_row(target: &mut [u8], source: &[u8], blend: Blend) {
-    assert!(target.len() == source.len());
-
-    let pixels = target.as_chunks_mut::<4>().0.iter_mut();
-    let pixels = pixels.zip(source.as_chunks::<4>().0);
-
-    match blend {
-        Blend::Over => {
-            for (below, above) in pixels {
-                *below = laid_over(*below, *above);
-            }
-        }
-        Blend::CutOut => {
-            for (below, above) in pixels {
-                let rest = u8::MAX - above[3];
-                *below = below.map(|value| faded(value, rest));
-            }
-        }
-    }
-}
-
-fn laid_over(below: [u8; 4], above: [u8; 4]) -> [u8; 4] {
-    let rest = u8::MAX - above[3];
-
-    array::from_fn(|part| above[part].saturating_add(faded(below[part], rest)))
-}
-
-fn turned(picture: &Picture, turn: Turn) -> Cow<'_, [u8]> {
-    if turn == Turn::Upright {
-        return Cow::Borrowed(&picture.colors);
-    }
-
-    let (source_width, source_height) = picture.size;
-    let (width, height) = turn.size(picture.size);
-    let colors = picture.colors.as_chunks::<4>().0;
-
-    assert!(colors.len() == width * height);
-
-    let mut turned = Vec::with_capacity(picture.colors.len());
-
-    for y in 0..height {
-        for x in 0..width {
-            let (column, row) = match turn {
-                Turn::Upright => (x, y),
-                Turn::Left => (source_width - 1 - y, x),
-                Turn::Down => (source_width - 1 - x, source_height - 1 - y),
-                Turn::Right => (y, source_height - 1 - x),
-            };
-
-            turned.extend_from_slice(&colors[row * source_width + column]);
-        }
-    }
-
-    Cow::Owned(turned)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -459,22 +397,6 @@ mod tests {
         assert_eq!(shown(0.0, 1.0)[3..], whole[..3]);
         assert_eq!(shown(-3.0, 0.0), [0; 6]);
         assert_eq!(shown(3.0, 2.0), [0; 6]);
-    }
-
-    #[test]
-    fn a_color_only_shows_behind_what_is_clear() {
-        assert_eq!(
-            laid_over([200, 100, 0, 255], [0, 0, 0, 0]),
-            [200, 100, 0, 255]
-        );
-        assert_eq!(
-            laid_over([200, 100, 0, 255], [9, 8, 7, 255]),
-            [9, 8, 7, 255]
-        );
-        assert_eq!(
-            laid_over([200, 100, 0, 255], [0, 0, 0, 51]),
-            [160, 80, 0, 255]
-        );
     }
 
     #[test]

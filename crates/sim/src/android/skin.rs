@@ -6,13 +6,8 @@ use crate::{
         live::Look,
     },
     common::{
-        screen::{
-            canvas::Canvas,
-            picture::Picture,
-            shell::{pixels, rounded_hole, whole},
-            skin::Skin,
-        },
-        shape::Rect,
+        screen::{canvas::Canvas, picture::Picture, shell::rounded_hole, skin::Skin},
+        shape::{Rect, pixels, whole},
     },
 };
 

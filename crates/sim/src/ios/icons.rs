@@ -13,10 +13,9 @@ use crate::{
         screen::{
             errands::Errand,
             picture::Picture,
-            shell::{pixels, whole},
             toolbar::{Item, Tool},
         },
-        shape::Rect,
+        shape::{Rect, pixels, whole},
     },
     ios::bitmap::draw_bitmap,
 };

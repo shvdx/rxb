@@ -1,6 +1,9 @@
 use std::{borrow::Cow, fs, io, path::Path};
 
-use crate::common::screen::scale::scale_rgba;
+use crate::common::{
+    screen::{blend::faded, scale::scale_rgba},
+    turn::Turn,
+};
 
 type Size = (usize, usize);
 
@@ -44,20 +47,31 @@ impl Picture {
     }
 }
 
-pub fn faded(value: u8, share: u8) -> u8 {
-    let whole = u16::from(value) * u16::from(share) + 128;
-
-    ((whole + (whole >> 8)) >> 8) as u8
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_color_fades_to_nothing() {
-        assert_eq!(faded(200, 51), 40);
-        assert_eq!(faded(255, 255), 255);
-        assert_eq!(faded(255, 0), 0);
+pub fn turned(picture: &Picture, turn: Turn) -> Cow<'_, [u8]> {
+    if turn == Turn::Upright {
+        return Cow::Borrowed(&picture.colors);
     }
+
+    let (source_width, source_height) = picture.size;
+    let (width, height) = turn.size(picture.size);
+    let colors = picture.colors.as_chunks::<4>().0;
+
+    assert!(colors.len() == width * height);
+
+    let mut turned = Vec::with_capacity(picture.colors.len());
+
+    for y in 0..height {
+        for x in 0..width {
+            let (column, row) = match turn {
+                Turn::Upright => (x, y),
+                Turn::Left => (source_width - 1 - y, x),
+                Turn::Down => (source_width - 1 - x, source_height - 1 - y),
+                Turn::Right => (y, source_height - 1 - x),
+            };
+
+            turned.extend_from_slice(&colors[row * source_width + column]);
+        }
+    }
+
+    Cow::Owned(turned)
 }

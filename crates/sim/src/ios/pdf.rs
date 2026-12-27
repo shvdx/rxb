@@ -7,8 +7,8 @@ use std::{
 
 use crate::{
     common::{
-        screen::{picture::Picture, shell::pixels},
-        shape::Rect,
+        screen::picture::Picture,
+        shape::{Rect, pixels},
     },
     ios::bitmap::draw_bitmap,
 };

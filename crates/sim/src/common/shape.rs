@@ -30,3 +30,16 @@ impl Rect {
         }
     }
 }
+
+pub fn whole((width, height): (f64, f64)) -> Rect {
+    Rect {
+        x: 0.0,
+        y: 0.0,
+        width,
+        height,
+    }
+}
+
+pub fn pixels((width, height): (f64, f64)) -> (usize, usize) {
+    (width.round() as usize, height.round() as usize)
+}

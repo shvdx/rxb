@@ -1,3 +1,4 @@
+pub mod blend;
 pub mod blur;
 pub mod canvas;
 pub mod errands;
@@ -9,6 +10,7 @@ pub mod labels;
 pub mod no_unix;
 pub mod open;
 pub mod pane;
+pub mod parser;
 pub mod phone;
 pub mod picture;
 pub mod reduced;
