@@ -24,6 +24,7 @@ static HOST: Mutex<Option<String>> = Mutex::new(None);
 
 const DOTCOM: &str = "github.com";
 const UNSENT: &str = "not sent yet";
+const NO_LOGIN: &str = "Authenticated requests get a higher rate limit";
 
 const STAMP_LEN: usize = "2026-01-01T00:00:00Z".len();
 const SHA_COLS: usize = 7;
@@ -447,6 +448,11 @@ fn run(root: &Path, args: &[&str], input: Option<&str>, host: Option<&str>) -> i
 
 fn failure_text(out: &Output) -> String {
     let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+
+    if stderr.contains(NO_LOGIN) {
+        return "gh is not logged in, run: gh auth login".to_owned();
+    }
+
     let mut message = if stderr.is_empty() {
         format!("gh: {}", out.status)
     } else {
@@ -1698,6 +1704,24 @@ mod tests {
         for (seconds, text) in cases {
             assert_eq!(age_text(seconds), text, "{seconds}s");
         }
+    }
+
+    #[test]
+    fn a_missing_login_is_named() {
+        let failed = |stderr: &str| {
+            failure_text(&Output {
+                status: Default::default(),
+                stdout: Vec::new(),
+                stderr: stderr.as_bytes().to_vec(),
+            })
+        };
+        let limited = "gh: API rate limit exceeded for 192.0.2.1. (But here's the good news: \
+            Authenticated requests get a higher rate limit. Check out the documentation for more \
+            details.) (HTTP 403)";
+        let logged_in = "gh: API rate limit exceeded for user ID 1. (HTTP 403)";
+
+        assert_eq!(failed(limited), "gh is not logged in, run: gh auth login");
+        assert_eq!(failed(logged_in), logged_in);
     }
 
     #[test]
