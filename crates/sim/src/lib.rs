@@ -15,7 +15,10 @@ use std::{
 
 use clap::{Args, Subcommand};
 
-use android::{edit, sdk::Sdk};
+use android::{
+    edit,
+    sdk::{GET_GOOGLE_TOOL, Sdk},
+};
 use common::{
     choose::{
         NOTHING_DELETED, devices_or_hint, find_or_ask, find_to_delete, is_shut_down, is_started,
@@ -279,10 +282,7 @@ fn android_hint(device: &Device, tool: Option<&Path>) -> String {
              {} --no-metrics layout --flat --no-idle --device={udid}",
             tool.display()
         ),
-        None => format!(
-            "{name} runs Android, that needs Google's android tool, \
-             get it with: rxb sim setup android"
-        ),
+        None => format!("{name} runs Android, that needs Google's android tool, {GET_GOOGLE_TOOL}"),
     }
 }
 
@@ -436,7 +436,7 @@ mod tests {
             "Pixel 9 runs Android, use Google's tool for it:\n  /sdk/bin/android \
              --no-metrics layout --flat --no-idle --device=emulator-5554"
         );
-        assert!(android_hint(&pixel, None).ends_with("rxb sim setup android"));
+        assert!(android_hint(&pixel, None).ends_with(GET_GOOGLE_TOOL));
         assert!(only_ios(&pixel).is_err());
     }
 }

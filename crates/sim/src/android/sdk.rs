@@ -25,6 +25,11 @@ const TAGS: [&str; 4] = [
 ];
 
 const CAN_DOWNLOAD: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
+pub const GET_GOOGLE_TOOL: &str = if CAN_DOWNLOAD {
+    "get it with: rxb sim setup android"
+} else {
+    "it's part of Android's command-line tools"
+};
 
 const OFFERED_LEVEL_MIN: u32 = 33;
 const VERSION_OFFSET: u32 = 20;
@@ -190,9 +195,9 @@ impl Sdk {
 
     pub fn offered(&self) -> io::Result<Vec<Image>> {
         let Some(tool) = self.google_tool() else {
-            return Err(io::Error::other(
-                "Google's android tool is missing, get it with: rxb sim setup android",
-            ));
+            return Err(io::Error::other(format!(
+                "Google's android tool is missing, {GET_GOOGLE_TOOL}"
+            )));
         };
 
         let mut command = self.google(&tool);
