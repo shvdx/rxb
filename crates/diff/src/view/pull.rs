@@ -1169,7 +1169,7 @@ fn hidden_label(detail: &PrDetail) -> Option<String> {
 }
 
 fn markdown(text: &str, indent: usize, width: usize) -> Vec<Line<'static>> {
-    let cols = width.saturating_sub(indent).max(1);
+    let cols = width.saturating_sub(indent + 1).max(1);
     let mut lines = open::markdown_lines(text, cols);
 
     for line in &mut lines {
@@ -2529,6 +2529,20 @@ mod tests {
         for source in ["**", "`", "##", "[x]", "|--", "hidden"] {
             assert!(!text.contains(source), "{source} in {text}");
         }
+    }
+
+    #[test]
+    fn markdown_leaves_the_last_column_free() {
+        let text = format!("## Why\n\n```rust\n{0}\n```\n\n{0}", "x".repeat(200));
+
+        for (indent, width) in [(0, 40), (2, 40), (4, 100)] {
+            let lines = markdown(&text, indent, width);
+            let widest = lines.iter().map(Line::width).max();
+
+            assert_eq!(widest, Some(width - 1), "indent {indent}");
+        }
+
+        assert!(!markdown(&text, 4, 0).is_empty());
     }
 
     #[test]
