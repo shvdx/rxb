@@ -6,7 +6,7 @@ mod ios;
 mod no_ios;
 mod platforms;
 
-use std::io::{self, IsTerminal};
+use std::io::{self, ErrorKind, IsTerminal};
 
 use clap::{Args, Subcommand};
 
@@ -30,6 +30,8 @@ use split::{Side, Split};
 
 const ALL_RUNNING: &str = "every simulator is running already";
 const NONE_EDITABLE: &str = "no Android phone is shut down";
+const NEEDS_TERMINAL: &str = "the live screen needs a terminal, to only start the simulator use: \
+    rxb sim boot";
 const NONE_RUNNING: &str = "no simulator is running";
 
 const NAME_OR_ASK: &str = "Name or id, asks which one if you leave it out";
@@ -185,7 +187,13 @@ fn run_act(act: Act) -> io::Result<()> {
 }
 
 fn open(device: &Device, place: &Place) -> io::Result<()> {
-    if device.is_ready() || io::stdout().is_terminal() {
+    let is_in_terminal = io::stdout().is_terminal();
+
+    if !is_in_terminal && !place.is_elsewhere() {
+        return Err(io::Error::other(NEEDS_TERMINAL));
+    }
+
+    if device.is_ready() || is_in_terminal {
         place.show(device)
     } else {
         place.show(&boot(device)?)
@@ -194,7 +202,10 @@ fn open(device: &Device, place: &Place) -> io::Result<()> {
 
 fn boot_and_show(device: &Device, place: &Place) -> io::Result<()> {
     if io::stdout().is_terminal() {
-        return place.show(device);
+        match place.show(device) {
+            Err(err) if err.kind() == ErrorKind::Unsupported => eprintln!("rxb: {err}"),
+            shown => return shown,
+        }
     }
 
     let device = boot(device)?;

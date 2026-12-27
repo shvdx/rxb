@@ -73,6 +73,7 @@ struct Parser {
     has_releases: bool,
     cell: Option<(f64, f64)>,
     colors: String,
+    answered: Vec<u32>,
 }
 
 impl Reader {
@@ -84,6 +85,12 @@ impl Reader {
     }
 
     pub fn inputs(&mut self, cell: (f64, f64)) -> io::Result<Vec<Input>> {
+        self.read_bytes()?;
+
+        Ok(self.parser.inputs(cell))
+    }
+
+    fn read_bytes(&mut self) -> io::Result<()> {
         let mut chunk = [0; 4096];
 
         for _ in 0..READS_MAX {
@@ -96,7 +103,7 @@ impl Reader {
             }
         }
 
-        Ok(self.parser.inputs(cell))
+        Ok(())
     }
 
     pub fn discard(&self) {
@@ -109,6 +116,23 @@ impl Reader {
 
     pub fn forget_cell(&mut self) {
         self.parser.cell = None;
+    }
+
+    pub fn read_answers(&mut self) -> io::Result<()> {
+        self.read_bytes()?;
+
+        let answers = self.parser.bytes.split(|byte| *byte == ESC);
+        self.parser.answered.extend(answers.filter_map(answered_id));
+
+        Ok(())
+    }
+
+    pub fn answered(&self) -> &[u32] {
+        &self.parser.answered
+    }
+
+    pub fn forget_answer(&mut self, id: u32) {
+        self.parser.answered.retain(|answered| *answered != id);
     }
 
     pub fn colors(&mut self) -> Option<String> {
@@ -185,11 +209,23 @@ impl Parser {
 
                 None
             }
+            [ESC, answer @ ..] if answer.starts_with(b"_G") => {
+                self.answered.extend(answered_id(answer));
+                None
+            }
             [ESC] => Some(Input::Key(tapped(keys::ESCAPE, 0, None))),
             [ESC, ..] => None,
             _ => typed(sequence),
         }
     }
+}
+
+fn answered_id(answer: &[u8]) -> Option<u32> {
+    let answer = answer.strip_prefix(b"_G")?;
+    let fields = str::from_utf8(answer).ok()?.split_once(';')?.0;
+    let mut fields = fields.split(',');
+
+    fields.find_map(|field| field.strip_prefix("i=")?.parse().ok())
 }
 
 fn paste_length(bytes: &[u8]) -> Option<usize> {

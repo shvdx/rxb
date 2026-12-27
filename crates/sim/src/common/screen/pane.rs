@@ -22,7 +22,7 @@ use crate::common::{
         errands::Errand,
         grid::Grid,
         input::{ASK_CELL, Event, Input, KEYS_OFF, KEYS_ON, MOUSE_OFF, MOUSE_ON, Reader},
-        kitty::{CLEAR_IMAGES, Format, SentImage},
+        kitty::{CLEAR_IMAGES, Format, SentImage, Way},
         labels::{self, FOOTER_ROWS, Status},
         phone::Phone,
         reduced::Reduced,
@@ -106,6 +106,7 @@ pub struct Pane {
     last_reduced: Vec<u8>,
     next_reduced: Vec<u8>,
 
+    way: Way,
     sent: Vec<SentImage>,
     sent_count: u32,
 }
@@ -147,6 +148,7 @@ impl Pane {
             last_reduced: Vec::new(),
             next_reduced: Vec::new(),
 
+            way: Way::Memory,
             sent: Vec::new(),
             sent_count: 0,
         };
@@ -164,22 +166,36 @@ impl Pane {
     }
 
     fn check_images(&mut self) -> io::Result<()> {
+        for way in [Way::Memory, Way::Terminal] {
+            self.way = way;
+
+            if self.shows_images()? {
+                return Ok(());
+            }
+        }
+
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this terminal can't show images, Rex, Ghostty and kitty can",
+        ))
+    }
+
+    fn shows_images(&mut self) -> io::Result<bool> {
         let image = self.send(CHECK_ID, &[0; 4])?;
         print(&image.check_command())?;
 
-        while !image.is_read() {
+        while !image.is_read(self.reader.answered()) {
             if image.is_older_than(CHECK_WAIT_MAX) {
                 image.remove();
 
-                return Err(io::Error::other(
-                    "this terminal can't show images from shared memory, Rex can",
-                ));
+                return Ok(false);
             }
 
             thread::sleep(READ_CHECK);
+            self.reader.read_answers()?;
         }
 
-        Ok(())
+        Ok(true)
     }
 
     fn ask_cell(&mut self) -> io::Result<()> {
@@ -208,8 +224,15 @@ impl Pane {
 
     fn send(&mut self, id: u32, pixels: &[u8]) -> io::Result<SentImage> {
         self.sent_count += 1;
+        self.reader.forget_answer(id);
 
-        SentImage::new(id, self.sent_count, pixels)
+        SentImage::new(self.way, id, self.sent_count, pixels)
+    }
+
+    fn forget_read(&mut self) {
+        let answered = self.reader.answered();
+
+        self.sent.retain(|image| !image.is_read(answered));
     }
 
     pub fn inputs(&mut self) -> io::Result<Vec<Input>> {
@@ -223,7 +246,7 @@ impl Pane {
     }
 
     pub fn refresh(&mut self) -> io::Result<bool> {
-        self.sent.retain(|image| !image.is_read());
+        self.forget_read();
         self.end_note(Instant::now());
         self.follow_theme()?;
 
@@ -598,7 +621,8 @@ impl Pane {
             0 => SCREEN_IDS,
             _ => [SCREEN_IDS[1], SCREEN_IDS[0]],
         };
-        let image = SentImage::new(id, self.sent_count, colors)?;
+        self.reader.forget_answer(id);
+        let image = SentImage::new(self.way, id, self.sent_count, colors)?;
         let show = match soft {
             Some(reduced) => reduced_command(&reduced, &image, self.sent_count),
             None => layout.command(&image, place, Format::Rgb, self.sent_count),
@@ -750,15 +774,12 @@ mod tests {
             reduced: None,
             is_live: true,
         };
-        let image = SentImage::new(2, 1, &[0; 4]).unwrap();
+        let image = SentImage::new(Way::Terminal, 2, 1, &[0; 4]).unwrap();
         let command = layout.command(&image, layout.screen, Format::Rgb, 7);
-        image.remove();
 
-        assert!(
-            command.starts_with(
-                "\x1b[3;3H\x1b_Ga=T,f=24,o=z,s=100,v=200,i=2,p=1,X=5,Y=0,z=7,C=1,t=s,S="
-            )
-        );
+        assert!(command.starts_with(
+            "\x1b[3;3H\x1b_Ga=T,f=24,o=z,s=100,v=200,i=2,p=1,X=5,Y=0,z=7,C=1,t=d,m=0;"
+        ));
     }
 
     #[test]
