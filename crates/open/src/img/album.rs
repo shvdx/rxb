@@ -482,7 +482,7 @@ mod tests {
         wide_cols: 80,
         rows: 40,
         cell_ratio: 0.5,
-        has_frames: true,
+        wraps_code: false,
     };
 
     fn picture(name: &str) -> Picture {

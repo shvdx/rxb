@@ -5,7 +5,7 @@ use ratatui::text::Line;
 use crate::{
     folds::Folds,
     img::{album::Album, picture::Room},
-    markdown::blocks_with_breaks,
+    markdown::{blocks_with_breaks, frame::framed_line},
     page::Content,
     rows::rows,
     sheet::CELL_RATIO,
@@ -27,7 +27,7 @@ pub fn markdown_lines(source: &str, cols: usize) -> Vec<Line<'static>> {
         wide_cols: cols,
         rows: 1,
         cell_ratio: CELL_RATIO,
-        has_frames: false,
+        wraps_code: true,
     };
 
     let mut album = Album::new(false);
@@ -46,7 +46,7 @@ pub fn markdown_lines(source: &str, cols: usize) -> Vec<Line<'static>> {
             assert!(row.pictures.is_empty());
             assert!(row.seen.is_none());
 
-            row.line
+            framed_line(row)
         })
         .collect()
 }
@@ -82,10 +82,15 @@ mod tests {
     }
 
     #[test]
-    fn code_wraps_without_a_frame_and_has_its_colors() {
+    fn code_wraps_in_its_frame_and_has_its_colors() {
         assert_eq!(
-            shown("- ```rust\n  let a = \"0123456789\";\n  ```", 16),
-            ["•   rust", "    let a = \"012", "    3456789\";"]
+            shown("- ```rust\n  let a = \"漢字0123456\";\n  ```", 18),
+            [
+                "• ╭ rust ────────╮",
+                "  │ let a = \"漢  │",
+                "  │ 字0123456\";  │",
+                "  ╰──────────────╯"
+            ]
         );
 
         let lines = markdown_lines("```rust\nlet a = 1;\n```", 40);
@@ -94,12 +99,27 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_is_closed_at_every_width() {
+        for cols in 2..=60 {
+            let lines = shown("```rust\nlet a = \"漢字 0123456789\";\n\n```", cols);
+            let has_frame = lines[0].starts_with('╭');
+            assert_eq!(has_frame, cols >= 12, "at {cols}");
+
+            for line in lines.iter().filter(|_| has_frame) {
+                assert_eq!(text::text_cols(line), cols, "{line} at {cols}");
+                assert!(line.starts_with(['╭', '│', '╰']), "{line} at {cols}");
+                assert!(line.ends_with(['╮', '│', '╯']), "{line} at {cols}");
+            }
+        }
+    }
+
+    #[test]
     fn pictures_and_diagrams_are_text_and_sections_are_open() {
         let lines = shown(COMMENT, 40);
         let has = |line: &str| lines.iter().any(|shown| shown == line);
 
         assert!(has("[image: shot]"));
-        assert!(has("  graph TD; A-->B"));
+        assert!(has(&format!("│ graph TD; A-->B{}│", " ".repeat(22))));
         assert!(has("▼ Log"));
         assert!(has("hidden"));
     }
