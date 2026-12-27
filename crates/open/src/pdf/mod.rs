@@ -1,0 +1,241 @@
+use std::{
+    io::{self, BufReader},
+    path::PathBuf,
+    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
+};
+
+mod draw;
+mod limits;
+mod wire;
+
+pub use draw::draw_pdf;
+
+use crate::img::decode::FILE_SIZE_MAX;
+use draw::{PAGES_MAX, SIZE_BYTES};
+use limits::Stop;
+use wire::{ANSWER_SIZE_MAX, Ask, WIRE_VERSION, read_answer, write_bytes};
+
+pub const DRAW_COMMAND: &str = "draw-pdf";
+const REPLACED: &str = "rxb was replaced while it was open, quit and open the file again";
+
+pub struct Pages {
+    start: fn() -> io::Result<Command>,
+    bytes: Vec<u8>,
+
+    artist: Option<Artist>,
+    sizes: Vec<(f32, f32)>,
+}
+
+struct Artist {
+    child: Child,
+    asks: Option<ChildStdin>,
+    answers: BufReader<ChildStdout>,
+}
+
+impl Pages {
+    pub fn open(bytes: Vec<u8>) -> io::Result<Pages> {
+        Pages::open_with(own_program, bytes)
+    }
+
+    fn open_with(start: fn() -> io::Result<Command>, bytes: Vec<u8>) -> io::Result<Pages> {
+        if bytes.len() as u64 > FILE_SIZE_MAX {
+            return Err(io::Error::other("this PDF is too large"));
+        }
+
+        let (artist, sizes) = Artist::start(start, &bytes)?;
+
+        Ok(Pages {
+            start,
+            bytes,
+
+            artist: Some(artist),
+            sizes,
+        })
+    }
+
+    pub fn sizes(&self) -> &[(f32, f32)] {
+        &self.sizes
+    }
+
+    pub fn draw(&mut self, ask: Ask) -> io::Result<Vec<u8>> {
+        assert!((ask.page as usize) < self.sizes.len());
+        assert!(ask.width > 0);
+
+        if let Some(artist) = self.artist.take()
+            && let Ok(drawn) = self.drawn_by(artist, ask)
+        {
+            return drawn;
+        }
+
+        let (artist, _) = Artist::start(self.start, &self.bytes)?;
+
+        self.drawn_by(artist, ask)?
+    }
+
+    fn drawn_by(&mut self, mut artist: Artist, ask: Ask) -> io::Result<io::Result<Vec<u8>>> {
+        match artist.answer(ask) {
+            Ok(drawn) => {
+                self.artist = Some(artist);
+                Ok(drawn.map_err(io::Error::other))
+            }
+            Err(_) => Err(artist.end()),
+        }
+    }
+}
+
+impl Artist {
+    fn start(
+        start: fn() -> io::Result<Command>,
+        bytes: &[u8],
+    ) -> io::Result<(Artist, Vec<(f32, f32)>)> {
+        let mut child = start()?
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|err| match err.kind() {
+                io::ErrorKind::NotFound => io::Error::other(REPLACED),
+                _ => err,
+            })?;
+
+        let asks = child.stdin.take();
+        let answers = child.stdout.take().expect("a piped stdout");
+
+        let mut artist = Artist {
+            child,
+            asks,
+            answers: BufReader::new(answers),
+        };
+
+        match artist.read_sizes(bytes) {
+            Ok(sizes) => Ok((artist, sizes.map_err(io::Error::other)?)),
+            Err(_) => Err(artist.end()),
+        }
+    }
+
+    fn read_sizes(&mut self, bytes: &[u8]) -> io::Result<Result<Vec<(f32, f32)>, String>> {
+        write_bytes(self.asks()?, bytes)?;
+
+        let sizes = match read_answer(&mut self.answers, (PAGES_MAX * SIZE_BYTES) as u64)? {
+            Ok(sizes) => sizes,
+            Err(reason) => return Ok(Err(reason)),
+        };
+
+        let sizes = draw::sizes_in(&sizes).ok_or(io::ErrorKind::InvalidData)?;
+
+        Ok(Ok(sizes))
+    }
+
+    fn answer(&mut self, ask: Ask) -> io::Result<Result<Vec<u8>, String>> {
+        ask.write(self.asks()?)?;
+
+        read_answer(&mut self.answers, ANSWER_SIZE_MAX)
+    }
+
+    fn asks(&mut self) -> io::Result<&mut ChildStdin> {
+        self.asks
+            .as_mut()
+            .ok_or_else(|| io::ErrorKind::BrokenPipe.into())
+    }
+
+    fn end(&mut self) -> io::Error {
+        self.asks = None;
+        _ = self.child.kill();
+
+        let status = match self.child.wait() {
+            Ok(status) => status,
+            Err(err) => return err,
+        };
+
+        let reason = match status.code().and_then(Stop::of) {
+            Some(stop) => stop.reason(),
+            None => "it is damaged",
+        };
+
+        io::Error::other(reason)
+    }
+}
+
+impl Drop for Artist {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+fn own_program() -> io::Result<Command> {
+    let program = if cfg!(target_os = "linux") {
+        PathBuf::from("/proc/self/exe")
+    } else {
+        std::env::current_exe()?
+    };
+
+    let mut command = Command::new(program);
+    command.args([DRAW_COMMAND, WIRE_VERSION]);
+
+    Ok(command)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    const ASK: Ask = Ask { page: 0, width: 9 };
+
+    fn shell(script: &str) -> io::Result<Command> {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script]);
+
+        Ok(command)
+    }
+
+    fn reason(start: fn() -> io::Result<Command>) -> String {
+        let opened = Pages::open_with(start, b"%PDF-".to_vec());
+
+        opened.err().expect("no pages").to_string()
+    }
+
+    #[test]
+    fn what_ended_the_drawing_is_the_reason() {
+        assert_eq!(reason(|| shell("exit 101")), "it is damaged");
+        assert_eq!(reason(|| shell("kill -9 $$")), "it is damaged");
+        assert_eq!(reason(|| shell("exit 41")), Stop::Slow.reason());
+        assert_eq!(reason(|| shell("exit 42")), Stop::Large.reason());
+        assert_eq!(reason(|| shell("exit 43")), REPLACED);
+        assert_eq!(reason(|| shell("exit 2")), REPLACED);
+        assert_eq!(reason(|| Ok(Command::new("/gone/rxb"))), REPLACED);
+    }
+
+    #[test]
+    fn an_answer_that_makes_no_sense_ends_it_at_once() {
+        let started_at = Instant::now();
+
+        for start in [
+            || shell("printf 'hello, this is no answer'; sleep 60"),
+            || shell(r"printf '\000\377\377\377\377\377\377\377\377'; sleep 60"),
+            || shell(r"printf '\000\003\000\000\000\000\000\000\000abc'; sleep 60"),
+        ] {
+            assert_eq!(reason(start), "it is damaged");
+        }
+
+        assert!(started_at.elapsed() < Duration::from_secs(20));
+    }
+
+    #[test]
+    fn a_page_is_tried_again_once() {
+        const START: &str = r"head -c 13 > /dev/null
+            printf '\000\010\000\000\000\000\000\000\000\000\000\200\077\000\000\200\077'";
+
+        let mut pages = Pages::open_with(|| shell(START), b"%PDF-".to_vec()).expect("one page");
+        assert_eq!(pages.sizes(), [(1.0, 1.0)]);
+
+        let failed = pages.draw(ASK).expect_err("nothing is drawn");
+        assert_eq!(failed.to_string(), "it is damaged");
+        assert!(pages.artist.is_none());
+
+        pages.start = || shell("head -c 13 > /dev/null; exit 41");
+        let slow = pages.draw(ASK).expect_err("nothing is drawn");
+        assert_eq!(slow.to_string(), Stop::Slow.reason());
+    }
+}

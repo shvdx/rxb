@@ -25,6 +25,8 @@ mod moves;
 mod notices;
 mod outline;
 mod page;
+#[allow(dead_code)]
+mod pdf;
 mod pictures;
 mod rows;
 mod screen;
@@ -44,6 +46,7 @@ use page::{Block, Content};
 
 pub use input::{KIND_HELP, Kind};
 pub use lines::markdown_lines;
+pub use pdf::{DRAW_COMMAND, draw_pdf};
 pub use pictures::Pictures;
 pub use split::{HELP as SPLIT_HELP, Side};
 pub use workers::is_working;
