@@ -14,7 +14,10 @@ pub fn watch_end() {
 
     let handler = ask_to_end as extern "C" fn(libc::c_int);
 
-    unsafe { libc::signal(libc::SIGTERM, handler as libc::sighandler_t) };
+    unsafe {
+        libc::signal(libc::SIGTERM, handler as libc::sighandler_t);
+        libc::signal(libc::SIGHUP, libc::SIG_DFL);
+    }
 }
 
 #[cfg(not(unix))]
