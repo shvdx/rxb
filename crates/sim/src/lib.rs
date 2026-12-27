@@ -25,7 +25,7 @@ use common::{
     device::{self, Device, Platform, State},
     memory::{ram_in, storage_in},
     pane,
-    prompt::{agrees, print},
+    prompt::{agrees, print, print_result},
     screen::open,
     setup,
 };
@@ -229,8 +229,8 @@ pub fn run(cmd: Cmd) -> io::Result<()> {
             edit(find_or_ask(&devices, name, is_editable, NONE_EDITABLE)?)
         }
         Cmd::Delete { name, yes } => delete(find_to_delete(&device::devices()?, name)?, yes),
-        Cmd::List { json: true } => print(&format!("{}\n", json_text(&device::devices()?))),
-        Cmd::List { json: false } => print(&list_text(&devices_or_hint()?)),
+        Cmd::List { json: true } => print_result(&format!("{}\n", json_text(&device::devices()?))),
+        Cmd::List { json: false } => print_result(&list_text(&devices_or_hint()?)),
         Cmd::Act(act) => run_act(act),
     }
 }

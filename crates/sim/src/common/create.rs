@@ -8,7 +8,7 @@ use crate::{
         device::{self, Device, Platform},
         machine::free_bytes,
         memory::{self, Disk, Memory, USUAL, ask_ram, ask_storage, print_warnings},
-        prompt::{ask, index_in, print},
+        prompt::{ask, index_in, print, print_result},
         units::GIGABYTE,
     },
     ios,
@@ -291,7 +291,7 @@ pub fn print_choices(platform: Platform, os: Option<&str>, is_all: bool) -> io::
         }
     };
 
-    print(&format!(
+    print_result(&format!(
         "{}\n",
         json!({"systems": systems, "storage_gb": storage, "ram_gb": ram})
     ))

@@ -11,6 +11,7 @@ use crate::{
         device::Device,
         finger::Finger,
         keys::{self, Keys},
+        prompt::print_result,
         shape::Point,
         turn::Turn,
         typist::Typist,
@@ -223,7 +224,7 @@ pub fn show(device: &Device, awaited: Option<&str>) -> io::Result<()> {
         reading = phone.read()?;
     }
 
-    write!(io::stdout(), "{reading}")
+    print_result(&reading.to_string())
 }
 
 pub fn tap(device: &Device, target: &[String], hold: Option<f64>) -> io::Result<()> {
