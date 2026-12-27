@@ -418,7 +418,8 @@ fn unstaged() -> io::Result<(String, Vec<(String, io::Error)>)> {
 fn read_error(path: &str) -> Option<io::Error> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_file() => fs::File::open(path).err(),
-        Ok(_) => None,
+        Ok(meta) if meta.is_dir() || meta.is_symlink() => None,
+        Ok(_) => Some(io::Error::other("it is not a regular file")),
         Err(err) if err.kind() == io::ErrorKind::NotFound => None,
         Err(err) => Some(err),
     }
@@ -1178,6 +1179,14 @@ mod tests {
             "sh failed, exit status: 3"
         );
         assert!(start(process::Command::new("rxb-no-such-opener")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_changed_file_that_is_no_file_is_reported() {
+        assert!(read_error("/dev/null").is_some());
+        assert!(read_error("/").is_none());
+        assert!(read_error("/rxb-no-such-file").is_none());
     }
 
     #[test]
