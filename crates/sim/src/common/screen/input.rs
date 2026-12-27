@@ -7,6 +7,7 @@ use std::{
 use crate::common::{
     keys::Key,
     screen::{
+        grid::Grid,
         parser::{ESC, LAST_COLOR, Parser, answered_id},
         system::{forget_input, open_terminal},
     },
@@ -78,6 +79,10 @@ impl Reader {
         }
 
         Ok(())
+    }
+
+    pub fn grid(&self) -> io::Result<Grid> {
+        Grid::read(&self.tty)
     }
 
     pub fn discard(&self) {

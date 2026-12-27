@@ -95,7 +95,7 @@ impl Pane {
         }
 
         let reader = Reader::open()?;
-        let grid = Grid::read()?;
+        let grid = reader.grid()?;
 
         enter()?;
         theme::load();
@@ -227,7 +227,7 @@ impl Pane {
         self.end_note(Instant::now());
         self.follow_theme()?;
 
-        let grid = Grid::read()?;
+        let grid = self.reader.grid()?;
 
         if grid != self.grid {
             self.grid = grid;

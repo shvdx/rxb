@@ -7,6 +7,8 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+use ratatui::crossterm::terminal::WindowSize;
+
 use crate::common::screen::zlib::{UNCOMPRESSED, pack, size_max};
 
 static IS_ASKED_TO_END: AtomicBool = AtomicBool::new(false);
@@ -21,6 +23,26 @@ pub fn open_terminal() -> io::Result<File> {
         .read(true)
         .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
         .open("/dev/tty")
+}
+
+pub fn window_size(terminal: &File) -> io::Result<WindowSize> {
+    let mut size = libc::winsize {
+        ws_row: 0,
+        ws_col: 0,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+
+    if unsafe { libc::ioctl(terminal.as_raw_fd(), libc::TIOCGWINSZ, &mut size) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+
+    Ok(WindowSize {
+        rows: size.ws_row,
+        columns: size.ws_col,
+        width: size.ws_xpixel,
+        height: size.ws_ypixel,
+    })
 }
 
 pub fn forget_input(terminal: &File) {

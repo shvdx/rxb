@@ -1,8 +1,6 @@
-use std::io;
+use std::{fs::File, io};
 
-use ratatui::crossterm::terminal::window_size;
-
-use crate::common::shape::Size;
+use crate::common::{screen::system::window_size, shape::Size};
 
 const CELLS_SHARE_MIN: f64 = 0.75;
 
@@ -19,8 +17,8 @@ impl Grid {
         (self.columns.into(), self.rows.into())
     }
 
-    pub fn read() -> io::Result<Grid> {
-        let window = window_size()?;
+    pub fn read(terminal: &File) -> io::Result<Grid> {
+        let window = window_size(terminal)?;
 
         Ok(Grid {
             columns: window.columns,
