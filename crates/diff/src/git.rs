@@ -153,10 +153,6 @@ pub fn has_commits(root: &Path) -> io::Result<bool> {
     Ok(!sha.is_empty())
 }
 
-pub fn editor(root: &Path) -> io::Result<String> {
-    git(root, &[0], |cmd| cmd.args(["var", "GIT_EDITOR"]))
-}
-
 pub fn stage(root: &Path, paths: &[&str]) -> io::Result<String> {
     git(root, &[0], |cmd| {
         cmd.args(["--literal-pathspecs", "add", "--"]).args(paths)
@@ -264,18 +260,6 @@ where
     }
 
     child.wait()
-}
-
-pub fn edit(root: &Path, editor: &str, path: &str) -> io::Result<ExitStatus> {
-    let mut cmd = Command::new("sh");
-
-    cmd.current_dir(root)
-        .arg("-c")
-        .arg(format!("{editor} \"$1\""))
-        .arg("rxb-edit")
-        .arg(path);
-
-    attached(&mut cmd)
 }
 
 pub fn shell(root: &Path, line: &str) -> io::Result<ExitStatus> {

@@ -168,7 +168,7 @@ pub fn write_text(
     mouse(true)?;
 
     if !ended.as_ref().is_ok_and(ExitStatus::success) {
-        return Ok(stopped(format!("the editor failed: {}", ending(&ended))));
+        return Ok(stopped(ending(&ended)));
     }
 
     Ok(match fs::read(file.path()) {

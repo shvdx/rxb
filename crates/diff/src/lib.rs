@@ -866,28 +866,7 @@ fn opener() -> process::Command {
 }
 
 fn edit(path: &str, line: Option<u32>) -> io::Result<process::ExitStatus> {
-    let editor = with_jump(&git::editor(root())?, line);
-    let path = if path.starts_with(['-', '+']) {
-        format!("./{path}")
-    } else {
-        path.to_owned()
-    };
-
-    git::edit(root(), &editor, &path)
-}
-
-fn with_jump(editor: &str, line: Option<u32>) -> String {
-    let program = editor.split_whitespace().next().unwrap_or("");
-    let name = Path::new(program)
-        .file_name()
-        .and_then(|name| name.to_str());
-
-    match (line, name) {
-        (Some(line), Some("vi" | "vim" | "nvim" | "nano" | "emacs")) => {
-            format!("{editor} +{line}")
-        }
-        _ => editor.to_owned(),
-    }
+    editor::edit(Path::new(path), line).map(|()| process::ExitStatus::default())
 }
 
 fn load_commands() -> io::Result<Vec<String>> {
@@ -1343,17 +1322,6 @@ mod tests {
         for bad in ["rxb", "a/b/c/d", "/rxb", "shvdx/", "sh vdx/rxb", "a/$(x)"] {
             assert!(!is_repo_name(bad), "{bad}");
         }
-    }
-
-    #[test]
-    fn jump_flag_only_for_editors_that_take_it() {
-        assert_eq!(with_jump("vim", Some(7)), "vim +7");
-        assert_eq!(
-            with_jump("/usr/bin/nvim -p", Some(3)),
-            "/usr/bin/nvim -p +3"
-        );
-        assert_eq!(with_jump("code --wait", Some(3)), "code --wait");
-        assert_eq!(with_jump("vi", None), "vi");
     }
 
     #[test]

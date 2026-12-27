@@ -288,7 +288,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("/", "find in the focused pane"),
             ("n / N", "next / previous match"),
             ("b", "jump to the branches"),
-            ("e", "edit the file in git's editor (diff tab)"),
+            ("e", "edit the file in your editor (diff tab)"),
             (
                 "c",
                 "commit staged changes, or a merge (diff tab, in the file list)",
