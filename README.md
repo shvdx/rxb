@@ -164,7 +164,7 @@ rxb sim open                     # asks which one, boots it and shows its screen
 rxb sim open "iPhone 17" --split right  # in a new pane: up, down, left or right
 rxb sim boot "iPhone 17"         # like open, but in a script it only boots
 rxb sim shutdown "iPhone 17"     # without a name it asks which one
-rxb sim edit "Pixel 9"           # opens an Android phone's settings in git's editor
+rxb sim edit "Pixel 9"           # opens an Android phone's settings in your editor
 rxb sim delete "iPhone 17"       # with its apps and data, asks first; --yes doesn't
 ```
 
