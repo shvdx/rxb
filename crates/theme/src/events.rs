@@ -90,6 +90,10 @@ impl Events {
             {
                 return Ok(None);
             }
+
+            if let Some(typed) = self.early.pop_front() {
+                return Ok(Some(typed));
+            }
         }
 
         Ok(self.release())
@@ -131,6 +135,11 @@ impl Events {
     fn take(&mut self, key: KeyEvent) -> bool {
         let is_esc = key.code == KeyCode::Esc;
         let is_after_esc = mem::replace(&mut self.is_after_esc, is_esc);
+
+        if key == KeyEvent::new(KeyCode::Char(']'), KeyModifiers::ALT) {
+            let typed = self.release();
+            self.early.extend(typed);
+        }
 
         if self.answer.is_some() {
             return self.continue_answer(key);
@@ -270,6 +279,22 @@ mod tests {
             assert_eq!(events.release(), Some(Event::Key(bracket)));
             assert!(events.answer.is_none());
         }
+    }
+
+    #[test]
+    fn an_answer_right_after_a_typed_bracket_is_no_key() {
+        let mut events = asked();
+        let typed = [KeyCode::Esc, KeyCode::Char(']')].map(KeyEvent::from);
+
+        let keys = typed
+            .into_iter()
+            .chain([alt(']')])
+            .chain(letters("4;5;rgb:80/80/80"))
+            .chain([alt('\\')]);
+
+        assert_eq!(untaken(&mut events, keys), [KeyCode::Esc]);
+        assert_eq!(events.early, [Event::Key(typed[1])]);
+        assert!(events.reply.is_some());
     }
 
     #[test]
