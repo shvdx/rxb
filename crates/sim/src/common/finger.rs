@@ -151,10 +151,6 @@ impl Finger {
         contact.is_some_and(|contact| contact.hold == Hold::Drag)
     }
 
-    pub fn is_down(&self) -> bool {
-        self.contact.is_some() || !self.touches.is_empty()
-    }
-
     pub fn lift(&mut self) {
         if let Some(contact) = self.contact.take() {
             self.touches.push(contact.touch(Phase::Up, contact.at));

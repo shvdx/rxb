@@ -1,12 +1,11 @@
 mod author;
 mod db;
 mod detail;
-mod editor;
+mod draft;
 mod folder;
 mod frame;
 mod input;
 mod page;
-mod signals;
 mod style;
 mod text;
 mod tree;

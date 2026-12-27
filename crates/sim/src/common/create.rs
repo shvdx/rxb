@@ -3,19 +3,14 @@ use std::io;
 use serde_json::{Value, json};
 
 use crate::{
-    android::{self, places},
     common::{
-        device::{self, Device, Platform},
-        machine::free_bytes,
-        memory::{self, Disk, Memory, USUAL, ask_ram, ask_storage, print_warnings},
-        prompt::{ask, index_in, print},
-        units::GIGABYTE,
+        device::{Device, Platform},
+        prompt::{ask, index_in, print, print_result},
     },
-    ios,
+    platforms,
 };
 
 const SHOWN_MAX: usize = 10;
-const DOWNLOAD_BYTES: u64 = 6 * GIGABYTE;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct System {
@@ -74,67 +69,19 @@ pub fn run(platform: Platform, wish: &Wish) -> io::Result<()> {
         ));
     }
 
-    let systems = systems(platform, wish)?;
+    let systems = platforms::systems(platform, wish)?;
     let system = find_system(&systems, wish)?;
     let model = match &wish.model {
         Some(name) => find_model(system, name)?,
         None => ask_model(system, &systems)?,
     };
 
-    let devices = device::devices()?;
+    let devices = platforms::devices()?;
     let name = free_name(model, &system.name, &devices);
 
-    let id = match platform {
-        Platform::Ios => ios::create::add(system, model, &name)?,
-        Platform::Android => {
-            let memory = memory(wish)?;
-            let disk = Disk {
-                free: free_bytes(&places::phones()?)?,
-                download: match system.is_installed {
-                    true => 0,
-                    false => DOWNLOAD_BYTES,
-                },
-            };
-
-            print_warnings(memory, &disk)?;
-
-            android::create::add(system, model, &name, memory)?
-        }
-    };
+    let id = platforms::create(platform, system, model, &name, wish)?;
 
     print_ready(&name, &id, &devices)
-}
-
-fn systems(platform: Platform, wish: &Wish) -> io::Result<Vec<System>> {
-    match platform {
-        Platform::Ios => ios::create::systems(wish.os.as_deref()),
-        Platform::Android => android_systems(wish),
-    }
-}
-
-fn android_systems(wish: &Wish) -> io::Result<Vec<System>> {
-    android::setup::ensure_tools()?;
-
-    let installed = android::create::systems(false)?;
-    let is_enough = match &wish.os {
-        Some(os) => installed.iter().any(|system| system.has_version(os)),
-        None => wish.model.is_some(),
-    };
-
-    if is_enough {
-        return Ok(installed);
-    }
-
-    match android::create::systems(true) {
-        Err(err) if wish.os.is_none() => {
-            print(&format!(
-                "only installed versions, no list from Google: {err}\n"
-            ))?;
-
-            Ok(installed)
-        }
-        all => all,
-    }
 }
 
 fn find_system<'a>(systems: &'a [System], wish: &Wish) -> io::Result<&'a System> {
@@ -249,21 +196,6 @@ fn free_name(model: &str, runtime: &str, devices: &[Device]) -> String {
     name
 }
 
-fn memory(wish: &Wish) -> io::Result<Memory> {
-    let is_asked = wish.model.is_none();
-
-    let storage_gb = match wish.storage_gb {
-        None if is_asked => ask_storage()?,
-        storage_gb => storage_gb.unwrap_or(USUAL.storage_gb),
-    };
-    let ram_mb = match wish.ram_mb {
-        None if is_asked => ask_ram()?,
-        ram_mb => ram_mb.unwrap_or(USUAL.ram_mb),
-    };
-
-    Ok(Memory { storage_gb, ram_mb })
-}
-
 fn print_ready(name: &str, id: &str, devices: &[Device]) -> io::Result<()> {
     let is_shared = devices.iter().any(|device| device.name == name);
     let handle = if is_shared { id } else { name };
@@ -272,26 +204,16 @@ fn print_ready(name: &str, id: &str, devices: &[Device]) -> io::Result<()> {
 }
 
 pub fn print_choices(platform: Platform, os: Option<&str>, is_all: bool) -> io::Result<()> {
-    let mut systems = match platform {
-        Platform::Ios => ios::create::systems(os)?,
-        Platform::Android => android::create::systems(is_all || os.is_some())?,
-    };
+    let mut systems = platforms::systems_to_choose(platform, os, is_all)?;
 
     if let Some(os) = os {
         systems.retain(|system| system.has_version(os));
     }
 
     let systems: Vec<Value> = systems.iter().map(System::json).collect();
-    let (storage, ram) = match platform {
-        Platform::Ios => (Value::Null, Value::Null),
-        Platform::Android => {
-            let free = free_bytes(&places::phones()?)?;
+    let (storage, ram) = platforms::memory_to_choose(platform)?;
 
-            (memory::storage_choices(free), memory::ram_choices()?)
-        }
-    };
-
-    print(&format!(
+    print_result(&format!(
         "{}\n",
         json!({"systems": systems, "storage_gb": storage, "ram_gb": ram})
     ))

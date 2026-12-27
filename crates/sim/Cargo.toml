@@ -6,13 +6,24 @@ publish = false
 
 [dependencies]
 clap.workspace = true
+editor = { path = "../editor" }
+image = { version = "0.25.10", default-features = false, features = ["png", "webp"] }
+ratatui.workspace = true
+resvg = { version = "0.51.0", default-features = false }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
+sha2 = "0.11.0"
 split = { path = "../split" }
+theme = { path = "../theme" }
+tiny-skia = "0.12.0"
+zlib-rs = "0.6.10"
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"
-libc.workspace = true
 objc2 = { version = "0.6", features = ["disable-encoding-assertions", "exception"] }
 objc2-foundation = "0.3"
-ratatui.workspace = true
-theme = { path = "../theme" }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+pic-scale = { version = "0.7.18", default-features = false, features = ["avx", "neon", "rdm", "sse"] }

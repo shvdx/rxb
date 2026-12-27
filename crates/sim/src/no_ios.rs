@@ -1,83 +1,74 @@
 use std::io;
 
-pub const NO_DEVICES: &str = "there is no simulator here, rxb can only show them on a Mac";
-pub const NO_DOWNLOAD: &str = "simulators need a Mac, here rxb can't show a phone \
-    or download Android's tools";
+use crate::common::{
+    act::Act,
+    create::System,
+    device::Device,
+    screen::{
+        errands::{Done, Errand},
+        phone::Phone,
+        skin::Skin,
+        toolbar::Item,
+    },
+};
 
-fn needs_mac() -> io::Error {
-    io::Error::other("iOS simulators need a Mac")
+pub const NO_DEVICES: &str = "there is no simulator yet, create one with: \
+    rxb sim create android";
+
+pub fn devices() -> io::Result<Vec<Device>> {
+    Ok(Vec::new())
 }
 
-pub mod act {
-    use std::io;
-
-    use crate::common::device::Device;
-
-    pub fn show(_: &Device, _: Option<&str>) -> io::Result<()> {
-        Err(super::needs_mac())
-    }
-
-    pub fn tap(_: &Device, _: &[String], _: Option<f64>) -> io::Result<()> {
-        Err(super::needs_mac())
-    }
-
-    pub fn type_text(_: &Device, _: &str) -> io::Result<()> {
-        Err(super::needs_mac())
-    }
-
-    pub fn swipe(_: &Device, _: &[String]) -> io::Result<()> {
-        Err(super::needs_mac())
-    }
-
-    pub fn press(_: &Device, _: &str) -> io::Result<()> {
-        Err(super::needs_mac())
-    }
+pub fn problem() -> Option<String> {
+    None
 }
 
-pub mod create {
-    use std::io;
-
-    use crate::common::create::System;
-
-    pub fn systems(_: Option<&str>) -> io::Result<Vec<System>> {
-        Err(super::needs_mac())
-    }
-
-    pub fn add(_: &System, _: &str, _: &str) -> io::Result<String> {
-        Err(super::needs_mac())
-    }
+pub fn set_up() -> io::Result<()> {
+    needs_mac()
 }
 
-pub mod setup {
-    use std::io;
-
-    pub fn check_tools() -> io::Result<()> {
-        Err(super::needs_mac())
-    }
+fn needs_mac<T>() -> io::Result<T> {
+    Err(io::Error::other(
+        "iOS simulators only run on a Mac, they are part of Apple's Xcode",
+    ))
 }
 
-pub mod simctl {
-    use std::io;
+pub fn systems(_: Option<&str>) -> io::Result<Vec<System>> {
+    needs_mac()
+}
 
-    use crate::common::device::Device;
+pub fn create(_: &System, _: &str, _: &str) -> io::Result<String> {
+    needs_mac()
+}
 
-    pub fn devices() -> io::Result<Vec<Device>> {
-        Ok(Vec::new())
-    }
+pub fn boot(_: &Device) -> io::Result<()> {
+    needs_mac()
+}
 
-    pub fn problem() -> Option<String> {
-        None
-    }
+pub fn shut_down(_: &Device) -> io::Result<()> {
+    needs_mac()
+}
 
-    pub fn boot(_: &Device) -> io::Result<()> {
-        Err(super::needs_mac())
-    }
+pub fn delete(_: &Device) -> io::Result<()> {
+    needs_mac()
+}
 
-    pub fn shut_down(_: &Device) -> io::Result<()> {
-        Err(super::needs_mac())
-    }
+pub fn act(_: &Device, _: Act) -> io::Result<()> {
+    needs_mac()
+}
 
-    pub fn delete(_: &Device) -> io::Result<()> {
-        Err(super::needs_mac())
-    }
+pub fn skin(_: &Device) -> io::Result<Skin> {
+    needs_mac()
+}
+
+pub fn tools() -> io::Result<Vec<Item>> {
+    needs_mac()
+}
+
+pub fn connect(_: &Device) -> io::Result<Box<dyn Phone>> {
+    needs_mac()
+}
+
+pub fn run_errand(_: Errand, _: &Device) -> io::Result<Done> {
+    needs_mac()
 }

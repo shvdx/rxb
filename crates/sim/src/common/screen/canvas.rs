@@ -1,240 +1,24 @@
-use std::{
-    ffi::{CString, c_char, c_void},
-    io, mem,
-    os::unix::ffi::OsStrExt,
-    path::Path,
-    ptr,
-};
+use std::{borrow::Cow, io, mem};
 
-use objc2::{
-    class, msg_send,
-    rc::{Retained, autoreleasepool},
-    runtime::AnyObject,
-};
-use objc2_foundation::{NSSize, NSString};
+use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
 
 use crate::common::{
-    screen::picture::{ImageBuffer, check},
-    shape::Rect,
+    screen::{
+        blend::{Blend, blend_row, faded, laid_over},
+        blur::blur,
+        picture::{Picture, turned},
+    },
+    shape::{Rect, Size},
     turn::Turn,
 };
 
-const RGBA_PREMULTIPLIED: u32 = 1;
-const MEDIA_BOX: i32 = 0;
-const BLEND_SOURCE_ATOP: i32 = 20;
-const BLEND_DESTINATION_OVER: i32 = 21;
-const BLEND_DESTINATION_OUT: i32 = 23;
-
-const SMOOTH: i32 = 3;
-
-const SYMBOL_WEIGHT: f64 = 0.23;
+const ROUND: f32 = 0.5523;
 
 pub type Color = (u8, u8, u8);
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Size {
-    width: f64,
-    height: f64,
-}
-
-#[repr(C)]
-struct Transform([f64; 6]);
-
-#[link(name = "CoreGraphics", kind = "framework")]
-unsafe extern "C" {
-    fn CGColorSpaceCreateDeviceRGB() -> *mut c_void;
-    fn CGColorSpaceRelease(space: *mut c_void);
-    fn CGColorCreateGenericGray(gray: f64, alpha: f64) -> *mut c_void;
-    fn CGColorRelease(color: *mut c_void);
-
-    fn CGBitmapContextCreate(
-        data: *mut c_void,
-        width: usize,
-        height: usize,
-        bits: usize,
-        row_bytes: usize,
-        space: *mut c_void,
-        info: u32,
-    ) -> *mut c_void;
-    fn CGContextRelease(context: *mut c_void);
-    fn CGContextSaveGState(context: *mut c_void);
-    fn CGContextRestoreGState(context: *mut c_void);
-
-    fn CGContextConcatCTM(context: *mut c_void, transform: Transform);
-    fn CGContextTranslateCTM(context: *mut c_void, x: f64, y: f64);
-    fn CGContextScaleCTM(context: *mut c_void, x: f64, y: f64);
-    fn CGContextClipToRect(context: *mut c_void, rect: Rect);
-    fn CGContextSetBlendMode(context: *mut c_void, mode: i32);
-    fn CGContextSetInterpolationQuality(context: *mut c_void, quality: i32);
-    fn CGContextSetShadowWithColor(
-        context: *mut c_void,
-        offset: Size,
-        blur: f64,
-        color: *mut c_void,
-    );
-    fn CGContextBeginTransparencyLayer(context: *mut c_void, info: *const c_void);
-    fn CGContextEndTransparencyLayer(context: *mut c_void);
-
-    fn CGContextSetRGBFillColor(context: *mut c_void, r: f64, g: f64, b: f64, alpha: f64);
-    fn CGContextFillRect(context: *mut c_void, rect: Rect);
-    fn CGContextFillPath(context: *mut c_void);
-    fn CGContextAddPath(context: *mut c_void, path: *const c_void);
-    fn CGContextDrawImage(context: *mut c_void, rect: Rect, image: *const c_void);
-    fn CGContextDrawPDFPage(context: *mut c_void, page: *mut c_void);
-
-    fn CGPathCreateWithRoundedRect(
-        rect: Rect,
-        corner_width: f64,
-        corner_height: f64,
-        transform: *const c_void,
-    ) -> *const c_void;
-    fn CGPathRelease(path: *const c_void);
-
-    fn CGDataProviderCreateWithFilename(name: *const c_char) -> *mut c_void;
-    fn CGDataProviderRelease(provider: *mut c_void);
-    fn CGPDFDocumentCreateWithProvider(provider: *mut c_void) -> *mut c_void;
-    fn CGPDFDocumentRelease(document: *mut c_void);
-    fn CGPDFDocumentGetPage(document: *mut c_void, number: usize) -> *mut c_void;
-    fn CGPDFPageGetBoxRect(page: *mut c_void, kind: i32) -> Rect;
-
-    fn CGImageGetWidth(image: *const c_void) -> usize;
-    fn CGImageGetHeight(image: *const c_void) -> usize;
-    fn CGImageRelease(image: *const c_void);
-}
-
-#[link(name = "ImageIO", kind = "framework")]
-unsafe extern "C" {
-    fn CGImageSourceCreateWithDataProvider(
-        provider: *mut c_void,
-        options: *const c_void,
-    ) -> *mut c_void;
-    fn CGImageSourceCreateImageAtIndex(
-        source: *mut c_void,
-        index: usize,
-        options: *const c_void,
-    ) -> *const c_void;
-}
-
-#[link(name = "CoreFoundation", kind = "framework")]
-unsafe extern "C" {
-    fn CFRelease(object: *const c_void);
-}
-
-#[link(name = "Accelerate", kind = "framework")]
-unsafe extern "C" {
-    fn vImageUnpremultiplyData_RGBA8888(
-        source: *const ImageBuffer,
-        target: *const ImageBuffer,
-        flags: u32,
-    ) -> isize;
-}
-
-#[link(name = "AppKit", kind = "framework")]
-unsafe extern "C" {}
-
-enum Content {
-    Pdf {
-        document: *mut c_void,
-        page: *mut c_void,
-    },
-    Image(*const c_void),
-}
-
-pub struct Artwork {
-    content: Content,
-    media: Rect,
-}
-
-impl Artwork {
-    pub fn open(path: &Path) -> io::Result<Artwork> {
-        let name = CString::new(path.as_os_str().as_bytes())?;
-        let unreadable = || io::Error::other(format!("could not read {}", path.display()));
-
-        let provider = unsafe { CGDataProviderCreateWithFilename(name.as_ptr()) };
-
-        if provider.is_null() {
-            return Err(unreadable());
-        }
-
-        let document = unsafe { CGPDFDocumentCreateWithProvider(provider) };
-        unsafe { CGDataProviderRelease(provider) };
-
-        if document.is_null() {
-            return Err(unreadable());
-        }
-
-        let page = unsafe { CGPDFDocumentGetPage(document, 1) };
-
-        if page.is_null() {
-            unsafe { CGPDFDocumentRelease(document) };
-            return Err(unreadable());
-        }
-
-        Ok(Artwork {
-            content: Content::Pdf { document, page },
-            media: unsafe { CGPDFPageGetBoxRect(page, MEDIA_BOX) },
-        })
-    }
-
-    pub fn open_image(path: &Path) -> io::Result<Artwork> {
-        let name = CString::new(path.as_os_str().as_bytes())?;
-        let mut image = ptr::null();
-
-        unsafe {
-            let provider = CGDataProviderCreateWithFilename(name.as_ptr());
-
-            if !provider.is_null() {
-                let source = CGImageSourceCreateWithDataProvider(provider, ptr::null());
-                CGDataProviderRelease(provider);
-
-                if !source.is_null() {
-                    image = CGImageSourceCreateImageAtIndex(source, 0, ptr::null());
-                    CFRelease(source);
-                }
-            }
-        }
-
-        if image.is_null() {
-            return Err(io::Error::other(format!(
-                "could not read {}",
-                path.display()
-            )));
-        }
-
-        let (width, height) = unsafe { (CGImageGetWidth(image), CGImageGetHeight(image)) };
-
-        Ok(Artwork {
-            content: Content::Image(image),
-            media: Rect {
-                x: 0.0,
-                y: 0.0,
-                width: width as f64,
-                height: height as f64,
-            },
-        })
-    }
-
-    pub fn size(&self) -> (f64, f64) {
-        (self.media.width, self.media.height)
-    }
-}
-
-impl Drop for Artwork {
-    fn drop(&mut self) {
-        match self.content {
-            Content::Pdf { document, .. } => unsafe { CGPDFDocumentRelease(document) },
-            Content::Image(image) => unsafe { CGImageRelease(image) },
-        }
-    }
-}
-
 pub struct Canvas {
-    pixels: Vec<u8>,
-    context: *mut c_void,
-    width: usize,
-    height: usize,
-    top: f64,
+    pixmap: Pixmap,
+    turn: Turn,
 }
 
 impl Canvas {
@@ -242,242 +26,195 @@ impl Canvas {
         assert!(width > 0);
         assert!(height > 0);
 
-        let mut pixels = vec![0; width * height * 4];
-        let data = pixels.as_mut_ptr().cast();
-
-        let context = unsafe {
-            let space = CGColorSpaceCreateDeviceRGB();
-            let row = width * 4;
-            let context =
-                CGBitmapContextCreate(data, width, height, 8, row, space, RGBA_PREMULTIPLIED);
-
-            CGColorSpaceRelease(space);
-            context
+        let sides = (u32::try_from(width), u32::try_from(height));
+        let pixmap = match sides {
+            (Ok(width), Ok(height)) => Pixmap::new(width, height),
+            _ => None,
         };
-
-        if context.is_null() {
-            return Err(io::Error::other(format!("can't draw {width}x{height}")));
-        }
+        let pixmap = pixmap
+            .ok_or_else(|| io::Error::other(format!("can't draw a picture of {width}x{height}")))?;
 
         Ok(Canvas {
-            pixels,
-            context,
-            width,
-            height,
-            top: height as f64,
+            pixmap,
+            turn: Turn::Upright,
         })
     }
 
-    fn flipped(&self, rect: Rect) -> Rect {
-        Rect {
-            y: self.top - rect.y - rect.height,
-            ..rect
+    pub fn draw(size: Size, draw: impl FnOnce(&mut Canvas)) -> Picture {
+        let mut canvas = Canvas::new(size.0, size.1).expect("a size that fits on a screen");
+        draw(&mut canvas);
+
+        Picture {
+            size,
+            colors: canvas.pixmap.take(),
         }
+    }
+
+    fn size(&self) -> Size {
+        (self.pixmap.width() as usize, self.pixmap.height() as usize)
     }
 
     pub fn turned(&mut self, turn: Turn, draw: impl FnOnce(&mut Canvas)) {
-        let (width, height) = (self.width as f64, self.height as f64);
-        let turning = match turn {
-            Turn::Upright => [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
-            Turn::Left => [0.0, 1.0, -1.0, 0.0, width, 0.0],
-            Turn::Down => [-1.0, 0.0, 0.0, -1.0, width, height],
-            Turn::Right => [0.0, -1.0, 1.0, 0.0, 0.0, height],
-        };
+        let before = mem::replace(&mut self.turn, turn);
 
-        unsafe {
-            CGContextSaveGState(self.context);
-            CGContextConcatCTM(self.context, Transform(turning));
-        }
-
-        self.top = turn.size((width, height)).1;
         draw(self);
-        self.top = height;
-
-        unsafe { CGContextRestoreGState(self.context) };
+        self.turn = before;
     }
 
-    pub fn fill(&mut self, rect: Rect, color: Color) {
-        let rect = self.flipped(rect);
+    pub fn fill_behind(&mut self, rect: Rect, (red, green, blue): Color) {
+        let rect = self.in_window(rect);
+        let whole = self.size();
+        let (left, top) = (inside(rect.x).0, inside(rect.y).0);
+        let right = inside(rect.x + rect.width).0.min(whole.0);
+        let bottom = inside(rect.y + rect.height).0.min(whole.1);
 
-        self.set_color(color, 1.0);
-        unsafe { CGContextFillRect(self.context, rect) };
-    }
-
-    fn set_color(&mut self, (red, green, blue): Color, alpha: f64) {
-        let part = |value: u8| f64::from(value) / 255.0;
-
-        unsafe {
-            CGContextSetRGBFillColor(self.context, part(red), part(green), part(blue), alpha);
+        if right <= left {
+            return;
         }
-    }
 
-    pub fn artwork(&mut self, artwork: &Artwork, rect: Rect) {
-        let rect = self.flipped(rect);
-        let media = artwork.media;
+        let color = [red, green, blue, u8::MAX];
+        let rows = self.pixmap.data_mut().chunks_exact_mut(whole.0 * 4);
 
-        let page = match artwork.content {
-            Content::Pdf { page, .. } => page,
-            Content::Image(image) => {
-                unsafe {
-                    CGContextSetInterpolationQuality(self.context, SMOOTH);
-                    CGContextDrawImage(self.context, rect, image);
-                }
-
-                return;
+        for row in rows.take(bottom).skip(top) {
+            for pixel in row[left * 4..right * 4].as_chunks_mut::<4>().0 {
+                *pixel = laid_over(color, *pixel);
             }
-        };
-
-        unsafe {
-            CGContextSaveGState(self.context);
-            CGContextClipToRect(self.context, rect);
-            CGContextTranslateCTM(self.context, rect.x, rect.y);
-            CGContextScaleCTM(
-                self.context,
-                rect.width / media.width,
-                rect.height / media.height,
-            );
-            CGContextTranslateCTM(self.context, -media.x, -media.y);
-            CGContextDrawPDFPage(self.context, page);
-            CGContextRestoreGState(self.context);
         }
     }
 
-    pub fn lit_artwork(&mut self, artwork: &Artwork, rect: Rect, light: f64) {
-        unsafe { CGContextBeginTransparencyLayer(self.context, ptr::null()) };
-        self.artwork(artwork, rect);
+    fn in_window(&self, rect: Rect) -> Rect {
+        let (width, height) = self.size();
 
-        self.set_color((255, 255, 255), light);
-        let rect = self.flipped(rect);
-
-        unsafe {
-            CGContextSetBlendMode(self.context, BLEND_SOURCE_ATOP);
-            CGContextFillRect(self.context, rect);
-            CGContextEndTransparencyLayer(self.context);
-        }
-    }
-
-    pub fn shadowed(&mut self, drop: f64, blur: f64, alpha: f64, draw: impl FnOnce(&mut Canvas)) {
-        let offset = Size {
-            width: 0.0,
-            height: -drop,
-        };
-
-        unsafe {
-            let color = CGColorCreateGenericGray(0.0, alpha);
-
-            CGContextSaveGState(self.context);
-            CGContextSetShadowWithColor(self.context, offset, blur, color);
-            CGContextBeginTransparencyLayer(self.context, ptr::null());
-            CGColorRelease(color);
-        }
-
-        draw(self);
-
-        unsafe {
-            CGContextEndTransparencyLayer(self.context);
-            CGContextRestoreGState(self.context);
-        }
+        self.turn
+            .rect_in_window(rect, (width as f64, height as f64))
     }
 
     pub fn rounded(&mut self, rect: Rect, corner: f64, color: Color, alpha: f64) {
         assert!(rect.width > 0.0);
         assert!(rect.height > 0.0);
 
-        let rect = self.flipped(rect);
-        let corner = corner.min(rect.width / 2.0).min(rect.height / 2.0);
+        let rect = self.in_window(rect);
+        let at = (rect.x as f32, rect.y as f32);
+        let size = (rect.width as f32, rect.height as f32);
 
-        self.set_color(color, alpha);
+        let mut path = PathBuilder::new();
+        add_rounded(&mut path, at, size, corner as f32);
 
-        unsafe {
-            let path = CGPathCreateWithRoundedRect(rect, corner, corner, ptr::null());
+        if let Some(path) = path.finish() {
+            let paint = paint(color, alpha);
 
-            CGContextAddPath(self.context, path);
-            CGContextFillPath(self.context);
-            CGPathRelease(path);
+            self.pixmap.fill_path(
+                &path,
+                &paint,
+                FillRule::Winding,
+                Transform::identity(),
+                None,
+            );
         }
     }
 
-    pub fn symbol(
-        &mut self,
-        name: &str,
-        center: (f64, f64),
-        size: f64,
-        color: Color,
-    ) -> io::Result<()> {
-        assert!(size > 0.0);
-
-        autoreleasepool(|_| {
-            let Some((image, area)) = symbol_image(name, size) else {
-                return Err(io::Error::other(format!("macOS has no symbol {name}")));
-            };
-
-            let rect = self.flipped(Rect {
-                x: center.0 - area.width / 2.0,
-                y: center.1 - area.height / 2.0,
-                width: area.width,
-                height: area.height,
-            });
-
-            unsafe {
-                CGContextBeginTransparencyLayer(self.context, ptr::null());
-                CGContextDrawImage(self.context, rect, image);
-                CGContextSetBlendMode(self.context, BLEND_SOURCE_ATOP);
-            }
-
-            self.set_color(color, 1.0);
-
-            unsafe {
-                CGContextFillRect(self.context, rect);
-                CGContextEndTransparencyLayer(self.context);
-            }
-
-            Ok(())
-        })
+    pub fn picture(&mut self, picture: &Picture, rect: Rect) {
+        if let Some(fitted) = fitted(picture, rect) {
+            self.put(&fitted, rect, Blend::Over);
+        }
     }
 
-    pub fn cut_out(&mut self, artwork: &Artwork, rect: Rect) {
-        unsafe {
-            CGContextSaveGState(self.context);
-            CGContextSetBlendMode(self.context, BLEND_DESTINATION_OUT);
+    pub fn tinted(&mut self, picture: &Picture, rect: Rect, (red, green, blue): Color) {
+        let Some(fitted) = fitted(picture, rect) else {
+            return;
+        };
+        let mut fitted = fitted.into_owned();
+
+        for pixel in fitted.colors.as_chunks_mut::<4>().0 {
+            let alpha = pixel[3];
+            *pixel = [red, green, blue, u8::MAX].map(|value| faded(value, alpha));
         }
 
-        self.artwork(artwork, rect);
+        self.put(&fitted, rect, Blend::Over);
+    }
 
-        unsafe { CGContextRestoreGState(self.context) };
+    pub fn cut_out(&mut self, picture: &Picture, rect: Rect) {
+        if let Some(fitted) = fitted(picture, rect) {
+            self.put(&fitted, rect, Blend::CutOut);
+        }
+    }
+
+    fn put(&mut self, picture: &Picture, rect: Rect, blend: Blend) {
+        let place = self.in_window(rect);
+        let turned = turned(picture, self.turn);
+        let width = self.turn.size(picture.size).0;
+        let whole = self.size();
+
+        let (left, skipped_left) = inside(place.x);
+        let (top, skipped_top) = inside(place.y);
+        let count = width
+            .saturating_sub(skipped_left)
+            .min(whole.0.saturating_sub(left));
+
+        if count == 0 {
+            return;
+        }
+
+        let sources = turned.chunks_exact(width * 4).skip(skipped_top);
+        let targets = self.pixmap.data_mut().chunks_exact_mut(whole.0 * 4);
+
+        for (target, source) in targets.skip(top).zip(sources) {
+            let source = &source[skipped_left * 4..(skipped_left + count) * 4];
+
+            blend_row(&mut target[left * 4..(left + count) * 4], source, blend);
+        }
+    }
+
+    pub fn shadowed(&mut self, drop: f64, size: f64, alpha: f64, draw: impl FnOnce(&mut Canvas)) {
+        let mut above = Canvas {
+            pixmap: self.pixmap.clone(),
+            turn: self.turn,
+        };
+        above.pixmap.fill(tiny_skia::Color::TRANSPARENT);
+        draw(&mut above);
+
+        let (width, height) = self.size();
+        let mut shadow = above.alpha();
+        blur(&mut shadow, (width, height), size / 2.0);
+
+        let shade = (alpha * 255.0).round() as u8;
+        self.put_shadow(&shadow, drop.round() as usize, shade);
+        blend_row(self.pixmap.data_mut(), above.pixmap.data(), Blend::Over);
+    }
+
+    fn put_shadow(&mut self, shadow: &[u8], drop: usize, shade: u8) {
+        let width = self.size().0;
+        let rows = self.pixmap.data_mut().chunks_exact_mut(width * 4);
+
+        for (row, shadow) in rows.skip(drop).zip(shadow.chunks_exact(width)) {
+            for (pixel, value) in row.as_chunks_mut::<4>().0.iter_mut().zip(shadow) {
+                let alpha = faded(*value, shade);
+
+                *pixel = laid_over(*pixel, [0, 0, 0, alpha]);
+            }
+        }
     }
 
     pub fn alpha(&self) -> Vec<u8> {
-        let pixels = self.pixels.as_chunks::<4>().0;
+        let pixels = self.pixmap.data().as_chunks::<4>().0;
 
         pixels.iter().map(|pixel| pixel[3]).collect()
-    }
-
-    pub fn fill_behind(&mut self, rect: Rect, color: Color) {
-        let rect = self.flipped(rect);
-
-        self.set_color(color, 1.0);
-
-        unsafe {
-            CGContextSaveGState(self.context);
-            CGContextSetBlendMode(self.context, BLEND_DESTINATION_OVER);
-            CGContextFillRect(self.context, rect);
-            CGContextRestoreGState(self.context);
-        }
     }
 
     pub fn cut_hole(&mut self, place: Rect, hole: Option<&[u8]>) {
         let (left, top) = (place.x as usize, place.y as usize);
         let (width, height) = (place.width as usize, place.height as usize);
+        let whole = self.size();
 
-        assert!(left + width <= self.width);
-        assert!(top + height <= self.height);
+        assert!(left + width <= whole.0);
+        assert!(top + height <= whole.1);
         assert!(hole.is_none_or(|hole| hole.len() == width * height));
 
         for row in 0..height {
-            let start = ((top + row) * self.width + left) * 4;
-            let pixels = self.pixels[start..start + width * 4].as_chunks_mut::<4>().0;
+            let start = ((top + row) * whole.0 + left) * 4;
+            let pixels = &mut self.pixmap.data_mut()[start..start + width * 4];
 
-            for (column, pixel) in pixels.iter_mut().enumerate() {
+            for (column, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let open = hole.map_or(u8::MAX, |hole| hole[row * width + column]);
 
                 *pixel = pixel.map(|value| faded(value, u8::MAX - open));
@@ -485,62 +222,112 @@ impl Canvas {
         }
     }
 
-    pub fn into_pixels(mut self) -> io::Result<Vec<u8>> {
-        let size = (self.width, self.height);
-        let buffer = ImageBuffer::new(self.pixels.as_mut_ptr(), size, 4);
-        let status = unsafe { vImageUnpremultiplyData_RGBA8888(&buffer, &buffer, 0) };
+    pub fn into_pixels(self) -> Vec<u8> {
+        let mut pixels = self.pixmap.take();
 
-        check(status, "convert").map(|()| mem::take(&mut self.pixels))
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            let alpha = u32::from(pixel[3]);
+
+            if (1..255).contains(&alpha) {
+                let solid = |value: u8| (u32::from(value) * 255 + alpha / 2) / alpha;
+                let [red, green, blue, _] = *pixel;
+
+                pixel[0] = solid(red).min(255) as u8;
+                pixel[1] = solid(green).min(255) as u8;
+                pixel[2] = solid(blue).min(255) as u8;
+            }
+        }
+
+        pixels
     }
 }
 
-impl Drop for Canvas {
-    fn drop(&mut self) {
-        unsafe { CGContextRelease(self.context) };
+fn add_rounded(
+    path: &mut PathBuilder,
+    (left, top): (f32, f32),
+    (width, height): (f32, f32),
+    corner: f32,
+) {
+    let (right, bottom) = (left + width, top + height);
+    let corner = corner.min(width / 2.0).min(height / 2.0);
+    let bend = corner * (1.0 - ROUND);
+
+    if corner <= 0.0 {
+        if let Some(rect) = tiny_skia::Rect::from_ltrb(left, top, right, bottom) {
+            path.push_rect(rect);
+        }
+
+        return;
     }
+
+    path.move_to(left + corner, top);
+    path.line_to(right - corner, top);
+    path.cubic_to(right - bend, top, right, top + bend, right, top + corner);
+    path.line_to(right, bottom - corner);
+    path.cubic_to(
+        right,
+        bottom - bend,
+        right - bend,
+        bottom,
+        right - corner,
+        bottom,
+    );
+    path.line_to(left + corner, bottom);
+    path.cubic_to(
+        left + bend,
+        bottom,
+        left,
+        bottom - bend,
+        left,
+        bottom - corner,
+    );
+    path.line_to(left, top + corner);
+    path.cubic_to(left, top + bend, left + bend, top, left + corner, top);
+    path.close();
 }
 
-fn symbol_image(name: &str, size: f64) -> Option<(*const c_void, NSSize)> {
-    let name = NSString::from_str(name);
-
-    let image: Option<Retained<AnyObject>> = unsafe {
-        msg_send![
-            class!(NSImage),
-            imageWithSystemSymbolName: &*name,
-            accessibilityDescription: None::<&NSString>
-        ]
+fn paint((red, green, blue): Color, alpha: f64) -> Paint<'static> {
+    let alpha = (alpha * 255.0).round() as u8;
+    let mut paint = Paint {
+        anti_alias: true,
+        ..Paint::default()
     };
-    let style: Option<Retained<AnyObject>> = unsafe {
-        msg_send![
-            class!(NSImageSymbolConfiguration),
-            configurationWithPointSize: size,
-            weight: SYMBOL_WEIGHT
-        ]
-    };
-    let image: Option<Retained<AnyObject>> =
-        unsafe { msg_send![&*image?, imageWithSymbolConfiguration: &*style?] };
+    paint.set_color_rgba8(red, green, blue, alpha);
 
-    let image = image?;
-    let area: NSSize = unsafe { msg_send![&*image, size] };
-    let pixels: *const c_void = unsafe {
-        msg_send![
-            &*image,
-            CGImageForProposedRect: ptr::null_mut::<c_void>(),
-            context: None::<&AnyObject>,
-            hints: None::<&AnyObject>
-        ]
-    };
-
-    (!pixels.is_null()).then_some((pixels, area))
+    paint
 }
 
-fn faded(value: u8, share: u8) -> u8 {
-    ((u32::from(value) * u32::from(share) + 127) / 255) as u8
+fn fitted(picture: &Picture, rect: Rect) -> Option<Cow<'_, Picture>> {
+    let size = (rect.width.round() as usize, rect.height.round() as usize);
+
+    (size.0 > 0 && size.1 > 0).then(|| picture.scaled(size))
 }
 
+fn inside(at: f64) -> (usize, usize) {
+    let at = at.round();
+
+    (at.max(0.0) as usize, (-at).max(0.0) as usize)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const TURNS: [Turn; 4] = [Turn::Upright, Turn::Left, Turn::Down, Turn::Right];
+
+    fn dots(width: usize, height: usize) -> Picture {
+        let dots = 1..=(width * height) as u8;
+
+        Picture {
+            size: (width, height),
+            colors: dots.flat_map(|dot| [dot, dot, dot, u8::MAX]).collect(),
+        }
+    }
+
+    fn reds(canvas: Canvas) -> Vec<u8> {
+        let pixels = canvas.into_pixels();
+
+        pixels.as_chunks::<4>().0.iter().map(|it| it[0]).collect()
+    }
 
     #[test]
     fn a_turned_drawing_lands_where_the_turn_says() {
@@ -551,9 +338,9 @@ mod tests {
             height: 2.0,
         };
 
-        for turn in [Turn::Upright, Turn::Left, Turn::Down, Turn::Right] {
+        for turn in TURNS {
             let mut canvas = Canvas::new(5, 4).unwrap();
-            canvas.turned(turn, |canvas| canvas.fill(place, (9, 9, 9)));
+            canvas.turned(turn, |canvas| canvas.fill_behind(place, (9, 9, 9)));
 
             let drawn = turn.rect_in_window(place, (5.0, 4.0));
             let expected = (0..20).map(|at| {
@@ -567,6 +354,52 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_turns_like_the_phone() {
+        let draw = |turn: Turn| {
+            let (width, height) = turn.size((2, 3));
+            let mut canvas = Canvas::new(width, height).unwrap();
+            let place = Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 2.0,
+                height: 3.0,
+            };
+
+            canvas.turned(turn, |canvas| canvas.picture(&dots(2, 3), place));
+            reds(canvas)
+        };
+
+        assert_eq!(draw(Turn::Upright), [1, 2, 3, 4, 5, 6]);
+        assert_eq!(draw(Turn::Left), [2, 4, 6, 1, 3, 5]);
+        assert_eq!(draw(Turn::Right), [5, 3, 1, 6, 4, 2]);
+        assert_eq!(draw(Turn::Down), [6, 5, 4, 3, 2, 1]);
+    }
+
+    #[test]
+    fn a_drawing_is_cut_at_the_edge() {
+        let place = |x, y| Rect {
+            x,
+            y,
+            width: 3.0,
+            height: 2.0,
+        };
+        let shown = |x, y| {
+            let mut canvas = Canvas::new(3, 2).unwrap();
+            canvas.picture(&dots(3, 2), place(x, y));
+
+            reds(canvas)
+        };
+        let whole = shown(0.0, 0.0);
+
+        assert_eq!(shown(-1.0, 0.0)[..2], whole[1..3]);
+        assert_eq!(shown(1.0, 0.0)[1..3], whole[..2]);
+        assert_eq!(shown(0.0, -1.0)[..3], whole[3..]);
+        assert_eq!(shown(0.0, 1.0)[3..], whole[..3]);
+        assert_eq!(shown(-3.0, 0.0), [0; 6]);
+        assert_eq!(shown(3.0, 2.0), [0; 6]);
+    }
+
+    #[test]
     fn a_hole_is_clear_and_its_edge_is_solid() {
         let mut canvas = Canvas::new(4, 3).unwrap();
         let row = |x, width| Rect {
@@ -576,23 +409,34 @@ mod tests {
             height: 1.0,
         };
 
-        canvas.fill(row(0.0, 1.0), (0, 0, 0));
+        canvas.fill_behind(row(0.0, 1.0), (0, 0, 0));
         canvas.fill_behind(row(0.0, 4.0), (10, 20, 30));
         canvas.cut_hole(row(1.0, 2.0), Some(&[0, 255]));
 
-        let pixels = canvas.into_pixels().unwrap();
         let mut expected = [0; 48];
         expected[16..20].copy_from_slice(&[0, 0, 0, 255]);
         expected[20..24].copy_from_slice(&[10, 20, 30, 255]);
         expected[28..32].copy_from_slice(&[10, 20, 30, 255]);
 
-        assert_eq!(pixels, expected);
+        assert_eq!(canvas.into_pixels(), expected);
     }
 
     #[test]
-    fn a_hole_fades_at_its_edge() {
-        assert_eq!(faded(200, 51), 40);
-        assert_eq!(faded(255, 255), 255);
-        assert_eq!(faded(255, 0), 0);
+    fn a_shadow_lies_under_the_drawing() {
+        let mut canvas = Canvas::new(40, 40).unwrap();
+        let place = Rect {
+            x: 10.0,
+            y: 10.0,
+            width: 20.0,
+            height: 20.0,
+        };
+
+        canvas.shadowed(2.0, 6.0, 0.4, |canvas| canvas.fill_behind(place, (9, 9, 9)));
+        let alpha = canvas.alpha();
+
+        assert_eq!(alpha[20 * 40 + 20], u8::MAX);
+        assert!((1..102).contains(&alpha[31 * 40 + 20]));
+        assert!(alpha[31 * 40 + 20] > alpha[8 * 40 + 20]);
+        assert_eq!(alpha[0], 0);
     }
 }

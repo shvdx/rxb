@@ -1,4 +1,4 @@
-use crate::common::shape::Rect;
+use crate::common::shape::{Rect, Size};
 
 const SHARE_MIN: f64 = 0.62;
 const SHARE_MAX: f64 = 0.66;
@@ -51,11 +51,11 @@ impl Reduced {
         (self.columns.cells, self.rows.cells)
     }
 
-    pub fn size(&self) -> (usize, usize) {
+    pub fn size(&self) -> Size {
         (self.columns.size, self.rows.size)
     }
 
-    pub fn screen_size(&self) -> (usize, usize) {
+    pub fn screen_size(&self) -> Size {
         (self.columns.count, self.rows.count)
     }
 

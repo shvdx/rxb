@@ -31,6 +31,7 @@ const PORT_MIN: u16 = 5554;
 const PORT_MAX: u16 = 5584;
 const GRPC_OFFSET: u16 = 3000;
 
+const LINUX_GPUS: &str = "/dev/dri";
 const SAVED_STATE: &str = "Successfully loaded snapshot";
 
 struct Started {
@@ -152,7 +153,7 @@ fn start(sdk: &Sdk, avd: &str, more: &[&str]) -> io::Result<Started> {
     let mut command = Command::new(sdk.emulator());
     command
         .args(["-avd", avd, "-no-window", "-no-audio", "-no-boot-anim"])
-        .args(["-gpu", "host", "-port", &port.to_string()])
+        .args(["-gpu", gpu(), "-port", &port.to_string()])
         .args(["-grpc", &(port + GRPC_OFFSET).to_string()])
         .arg("-grpc-use-token")
         .args(low_ram)
@@ -174,6 +175,12 @@ fn start(sdk: &Sdk, avd: &str, more: &[&str]) -> io::Result<Started> {
         serial: format!("emulator-{port}"),
         _claim: claim,
     })
+}
+
+fn gpu() -> &'static str {
+    let has_none = cfg!(target_os = "linux") && !Path::new(LINUX_GPUS).exists();
+
+    if has_none { "auto" } else { "host" }
 }
 
 fn claim_port() -> io::Result<(u16, fs::File)> {

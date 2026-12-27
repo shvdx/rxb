@@ -7,9 +7,8 @@ use std::{
 };
 
 use crate::{
-    android::places,
+    android::{places, tools},
     common::program::{answer_within, run},
-    ios::NO_DOWNLOAD,
 };
 
 const ABI: &str = if cfg!(target_arch = "aarch64") {
@@ -24,18 +23,10 @@ const TAGS: [&str; 4] = [
     "google_apis_ps16k",
 ];
 
-const CAN_DOWNLOAD: bool = cfg!(all(target_os = "macos", target_arch = "aarch64"));
-
 const OFFERED_LEVEL_MIN: u32 = 33;
 const VERSION_OFFSET: u32 = 20;
 
 const LIST_WAIT_MAX: Duration = Duration::from_secs(15);
-const SUM_WAIT_MAX: Duration = Duration::from_secs(60);
-
-const TOOLS_VERSION: &str = "24.0";
-const TOOLS_URL: &str = "https://dl.google.com/android/repository/\
-    commandlinetools-mac_arm64-17093898_latest.zip";
-const TOOLS_SHA256: &str = "ad8b5eb52d4c3138caa7cc23533d6ac2fb2768276c4c2ccf903965e89a39bb9a";
 
 const SKINS_URL: &str = "https://android.googlesource.com/platform/tools/adt/idea/+archive/\
     refs/heads/mirror-goog-studio-main/artwork/resources/device-art-resources";
@@ -190,9 +181,10 @@ impl Sdk {
 
     pub fn offered(&self) -> io::Result<Vec<Image>> {
         let Some(tool) = self.google_tool() else {
-            return Err(io::Error::other(
-                "Google's android tool is missing, get it with: rxb sim setup android",
-            ));
+            return Err(io::Error::other(format!(
+                "Google's android tool is missing, {}",
+                tools::how_to_get()
+            )));
         };
 
         let mut command = self.google(&tool);
@@ -223,14 +215,6 @@ impl Sdk {
         }
 
         missing
-    }
-
-    pub fn check_can_install(&self) -> io::Result<()> {
-        if CAN_DOWNLOAD || self.google_tool().is_some() {
-            Ok(())
-        } else {
-            Err(io::Error::other(NO_DOWNLOAD))
-        }
     }
 
     pub fn download_tools(&self, tools: &[Tool]) -> io::Result<()> {
@@ -275,7 +259,7 @@ impl Sdk {
 
     pub fn google_tool(&self) -> Option<PathBuf> {
         let folder = self.root.join("cmdline-tools");
-        let versions = ["latest", TOOLS_VERSION].into_iter();
+        let versions = ["latest", tools::VERSION].into_iter();
         let mut tools = versions.map(|version| folder.join(version).join("bin/android"));
 
         tools.find(|tool| tool.is_file())
@@ -286,10 +270,10 @@ impl Sdk {
             return Ok(tool);
         }
 
-        self.check_can_install()?;
+        tools::check_can_run()?;
 
         let folder = self.root.join("cmdline-tools");
-        let target = folder.join(TOOLS_VERSION);
+        let target = folder.join(tools::VERSION);
         let unpacking = folder.join(format!(".rxb-{}", process::id()));
 
         fs::create_dir_all(&unpacking)?;
@@ -349,28 +333,7 @@ fn still_missing(what: &str) -> io::Error {
 }
 
 fn fetch_tools(unpacking: &Path, target: &Path) -> io::Result<()> {
-    let archive = unpacking.join("tools.zip");
-
-    run(Command::new("curl")
-        .args(["--fail", "--location", "--progress-bar", "--output"])
-        .arg(&archive)
-        .arg(TOOLS_URL))?;
-
-    let mut command = Command::new("shasum");
-    command.args(["-a", "256"]).arg(&archive);
-    let sum = answer_within(&mut command, SUM_WAIT_MAX)?;
-
-    if sum.split_whitespace().next() != Some(TOOLS_SHA256) {
-        return Err(io::Error::other(
-            "Google's command-line tools are not the file rxb knows, stopped",
-        ));
-    }
-
-    run(Command::new("unzip")
-        .arg("-q")
-        .arg(&archive)
-        .arg("-d")
-        .arg(unpacking))?;
+    tools::fetch(unpacking)?;
 
     fs::rename(unpacking.join("cmdline-tools"), target)
 }
@@ -443,13 +406,12 @@ mod tests {
     }
 
     #[test]
-    fn only_a_mac_with_apple_silicon_can_download_the_tools() {
+    fn an_empty_sdk_misses_every_tool() {
         let sdk = Sdk {
             root: PathBuf::from("/no-sdk"),
         };
 
         assert_eq!(sdk.missing_tools().len(), 3);
-        assert_eq!(sdk.check_can_install().is_ok(), CAN_DOWNLOAD);
     }
 
     #[test]

@@ -7,10 +7,12 @@ use std::{
 
 use crate::{
     common::{
+        act::Act,
         button::{HOME, POWER, Usage},
         device::Device,
-        finger::Finger,
-        keys::{self, Keys},
+        finger::{Finger, Phase},
+        keys::Keys,
+        prompt::print_result,
         shape::Point,
         turn::Turn,
         typist::Typist,
@@ -19,7 +21,7 @@ use crate::{
         accessibility::Reader,
         elements::Reading,
         hid::Hid,
-        live,
+        live, named_keys,
         screen::{Screen, model},
     },
 };
@@ -172,10 +174,10 @@ impl Phone {
 
         let started = Instant::now();
         let mut finger = Finger::default();
-        let mut is_released = false;
+        let (mut is_released, mut is_up) = (false, false);
         finger.press(from, None, started);
 
-        while finger.is_down() {
+        while !is_up {
             let now = Instant::now();
             let passed = now - started;
             let done = (passed.as_secs_f64() / stroke.duration.as_secs_f64()).min(1.0);
@@ -195,6 +197,7 @@ impl Phone {
 
             for touch in finger.touches(now) {
                 hid.touch(touch)?;
+                is_up |= touch.phase == Phase::Up;
             }
 
             thread::sleep(TICK);
@@ -204,7 +207,17 @@ impl Phone {
     }
 }
 
-pub fn show(device: &Device, awaited: Option<&str>) -> io::Result<()> {
+pub fn run(device: &Device, act: Act) -> io::Result<()> {
+    match act {
+        Act::Ui { wait, .. } => show(device, wait.as_deref()),
+        Act::Tap { target, hold, .. } => tap(device, &target, hold),
+        Act::Type { text, .. } => type_text(device, &text),
+        Act::Swipe { path, .. } => swipe(device, &path),
+        Act::Press { name, .. } => press(device, &name),
+    }
+}
+
+fn show(device: &Device, awaited: Option<&str>) -> io::Result<()> {
     let mut phone = Phone::connect(device)?;
     let started = Instant::now();
     let mut reading = phone.read()?;
@@ -223,10 +236,10 @@ pub fn show(device: &Device, awaited: Option<&str>) -> io::Result<()> {
         reading = phone.read()?;
     }
 
-    write!(io::stdout(), "{reading}")
+    print_result(&reading.to_string())
 }
 
-pub fn tap(device: &Device, target: &[String], hold: Option<f64>) -> io::Result<()> {
+fn tap(device: &Device, target: &[String], hold: Option<f64>) -> io::Result<()> {
     let hold = match hold {
         None => TAP,
         Some(seconds) if HOLD_SECONDS.contains(&seconds) => Duration::from_secs_f64(seconds),
@@ -249,7 +262,7 @@ pub fn tap(device: &Device, target: &[String], hold: Option<f64>) -> io::Result<
     writeln!(io::stdout(), "tapped {what}")
 }
 
-pub fn swipe(device: &Device, path: &[String]) -> io::Result<()> {
+fn swipe(device: &Device, path: &[String]) -> io::Result<()> {
     let phone = Phone::connect(device)?;
     let (width, height) = phone.size();
     let at = |x: f64, y: f64| Point {
@@ -277,10 +290,12 @@ pub fn swipe(device: &Device, path: &[String]) -> io::Result<()> {
     })
 }
 
-pub fn type_text(device: &Device, text: &str) -> io::Result<()> {
+fn type_text(device: &Device, text: &str) -> io::Result<()> {
     let mut typist = Typist::new(live::clipboard(&device.udid));
     let mut keys = Keys::default();
-    let has_keys = text.chars().all(|letter| keys::typed(letter).is_some());
+    let has_keys = text
+        .chars()
+        .all(|letter| named_keys::typed(letter).is_some());
 
     let typed = if has_keys && live::has_us_keys(&device.udid) {
         text
@@ -294,14 +309,14 @@ pub fn type_text(device: &Device, text: &str) -> io::Result<()> {
         &text[words.len()..]
     };
 
-    for key in typed.chars().filter_map(keys::typed) {
+    for key in typed.chars().filter_map(named_keys::typed) {
         typist.strokes(keys.take(key));
     }
 
     send_keys(device, typist)
 }
 
-pub fn press(device: &Device, name: &str) -> io::Result<()> {
+fn press(device: &Device, name: &str) -> io::Result<()> {
     let name = name.to_lowercase();
     let mut buttons = BUTTONS.iter();
 
@@ -315,7 +330,7 @@ pub fn press(device: &Device, name: &str) -> io::Result<()> {
         return sent(&hid);
     }
 
-    let Some(key) = keys::named(&name) else {
+    let Some(key) = named_keys::named(&name) else {
         let buttons: Vec<&str> = BUTTONS.iter().map(|(button, _)| *button).collect();
 
         return Err(io::Error::other(format!(

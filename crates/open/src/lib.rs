@@ -25,6 +25,7 @@ mod moves;
 mod notices;
 mod outline;
 mod page;
+mod pictures;
 mod rows;
 mod screen;
 mod select;
@@ -43,7 +44,9 @@ use page::{Block, Content};
 
 pub use input::{KIND_HELP, Kind};
 pub use lines::markdown_lines;
+pub use pictures::Pictures;
 pub use split::{HELP as SPLIT_HELP, Side};
+pub use workers::is_working;
 
 pub const AT_HELP: &str = "Go to a path in JSON, like .files[0], or print it into a pipe";
 

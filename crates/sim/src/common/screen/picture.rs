@@ -1,256 +1,76 @@
-use std::{ffi::c_void, io, ptr};
+use std::{borrow::Cow, fs, io, path::Path};
 
-use crate::common::turn::Turn;
+use crate::common::{
+    screen::{blend::faded, scale::scale_rgba},
+    shape::Size,
+    turn::Turn,
+};
 
-#[link(name = "Accelerate", kind = "framework")]
-unsafe extern "C" {
-    pub fn vImageScale_ARGB8888(
-        source: *const ImageBuffer,
-        target: *const ImageBuffer,
-        scratch: *mut c_void,
-        flags: u32,
-    ) -> isize;
-    fn vImageRotate90_ARGB8888(
-        source: *const ImageBuffer,
-        target: *const ImageBuffer,
-        quarters: u8,
-        background: *const u8,
-        flags: u32,
-    ) -> isize;
-    fn vImageConvert_RGB888toBGRA8888(
-        source: *const ImageBuffer,
-        alpha: *const ImageBuffer,
-        alpha_value: u8,
-        target: *const ImageBuffer,
-        premultiply: bool,
-        flags: u32,
-    ) -> isize;
-    fn vImageConvert_BGRA8888toRGB888(
-        source: *const ImageBuffer,
-        target: *const ImageBuffer,
-        flags: u32,
-    ) -> isize;
+#[derive(Clone)]
+pub struct Picture {
+    pub size: Size,
+    pub colors: Vec<u8>,
 }
 
-#[repr(C)]
-pub struct ImageBuffer {
-    pub data: *mut c_void,
-    pub height: usize,
-    pub width: usize,
-    pub row_bytes: usize,
-}
-
-impl ImageBuffer {
-    pub fn new(
-        bytes: *const u8,
-        (width, height): (usize, usize),
-        pixel_bytes: usize,
-    ) -> ImageBuffer {
-        ImageBuffer {
-            data: bytes.cast_mut().cast(),
-            height,
-            width,
-            row_bytes: width * pixel_bytes,
-        }
-    }
-}
-
-pub fn rotate(
-    pixels: &[u8],
-    turned: &mut [u8],
-    (width, height): (usize, usize),
-    turn: Turn,
-) -> io::Result<()> {
-    assert!(pixels.len() == width * height * 4);
-    assert!(turned.len() == pixels.len());
-
-    let source = ImageBuffer::new(pixels.as_ptr(), turn.size((width, height)), 4);
-    let target = ImageBuffer::new(turned.as_mut_ptr(), (width, height), 4);
-
-    let quarters = match turn {
-        Turn::Upright => 0,
-        Turn::Left => 1,
-        Turn::Down => 2,
-        Turn::Right => 3,
-    };
-    let black = [0, 0, 0, u8::MAX];
-
-    let status = unsafe { vImageRotate90_ARGB8888(&source, &target, quarters, black.as_ptr(), 0) };
-
-    check(status, "turn")
-}
-
-pub fn check(status: isize, action: &str) -> io::Result<()> {
-    match status {
-        0 => Ok(()),
-        status => Err(io::Error::other(format!(
-            "could not {action} the picture, vImage error {status}"
-        ))),
-    }
-}
-
-pub fn to_rgb(pixels: &[u8], colors: &mut [u8], (width, height): (usize, usize)) -> io::Result<()> {
-    assert!(pixels.len() == width * height * 4);
-    assert!(colors.len() == width * height * 3);
-
-    let source = ImageBuffer::new(pixels.as_ptr(), (width, height), 4);
-    let target = ImageBuffer::new(colors.as_mut_ptr(), (width, height), 3);
-    let status = unsafe { vImageConvert_BGRA8888toRGB888(&source, &target, 0) };
-
-    check(status, "convert")
-}
-
-#[derive(Default)]
-pub struct Scaler {
-    pixels: Vec<u8>,
-    colors: Vec<u8>,
-}
-
-impl Scaler {
-    pub fn scale(
-        &mut self,
-        source: &[u8],
-        source_size: (usize, usize),
-        size: (usize, usize),
-    ) -> io::Result<()> {
-        assert!(size.0 > 0);
-        assert!(size.1 > 0);
-
-        self.colors.resize(size.0 * size.1 * 3, 0);
-
-        if to_whole(source, source_size, &mut self.colors, size) {
-            return Ok(());
-        }
-
-        scale_rgb(
-            (source, source_size),
-            &mut self.pixels,
-            (&mut self.colors, size),
-        )
-    }
-
-    pub fn colors(&self) -> &[u8] {
-        &self.colors
-    }
-}
-
-fn to_whole(
-    source: &[u8],
-    (source_width, source_height): (usize, usize),
-    target: &mut [u8],
-    (width, height): (usize, usize),
-) -> bool {
-    assert!(source.len() == source_width * source_height * 3);
-    assert!(target.len() == width * height * 3);
-
-    if source_width.abs_diff(width) > 1 || source_height.abs_diff(height) > 1 {
-        return false;
-    }
-
-    let shared = width.min(source_width) * 3;
-    let last_row = source_height - 1;
-
-    for (index, row) in target.chunks_exact_mut(width * 3).enumerate() {
-        let start = index.min(last_row) * source_width * 3;
-        row[..shared].copy_from_slice(&source[start..start + shared]);
-
-        if width > source_width {
-            row.copy_within(shared - 3..shared, shared);
-        }
-    }
-
-    true
-}
-
-fn scale_rgb(
-    (colors, (source_width, source_height)): (&[u8], (usize, usize)),
-    pixels: &mut Vec<u8>,
-    (target, (width, height)): (&mut [u8], (usize, usize)),
-) -> io::Result<()> {
-    assert!(colors.len() == source_width * source_height * 3);
-
-    let source_size = source_width * source_height * 4;
-    pixels.resize(source_size + width * height * 4, 0);
-    let (whole, scaled) = pixels.split_at_mut(source_size);
-
-    let source = ImageBuffer::new(colors.as_ptr(), (source_width, source_height), 3);
-    let whole = ImageBuffer::new(whole.as_mut_ptr(), (source_width, source_height), 4);
-    let small = ImageBuffer::new(scaled.as_mut_ptr(), (width, height), 4);
-
-    let status =
-        unsafe { vImageConvert_RGB888toBGRA8888(&source, ptr::null(), u8::MAX, &whole, false, 0) };
-    check(status, "convert")?;
-
-    let status = unsafe { vImageScale_ARGB8888(&whole, &small, ptr::null_mut(), 0) };
-    check(status, "scale")?;
-
-    to_rgb(scaled, target, (width, height))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_picture_turns_like_the_phone() {
-        let pixels = [1, 2, 3, 4, 5, 6].map(|value| [value; 4]);
-        let turned = |size, turn| {
-            let mut turned = [0; 24];
-            rotate(pixels.as_flattened(), &mut turned, size, turn).unwrap();
-
-            turned
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|pixel| pixel[0])
-                .collect::<Vec<_>>()
+impl Picture {
+    pub fn open(path: &Path) -> io::Result<Picture> {
+        let unreadable = |reason: String| {
+            io::Error::other(format!("could not read {}: {reason}", path.display()))
         };
 
-        assert_eq!(turned((3, 2), Turn::Left), [2, 4, 6, 1, 3, 5]);
-        assert_eq!(turned((3, 2), Turn::Right), [5, 3, 1, 6, 4, 2]);
-        assert_eq!(turned((2, 3), Turn::Down), [6, 5, 4, 3, 2, 1]);
+        let bytes = fs::read(path).map_err(|err| unreadable(err.to_string()))?;
+        let image = image::load_from_memory(&bytes).map_err(|err| unreadable(err.to_string()))?;
+        let image = image.into_rgba8();
+
+        let size = (image.width() as usize, image.height() as usize);
+        let mut colors = image.into_raw();
+
+        for pixel in colors.as_chunks_mut::<4>().0 {
+            let alpha = pixel[3];
+            *pixel = pixel.map(|value| faded(value, alpha));
+            pixel[3] = alpha;
+        }
+
+        Ok(Picture { size, colors })
     }
 
-    #[test]
-    fn a_picture_one_pixel_off_is_not_scaled() {
-        let source = [1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4];
-        let mut wider = [0; 27];
+    pub fn scaled(&self, size: Size) -> Cow<'_, Picture> {
+        if size == self.size {
+            return Cow::Borrowed(self);
+        }
 
-        assert!(to_whole(&source, (2, 2), &mut wider, (3, 3)));
-        assert_eq!(wider[..9], [1, 1, 1, 2, 2, 2, 2, 2, 2]);
-        assert_eq!(wider[9..18], wider[18..]);
+        Cow::Owned(Picture {
+            size,
+            colors: scale_rgba(&self.colors, self.size, size),
+        })
+    }
+}
 
-        let mut smaller = [0; 3];
-        assert!(to_whole(&source, (2, 2), &mut smaller, (1, 1)));
-        assert_eq!(smaller, [1; 3]);
-
-        assert!(!to_whole(&source, (2, 2), &mut [0; 24], (4, 2)));
+pub fn turned(picture: &Picture, turn: Turn) -> Cow<'_, [u8]> {
+    if turn == Turn::Upright {
+        return Cow::Borrowed(&picture.colors);
     }
 
-    #[test]
-    fn a_scaled_picture_keeps_its_colors() {
-        let colors = [10, 20, 30].repeat(40 * 20);
-        let mut target = [0; 20 * 10 * 3];
+    let (source_width, source_height) = picture.size;
+    let (width, height) = turn.size(picture.size);
+    let colors = picture.colors.as_chunks::<4>().0;
 
-        scale_rgb(
-            (&colors, (40, 20)),
-            &mut Vec::new(),
-            (&mut target, (20, 10)),
-        )
-        .unwrap();
-        assert_eq!(target.to_vec(), [10, 20, 30].repeat(20 * 10));
+    assert!(colors.len() == width * height);
+
+    let mut turned = Vec::with_capacity(picture.colors.len());
+
+    for y in 0..height {
+        for x in 0..width {
+            let (column, row) = match turn {
+                Turn::Upright => (x, y),
+                Turn::Left => (source_width - 1 - y, x),
+                Turn::Down => (source_width - 1 - x, source_height - 1 - y),
+                Turn::Right => (y, source_height - 1 - x),
+            };
+
+            turned.extend_from_slice(&colors[row * source_width + column]);
+        }
     }
 
-    #[test]
-    fn colors_are_reordered_and_lose_their_alpha() {
-        let mut colors = [0; 12];
-        to_rgb(
-            &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16],
-            &mut colors,
-            (2, 2),
-        )
-        .unwrap();
-
-        assert_eq!(colors, [3, 2, 1, 7, 6, 5, 11, 10, 9, 15, 14, 13]);
-    }
+    Cow::Owned(turned)
 }

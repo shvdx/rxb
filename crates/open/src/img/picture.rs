@@ -39,6 +39,7 @@ impl PartialEq for Source {
 pub enum Address {
     File(String),
     Web(String),
+    Memory(u64),
     Unknown,
 }
 

@@ -9,6 +9,7 @@ use crate::{
     android::{
         avd, places,
         sdk::{Sdk, property},
+        tools,
     },
     common::{
         device::{Device, Platform, State},
@@ -184,7 +185,7 @@ pub fn sdk() -> io::Result<Sdk> {
         return Ok(sdk);
     }
 
-    Sdk::find_or_new()?.check_can_install()?;
+    tools::check_can_run()?;
 
     Err(io::Error::other(
         "the Android emulator is not installed, get it with: rxb sim setup android",

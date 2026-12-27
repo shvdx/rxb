@@ -1,10 +1,17 @@
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, ErrorKind, Write};
 
 pub fn print(text: &str) -> io::Result<()> {
     let mut stdout = io::stdout();
 
     stdout.write_all(text.as_bytes())?;
     stdout.flush()
+}
+
+pub fn print_result(text: &str) -> io::Result<()> {
+    match print(text) {
+        Err(err) if err.kind() == ErrorKind::BrokenPipe => Ok(()),
+        printed => printed,
+    }
 }
 
 pub fn ask(question: &str) -> io::Result<String> {

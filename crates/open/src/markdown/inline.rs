@@ -686,7 +686,7 @@ mod tests {
     fn file_names(picture: &Picture) -> [String; 2] {
         [&picture.dark, &picture.light].map(|source| match &source.address {
             Address::File(name) | Address::Web(name) => name.clone(),
-            Address::Unknown => "?".to_owned(),
+            Address::Memory(_) | Address::Unknown => "?".to_owned(),
         })
     }
 

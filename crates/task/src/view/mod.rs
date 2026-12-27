@@ -26,11 +26,11 @@ use crate::{
     add_comment, add_sub, add_task,
     author::login_name,
     db::{self, Project, State, Task},
-    editor,
+    draft,
     input::Input,
     move_task,
     page::Page,
-    rename_task, save_text, signals,
+    rename_task, save_text,
     style::state_name,
     tree::{Branch, branches, subs_of, tree_order},
 };
@@ -175,7 +175,7 @@ pub fn run(conn: &Connection) -> io::Result<()> {
     let mut view = View::new(login_name());
     view.load(conn)?;
 
-    signals::watch_end();
+    theme::watch_end();
     let mut terminal = ratatui::try_init()?;
 
     let result = execute!(io::stdout(), Clear(ClearType::All), EnableBracketedPaste)
@@ -194,7 +194,7 @@ fn event_loop(
 ) -> io::Result<()> {
     let mut events = Events::start()?;
 
-    while !signals::is_asked_to_end() {
+    while !theme::is_asked_to_end() {
         terminal.draw(|frame| draw(frame, view))?;
 
         let Some(event) = events.next(REFRESH)? else {
@@ -241,7 +241,7 @@ fn edit_page(terminal: &mut DefaultTerminal, conn: &Connection, view: &mut View)
     let text = format!("{}\n", text.trim_end());
 
     let result = outside(terminal, || {
-        editor::edit(&task.id, &text, |edited| save_text(conn, &task.id, edited))
+        draft::edit(&task.id, &text, |edited| save_text(conn, &task.id, edited))
     })?;
 
     view.refresh(conn);
@@ -260,7 +260,7 @@ fn write_comment(
     };
 
     let result = outside(terminal, || {
-        editor::edit(&format!("{}-comment", task.id), "", |text| {
+        draft::edit(&format!("{}-comment", task.id), "", |text| {
             add_comment(conn, &task.id, &view.author, text).map(|_| ())
         })
     })?;

@@ -110,7 +110,11 @@ fn command(editor: &str, file: &Path) -> Command {
 
     let mut command = Command::new("sh");
     command
-        .args(["-c", &format!("{editor} \"$1\""), "rxb-edit"])
+        .args([
+            "-c",
+            &format!("trap : INT QUIT; {editor} \"$1\""),
+            "rxb-edit",
+        ])
         .arg(file);
 
     command
@@ -198,6 +202,18 @@ mod tests {
         let written = fs::read_to_string(&file).expect("a file");
         assert_eq!(written, file.to_str().expect("a UTF-8 path"));
         assert!(!Path::new("hacked").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ctrl_c_does_not_fail_an_editor_that_goes_on() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let file = folder.path().join("a.md");
+
+        let script = "sh -c 'kill -INT $PPID; printf done > \"$1\"' x";
+        run(script, &file, None).expect("an editor that ends well");
+
+        assert_eq!(fs::read_to_string(&file).expect("a file"), "done");
     }
 
     #[cfg(unix)]

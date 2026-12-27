@@ -132,7 +132,10 @@ impl History {
             .unwrap_or(self.at)
             .min(commits.len().saturating_sub(1));
 
-        self.top = (self.top + at).saturating_sub(self.at);
+        if self.top > 0 {
+            self.top = (self.top + at).saturating_sub(self.at);
+        }
+
         self.at = at;
     }
 }
@@ -213,6 +216,16 @@ mod tests {
         land(&mut history, page(9..30, false));
 
         assert_eq!((at(&history), history.at, history.top), ("22", 13, 11));
+    }
+
+    #[test]
+    fn a_new_commit_shows_when_the_list_is_at_its_top() {
+        let mut history = history(10..15, false);
+
+        history.at = 2;
+        history.refresh(page(9..15, false));
+
+        assert_eq!((at(&history), history.at, history.top), ("12", 3, 0));
     }
 
     #[test]

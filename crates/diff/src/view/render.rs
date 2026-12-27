@@ -73,6 +73,18 @@ pub fn draw_screen(
     drawn
 }
 
+pub fn picture_area(body: Rect, layout: &Layout) -> Rect {
+    let above = layout.head_rows + layout.range.len() + 1;
+    let above = above.min(body.height.into()) as u16;
+
+    Rect {
+        x: body.x + layout.list_cols as u16,
+        y: body.y + above,
+        width: layout.view_width as u16,
+        height: body.height - above,
+    }
+}
+
 fn mark_notes(
     frame: &mut Frame,
     view: Rect,
@@ -262,6 +274,7 @@ pub fn row<'a>(
             format!("renamed from {from}"),
             palette::muted(),
         )],
+        diff::Line::Binary(binary) => vec![Line::styled(binary.label(), palette::muted())],
         diff::Line::Note(text) => vec![Line::styled(text.as_ref(), palette::muted())],
     }
 }
@@ -749,6 +762,29 @@ mod tests {
         patch.notes[c] = vec![note(NoteKind::Pending)];
 
         (patch, [a, b, c])
+    }
+
+    #[test]
+    fn a_picture_has_the_room_below_the_lines() {
+        let body = Rect::new(1, 1, 100, 40);
+        let area = |lines: usize| {
+            let layout = Layout {
+                in_log: false,
+                in_branches: false,
+
+                head_rows: 5,
+                height: 35,
+                list_cols: 20,
+                view_width: 80,
+                range: 7..7 + lines,
+            };
+
+            picture_area(body, &layout)
+        };
+
+        assert_eq!(area(2), Rect::new(21, 9, 80, 32));
+        assert_eq!(area(34), Rect::new(21, 41, 80, 0));
+        assert_eq!(area(200_000), Rect::new(21, 41, 80, 0));
     }
 
     #[test]

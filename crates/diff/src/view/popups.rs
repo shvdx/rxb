@@ -20,9 +20,9 @@ pub struct Output {
     pub is_live: bool,
 }
 
-pub fn draw_help(frame: &mut Frame, top: Option<&mut usize>) {
+pub fn draw_help(frame: &mut Frame, top: Option<&mut usize>) -> Rect {
     let Some(top) = top else {
-        return;
+        return Rect::default();
     };
 
     let lines = help_lines();
@@ -35,11 +35,14 @@ pub fn draw_help(frame: &mut Frame, top: Option<&mut usize>) {
 
     *top = (*top).min(lines.len().saturating_sub(shown));
 
-    let inner = draw_popup(frame, centered(area, width, height), "keys");
+    let popup = centered(area, width, height);
+    let inner = draw_popup(frame, popup, "keys");
 
     for (y, line) in (inner.y..inner.bottom()).zip(lines.into_iter().skip(*top)) {
         frame.render_widget(line, row_rect(inner, y));
     }
+
+    popup
 }
 
 fn help_lines() -> Vec<Line<'static>> {
@@ -162,9 +165,7 @@ fn run_command(terminal: &mut DefaultTerminal, state: &mut State) -> io::Result<
             Some(format!("command history not saved: {err}"))
         }
     };
-    let ended = suspend(terminal, &mut state.events, Some(&line), || {
-        diff::shell(&line)
-    })?;
+    let ended = step_out(terminal, state, Some(&line), || diff::shell(&line))?;
     let note = ending(&ended);
 
     state.notice = Some(match unsaved {
@@ -180,9 +181,9 @@ fn run_command(terminal: &mut DefaultTerminal, state: &mut State) -> io::Result<
     Ok(())
 }
 
-pub fn draw_command(frame: &mut Frame, command: Option<&CommandLine>, commands: &[String]) {
+pub fn draw_command(frame: &mut Frame, command: Option<&CommandLine>, commands: &[String]) -> Rect {
     let Some(command) = command else {
-        return;
+        return Rect::default();
     };
 
     let area = frame.area();
@@ -202,7 +203,8 @@ pub fn draw_command(frame: &mut Frame, command: Option<&CommandLine>, commands: 
         .map_or(0, |pick| (pick + 1).saturating_sub(rows));
     let newest = commands.iter().rev().enumerate().skip(first);
 
-    let inner = draw_popup(frame, centered(area, width, height), "run");
+    let popup = centered(area, width, height);
+    let inner = draw_popup(frame, popup, "run");
     let input_y = inner.bottom().saturating_sub(1);
 
     frame.render_widget(input, row_rect(inner, input_y));
@@ -216,6 +218,8 @@ pub fn draw_command(frame: &mut Frame, command: Option<&CommandLine>, commands: 
             tint(frame, row, palette::tints().select);
         }
     }
+
+    popup
 }
 
 pub fn output_key(state: &mut State, code: KeyCode) -> io::Result<()> {
@@ -244,9 +248,9 @@ pub fn output_key(state: &mut State, code: KeyCode) -> io::Result<()> {
     Ok(())
 }
 
-pub fn draw_output(frame: &mut Frame, output: Option<&mut Output>) {
+pub fn draw_output(frame: &mut Frame, output: Option<&mut Output>) -> Rect {
     let Some(output) = output else {
-        return;
+        return Rect::default();
     };
 
     let area = frame.area();
@@ -276,11 +280,14 @@ pub fn draw_output(frame: &mut Frame, output: Option<&mut Output>) {
     output.follow = output.top == last;
 
     let text = Style::new().fg(Color::Reset);
-    let inner = draw_popup(frame, centered(area, width, height), &output.title);
+    let popup = centered(area, width, height);
+    let inner = draw_popup(frame, popup, &output.title);
 
     for (y, row) in (inner.y..inner.bottom()).zip(&rows[output.top..]) {
         frame.render_widget(Line::styled(format!(" {row}"), text), row_rect(inner, y));
     }
+
+    popup
 }
 
 fn widest(output: &Output) -> usize {

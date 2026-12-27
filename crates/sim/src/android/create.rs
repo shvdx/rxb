@@ -1,14 +1,51 @@
 use std::io;
 
+use serde_json::Value;
+
 use crate::{
     android::{
         avd::{self, PHONES, Phone},
         emulator::sdk,
+        places,
         sdk::{Image, Sdk, image_in},
-        setup::TERMS_URL,
+        setup::{TERMS_URL, ensure_tools},
     },
-    common::{create::System, memory::Memory, prompt::print, setup::agrees_to_download},
+    common::{
+        create::{System, Wish},
+        machine::free_bytes,
+        memory::{self, Disk, Memory, USUAL, ask_ram, ask_storage, print_warnings},
+        prompt::print,
+        setup::agrees_to_download,
+        units::GIGABYTE,
+    },
 };
+
+const DOWNLOAD_BYTES: u64 = 6 * GIGABYTE;
+
+pub fn systems_for(wish: &Wish) -> io::Result<Vec<System>> {
+    ensure_tools()?;
+
+    let installed = systems(false)?;
+    let is_enough = match &wish.os {
+        Some(os) => installed.iter().any(|system| system.has_version(os)),
+        None => wish.model.is_some(),
+    };
+
+    if is_enough {
+        return Ok(installed);
+    }
+
+    match systems(true) {
+        Err(err) if wish.os.is_none() => {
+            print(&format!(
+                "only installed versions, no list from Google: {err}\n"
+            ))?;
+
+            Ok(installed)
+        }
+        all => all,
+    }
+}
 
 pub fn systems(is_all: bool) -> io::Result<Vec<System>> {
     let sdk = sdk()?;
@@ -60,7 +97,18 @@ fn system(name: String, image: &Image, is_installed: bool) -> System {
     }
 }
 
-pub fn add(system: &System, model: &str, name: &str, memory: Memory) -> io::Result<String> {
+pub fn add(system: &System, model: &str, name: &str, wish: &Wish) -> io::Result<String> {
+    let memory = memory(wish)?;
+    let disk = Disk {
+        free: free_bytes(&places::phones()?)?,
+        download: match system.is_installed {
+            true => 0,
+            false => DOWNLOAD_BYTES,
+        },
+    };
+
+    print_warnings(memory, &disk)?;
+
     let sdk = sdk()?;
     let phone = find_phone(model)?;
 
@@ -87,6 +135,21 @@ pub fn add(system: &System, model: &str, name: &str, memory: Memory) -> io::Resu
     avd::create(phone, &image, &sdk, name, memory)
 }
 
+fn memory(wish: &Wish) -> io::Result<Memory> {
+    let is_asked = wish.model.is_none();
+
+    let storage_gb = match wish.storage_gb {
+        None if is_asked => ask_storage()?,
+        storage_gb => storage_gb.unwrap_or(USUAL.storage_gb),
+    };
+    let ram_mb = match wish.ram_mb {
+        None if is_asked => ask_ram()?,
+        ram_mb => ram_mb.unwrap_or(USUAL.ram_mb),
+    };
+
+    Ok(Memory { storage_gb, ram_mb })
+}
+
 fn find_phone(name: &str) -> io::Result<&'static Phone> {
     let mut phones = PHONES.iter();
 
@@ -103,4 +166,10 @@ fn fetch_skin(sdk: &Sdk, phone: &Phone) -> io::Result<()> {
             phone.name
         )),
     }
+}
+
+pub fn memory_choices() -> io::Result<(Value, Value)> {
+    let free = free_bytes(&places::phones()?)?;
+
+    Ok((memory::storage_choices(free), memory::ram_choices()?))
 }

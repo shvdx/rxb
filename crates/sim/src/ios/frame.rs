@@ -5,13 +5,21 @@ use std::{
 
 use serde_json::Value;
 
-use crate::common::{
-    button::Usage,
-    screen::{
-        canvas::Artwork,
-        skin::{Button, Hole, Shell, Skin},
+use crate::{
+    common::{
+        button::Usage,
+        device::Device,
+        screen::{
+            picture::Picture,
+            skin::{Button, Skin},
+        },
+        shape::Rect,
     },
-    shape::Rect,
+    ios::{
+        pdf::Pdf,
+        screen,
+        tiles::{joined, lit},
+    },
 };
 
 const FRAMES: &str = "/Library/Developer/DeviceKit/Chrome";
@@ -41,6 +49,10 @@ struct Edges {
     left: f64,
     bottom: f64,
     right: f64,
+}
+
+pub fn skin_of(device: &Device) -> io::Result<Skin> {
+    skin(&screen::model(&device.udid)?)
 }
 
 pub fn skin(model: &Model) -> io::Result<Skin> {
@@ -91,11 +103,15 @@ pub fn skin(model: &Model) -> io::Result<Skin> {
     );
 
     Ok(Skin {
-        shell: Shell::Tiles(read_tiles(&folder, images)?),
-        buttons: read_buttons(&folder, &frame, size)?,
+        shell: joined(
+            &read_tiles(&folder, images)?,
+            (body.width, body.height),
+            model.scale,
+        ),
+        buttons: read_buttons(&folder, &frame, size, model.scale)?,
         hole: match &model.mask {
-            Some(mask) => Hole::Masked(Artwork::open(mask)?),
-            None => Hole::Square,
+            Some(mask) => Some(Pdf::open(mask)?.draw((model.width, model.height))),
+            None => None,
         },
 
         body,
@@ -117,24 +133,37 @@ fn read_frame(path: &Path) -> io::Result<Value> {
     serde_json::from_slice(&text).map_err(|err| unreadable(err.to_string()))
 }
 
-fn read_tiles(folder: &Path, images: &Value) -> io::Result<Vec<Artwork>> {
+fn read_tiles(folder: &Path, images: &Value) -> io::Result<Vec<Pdf>> {
     let tiles = TILES.iter().map(|tile| open_pdf(folder, images, tile));
 
     tiles.collect()
 }
 
-fn read_buttons(folder: &Path, frame: &Value, size: (f64, f64)) -> io::Result<Vec<Button>> {
+fn read_buttons(
+    folder: &Path,
+    frame: &Value,
+    size: (f64, f64),
+    scale: f64,
+) -> io::Result<Vec<Button>> {
     let Some(inputs) = frame["inputs"].as_array() else {
         return Err(incomplete("inputs"));
     };
 
     let buttons = inputs.iter().map(|input| {
-        let artwork = open_pdf(folder, input, "image")?;
-        let pressed_artwork = open_pdf(folder, input, "imageDown")?;
+        let image = open_pdf(folder, input, "image")?;
+        let pressed_image = open_pdf(folder, input, "imageDown")?;
         let offsets = &input["offsets"];
         let raised = match &offsets["rollover"] {
             Value::Null => &offsets["normal"],
             raised => raised,
+        };
+
+        let is_on_top = input["onTop"].as_bool().unwrap_or(false);
+        let draw = |image: &Pdf| -> Picture {
+            let (width, height) = image.size();
+            let picture = image.draw((width * scale, height * scale));
+
+            if is_on_top { picture } else { lit(picture) }
         };
 
         Ok(Button {
@@ -143,13 +172,13 @@ fn read_buttons(folder: &Path, frame: &Value, size: (f64, f64)) -> io::Result<Ve
                 code: whole_number(input, "usage")?,
                 is_switch: input["type"] == "switch",
             },
-            place: button_place(input, raised, artwork.size(), size)?,
-            artwork,
+            place: button_place(input, raised, image.size(), size)?,
+            picture: draw(&image),
 
-            pressed_place: button_place(input, &offsets["normal"], pressed_artwork.size(), size)?,
-            pressed_artwork,
+            pressed_place: button_place(input, &offsets["normal"], pressed_image.size(), size)?,
+            pressed_picture: draw(&pressed_image),
 
-            is_on_top: input["onTop"].as_bool().unwrap_or(false),
+            is_on_top,
             is_pressed_under: input["imageDownDrawMode"] == "compositeUnder",
         })
     });
@@ -188,10 +217,10 @@ fn button_place(
     })
 }
 
-fn open_pdf(folder: &Path, entry: &Value, key: &str) -> io::Result<Artwork> {
+fn open_pdf(folder: &Path, entry: &Value, key: &str) -> io::Result<Pdf> {
     let name = entry[key].as_str().ok_or_else(|| incomplete(key))?;
 
-    Artwork::open(&folder.join(format!("{name}.pdf")))
+    Pdf::open(&folder.join(format!("{name}.pdf")))
 }
 
 fn number(entry: &Value, key: &str) -> io::Result<f64> {

@@ -248,7 +248,6 @@ fn state_of(name: &str) -> State {
         "Shutdown" => State::Shutdown,
         "Booting" => State::Booting,
         "Booted" => State::Booted,
-        "Shutting Down" => State::ShuttingDown,
         _ => State::Other(name.to_lowercase()),
     }
 }

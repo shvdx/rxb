@@ -1,39 +1,37 @@
-#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
-
 mod android;
 mod common;
 #[cfg(target_os = "macos")]
 mod ios;
 #[cfg(not(target_os = "macos"))]
-#[path = "no_ios.rs"]
-mod ios;
+mod no_ios;
+mod platforms;
 
-use std::{
-    io::{self, IsTerminal},
-    path::Path,
-};
+use std::io::{self, ErrorKind, IsTerminal};
 
 use clap::{Args, Subcommand};
 
-use android::{edit, sdk::Sdk};
+use android::edit;
 use common::{
+    act::Act,
     choose::{
         NOTHING_DELETED, devices_or_hint, find_or_ask, find_to_delete, is_shut_down, is_started,
         json_text, list_text, running, size_text,
     },
     create::{self, Wish},
-    device::{self, Device, Platform, State},
+    device::{Device, Platform, State},
     memory::{ram_in, storage_in},
     pane,
-    prompt::{agrees, print},
+    prompt::{agrees, print, print_result},
     screen::open,
     setup,
 };
-use ios::{NO_DEVICES, act};
+use platforms::NO_DEVICES;
 use split::{Side, Split};
 
 const ALL_RUNNING: &str = "every simulator is running already";
 const NONE_EDITABLE: &str = "no Android phone is shut down";
+const NEEDS_TERMINAL: &str = "the live screen needs a terminal, to only start the simulator use: \
+    rxb sim boot";
 const NONE_RUNNING: &str = "no simulator is running";
 
 const NAME_OR_ASK: &str = "Name or id, asks which one if you leave it out";
@@ -69,7 +67,7 @@ pub enum Cmd {
         #[arg(help = NAME_OR_ASK)]
         name: Option<String>,
     },
-    #[command(about = "Open an Android phone's settings in git's editor")]
+    #[command(about = "Open an Android phone's settings in your editor")]
     Edit {
         #[arg(help = NAME_OR_ASK)]
         name: Option<String>,
@@ -120,69 +118,6 @@ pub struct With {
     all: bool,
 }
 
-#[derive(Debug, Subcommand)]
-pub enum Act {
-    #[command(about = "Print what's on the screen, with names and positions (iOS)")]
-    Ui {
-        #[arg(
-            long,
-            value_name = "TEXT",
-            help = "Wait up to 15 s for an app or a text first"
-        )]
-        wait: Option<String>,
-        #[command(flatten)]
-        on: On,
-    },
-    #[command(about = "Tap a name, an #id or a position from ui (iOS)")]
-    Tap {
-        #[arg(
-            required = true,
-            num_args = 1..=2,
-            help = "Like Settings, '#save' or 201 406"
-        )]
-        target: Vec<String>,
-        #[arg(long, value_name = "SECONDS", help = "Press longer, 0.1 to 10")]
-        hold: Option<f64>,
-        #[command(flatten)]
-        on: On,
-    },
-    #[command(about = "Type into the field that has the focus (iOS)")]
-    Type {
-        text: String,
-        #[command(flatten)]
-        on: On,
-    },
-    #[command(about = "Swipe in a direction or between two points (iOS)")]
-    Swipe {
-        #[arg(
-            required = true,
-            num_args = 1..=4,
-            help = "up, down, left, right, or from and to like 300 400 100 400"
-        )]
-        path: Vec<String>,
-        #[command(flatten)]
-        on: On,
-    },
-    #[command(about = "Press a button or a key (iOS)")]
-    Press {
-        #[arg(help = "home, lock, volume-up, volume-down, action, or a key like enter or cmd+a")]
-        name: String,
-        #[command(flatten)]
-        on: On,
-    },
-}
-
-#[derive(Debug, Args)]
-pub struct On {
-    #[arg(
-        long,
-        short,
-        value_name = "NAME",
-        help = "Name or id, needed when several are running"
-    )]
-    device: Option<String>,
-}
-
 impl With {
     fn wish(self, model: Option<String>) -> Wish {
         Wish {
@@ -228,9 +163,11 @@ pub fn run(cmd: Cmd) -> io::Result<()> {
 
             edit(find_or_ask(&devices, name, is_editable, NONE_EDITABLE)?)
         }
-        Cmd::Delete { name, yes } => delete(find_to_delete(&device::devices()?, name)?, yes),
-        Cmd::List { json: true } => print(&format!("{}\n", json_text(&device::devices()?))),
-        Cmd::List { json: false } => print(&list_text(&devices_or_hint()?)),
+        Cmd::Delete { name, yes } => delete(find_to_delete(&platforms::devices()?, name)?, yes),
+        Cmd::List { json: true } => {
+            print_result(&format!("{}\n", json_text(&platforms::devices()?)))
+        }
+        Cmd::List { json: false } => print_result(&list_text(&devices_or_hint()?)),
         Cmd::Act(act) => run_act(act),
     }
 }
@@ -246,48 +183,17 @@ fn create(platform: Platform, model: Option<String>, with: With) -> io::Result<(
 fn run_act(act: Act) -> io::Result<()> {
     let devices = devices_or_hint()?;
 
-    match act {
-        Act::Ui { wait, on } => act::show(chosen(&devices, on)?, wait.as_deref()),
-        Act::Tap { target, hold, on } => act::tap(chosen(&devices, on)?, &target, hold),
-        Act::Type { text, on } => act::type_text(chosen(&devices, on)?, &text),
-        Act::Swipe { path, on } => act::swipe(chosen(&devices, on)?, &path),
-        Act::Press { name, on } => act::press(chosen(&devices, on)?, &name),
-    }
-}
-
-fn chosen(devices: &[Device], on: On) -> io::Result<&Device> {
-    only_ios(running(devices, on.device)?)
-}
-
-fn only_ios(device: &Device) -> io::Result<&Device> {
-    match device.platform {
-        Platform::Ios => Ok(device),
-        Platform::Android => {
-            let tool = Sdk::find().and_then(|sdk| sdk.google_tool());
-
-            Err(io::Error::other(android_hint(device, tool.as_deref())))
-        }
-    }
-}
-
-fn android_hint(device: &Device, tool: Option<&Path>) -> String {
-    let Device { name, udid, .. } = device;
-
-    match tool {
-        Some(tool) => format!(
-            "{name} runs Android, use Google's tool for it:\n  \
-             {} --no-metrics layout --flat --no-idle --device={udid}",
-            tool.display()
-        ),
-        None => format!(
-            "{name} runs Android, that needs Google's android tool, \
-             get it with: rxb sim setup android"
-        ),
-    }
+    platforms::act(running(&devices, act.device())?, act)
 }
 
 fn open(device: &Device, place: &Place) -> io::Result<()> {
-    if device.is_ready() || io::stdout().is_terminal() {
+    let is_in_terminal = io::stdout().is_terminal();
+
+    if !is_in_terminal && !place.is_elsewhere() {
+        return Err(io::Error::other(NEEDS_TERMINAL));
+    }
+
+    if device.is_ready() || is_in_terminal {
         place.show(device)
     } else {
         place.show(&boot(device)?)
@@ -296,7 +202,10 @@ fn open(device: &Device, place: &Place) -> io::Result<()> {
 
 fn boot_and_show(device: &Device, place: &Place) -> io::Result<()> {
     if io::stdout().is_terminal() {
-        return place.show(device);
+        match place.show(device) {
+            Err(err) if err.kind() == ErrorKind::Unsupported => eprintln!("rxb: {err}"),
+            shown => return shown,
+        }
     }
 
     let device = boot(device)?;
@@ -341,7 +250,7 @@ fn boot(device: &Device) -> io::Result<Device> {
         print(&format!("{} is booting\n", device.name))?;
     }
 
-    let device = device::boot(device, &|text| print(&format!("{text}\n")))?;
+    let device = platforms::boot(device, &|text| print(&format!("{text}\n")))?;
     print(&format!("{} is booted, id {}\n", device.name, device.udid))?;
 
     Ok(device)
@@ -353,7 +262,7 @@ fn shut_down(device: &Device) -> io::Result<()> {
     }
 
     print(&format!("{} is shutting down\n", device.name))?;
-    device::shut_down(device)?;
+    platforms::shut_down(device)?;
 
     print(&format!("{} is shut down\n", device.name))
 }
@@ -399,7 +308,7 @@ fn delete(device: &Device, is_agreed: bool) -> io::Result<()> {
         return Err(io::Error::other(NOTHING_DELETED));
     }
 
-    device::delete(device)?;
+    platforms::delete(device)?;
 
     print(&format!("{name} is deleted\n"))
 }
@@ -422,21 +331,5 @@ mod tests {
                 assert!(option.get_help().is_some(), "{name} {}", option.get_id());
             }
         }
-    }
-
-    #[test]
-    fn an_android_phone_is_left_to_googles_tool() {
-        let pixel = Device {
-            state: State::Booted,
-            ..Device::sample(Platform::Android, "emulator-5554", "Pixel 9", "Android 16")
-        };
-
-        assert_eq!(
-            android_hint(&pixel, Some(Path::new("/sdk/bin/android"))),
-            "Pixel 9 runs Android, use Google's tool for it:\n  /sdk/bin/android \
-             --no-metrics layout --flat --no-idle --device=emulator-5554"
-        );
-        assert!(android_hint(&pixel, None).ends_with("rxb sim setup android"));
-        assert!(only_ios(&pixel).is_err());
     }
 }

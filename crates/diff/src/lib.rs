@@ -1,29 +1,32 @@
 use std::{
     env, fs,
     hash::{DefaultHasher, Hash, Hasher},
-    io,
+    io, mem,
     ops::Range,
     path::{Path, PathBuf},
     process,
     str::FromStr,
     sync::{Arc, OnceLock, mpsc},
     thread,
+    time::Duration,
 };
 
 use theme as palette;
 
+mod binary;
 mod comments;
 mod emphasis;
 mod gh;
 mod git;
 mod names;
 mod review;
-mod signals;
 mod syntax;
 mod tree;
 mod view;
 
 pub use view::Tab;
+
+use binary::Binary;
 
 const NEW_FILES_PAGE: usize = 200;
 const PATHS_PER_CALL: usize = 200;
@@ -34,6 +37,8 @@ const LOG_FIRST: u32 = 500;
 const LOG_MAX: u32 = 50_000;
 
 const CONFLICT_CONTEXT: usize = 3;
+
+const OPENER_WAIT_MAX: Duration = Duration::from_millis(500);
 
 const EMPTY_TREE_SHA1: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const EMPTY_TREE_SHA256: &str = "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321";
@@ -48,6 +53,7 @@ enum Line {
     Same { old: u32, new: u32, line: Arc<str> },
     Add { new: u32, line: Arc<str> },
     Del { old: u32, line: Arc<str> },
+    Binary(Arc<Binary>),
     Note(Arc<str>),
 }
 
@@ -365,8 +371,10 @@ fn work(new_files_max: usize) -> io::Result<Work> {
     let hidden = new_files.split_off(new_files.len().min(new_files_max));
     let untracked = read_new_files(&new_files);
 
+    let staged = with_sizes(parse(&git::diff(root, ["--cached"])?));
+
     let (patch, blocked) = unstaged()?;
-    let mut changed = parse(&patch);
+    let mut changed = on_disk(parse(&patch));
 
     for (path, err) in &blocked {
         changed.extend(unreadable(path, err));
@@ -374,7 +382,7 @@ fn work(new_files_max: usize) -> io::Result<Work> {
 
     let sections = vec![
         (Stage::Unmerged, conflicts),
-        (Stage::Staged, parse(&git::diff(root, ["--cached"])?)),
+        (Stage::Staged, staged),
         (Stage::Unstaged, changed),
         (Stage::Untracked, untracked),
     ];
@@ -415,10 +423,23 @@ fn unstaged() -> io::Result<(String, Vec<(String, io::Error)>)> {
 fn read_error(path: &str) -> Option<io::Error> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.is_file() => fs::File::open(path).err(),
-        Ok(_) => None,
+        Ok(meta) if meta.is_dir() || meta.is_symlink() => None,
+        Ok(_) => Some(io::Error::other("it is not a regular file")),
         Err(err) if err.kind() == io::ErrorKind::NotFound => None,
         Err(err) => Some(err),
     }
+}
+
+fn with_sizes(mut lines: Vec<Line>) -> Vec<Line> {
+    binary::read_sizes(root(), &mut lines);
+
+    lines
+}
+
+fn on_disk(mut lines: Vec<Line>) -> Vec<Line> {
+    binary::with_files(&mut lines);
+
+    with_sizes(lines)
 }
 
 fn read_new_files(paths: &[String]) -> Vec<Line> {
@@ -453,7 +474,7 @@ fn untracked_lines(path: &str) -> Vec<Line> {
     }
 
     match git::untracked_diff(root(), path) {
-        Ok(patch) => parse(&patch),
+        Ok(patch) => on_disk(parse(&patch)),
         Err(_) if path.contains(char::REPLACEMENT_CHARACTER) => {
             noted(path, "cannot read this file: its name is not UTF-8")
         }
@@ -557,11 +578,13 @@ fn conflict_lines(path: &str, text: &str) -> Vec<Line> {
 
 fn parse(patch: &str) -> Vec<Line> {
     let mut out = Vec::new();
+    let mut head = Head::default();
     let mut in_hunk = false;
     let (mut old, mut new) = (0u32, 0u32);
 
     for text in patch.split_terminator('\n') {
         if let Some(names) = text.strip_prefix("diff --git ") {
+            out.extend(mem::take(&mut head).mode_note());
             in_hunk = false;
 
             out.push(Line::File(names::header_path(names).into()));
@@ -582,7 +605,7 @@ fn parse(patch: &str) -> Vec<Line> {
         }
 
         if !in_hunk {
-            parse_rename(text, &mut out);
+            parse_head(text, &mut head, &mut out);
             continue;
         }
 
@@ -616,7 +639,44 @@ fn parse(patch: &str) -> Vec<Line> {
         }
     }
 
+    out.extend(head.mode_note());
+
     out
+}
+
+#[derive(Default)]
+struct Head<'a> {
+    ids: Option<(&'a str, &'a str)>,
+    modes: (Option<&'a str>, Option<&'a str>),
+}
+
+impl Head<'_> {
+    fn mode_note(self) -> Option<Line> {
+        let (Some(old), Some(new), None) = (self.modes.0, self.modes.1, self.ids) else {
+            return None;
+        };
+
+        Some(Line::Note(format!("file mode {old} → {new}").into()))
+    }
+}
+
+fn parse_head<'a>(text: &'a str, head: &mut Head<'a>, out: &mut Vec<Line>) {
+    if let Some(mode) = text.strip_prefix("old mode ") {
+        head.modes.0 = Some(mode);
+    } else if let Some(mode) = text.strip_prefix("new mode ") {
+        head.modes.1 = Some(mode);
+    } else if let Some(ids) = text.strip_prefix("index ") {
+        head.ids = ids.split(' ').next().and_then(|ids| ids.split_once(".."));
+
+        let empty = head.ids.and_then(|(old, new)| binary::empty_note(old, new));
+        out.extend(empty.map(|note| Line::Note(note.into())));
+    } else if text.starts_with("Binary files ") {
+        let (old, new) = head.ids.unwrap_or(("?", "?"));
+
+        out.push(Line::Binary(Arc::new(Binary::of_ids(old, new))));
+    } else {
+        parse_rename(text, out);
+    }
 }
 
 fn parse_rename(text: &str, out: &mut Vec<Line>) {
@@ -708,7 +768,7 @@ fn commit_lines(commit: &Commit) -> io::Result<Vec<Line>> {
         .map_or_else(|| empty_tree(&commit.sha), String::as_str);
     let patch = git::diff(root(), [parent, commit.sha.as_str()])?;
 
-    Ok(parse(&patch))
+    Ok(with_sizes(parse(&patch)))
 }
 
 fn empty_tree(sha: &str) -> &'static str {
@@ -811,16 +871,35 @@ fn shell(line: &str) -> io::Result<process::ExitStatus> {
 fn open_url(url: &str) -> io::Result<()> {
     assert!(url.starts_with("https://") || url.starts_with("http://"));
 
-    let mut child = opener()
-        .arg(url)
+    let mut cmd = opener();
+
+    cmd.arg(url);
+
+    start(cmd)
+}
+
+fn start(mut cmd: process::Command) -> io::Result<()> {
+    let mut child = cmd
         .stdin(process::Stdio::null())
         .stdout(process::Stdio::null())
         .stderr(process::Stdio::null())
         .spawn()?;
+    let (sender, receiver) = mpsc::channel();
 
-    thread::spawn(move || child.wait());
+    thread::spawn(move || sender.send(child.wait()));
 
-    Ok(())
+    let Ok(ended) = receiver.recv_timeout(OPENER_WAIT_MAX) else {
+        return Ok(());
+    };
+    let status = ended?;
+
+    if status.success() || cfg!(windows) {
+        return Ok(());
+    }
+
+    let program = cmd.get_program().to_string_lossy();
+
+    Err(io::Error::other(format!("{program} failed, {status}")))
 }
 
 #[cfg(target_os = "macos")]
@@ -843,28 +922,7 @@ fn opener() -> process::Command {
 }
 
 fn edit(path: &str, line: Option<u32>) -> io::Result<process::ExitStatus> {
-    let editor = with_jump(&git::editor(root())?, line);
-    let path = if path.starts_with(['-', '+']) {
-        format!("./{path}")
-    } else {
-        path.to_owned()
-    };
-
-    git::edit(root(), &editor, &path)
-}
-
-fn with_jump(editor: &str, line: Option<u32>) -> String {
-    let program = editor.split_whitespace().next().unwrap_or("");
-    let name = Path::new(program)
-        .file_name()
-        .and_then(|name| name.to_str());
-
-    match (line, name) {
-        (Some(line), Some("vi" | "vim" | "nvim" | "nano" | "emacs")) => {
-            format!("{editor} +{line}")
-        }
-        _ => editor.to_owned(),
-    }
+    editor::edit(Path::new(path), line).map(|()| process::ExitStatus::default())
 }
 
 fn load_commands() -> io::Result<Vec<String>> {
@@ -1070,7 +1128,7 @@ fn hunk_body(
 
                 continue;
             }
-            Line::File(_) | Line::Rename(_) | Line::Hunk(_) => continue,
+            Line::File(_) | Line::Rename(_) | Line::Hunk(_) | Line::Binary(_) => continue,
         };
 
         kept = mark.is_some();
@@ -1136,6 +1194,34 @@ mod tests {
         ] {
             assert!(text.parse::<PrTarget>().is_err(), "{text}");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_only_opened_when_the_opener_works() {
+        let sh = |line: &str| {
+            let mut cmd = process::Command::new("sh");
+
+            cmd.args(["-c", line]);
+
+            start(cmd)
+        };
+
+        assert!(sh("exit 0").is_ok());
+        assert!(sh("sleep 2; exit 3").is_ok());
+        assert_eq!(
+            sh("exit 3").unwrap_err().to_string(),
+            "sh failed, exit status: 3"
+        );
+        assert!(start(process::Command::new("rxb-no-such-opener")).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_changed_file_that_is_no_file_is_reported() {
+        assert!(read_error("/dev/null").is_some());
+        assert!(read_error("/").is_none());
+        assert!(read_error("/rxb-no-such-file").is_none());
     }
 
     #[test]
@@ -1295,17 +1381,6 @@ mod tests {
     }
 
     #[test]
-    fn jump_flag_only_for_editors_that_take_it() {
-        assert_eq!(with_jump("vim", Some(7)), "vim +7");
-        assert_eq!(
-            with_jump("/usr/bin/nvim -p", Some(3)),
-            "/usr/bin/nvim -p +3"
-        );
-        assert_eq!(with_jump("code --wait", Some(3)), "code --wait");
-        assert_eq!(with_jump("vi", None), "vi");
-    }
-
-    #[test]
     fn remember_moves_repeats_to_the_end_and_caps() {
         let mut list: Vec<String> = ["a", "b", "c"].map(String::from).to_vec();
 
@@ -1371,6 +1446,7 @@ mod tests {
                 Line::Same { old, line, .. } => format!("= {old} {line}"),
                 Line::Del { old, line } => format!("- {old} {line}"),
                 Line::Add { new, line } => format!("+ {new} {line}"),
+                Line::Binary(b) => format!("B {}", b.label()),
                 Line::Note(n) => format!("N {n}"),
             })
             .collect();
@@ -1401,6 +1477,45 @@ mod tests {
         let lines = parse(patch);
 
         assert_eq!(lines.len(), 4);
+    }
+
+    #[test]
+    fn files_without_lines_say_what_changed() {
+        let ids = "1234567..89abcde 100644";
+        let patch = format!(
+            "diff --git a/a.png b/a.png\nindex {ids}\nBinary files a/a.png and b/a.png differ\n\
+             diff --git a/new b/new\nnew file mode 100644\nindex 0000000..e69de29\n\
+             diff --git a/run b/run\nold mode 100644\nnew mode 100755\n\
+             diff --git a/x b/x\nold mode 100644\nnew mode 100755\nindex 1234567..89abcde\n\
+             --- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n\
+             diff --git a/last b/last\nold mode 100755\nnew mode 100644\n"
+        );
+        let lines = parse(&patch);
+
+        let shown: Vec<String> = lines
+            .iter()
+            .filter_map(|line| match line {
+                Line::File(path) => Some(path.to_string()),
+                Line::Binary(binary) => Some(binary.label()),
+                Line::Note(note) => Some(note.to_string()),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(
+            shown,
+            [
+                "a.png",
+                "binary file changed",
+                "new",
+                "new empty file",
+                "run",
+                "file mode 100644 → 100755",
+                "x",
+                "last",
+                "file mode 100755 → 100644",
+            ]
+        );
     }
 
     #[test]

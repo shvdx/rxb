@@ -1,21 +1,38 @@
 use std::{
-    ffi::CString,
-    io, process, ptr, slice,
+    io,
     time::{Duration, Instant},
 };
 
-use crate::common::screen::zlib;
+use crate::common::{
+    screen::{
+        system::SharedMemory,
+        zlib::{FASTEST, pack, size_max},
+    },
+    shape::Size,
+};
 
 const READ_WAIT_MAX: Duration = Duration::from_secs(5);
+const CHUNK_SIZE: usize = 4096;
 
 const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 pub const CLEAR_IMAGES: &str = "\x1b_Ga=d,d=A,q=2\x1b\\";
 
-pub struct SharedImage {
-    pub name: CString,
-    pub size: usize,
-    pub sent_at: Instant,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Way {
+    Memory,
+    Terminal,
+}
+
+enum Pixels {
+    Memory(SharedMemory),
+    Terminal(String),
+}
+
+pub struct SentImage {
+    id: u32,
+    pixels: Pixels,
+    sent_at: Instant,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,103 +41,94 @@ pub enum Format {
     Rgba = 32,
 }
 
-impl SharedImage {
-    pub fn new(count: u32, pixels: &[u8]) -> io::Result<SharedImage> {
+impl SentImage {
+    pub fn new(way: Way, id: u32, count: u32, pixels: &[u8]) -> io::Result<SentImage> {
         assert!(!pixels.is_empty());
 
-        let name = CString::new(format!("/rxb-{}-{count}", process::id()))?;
-        unsafe { libc::shm_unlink(name.as_ptr()) };
-
-        let flags = libc::O_CREAT | libc::O_EXCL | libc::O_RDWR;
-        let file = unsafe { libc::shm_open(name.as_ptr(), flags, 0o600 as libc::c_uint) };
-
-        if file < 0 {
-            return Err(io::Error::last_os_error());
-        }
-
-        let image = SharedImage {
-            name,
-            size: zlib::stored_size(pixels.len()),
-            sent_at: Instant::now(),
+        let pixels = match way {
+            Way::Memory => Pixels::Memory(SharedMemory::store(count, pixels)?),
+            Way::Terminal => Pixels::Terminal(base64(&packed(pixels)?)),
         };
-        let filled = fill(file, pixels);
-        unsafe { libc::close(file) };
 
-        if let Err(err) = filled {
-            image.remove();
-            return Err(err);
-        }
-
-        Ok(image)
+        Ok(SentImage {
+            id,
+            pixels,
+            sent_at: Instant::now(),
+        })
     }
 
     pub fn check_command(&self) -> String {
-        let size = self.size;
-        let name = base64(self.name.as_bytes());
-
-        format!("\x1b_Ga=q,i=1,f=32,t=s,o=z,s=1,v=1,S={size},q=2;{name}\x1b\\")
+        self.with_pixels(&format!("a=q,i={},f=32,o=z,s=1,v=1", self.id))
     }
 
     pub fn command(
         &self,
         (column, row): (usize, usize),
         format: Format,
-        (width, height): (usize, usize),
-        id: u32,
+        (width, height): Size,
         place: &str,
     ) -> String {
-        let size = self.size;
-        let name = base64(self.name.as_bytes());
-
+        let (id, bits) = (self.id, format as u32);
         let cursor = format!("\x1b[{};{}H", row + 1, column + 1);
-        let bits = format as u32;
-        let pixels = format!("f={bits},t=s,o=z,s={width},v={height},S={size}");
+        let image = format!("a=T,f={bits},o=z,s={width},v={height},i={id},p=1,{place}");
 
-        format!("{cursor}\x1b_Ga=T,{pixels},i={id},p=1,{place},q=2;{name}\x1b\\")
+        cursor + &self.with_pixels(&image)
     }
 
-    pub fn is_read(&self) -> bool {
-        let file = unsafe { libc::shm_open(self.name.as_ptr(), libc::O_RDONLY) };
+    fn with_pixels(&self, image: &str) -> String {
+        let data = match &self.pixels {
+            Pixels::Memory(memory) => {
+                let (size, name) = (memory.size, base64(memory.name()));
 
-        if file < 0 {
-            return io::Error::last_os_error().kind() == io::ErrorKind::NotFound;
+                return format!("\x1b_G{image},t=s,S={size},q=2;{name}\x1b\\");
+            }
+            Pixels::Terminal(data) => data,
+        };
+
+        let count = data.len().div_ceil(CHUNK_SIZE);
+        let chunks = data.as_bytes().chunks(CHUNK_SIZE).enumerate();
+
+        chunks
+            .map(|(index, chunk)| {
+                let chunk = String::from_utf8_lossy(chunk);
+                let more = u8::from(index + 1 < count);
+
+                match index {
+                    0 => format!("\x1b_G{image},t=d,m={more};{chunk}\x1b\\"),
+                    _ => format!("\x1b_Gm={more};{chunk}\x1b\\"),
+                }
+            })
+            .collect()
+    }
+
+    pub fn is_read(&self, answered: &[u32]) -> bool {
+        match &self.pixels {
+            Pixels::Memory(memory) => memory.is_read(),
+            Pixels::Terminal(_) => answered.contains(&self.id),
         }
+    }
 
-        unsafe { libc::close(file) };
-
-        false
+    pub fn is_older_than(&self, age: Duration) -> bool {
+        self.sent_at.elapsed() >= age
     }
 
     pub fn is_late(&self) -> bool {
-        self.sent_at.elapsed() >= READ_WAIT_MAX
+        self.is_older_than(READ_WAIT_MAX)
     }
 
     pub fn remove(&self) {
-        unsafe { libc::shm_unlink(self.name.as_ptr()) };
+        if let Pixels::Memory(memory) = &self.pixels {
+            memory.remove();
+        }
     }
 }
 
-fn fill(file: i32, pixels: &[u8]) -> io::Result<()> {
-    let size = zlib::stored_size(pixels.len());
-    let file_size = libc::off_t::try_from(size).map_err(io::Error::other)?;
+fn packed(pixels: &[u8]) -> io::Result<Vec<u8>> {
+    let mut packed = vec![0; size_max(pixels.len())];
+    let size = pack(pixels, &mut packed, FASTEST)?;
+    packed.truncate(size);
 
-    if unsafe { libc::ftruncate(file, file_size) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-
-    let access = libc::PROT_READ | libc::PROT_WRITE;
-    let memory = unsafe { libc::mmap(ptr::null_mut(), size, access, libc::MAP_SHARED, file, 0) };
-
-    if memory == libc::MAP_FAILED {
-        return Err(io::Error::last_os_error());
-    }
-
-    unsafe {
-        zlib::store(pixels, slice::from_raw_parts_mut(memory.cast(), size));
-        libc::munmap(memory, size);
-    }
-
-    Ok(())
+    Ok(packed)
 }
 
 fn base64(bytes: &[u8]) -> String {
@@ -147,6 +155,38 @@ fn base64(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_goes_through_the_terminal_in_chunks() {
+        let mut noise = 1_u32;
+        let pixels: Vec<u8> = (0..60_000)
+            .map(|_| {
+                noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (noise >> 24) as u8
+            })
+            .collect();
+        let image = SentImage::new(Way::Terminal, 2, 1, &pixels).expect("a sent picture");
+        let command = image.command((4, 1), Format::Rgb, (200, 100), "z=1,C=1");
+
+        let chunks: Vec<&str> = command.split("\x1b_G").collect();
+        let datas = chunks[1..].iter().map(|chunk| {
+            let (_, data) = chunk.split_once(';').expect("data");
+
+            data.trim_end_matches("\x1b\\")
+        });
+
+        assert!(chunks.len() > 3);
+        assert_eq!(chunks[0], "\x1b[2;5H");
+        assert!(chunks[1].starts_with("a=T,f=24,o=z,s=200,v=100,i=2,p=1,z=1,C=1,t=d,m=1;"));
+        assert!(chunks[2].starts_with("m=1;"));
+        assert!(chunks.last().is_some_and(|last| last.starts_with("m=0;")));
+
+        let data: String = datas.collect();
+        assert_eq!(data, base64(&packed(&pixels).unwrap()));
+
+        assert!(!image.is_read(&[3]));
+        assert!(image.is_read(&[3, 2]));
+    }
 
     #[test]
     fn names_are_encoded() {

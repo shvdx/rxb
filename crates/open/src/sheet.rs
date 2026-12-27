@@ -588,7 +588,7 @@ fn blocks_with(id: u32, rows: &[Row]) -> BTreeSet<usize> {
         .collect()
 }
 
-fn cell_ratio() -> f64 {
+pub fn cell_ratio() -> f64 {
     let Ok(size) = window_size() else {
         return CELL_RATIO;
     };
