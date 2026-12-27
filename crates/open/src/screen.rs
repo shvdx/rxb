@@ -276,7 +276,7 @@ fn next_event(events: &mut Events, view: &mut dyn Screen) -> io::Result<Option<E
 fn browse(address: &str, notices: &mut Notices) {
     notices.say(match browser::open(address) {
         Ok(()) => format!("opened {address}").green(),
-        Err(err) => format!("can't open {address}: {err}").red(),
+        Err(err) => format!("can't open the link: {err}").red(),
     });
 }
 
