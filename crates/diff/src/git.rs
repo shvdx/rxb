@@ -9,10 +9,13 @@ use std::{
     str,
 };
 
-const PATCH_FLAGS: [&str; 5] = [
+const IDS_PER_CALL: usize = 200;
+
+const PATCH_FLAGS: [&str; 6] = [
     "--no-ext-diff",
     "--no-textconv",
     "--no-color",
+    "--full-index",
     "--src-prefix=a/",
     "--dst-prefix=b/",
 ];
@@ -190,11 +193,37 @@ pub fn checkout_side(root: &Path, paths: &[&str], ours: bool) -> io::Result<Stri
     })
 }
 
+pub fn blob_sizes(root: &Path, ids: &[&str]) -> io::Result<Vec<Option<u64>>> {
+    let mut sizes = Vec::with_capacity(ids.len());
+
+    for part in ids.chunks(IDS_PER_CALL) {
+        let mut asked = part.join("\n");
+        asked.push('\n');
+
+        let out = fed(root, &asked, |cmd| {
+            cmd.args(["cat-file", "--batch-check=%(objectsize)"])
+        })?;
+
+        sizes.extend(cmd_output(&out).lines().map(|size| size.parse().ok()));
+    }
+
+    Ok(sizes)
+}
+
 pub fn apply_cached(root: &Path, patch: &str, reverse: bool) -> io::Result<()> {
-    let mut child = git_in(root)
-        .args(["apply", "--cached", "--recount", "--whitespace=nowarn"])
-        .args(reverse.then_some("-R"))
-        .arg("-")
+    fed(root, patch, |cmd| {
+        cmd.args(["apply", "--cached", "--recount", "--whitespace=nowarn"])
+            .args(reverse.then_some("-R"))
+            .arg("-")
+    })
+    .map(|_| ())
+}
+
+fn fed<F>(root: &Path, input: &str, modifier: F) -> io::Result<Vec<u8>>
+where
+    F: FnOnce(&mut Command) -> &mut Command,
+{
+    let mut child = modifier(&mut git_in(root))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -205,12 +234,12 @@ pub fn apply_cached(root: &Path, patch: &str, reverse: bool) -> io::Result<()> {
         .stdin
         .take()
         .expect("piped stdin")
-        .write_all(patch.as_bytes())?;
+        .write_all(input.as_bytes())?;
 
     let out = child.wait_with_output()?;
 
     if out.status.success() {
-        return Ok(());
+        return Ok(out.stdout);
     }
 
     Err(io::Error::other(cmd_output(&out.stderr)))
@@ -382,6 +411,30 @@ mod tests {
 
         assert_eq!(status().expect("status"), "?? a.txt");
         assert!(root.join("a.txt").exists());
+    }
+
+    #[test]
+    fn stored_files_have_a_size() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let root = dir.path();
+        let bytes = b"\x89PNG\r\n\0\xff\n\n";
+
+        git(root, &[0], |cmd| cmd.args(["init", "-q"])).expect("init");
+        fs::write(root.join("a.png"), bytes).expect("write");
+        let id = git(root, &[0], |cmd| cmd.args(["hash-object", "-w", "a.png"])).expect("id");
+
+        let unknown = "1".repeat(id.len());
+        let asked: Vec<&str> = [id.as_str(), &unknown]
+            .into_iter()
+            .cycle()
+            .take(IDS_PER_CALL * 2 + 1)
+            .collect();
+        let sizes = blob_sizes(root, &asked).expect("sizes");
+
+        assert_eq!(sizes.len(), asked.len());
+        assert_eq!(sizes[..2], [Some(bytes.len() as u64), None]);
+        assert_eq!(sizes[IDS_PER_CALL * 2], sizes[0]);
+        assert_eq!(blob_sizes(root, &[]).expect("none"), []);
     }
 
     #[test]

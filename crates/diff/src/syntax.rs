@@ -33,7 +33,7 @@ pub fn colors(lines: &[Line]) -> Vec<Vec<(Range<usize>, Color)>> {
                     out[i] = old.paint(line);
                 }
             }
-            Line::Rename(_) | Line::Note(_) => {}
+            Line::Rename(_) | Line::Binary(_) | Line::Note(_) => {}
         }
     }
 

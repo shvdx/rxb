@@ -1,7 +1,7 @@
 use std::{
     env, fs,
     hash::{DefaultHasher, Hash, Hasher},
-    io,
+    io, mem,
     ops::Range,
     path::{Path, PathBuf},
     process,
@@ -13,6 +13,7 @@ use std::{
 
 use theme as palette;
 
+mod binary;
 mod comments;
 mod emphasis;
 mod gh;
@@ -24,6 +25,8 @@ mod tree;
 mod view;
 
 pub use view::Tab;
+
+use binary::Binary;
 
 const NEW_FILES_PAGE: usize = 200;
 const PATHS_PER_CALL: usize = 200;
@@ -50,6 +53,7 @@ enum Line {
     Same { old: u32, new: u32, line: Arc<str> },
     Add { new: u32, line: Arc<str> },
     Del { old: u32, line: Arc<str> },
+    Binary(Arc<Binary>),
     Note(Arc<str>),
 }
 
@@ -367,8 +371,10 @@ fn work(new_files_max: usize) -> io::Result<Work> {
     let hidden = new_files.split_off(new_files.len().min(new_files_max));
     let untracked = read_new_files(&new_files);
 
+    let staged = with_sizes(parse(&git::diff(root, ["--cached"])?));
+
     let (patch, blocked) = unstaged()?;
-    let mut changed = parse(&patch);
+    let mut changed = on_disk(parse(&patch));
 
     for (path, err) in &blocked {
         changed.extend(unreadable(path, err));
@@ -376,7 +382,7 @@ fn work(new_files_max: usize) -> io::Result<Work> {
 
     let sections = vec![
         (Stage::Unmerged, conflicts),
-        (Stage::Staged, parse(&git::diff(root, ["--cached"])?)),
+        (Stage::Staged, staged),
         (Stage::Unstaged, changed),
         (Stage::Untracked, untracked),
     ];
@@ -424,6 +430,18 @@ fn read_error(path: &str) -> Option<io::Error> {
     }
 }
 
+fn with_sizes(mut lines: Vec<Line>) -> Vec<Line> {
+    binary::read_sizes(root(), &mut lines);
+
+    lines
+}
+
+fn on_disk(mut lines: Vec<Line>) -> Vec<Line> {
+    binary::with_files(&mut lines);
+
+    with_sizes(lines)
+}
+
 fn read_new_files(paths: &[String]) -> Vec<Line> {
     let read = |part: &[String]| -> Vec<Line> {
         part.iter().flat_map(|path| untracked_lines(path)).collect()
@@ -456,7 +474,7 @@ fn untracked_lines(path: &str) -> Vec<Line> {
     }
 
     match git::untracked_diff(root(), path) {
-        Ok(patch) => parse(&patch),
+        Ok(patch) => on_disk(parse(&patch)),
         Err(_) if path.contains(char::REPLACEMENT_CHARACTER) => {
             noted(path, "cannot read this file: its name is not UTF-8")
         }
@@ -560,11 +578,13 @@ fn conflict_lines(path: &str, text: &str) -> Vec<Line> {
 
 fn parse(patch: &str) -> Vec<Line> {
     let mut out = Vec::new();
+    let mut head = Head::default();
     let mut in_hunk = false;
     let (mut old, mut new) = (0u32, 0u32);
 
     for text in patch.split_terminator('\n') {
         if let Some(names) = text.strip_prefix("diff --git ") {
+            out.extend(mem::take(&mut head).mode_note());
             in_hunk = false;
 
             out.push(Line::File(names::header_path(names).into()));
@@ -585,7 +605,7 @@ fn parse(patch: &str) -> Vec<Line> {
         }
 
         if !in_hunk {
-            parse_rename(text, &mut out);
+            parse_head(text, &mut head, &mut out);
             continue;
         }
 
@@ -619,7 +639,44 @@ fn parse(patch: &str) -> Vec<Line> {
         }
     }
 
+    out.extend(head.mode_note());
+
     out
+}
+
+#[derive(Default)]
+struct Head<'a> {
+    ids: Option<(&'a str, &'a str)>,
+    modes: (Option<&'a str>, Option<&'a str>),
+}
+
+impl Head<'_> {
+    fn mode_note(self) -> Option<Line> {
+        let (Some(old), Some(new), None) = (self.modes.0, self.modes.1, self.ids) else {
+            return None;
+        };
+
+        Some(Line::Note(format!("file mode {old} → {new}").into()))
+    }
+}
+
+fn parse_head<'a>(text: &'a str, head: &mut Head<'a>, out: &mut Vec<Line>) {
+    if let Some(mode) = text.strip_prefix("old mode ") {
+        head.modes.0 = Some(mode);
+    } else if let Some(mode) = text.strip_prefix("new mode ") {
+        head.modes.1 = Some(mode);
+    } else if let Some(ids) = text.strip_prefix("index ") {
+        head.ids = ids.split(' ').next().and_then(|ids| ids.split_once(".."));
+
+        let empty = head.ids.and_then(|(old, new)| binary::empty_note(old, new));
+        out.extend(empty.map(|note| Line::Note(note.into())));
+    } else if text.starts_with("Binary files ") {
+        let (old, new) = head.ids.unwrap_or(("?", "?"));
+
+        out.push(Line::Binary(Arc::new(Binary::of_ids(old, new))));
+    } else {
+        parse_rename(text, out);
+    }
 }
 
 fn parse_rename(text: &str, out: &mut Vec<Line>) {
@@ -711,7 +768,7 @@ fn commit_lines(commit: &Commit) -> io::Result<Vec<Line>> {
         .map_or_else(|| empty_tree(&commit.sha), String::as_str);
     let patch = git::diff(root(), [parent, commit.sha.as_str()])?;
 
-    Ok(parse(&patch))
+    Ok(with_sizes(parse(&patch)))
 }
 
 fn empty_tree(sha: &str) -> &'static str {
@@ -1071,7 +1128,7 @@ fn hunk_body(
 
                 continue;
             }
-            Line::File(_) | Line::Rename(_) | Line::Hunk(_) => continue,
+            Line::File(_) | Line::Rename(_) | Line::Hunk(_) | Line::Binary(_) => continue,
         };
 
         kept = mark.is_some();
@@ -1389,6 +1446,7 @@ mod tests {
                 Line::Same { old, line, .. } => format!("= {old} {line}"),
                 Line::Del { old, line } => format!("- {old} {line}"),
                 Line::Add { new, line } => format!("+ {new} {line}"),
+                Line::Binary(b) => format!("B {}", b.label()),
                 Line::Note(n) => format!("N {n}"),
             })
             .collect();
@@ -1419,6 +1477,45 @@ mod tests {
         let lines = parse(patch);
 
         assert_eq!(lines.len(), 4);
+    }
+
+    #[test]
+    fn files_without_lines_say_what_changed() {
+        let ids = "1234567..89abcde 100644";
+        let patch = format!(
+            "diff --git a/a.png b/a.png\nindex {ids}\nBinary files a/a.png and b/a.png differ\n\
+             diff --git a/new b/new\nnew file mode 100644\nindex 0000000..e69de29\n\
+             diff --git a/run b/run\nold mode 100644\nnew mode 100755\n\
+             diff --git a/x b/x\nold mode 100644\nnew mode 100755\nindex 1234567..89abcde\n\
+             --- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n\
+             diff --git a/last b/last\nold mode 100755\nnew mode 100644\n"
+        );
+        let lines = parse(&patch);
+
+        let shown: Vec<String> = lines
+            .iter()
+            .filter_map(|line| match line {
+                Line::File(path) => Some(path.to_string()),
+                Line::Binary(binary) => Some(binary.label()),
+                Line::Note(note) => Some(note.to_string()),
+                _ => None,
+            })
+            .collect();
+
+        assert_eq!(
+            shown,
+            [
+                "a.png",
+                "binary file changed",
+                "new",
+                "new empty file",
+                "run",
+                "file mode 100644 → 100755",
+                "x",
+                "last",
+                "file mode 100755 → 100644",
+            ]
+        );
     }
 
     #[test]

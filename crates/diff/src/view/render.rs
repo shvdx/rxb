@@ -262,6 +262,7 @@ pub fn row<'a>(
             format!("renamed from {from}"),
             palette::muted(),
         )],
+        diff::Line::Binary(binary) => vec![Line::styled(binary.label(), palette::muted())],
         diff::Line::Note(text) => vec![Line::styled(text.as_ref(), palette::muted())],
     }
 }
