@@ -419,7 +419,8 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         "mouse",
         &[
             ("click", "pick a tab, file, folder, branch or commit"),
-            ("drag", "select and copy code; space and c act on its lines"),
+            ("drag", "select and copy code or a pull request's text"),
+            ("space / c", "after a drag in a diff: act on its lines"),
             ("wheel", "scroll the pane under the pointer"),
             (
                 "shift drag",
@@ -886,6 +887,7 @@ fn tick_of(state: &State, layout: &Layout) -> Duration {
     let pane = drag_pane(&state.drawn, layout);
 
     tick.min(current(state).text_drag.wait(pane))
+        .min(state.pulls.text_wait())
 }
 
 fn is_waiting(state: &State) -> bool {
@@ -901,7 +903,7 @@ fn on_idle(
     input_at: Instant,
     checked_at: &mut Instant,
 ) -> io::Result<()> {
-    let is_held = current(state).text_drag.is_held;
+    let is_held = current(state).text_drag.is_held || state.pulls.is_text_held();
 
     if !is_waiting(state) && !is_held && state.pictures.wait().is_none() {
         state.events.ask_again()?;

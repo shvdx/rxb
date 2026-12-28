@@ -45,10 +45,6 @@ impl Markdown {
     }
 }
 
-pub fn markdown_lines(source: &str, cols: usize) -> Vec<Line<'static>> {
-    Markdown::new(source, cols).lines()
-}
-
 fn markdown_rows(source: &str, cols: usize) -> Vec<Row> {
     assert!(cols > 0);
 
@@ -95,7 +91,8 @@ mod tests {
                            <details><summary>Log</summary>\n\nhidden\n\n</details>";
 
     fn shown(source: &str, cols: usize) -> Vec<String> {
-        markdown_lines(source, cols)
+        Markdown::new(source, cols)
+            .lines()
             .iter()
             .map(Line::to_string)
             .collect()
@@ -124,7 +121,7 @@ mod tests {
             ]
         );
 
-        let lines = markdown_lines("```rust\nlet a = 1;\n```", 40);
+        let lines = Markdown::new("```rust\nlet a = 1;\n```", 40).lines();
         let colors = lines[1].spans.iter().filter_map(|span| span.style.fg);
         assert!(colors.into_iter().any(|color| color != Color::Reset));
     }
@@ -158,7 +155,7 @@ mod tests {
     #[test]
     fn no_line_is_wider_than_asked() {
         for cols in 2..=120 {
-            for line in markdown_lines(COMMENT, cols) {
+            for line in Markdown::new(COMMENT, cols).lines() {
                 assert!(line.width() <= cols, "{line} at {cols}");
             }
         }

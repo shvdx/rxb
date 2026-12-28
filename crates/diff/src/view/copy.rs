@@ -289,13 +289,15 @@ fn mark_piece(frame: &mut Frame, text: &str, piece: Range<usize>, bytes: &Range<
 }
 
 pub fn copy_dragged(screen: &Screen) -> io::Result<Option<String>> {
-    let text = dragged_text(screen);
+    copy_text(&dragged_text(screen))
+}
 
+pub fn copy_text(text: &str) -> io::Result<Option<String>> {
     if text.trim().is_empty() {
         return Ok(None);
     }
 
-    copy(&text, &plural(text.lines().count(), "line")).map(Some)
+    copy(text, &plural(text.lines().count(), "line")).map(Some)
 }
 
 fn dragged_text(screen: &Screen) -> String {

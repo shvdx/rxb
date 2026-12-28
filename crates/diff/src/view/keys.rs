@@ -64,6 +64,7 @@ pub fn on_key(
 }
 
 fn keep_dragged(state: &mut State, code: KeyCode) -> bool {
+    let had_text = state.pulls.clear_text();
     let screen = screen_mut(
         state.tab,
         &mut state.opened,
@@ -78,7 +79,7 @@ fn keep_dragged(state: &mut State, code: KeyCode) -> bool {
         screen.clear_dragged();
     }
 
-    had_selection
+    had_selection || had_text
 }
 
 fn global_key(
@@ -702,13 +703,16 @@ pub fn on_mouse(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Re
         clear_dragged(state);
     }
 
-    let is_dragging = current(state).text_drag.is_held
-        && matches!(
-            event.kind,
-            MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
-        );
+    let is_dragging = matches!(
+        event.kind,
+        MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
+    );
 
-    if is_dragging {
+    if is_dragging && state.pulls.is_text_held() {
+        return drag_pull_text(state, event);
+    }
+
+    if is_dragging && current(state).text_drag.is_held {
         return drag(state, layout, event);
     }
 
@@ -741,6 +745,7 @@ fn clear_dragged(state: &mut State) {
         &mut state.work,
     )
     .clear_dragged();
+    state.pulls.clear_text();
 }
 
 fn spot_under(spots: &[(Rect, Spot)], column: u16, row: u16) -> Option<Spot> {
@@ -911,6 +916,10 @@ fn drag(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Result<()>
 }
 
 pub fn scroll_dragged(state: &mut State, layout: &Layout) -> bool {
+    if state.pulls.scroll_text() {
+        return true;
+    }
+
     let pane = drag_pane(&state.drawn, layout);
     let screen = screen_mut(
         state.tab,

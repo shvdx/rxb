@@ -187,9 +187,9 @@ pub fn open_review(state: &mut State) {
 pub fn draw_review(frame: &mut Frame, area: Rect, state: &mut State) {
     let ReviewList { nav, codes } = state.review.as_mut().expect("the review is open");
     let cols = (area.width as usize).saturating_sub(1);
-    let page = review_page(codes, &state.comments, &state.work.patch, cols);
+    let (lines, items) = review_page(codes, &state.comments, &state.work.patch, cols);
 
-    draw_overview(frame, area, page, nav);
+    draw_items(frame, area, &lines, &items, nav, false);
 }
 
 fn review_page<'a>(
