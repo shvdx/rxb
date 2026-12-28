@@ -277,6 +277,12 @@ impl Opened {
         })
     }
 
+    pub fn leave_commits(&mut self) {
+        if let Some(view) = &mut self.view {
+            view.in_commits = false;
+        }
+    }
+
     pub fn in_commits(&self) -> bool {
         self.changes().is_some_and(|view| view.in_commits)
     }

@@ -60,9 +60,9 @@ pub fn mark_selection(frame: &mut Frame, nav: Nav, drawn: &[(usize, Rect)]) {
     }
 }
 
-pub fn press_code(screen: &mut Screen, drawn: &[(usize, Rect)], pointer: Position) {
+pub fn press_code(screen: &mut Screen, drawn: &[(usize, Rect)], pointer: Position) -> bool {
     let Some(&(at, rect)) = drawn.iter().find(|(_, rect)| rect.contains(pointer)) else {
-        return;
+        return false;
     };
 
     let Screen {
@@ -82,6 +82,8 @@ pub fn press_code(screen: &mut Screen, drawn: &[(usize, Rect)], pointer: Positio
     let spot = spot_at(patch, *nav, text_drag.side, drawn, pointer);
 
     text_drag.drag.press(pointer, spot);
+
+    true
 }
 
 fn side_at(patch: &Patch, nav: Nav, at: usize, rect: Rect, x: u16) -> Side {

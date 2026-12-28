@@ -702,6 +702,16 @@ pub fn on_mouse(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Re
         clear_dragged(state);
     }
 
+    let is_dragging = current(state).text_drag.is_held
+        && matches!(
+            event.kind,
+            MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
+        );
+
+    if is_dragging {
+        return drag(state, layout, event);
+    }
+
     if state.tab == Tab::Prs && pulls_mouse(state, layout.height, event) {
         return Ok(());
     }
@@ -861,7 +871,14 @@ fn pick_branch(history: &mut History, k: usize) {
 }
 
 fn drag(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Result<()> {
-    if layout.in_log || !matches!(state.tab, Tab::Diff | Tab::Commits) {
+    let has_code = match state.tab {
+        Tab::Diff => true,
+        Tab::Commits => !layout.in_log,
+        Tab::Prs => state.pulls.screen().is_some(),
+        Tab::Stash => false,
+    };
+
+    if !has_code {
         return Ok(());
     }
 
@@ -874,7 +891,11 @@ fn drag(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Result<()>
     let pointer = Position::new(event.column, event.row);
 
     match event.kind {
-        MouseEventKind::Down(MouseButton::Left) => press_code(screen, &state.drawn, pointer),
+        MouseEventKind::Down(MouseButton::Left) => {
+            if press_code(screen, &state.drawn, pointer) {
+                state.pulls.leave_commits();
+            }
+        }
         MouseEventKind::Drag(MouseButton::Left) => drag_code(screen, &state.drawn, pointer),
         MouseEventKind::Up(MouseButton::Left) => {
             drag_code(screen, &state.drawn, pointer);

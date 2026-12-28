@@ -155,6 +155,12 @@ impl Pulls {
         self.opened.as_mut()?.screen_mut()
     }
 
+    pub fn leave_commits(&mut self) {
+        if let Some(opened) = &mut self.opened {
+            opened.leave_commits();
+        }
+    }
+
     pub fn in_commits(&self) -> bool {
         self.opened.as_ref().is_some_and(Opened::in_commits)
     }
