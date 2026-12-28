@@ -5,6 +5,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use system::{memory_peak, parent_id};
+
 const TIME_MAX: Duration = Duration::from_secs(10);
 const MEMORY_MAX: u64 = 1024 * 1024 * 1024;
 const LOOK_WAIT: Duration = Duration::from_millis(10);
@@ -17,6 +19,9 @@ pub enum Stop {
 }
 
 impl Stop {
+    const ALL: [Stop; 3] = [Stop::Slow, Stop::Large, Stop::Replaced];
+    const USAGE_CODE: i32 = 2;
+
     pub fn code(self) -> i32 {
         match self {
             Stop::Slow => 41,
@@ -26,21 +31,18 @@ impl Stop {
     }
 
     pub fn of(code: i32) -> Option<Stop> {
-        const USAGE: i32 = 2;
-
-        match code {
-            41 => Some(Stop::Slow),
-            42 => Some(Stop::Large),
-            43 | USAGE => Some(Stop::Replaced),
-            _ => None,
+        if code == Stop::USAGE_CODE {
+            return Some(Stop::Replaced);
         }
+
+        Stop::ALL.into_iter().find(|stop| stop.code() == code)
     }
 
     pub fn reason(self) -> &'static str {
         match self {
             Stop::Slow => "it takes too long to draw",
             Stop::Large => "it needs too much memory",
-            Stop::Replaced => super::REPLACED,
+            Stop::Replaced => "rxb was replaced while it was open, quit and open the file again",
         }
     }
 }
@@ -60,7 +62,7 @@ impl Watch {
     pub fn start() -> Watch {
         let watch = Watch::default();
         let shared = Arc::clone(&watch.shared);
-        let parent = parent();
+        let parent = parent_id();
 
         thread::spawn(move || {
             loop {
@@ -70,7 +72,7 @@ impl Watch {
                     process::exit(stop.code());
                 }
 
-                if self::parent() != parent {
+                if parent_id() != parent {
                     process::exit(0);
                 }
 
@@ -126,35 +128,37 @@ fn stop_for(spent: Duration, memory: u64) -> Option<Stop> {
 }
 
 #[cfg(unix)]
-fn parent() -> u32 {
-    std::os::unix::process::parent_id()
-}
+mod system {
+    use std::mem::MaybeUninit;
 
-#[cfg(not(unix))]
-fn parent() -> u32 {
-    0
-}
+    pub use std::os::unix::process::parent_id;
 
-#[cfg(unix)]
-fn memory_peak() -> u64 {
-    const UNIT: u64 = if cfg!(target_vendor = "apple") {
+    const PEAK_UNIT: u64 = if cfg!(target_vendor = "apple") {
         1
     } else {
         1024
     };
 
-    let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
-    let status = unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) };
-    assert_eq!(status, 0);
+    pub fn memory_peak() -> u64 {
+        let mut usage = MaybeUninit::<libc::rusage>::zeroed();
+        let status = unsafe { libc::getrusage(libc::RUSAGE_SELF, usage.as_mut_ptr()) };
+        assert_eq!(status, 0);
 
-    let usage = unsafe { usage.assume_init() };
+        let usage = unsafe { usage.assume_init() };
 
-    u64::try_from(usage.ru_maxrss).unwrap_or(0) * UNIT
+        u64::try_from(usage.ru_maxrss).unwrap_or(0) * PEAK_UNIT
+    }
 }
 
 #[cfg(not(unix))]
-fn memory_peak() -> u64 {
-    0
+mod system {
+    pub fn parent_id() -> u32 {
+        0
+    }
+
+    pub fn memory_peak() -> u64 {
+        0
+    }
 }
 
 #[cfg(test)]
@@ -170,7 +174,7 @@ mod tests {
 
     #[test]
     fn every_stop_is_known_by_its_code() {
-        for stop in [Stop::Slow, Stop::Large, Stop::Replaced] {
+        for stop in Stop::ALL {
             assert_eq!(Stop::of(stop.code()), Some(stop));
         }
 

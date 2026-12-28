@@ -11,13 +11,15 @@ use tempfile::TempPath;
 use text::base64;
 use zlib_rs::{DeflateConfig, ReturnCode, compress_bound, compress_slice};
 
-use super::size::SIZE_BYTES;
+use super::size::ROUNDED_PIXELS_MAX;
 use crate::img::kitty::Upload;
 
 pub const BANDS_MAX: u32 = 32;
 const BAND_PIXELS: u32 = 512 * 1024;
 pub const RGB_BYTES: usize = 3;
-pub const PICTURE_SIZE_MAX: u64 = 17 * 1024 * 1024 * RGB_BYTES as u64;
+const SIDE_BYTES: usize = size_of::<u32>();
+const HEAD_BYTES: usize = 2 * SIDE_BYTES;
+pub const PICTURE_SIZE_MAX: u64 = HEAD_BYTES as u64 + ROUNDED_PIXELS_MAX as u64 * RGB_BYTES as u64;
 const FASTEST: i32 = 1;
 
 const FILE_START: &str = "tty-graphics-protocol-";
@@ -31,10 +33,10 @@ pub struct Picture {
 
 pub struct Band {
     size: (u32, u32),
-    pixels: Pixels,
+    data: Data,
 }
 
-enum Pixels {
+enum Data {
     File(TempPath),
     Png(String),
 }
@@ -42,9 +44,9 @@ enum Pixels {
 pub fn picture_in(mut bytes: Vec<u8>) -> Option<Picture> {
     let ([width, height], colors) =
         bytes
-            .split_first_chunk::<SIZE_BYTES>()
+            .split_first_chunk::<HEAD_BYTES>()
             .map(|(size, rest)| {
-                let (sides, _) = size.as_chunks::<4>();
+                let (sides, _) = size.as_chunks::<SIDE_BYTES>();
 
                 ([sides[0], sides[1]].map(u32::from_le_bytes), rest)
             })?;
@@ -56,7 +58,7 @@ pub fn picture_in(mut bytes: Vec<u8>) -> Option<Picture> {
         return None;
     }
 
-    bytes.drain(..SIZE_BYTES);
+    bytes.drain(..HEAD_BYTES);
 
     Some(Picture {
         width,
@@ -97,20 +99,20 @@ impl Picture {
 
 impl Band {
     fn new(colors: &[u8], size: (u32, u32), is_remote: bool) -> io::Result<Band> {
-        let pixels = if is_remote {
-            Pixels::Png(base64(&png_of(colors, size)?))
+        let data = if is_remote {
+            Data::Png(base64(&png_of(colors, size)?))
         } else {
-            Pixels::File(file_of(colors)?)
+            Data::File(file_of(colors)?)
         };
 
-        Ok(Band { size, pixels })
+        Ok(Band { size, data })
     }
 
     pub fn send(&self, id: u32, mut out: &mut dyn Write) -> io::Result<()> {
         let (width, height) = self.size;
 
-        match &self.pixels {
-            Pixels::File(file) => {
+        match &self.data {
+            Data::File(file) => {
                 let name = base64(file.as_os_str().as_encoded_bytes());
 
                 write!(
@@ -118,7 +120,7 @@ impl Band {
                     "\x1b_Ga=t,f=24,o=z,s={width},v={height},t=t,i={id},q=2;{name}\x1b\\"
                 )
             }
-            Pixels::Png(data) => {
+            Data::Png(data) => {
                 Upload::new(id, data.clone()).write_some(usize::MAX, &mut out)?;
 
                 Ok(())
@@ -191,9 +193,9 @@ mod tests {
             assert_eq!(bands_in(width, height, 0..height), 0..bands.len() as u32);
             assert!(bands.len() as u32 <= BANDS_MAX);
 
-            let written = bands.iter().flat_map(|band| match &band.pixels {
-                Pixels::File(file) => unpacked(&fs::read(file).expect("a file"), band.size),
-                Pixels::Png(_) => panic!("a png"),
+            let written = bands.iter().flat_map(|band| match &band.data {
+                Data::File(file) => unpacked(&fs::read(file).expect("a file"), band.size),
+                Data::Png(_) => panic!("a png"),
             });
             assert!(written.eq(picture.colors.iter().copied()));
         }
@@ -212,7 +214,7 @@ mod tests {
     fn a_file_is_gone_with_its_band_and_a_remote_band_is_a_png() {
         let picture = picture(40, 30);
         let near = picture.bands(false).expect("bands");
-        let Pixels::File(file) = &near[0].pixels else {
+        let Data::File(file) = &near[0].data else {
             panic!("no file");
         };
         let file = file.to_path_buf();
@@ -235,7 +237,7 @@ mod tests {
     fn a_picture_has_as_many_colors_as_pixels() {
         let answer = |width: u32, height: u32, count: usize| {
             let mut answer = [width, height].map(u32::to_le_bytes).concat();
-            answer.resize(SIZE_BYTES + count, 0);
+            answer.resize(HEAD_BYTES + count, 0);
 
             picture_in(answer)
         };

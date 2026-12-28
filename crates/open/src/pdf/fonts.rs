@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     fs,
     path::PathBuf,
-    sync::{Arc, LazyLock, Mutex, PoisonError},
+    sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
 use hayro::hayro_interpret::{
@@ -57,23 +57,23 @@ const KOREAN: &[&str] = &[
     "Droid Sans Fallback",
 ];
 
-static INSTALLED: LazyLock<Database> = LazyLock::new(|| {
-    let mut fonts = Database::new();
-    fonts.load_system_fonts();
+#[derive(Default)]
+struct Fonts {
+    installed: OnceLock<Database>,
+    read: Mutex<HashMap<PathBuf, FontData>>,
+}
 
-    fonts
-});
-static READ: LazyLock<Mutex<HashMap<PathBuf, FontData>>> = LazyLock::new(Mutex::default);
-
-pub fn settings() -> InterpreterSettings {
+pub fn interpreter() -> InterpreterSettings {
     let default = InterpreterSettings::default();
+
     let built_in = Arc::clone(&default.font_resolver);
+    let fonts = Fonts::default();
 
     InterpreterSettings {
         font_resolver: Arc::new(move |query| {
             let installed = match query {
                 FontQuery::Standard(_) => None,
-                FontQuery::Fallback(query) => installed(query),
+                FontQuery::Fallback(query) => fonts.find(query),
             };
 
             installed.or_else(|| built_in(query))
@@ -82,28 +82,48 @@ pub fn settings() -> InterpreterSettings {
     }
 }
 
-fn installed(query: &FallbackFontQuery) -> Option<(FontData, u32)> {
-    let script = query
-        .character_collection
-        .as_ref()
-        .and_then(|collection| families_for(&collection.family));
+impl Fonts {
+    fn find(&self, query: &FallbackFontQuery) -> Option<(FontData, u32)> {
+        let installed = self.installed();
 
-    let id = named(&INSTALLED, query).or_else(|| {
-        let families: Vec<Family> = script?.iter().map(|name| Family::Name(name)).collect();
+        let id = named(installed, query).or_else(|| {
+            let collection = query.character_collection.as_ref()?;
+            let names = families_for(&collection.family)?.iter();
+            let families: Vec<Family> = names.map(|name| Family::Name(name)).collect();
 
-        find(&INSTALLED, &families, query)
-    })?;
+            find(installed, &families, query)
+        })?;
 
-    data_of(&INSTALLED, id)
-}
+        self.data_of(id)
+    }
 
-fn families_for(collection: &CidFamily) -> Option<&'static [&'static str]> {
-    match collection {
-        CidFamily::AdobeJapan1 => Some(JAPANESE),
-        CidFamily::AdobeGB1 => Some(CHINESE_SIMPLE),
-        CidFamily::AdobeCNS1 => Some(CHINESE_FULL),
-        CidFamily::AdobeKorea1 => Some(KOREAN),
-        _ => None,
+    fn installed(&self) -> &Database {
+        self.installed.get_or_init(|| {
+            let mut fonts = Database::new();
+            fonts.load_system_fonts();
+
+            fonts
+        })
+    }
+
+    fn data_of(&self, id: ID) -> Option<(FontData, u32)> {
+        let (source, index) = self.installed().face_source(id)?;
+
+        let file = match source {
+            Source::File(file) | Source::SharedFile(file, _) => file,
+            Source::Binary(data) => return Some((data, index)),
+        };
+
+        let mut read = self.read.lock().unwrap_or_else(PoisonError::into_inner);
+
+        if let Some(data) = read.get(&file) {
+            return Some((Arc::clone(data), index));
+        }
+
+        let data: FontData = Arc::new(fs::read(&file).ok()?);
+        read.insert(file, Arc::clone(&data));
+
+        Some((data, index))
     }
 }
 
@@ -148,23 +168,14 @@ fn find(fonts: &Database, families: &[Family], query: &FallbackFontQuery) -> Opt
     })
 }
 
-fn data_of(fonts: &Database, id: ID) -> Option<(FontData, u32)> {
-    let (source, index) = fonts.face_source(id)?;
-
-    let file = match source {
-        Source::File(file) | Source::SharedFile(file, _) => file,
-        Source::Binary(data) => return Some((data, index)),
-    };
-    let mut read = READ.lock().unwrap_or_else(PoisonError::into_inner);
-
-    if let Some(data) = read.get(&file) {
-        return Some((Arc::clone(data), index));
+fn families_for(collection: &CidFamily) -> Option<&'static [&'static str]> {
+    match collection {
+        CidFamily::AdobeJapan1 => Some(JAPANESE),
+        CidFamily::AdobeGB1 => Some(CHINESE_SIMPLE),
+        CidFamily::AdobeCNS1 => Some(CHINESE_FULL),
+        CidFamily::AdobeKorea1 => Some(KOREAN),
+        _ => None,
     }
-
-    let data: FontData = Arc::new(fs::read(&file).ok()?);
-    read.insert(file, Arc::clone(&data));
-
-    Some((data, index))
 }
 
 #[cfg(test)]
@@ -186,13 +197,16 @@ mod tests {
         };
         assert_eq!(named(&Database::new(), &query), None);
 
-        let resolver = settings().font_resolver;
+        let resolver = interpreter().font_resolver;
         assert!(resolver(&FontQuery::Fallback(query)).is_some());
     }
 
     #[test]
     fn an_installed_font_is_found_by_its_name_and_read_once() {
-        let Some(face) = INSTALLED.faces().find(|face| !face.families.is_empty()) else {
+        let fonts = Fonts::default();
+        let installed = fonts.installed();
+
+        let Some(face) = installed.faces().find(|face| !face.families.is_empty()) else {
             return;
         };
 
@@ -202,11 +216,11 @@ mod tests {
                 ..FallbackFontQuery::default()
             };
 
-            assert!(named(&INSTALLED, &query).is_some(), "{name}");
+            assert!(named(installed, &query).is_some(), "{name}");
         }
 
-        let (first, _) = data_of(&INSTALLED, face.id).expect("a font");
-        let (again, _) = data_of(&INSTALLED, face.id).expect("a font");
+        let (first, _) = fonts.data_of(face.id).expect("a font");
+        let (again, _) = fonts.data_of(face.id).expect("a font");
         assert!(Arc::ptr_eq(&first, &again));
     }
 }

@@ -44,17 +44,30 @@ pub struct Place {
 pub struct Layout {
     pub cell: CellSize,
     pub column: Rect,
+    view: Pixels,
 
-    pages: Vec<Sheet>,
+    pages: Vec<PageSpot>,
     height: u64,
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Sheet {
+struct PageSpot {
     top: u64,
     wish: u32,
+
     width: u32,
     height: u32,
+}
+
+impl CellSize {
+    pub fn pixels_of(self, cells: Rect) -> Pixels {
+        Pixels {
+            x: u32::from(cells.x) * self.width,
+            y: u32::from(cells.y) * self.height,
+            width: u32::from(cells.width) * self.width,
+            height: u32::from(cells.height) * self.height,
+        }
+    }
 }
 
 impl Layout {
@@ -66,44 +79,44 @@ impl Layout {
             Fit::Width => pane.centered_horizontally(Constraint::Max(TEXT_COLS_MAX)),
             Fit::Page => pane,
         };
-        let width = u32::from(column.width) * cell.width;
-        let height = u32::from(column.height) * cell.height;
+        let view = cell.pixels_of(column);
 
         let mut pages = Vec::with_capacity(sizes.len());
         let mut top = 0;
 
         for &size in sizes {
             let wish = match fit {
-                Fit::Width => width,
-                Fit::Page => width.min((height as f32 * size.0 / size.1) as u32),
+                Fit::Width => view.width,
+                Fit::Page => view
+                    .width
+                    .min((view.height as f32 * size.0 / size.1) as u32),
             }
             .max(1);
+
             let (width, height) = pixels_for(size, wish).unwrap_or((1, 1));
 
-            pages.push(Sheet {
+            pages.push(PageSpot {
                 top,
                 wish,
                 width: width.into(),
                 height: height.into(),
             });
+
             top += u64::from(height) + u64::from(cell.height);
         }
 
         Layout {
             cell,
             column,
+            view,
 
             pages,
             height: top.saturating_sub(cell.height.into()),
         }
     }
 
-    pub fn width(&self) -> u32 {
-        u32::from(self.column.width) * self.cell.width
-    }
-
     pub fn view_height(&self) -> u32 {
-        u32::from(self.column.height) * self.cell.height
+        self.view.height
     }
 
     pub fn end(&self) -> u64 {
@@ -137,7 +150,7 @@ impl Layout {
     }
 
     pub fn pixels(&self, page: usize) -> u64 {
-        let Sheet { width, height, .. } = self.pages[page];
+        let PageSpot { width, height, .. } = self.pages[page];
 
         u64::from(width) * u64::from(height)
     }
@@ -154,54 +167,49 @@ impl Layout {
     }
 
     pub fn page_at(&self, at: u64) -> usize {
-        let middle = at + u64::from(self.view_height() / 2);
+        self.page_from(at + u64::from(self.view.height / 2))
+    }
 
-        self.pages
-            .partition_point(|page| page.top <= middle)
-            .saturating_sub(1)
+    fn page_from(&self, at: u64) -> usize {
+        let next = self.pages.partition_point(|page| page.top <= at);
+
+        next.saturating_sub(1)
     }
 
     pub fn place(&self, at: u64) -> Place {
-        let page = self
-            .pages
-            .partition_point(|page| page.top <= at)
-            .saturating_sub(1);
-        let sheet = self.pages[page];
+        let page = self.page_from(at);
+        let spot = self.pages[page];
 
         Place {
             page,
-            share: (at - sheet.top) as f64 / f64::from(sheet.height),
+            share: (at - spot.top) as f64 / f64::from(spot.height),
         }
     }
 
     pub fn at(&self, place: Place) -> u64 {
         let page = place.page.min(self.pages.len() - 1);
-        let sheet = self.pages[page];
-        let inside = (place.share * f64::from(sheet.height)).round() as u64;
+        let spot = self.pages[page];
+        let inside = (place.share * f64::from(spot.height)).round() as u64;
 
-        (sheet.top + inside).min(self.end())
+        (spot.top + inside).min(self.end())
     }
 
     pub fn part(&self, page: usize, at: u64) -> Option<Part> {
-        let sheet = self.pages[page];
-        let view = u64::from(self.view_height());
+        let spot = self.pages[page];
 
-        let top = sheet.top.max(at);
-        let bottom = (sheet.top + u64::from(sheet.height)).min(at + view);
+        let top = spot.top.max(at);
+        let bottom = (spot.top + u64::from(spot.height)).min(at + u64::from(self.view.height));
 
         if top >= bottom {
             return None;
         }
 
-        let left = u32::from(self.column.x) * self.cell.width;
-        let above = u32::from(self.column.y) * self.cell.height;
-
         Some(Part {
-            from: (0, small(top - sheet.top)),
+            from: (0, small(top - spot.top)),
             to: Pixels {
-                x: left + self.width().saturating_sub(sheet.width) / 2,
-                y: above + small(top - at),
-                width: sheet.width,
+                x: self.view.x + self.view.width.saturating_sub(spot.width) / 2,
+                y: self.view.y + small(top - at),
+                width: spot.width,
                 height: small(bottom - top),
             },
         })
@@ -212,7 +220,7 @@ impl Layout {
             return Vec::new();
         };
 
-        let Sheet { width, height, .. } = self.pages[page];
+        let PageSpot { width, height, .. } = self.pages[page];
         let each = band_height(width, height);
 
         let first = part.from.1;
@@ -235,15 +243,6 @@ impl Layout {
                 (band, band_part)
             })
             .collect()
-    }
-
-    pub fn pixels_of(&self, cells: Rect) -> Pixels {
-        Pixels {
-            x: u32::from(cells.x) * self.cell.width,
-            y: u32::from(cells.y) * self.cell.height,
-            width: u32::from(cells.width) * self.cell.width,
-            height: u32::from(cells.height) * self.cell.height,
-        }
     }
 }
 
@@ -327,7 +326,7 @@ mod tests {
         let layout = layout();
         let tops: Vec<u64> = layout.pages.iter().map(|page| page.top).collect();
 
-        assert_eq!((layout.width(), layout.view_height()), (500, 600));
+        assert_eq!((layout.view.width, layout.view.height), (500, 600));
         assert_eq!(tops, [0, 1020, 1290]);
         assert_eq!(layout.end(), 2290 - 600);
 
@@ -365,16 +364,16 @@ mod tests {
     #[test]
     fn parts_never_leave_the_pane() {
         let layout = layout();
-        let pane = layout.pixels_of(PANE);
+        let pane = layout.cell.pixels_of(PANE);
 
         for at in 0..=layout.end() {
             for page in layout.seen(at) {
                 let part = layout.part(page, at).expect("a seen page has a part");
-                let sheet = layout.pages[page];
+                let spot = layout.pages[page];
 
                 assert!(part.to.y >= pane.y);
                 assert!(part.to.y + part.to.height <= pane.y + pane.height);
-                assert!(part.from.1 + part.to.height <= sheet.height);
+                assert!(part.from.1 + part.to.height <= spot.height);
             }
         }
     }

@@ -7,7 +7,7 @@ use std::{
 };
 
 use super::{
-    Pages,
+    DAMAGED, Pages,
     bands::{BANDS_MAX, Band, Picture},
     layout::{Layout, Part, Pixels},
     wire::Ask,
@@ -26,7 +26,7 @@ const PAGE_IDS: usize = (IMAGES_MAX / BANDS_MAX) as usize;
 
 pub struct Store {
     workers: Workers<Ask, io::Result<Vec<Band>>>,
-    states: BTreeMap<usize, Drawing>,
+    drawings: BTreeMap<usize, Drawing>,
 
     order: Vec<usize>,
     leaving: Vec<u32>,
@@ -58,7 +58,7 @@ impl Store {
     pub fn drawn_by(draw: impl Fn(&Ask) -> io::Result<Picture> + Send + Sync + 'static) -> Store {
         Store {
             workers: Workers::with_threads(1, move |ask| draw(ask)?.bands(is_remote())),
-            states: BTreeMap::new(),
+            drawings: BTreeMap::new(),
 
             order: Vec::new(),
             leaving: Vec::new(),
@@ -71,12 +71,13 @@ impl Store {
 
         self.forget(|page, Drawing { wish, state }| {
             let is_failed = matches!(state, State::Failed(_));
+            let is_kept = is_failed || wanted.contains(&page);
 
-            *wish != layout.wish(page) || !is_failed && !wanted.contains(&page)
+            *wish != layout.wish(page) || !is_kept
         });
 
         for &page in &wanted {
-            self.states.entry(page).or_insert_with(|| Drawing {
+            self.drawings.entry(page).or_insert_with(|| Drawing {
                 wish: layout.wish(page),
                 state: State::Asked(Instant::now()),
             });
@@ -85,7 +86,7 @@ impl Store {
         self.order = wanted;
 
         let asks = self.order.iter().filter_map(|page| {
-            let Drawing { wish, state } = &self.states[page];
+            let Drawing { wish, state } = &self.drawings[page];
 
             matches!(state, State::Asked(_)).then_some(Ask {
                 page: *page as u32,
@@ -97,9 +98,10 @@ impl Store {
     }
 
     fn forget(&mut self, is_unwanted: impl Fn(usize, &Drawing) -> bool) {
-        let states = &mut self.states;
+        let drawings = &mut self.drawings;
 
-        for (page, drawing) in states.extract_if(.., |page, drawing| is_unwanted(*page, drawing)) {
+        for (page, drawing) in drawings.extract_if(.., |page, drawing| is_unwanted(*page, drawing))
+        {
             if let State::Drawn { sent, .. } = drawing.state {
                 self.leaving.extend((0..sent).map(|band| id_of(page, band)));
             }
@@ -111,7 +113,7 @@ impl Store {
         let has_news = !done.is_empty();
 
         for (ask, drawn) in done {
-            let drawing = self.states.get_mut(&(ask.page as usize));
+            let drawing = self.drawings.get_mut(&(ask.page as usize));
 
             let Some(drawing) = drawing.filter(|drawing| drawing.wish == ask.width) else {
                 continue;
@@ -120,7 +122,7 @@ impl Store {
             drawing.state = match drawn {
                 Some(Ok(bands)) => State::Drawn { bands, sent: 0 },
                 Some(Err(err)) => State::Failed(err.to_string()),
-                None => State::Failed("it is damaged".to_owned()),
+                None => State::Failed(DAMAGED.to_owned()),
             };
         }
 
@@ -128,21 +130,21 @@ impl Store {
     }
 
     pub fn is_busy(&self) -> bool {
-        let mut states = self.states.values();
+        let mut drawings = self.drawings.values();
 
-        states.any(|drawing| matches!(drawing.state, State::Asked(_)))
+        drawings.any(|drawing| matches!(drawing.state, State::Asked(_)))
     }
 
     pub fn has_unsent(&self) -> bool {
-        let mut states = self.states.values();
+        let mut drawings = self.drawings.values();
 
-        states.any(
+        drawings.any(
             |drawing| matches!(&drawing.state, State::Drawn { bands, sent } if *sent < bands.len()),
         )
     }
 
     pub fn note(&self, page: usize) -> Option<String> {
-        match &self.states.get(&page)?.state {
+        match &self.drawings.get(&page)?.state {
             State::Asked(asked_at) if asked_at.elapsed() >= SLOW_TIME => {
                 Some(format!("page {} is being drawn", page + 1))
             }
@@ -160,7 +162,10 @@ impl Store {
         let mut left = count_max;
 
         for &page in &self.order {
-            let drawing = self.states.get_mut(&page).map(|drawing| &mut drawing.state);
+            let drawing = self
+                .drawings
+                .get_mut(&page)
+                .map(|drawing| &mut drawing.state);
 
             let Some(State::Drawn { bands, sent }) = drawing else {
                 continue;
@@ -188,7 +193,7 @@ impl Store {
         let mut placed = Vec::new();
 
         for page in layout.seen(at) {
-            let drawing = self.states.get(&page).map(|drawing| &drawing.state);
+            let drawing = self.drawings.get(&page).map(|drawing| &drawing.state);
 
             let Some(State::Drawn { sent, .. }) = drawing else {
                 continue;
@@ -375,7 +380,7 @@ mod tests {
         let mut out = Vec::new();
         store.leave(&mut out).expect("left");
         assert_eq!(String::from_utf8_lossy(&out).matches("a=d,d=I").count(), 3);
-        assert!(store.states.is_empty());
+        assert!(store.drawings.is_empty());
     }
 
     #[test]
@@ -413,7 +418,7 @@ mod tests {
         let mut store = Store::drawn_by(picture);
         settled(&mut store, &layout, 0);
 
-        let popup = layout.pixels_of(Rect::new(9, 5, 9, 5));
+        let popup = layout.cell.pixels_of(Rect::new(9, 5, 9, 5));
         let mut out = Vec::new();
         store.place(&layout, 0, popup, &mut out).expect("placed");
         assert_eq!(store.placed.len(), 4);

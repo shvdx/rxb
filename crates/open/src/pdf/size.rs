@@ -1,8 +1,9 @@
 pub const PAGES_MAX: usize = 10_000;
 pub const SIZE_BYTES: usize = 2 * size_of::<f32>();
 
-const SIDE_MAX: f32 = 10_000.0;
-const PIXELS_MAX: f32 = 16.0 * 1024.0 * 1024.0;
+const SIDE_MAX: u32 = 10_000;
+const PIXELS_MAX: u32 = 16 * 1024 * 1024;
+pub const ROUNDED_PIXELS_MAX: u32 = PIXELS_MAX + SIDE_MAX + 1;
 
 pub fn sizes_in(bytes: &[u8]) -> Option<Vec<(f32, f32)>> {
     let (sizes, rest) = bytes.as_chunks::<SIZE_BYTES>();
@@ -31,9 +32,9 @@ pub fn pixels_for((width, height): (f32, f32), wish: u32) -> Option<(u16, u16)> 
     }
 
     let scale = (wish as f32 / width)
-        .min(SIDE_MAX / width)
-        .min(SIDE_MAX / height)
-        .min((PIXELS_MAX / width / height).sqrt());
+        .min(SIDE_MAX as f32 / width)
+        .min(SIDE_MAX as f32 / height)
+        .min((PIXELS_MAX as f32 / width / height).sqrt());
 
     let pixels = |side: f32| (side * scale).round().max(1.0) as u16;
 
@@ -51,14 +52,17 @@ mod tests {
             (1.0, 100_000.0),
             (100_000.0, 1.0),
             (14_400.0, 14_400.0),
+            (1_677.7, 10_000.0),
             (0.001, 0.001),
         ] {
             for wish in [1, 1600, u32::MAX] {
                 let (width, height) = pixels_for(size, wish).expect("a size");
 
-                assert!(width >= 1 && f32::from(width) <= SIDE_MAX);
-                assert!(height >= 1 && f32::from(height) <= SIDE_MAX);
-                assert!(f32::from(width) * f32::from(height) <= PIXELS_MAX * 1.01);
+                let (width, height) = (u32::from(width), u32::from(height));
+
+                assert!((1..=SIDE_MAX).contains(&width));
+                assert!((1..=SIDE_MAX).contains(&height));
+                assert!(width * height <= ROUNDED_PIXELS_MAX);
             }
         }
 

@@ -412,6 +412,7 @@ impl View {
         let Some(row) = self.row().filter(|row| row.part == Part::Start) else {
             return;
         };
+
         let node = row.node();
 
         if self.listing.can_open(&self.tree, node) {

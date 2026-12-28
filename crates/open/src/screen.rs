@@ -248,6 +248,7 @@ fn next_go(events: &mut Events, view: &mut dyn Screen) -> io::Result<Go> {
     let Some(event) = next_event(events, view)? else {
         return Ok(Go::Nowhere);
     };
+
     let mut go = view.handle(event);
 
     for _ in 0..FRAME_EVENTS_MAX {
@@ -259,6 +260,7 @@ fn next_go(events: &mut Events, view: &mut dyn Screen) -> io::Result<Go> {
         let Some(event) = events.next(wait)? else {
             break;
         };
+
         go = view.handle(event);
     }
 

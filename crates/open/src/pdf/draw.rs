@@ -20,6 +20,7 @@ use super::{
 use crate::img::decode::FILE_SIZE_MAX;
 
 const RGBA_BYTES: usize = 4;
+const FLOOR_ROOM: f32 = 0.01;
 
 pub fn draw_pdf(version: &str) -> io::Result<()> {
     if version != WIRE_VERSION {
@@ -39,7 +40,6 @@ fn serve(source: &mut impl Read, out: &mut impl Write, watch: &Watch) -> io::Res
         Err(reason) => return write_answer(out, Err(reason)),
     };
     let pages = pdf.pages();
-    let settings = fonts::settings();
 
     let sizes: Vec<u8> = pages
         .iter()
@@ -50,12 +50,14 @@ fn serve(source: &mut impl Read, out: &mut impl Write, watch: &Watch) -> io::Res
 
     write_answer(out, Ok(&sizes))?;
 
+    let interpreter = fonts::interpreter();
+
     while let Some(ask) = Ask::read(source)? {
         let page = pages.get(ask.page as usize);
 
         let drawn = page
             .ok_or("there is no such page")
-            .and_then(|page| watch.during(|| drawn(page, ask.width, &settings)));
+            .and_then(|page| watch.during(|| drawn(page, ask.width, &interpreter)));
 
         write_answer(out, drawn.as_deref().map_err(|reason| *reason))?;
     }
@@ -85,7 +87,7 @@ fn drawn(
     let sides = page.render_dimensions();
     let (width, height) = pixels_for(sides, width).ok_or("its size makes no sense")?;
 
-    let scale = |pixels: u16, side: f32| (f32::from(pixels) + 0.01) / side;
+    let scale = |pixels: u16, side: f32| (f32::from(pixels) + FLOOR_ROOM) / side;
     let settings = PixmapSettings {
         x_scale: scale(width, sides.0),
         y_scale: scale(height, sides.1),

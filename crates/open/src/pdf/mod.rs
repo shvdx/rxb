@@ -1,4 +1,5 @@
 use std::{
+    env,
     io::{self, BufReader},
     path::PathBuf,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
@@ -25,7 +26,6 @@ use wire::{Ask, WIRE_VERSION, read_answer, write_bytes};
 
 pub const DRAW_COMMAND: &str = "draw-pdf";
 const DAMAGED: &str = "it is damaged";
-const REPLACED: &str = "rxb was replaced while it was open, quit and open the file again";
 
 pub struct Pages {
     start: fn() -> io::Result<Command>,
@@ -109,7 +109,7 @@ impl Artist {
             .stderr(Stdio::null())
             .spawn()
             .map_err(|err| match err.kind() {
-                io::ErrorKind::NotFound => io::Error::other(REPLACED),
+                io::ErrorKind::NotFound => io::Error::other(Stop::Replaced.reason()),
                 _ => err,
             })?;
 
@@ -189,7 +189,7 @@ fn own_program() -> io::Result<Command> {
     let program = if cfg!(target_os = "linux") {
         PathBuf::from("/proc/self/exe")
     } else {
-        std::env::current_exe()?
+        env::current_exe()?
     };
 
     let mut command = Command::new(program);
@@ -228,9 +228,12 @@ mod tests {
         assert_eq!(reason(|| shell("kill -9 $$")), "it is damaged");
         assert_eq!(reason(|| shell("exit 41")), Stop::Slow.reason());
         assert_eq!(reason(|| shell("exit 42")), Stop::Large.reason());
-        assert_eq!(reason(|| shell("exit 43")), REPLACED);
-        assert_eq!(reason(|| shell("exit 2")), REPLACED);
-        assert_eq!(reason(|| Ok(Command::new("/gone/rxb"))), REPLACED);
+        assert_eq!(reason(|| shell("exit 43")), Stop::Replaced.reason());
+        assert_eq!(reason(|| shell("exit 2")), Stop::Replaced.reason());
+        assert_eq!(
+            reason(|| Ok(Command::new("/gone/rxb"))),
+            Stop::Replaced.reason()
+        );
     }
 
     #[test]

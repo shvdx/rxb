@@ -50,8 +50,8 @@ pub struct View {
 
     sizes: Vec<(f32, f32)>,
     store: Store,
+
     layout: Layout,
-    cell: CellSize,
     fit: Fit,
     start: Option<Place>,
 
@@ -84,8 +84,8 @@ impl View {
 
             sizes,
             store,
+
             layout,
-            cell: CELL,
             fit: Fit::Width,
             start: None,
 
@@ -103,14 +103,14 @@ impl View {
         }
     }
 
-    fn lay_out(&mut self) {
+    fn lay_out(&mut self, cell: CellSize) {
         let place = match self.start.take() {
             Some(start) => start,
             None => self.layout.place(self.glide.target()),
         };
 
         let pane = self.area.inner(PANE_MARGIN);
-        self.layout = Layout::new(&self.sizes, pane, self.cell, self.fit);
+        self.layout = Layout::new(&self.sizes, pane, cell, self.fit);
 
         self.glide.jump(self.layout.at(place));
     }
@@ -187,9 +187,7 @@ impl View {
             KeyCode::Char('r') => return self.reload(),
             KeyCode::Backspace => return Go::Back,
             KeyCode::Char('?') => self.help = Some(0),
-            KeyCode::Char('e') => {
-                self.notices.say("a PDF can't be edited".red());
-            }
+            KeyCode::Char('e') => self.notices.say("a PDF can't be edited".red()),
 
             KeyCode::Char('j') | KeyCode::Down => self.scroll_rows(1),
             KeyCode::Char('k') | KeyCode::Up => self.scroll_rows(-1),
@@ -214,7 +212,7 @@ impl View {
             Fit::Page => Fit::Width,
         };
 
-        self.lay_out();
+        self.lay_out(self.layout.cell);
     }
 
     fn scroll_half(&mut self, half_count: i64) {
@@ -222,7 +220,7 @@ impl View {
     }
 
     fn scroll_rows(&mut self, row_count: i64) {
-        self.scroll(row_count * i64::from(self.cell.height));
+        self.scroll(row_count * i64::from(self.layout.cell.height));
     }
 
     fn scroll(&mut self, pixels: i64) {
@@ -234,6 +232,14 @@ impl View {
         self.is_down = target > self.glide.target();
         self.glide.go_to(target, self.layout.end(), Instant::now());
     }
+
+    fn needs_frame(&self) -> bool {
+        self.glide.is_moving() || self.store.has_unsent()
+    }
+
+    fn next_frame_in(&self) -> Duration {
+        GLIDE_FRAME.saturating_sub(self.updated_at.elapsed())
+    }
 }
 
 impl Screen for View {
@@ -243,8 +249,7 @@ impl Screen for View {
 
     fn resized(&mut self, cols: u16, rows: u16) {
         self.area = Rect::new(0, 0, cols, rows);
-        self.cell = cell_size().unwrap_or(CELL);
-        self.lay_out();
+        self.lay_out(cell_size().unwrap_or(CELL));
     }
 
     fn update(&mut self, out: &mut dyn Write) -> io::Result<()> {
@@ -277,7 +282,7 @@ impl Screen for View {
     }
 
     fn place_pictures(&mut self, out: &mut dyn Write) -> io::Result<()> {
-        let covered = self.layout.pixels_of(self.covered);
+        let covered = self.layout.cell.pixels_of(self.covered);
 
         self.store
             .place(&self.layout, self.glide.at(), covered, out)
@@ -325,12 +330,12 @@ impl Screen for View {
     }
 
     fn frame_left(&self, _: Instant) -> Duration {
-        GLIDE_FRAME.saturating_sub(self.updated_at.elapsed())
+        self.next_frame_in()
     }
 
     fn wait(&self) -> Duration {
-        let wait = if self.glide.is_moving() || self.store.has_unsent() {
-            self.frame_left(self.updated_at)
+        let wait = if self.needs_frame() {
+            self.next_frame_in()
         } else if self.store.is_busy() {
             FRAME
         } else {
@@ -341,9 +346,9 @@ impl Screen for View {
     }
 
     fn take_news(&mut self) -> bool {
-        let has_news = self.store.take_done() || self.store.is_busy() || self.store.has_unsent();
+        let has_news = self.store.take_done() || self.store.is_busy();
 
-        self.notices.drop_old() || has_news || self.glide.is_moving()
+        self.notices.drop_old() || has_news || self.needs_frame()
     }
 
     fn notices(&mut self) -> &mut Notices {
@@ -393,7 +398,7 @@ mod tests {
 
         let mut view = View::of(input, vec![(1.0, 1.0); page_count], store);
         view.area = Rect::new(0, 0, COLS, ROWS);
-        view.lay_out();
+        view.lay_out(CELL);
 
         view
     }
@@ -535,7 +540,7 @@ mod tests {
 
         for (cols, rows) in [(30, 10), (3, 2), (0, 0), (90, 40), (COLS, ROWS)] {
             view.area = Rect::new(0, 0, cols, rows);
-            view.lay_out();
+            view.lay_out(CELL);
             settle(&mut view);
 
             if !view.area.is_empty() {
