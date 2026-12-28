@@ -1,9 +1,10 @@
 mod draw;
 mod keys;
+mod mouse;
 
 use std::{
     io::{self, IsTerminal},
-    mem,
+    mem, panic,
     time::Duration,
 };
 
@@ -12,8 +13,12 @@ use ratatui::{
     backend::CrosstermBackend,
     crossterm::{
         cursor::Show,
-        event::{DisableBracketedPaste, EnableBracketedPaste, Event, KeyEventKind},
+        event::{
+            DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+            Event, KeyEventKind,
+        },
         execute,
+        style::Print,
         terminal::{
             Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode,
             enable_raw_mode,
@@ -39,6 +44,7 @@ use draw::{draw, named_state};
 use theme::Events;
 
 const REFRESH: Duration = Duration::from_secs(1);
+const MOUSE_EVENTS: &str = "\x1b[?1002h\x1b[?1006h";
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -177,14 +183,37 @@ pub fn run(conn: &Connection) -> io::Result<()> {
 
     theme::watch_end();
     let mut terminal = ratatui::try_init()?;
+    let_go_on_panic();
 
-    let result = execute!(io::stdout(), Clear(ClearType::All), EnableBracketedPaste)
-        .and_then(|()| event_loop(&mut terminal, conn, &mut view));
+    let result = take_input().and_then(|()| event_loop(&mut terminal, conn, &mut view));
 
-    let pasting = execute!(io::stdout(), DisableBracketedPaste);
+    let released = let_go();
     let restored = ratatui::try_restore();
 
-    result.and(pasting).and(restored)
+    result.and(released).and(restored)
+}
+
+fn let_go_on_panic() {
+    let hook = panic::take_hook();
+
+    panic::set_hook(Box::new(move |info| {
+        _ = let_go();
+        hook(info);
+    }));
+}
+
+fn take_input() -> io::Result<()> {
+    execute!(io::stdout(), Clear(ClearType::All), EnableBracketedPaste)?;
+
+    if cfg!(windows) {
+        execute!(io::stdout(), EnableMouseCapture)
+    } else {
+        execute!(io::stdout(), Print(MOUSE_EVENTS))
+    }
+}
+
+fn let_go() -> io::Result<()> {
+    execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste)
 }
 
 fn event_loop(
@@ -203,36 +232,24 @@ fn event_loop(
             continue;
         };
 
-        if let Event::Paste(text) = &event {
-            view.paste(conn, text);
-        }
-
-        let Event::Key(key) = event else {
-            continue;
-        };
-
-        if key.kind != KeyEventKind::Press {
-            continue;
-        }
-
-        match view.on_key(conn, key) {
+        match view.on_event(conn, event) {
             After::Nothing => {}
-            After::EditPage => {
-                events.settle()?;
-                edit_page(terminal, conn, view)?;
-            }
-            After::Comment => {
-                events.settle()?;
-                write_comment(terminal, conn, view)?;
-            }
+            After::EditPage => edit_page(terminal, &mut events, conn, view)?,
+            After::Comment => write_comment(terminal, &mut events, conn, view)?,
             After::Quit => break,
         }
     }
 
+    let_go()?;
     events.settle()
 }
 
-fn edit_page(terminal: &mut DefaultTerminal, conn: &Connection, view: &mut View) -> io::Result<()> {
+fn edit_page(
+    terminal: &mut DefaultTerminal,
+    events: &mut Events,
+    conn: &Connection,
+    view: &mut View,
+) -> io::Result<()> {
     let Some(task) = view.current().cloned() else {
         return Ok(());
     };
@@ -240,7 +257,7 @@ fn edit_page(terminal: &mut DefaultTerminal, conn: &Connection, view: &mut View)
     let text = format!("{}\n\n{}", task.title, task.notes);
     let text = format!("{}\n", text.trim_end());
 
-    let result = outside(terminal, || {
+    let result = outside(terminal, events, || {
         draft::edit(&task.id, &text, |edited| save_text(conn, &task.id, edited))
     })?;
 
@@ -252,6 +269,7 @@ fn edit_page(terminal: &mut DefaultTerminal, conn: &Connection, view: &mut View)
 
 fn write_comment(
     terminal: &mut DefaultTerminal,
+    events: &mut Events,
     conn: &Connection,
     view: &mut View,
 ) -> io::Result<()> {
@@ -259,7 +277,7 @@ fn write_comment(
         return Ok(());
     };
 
-    let result = outside(terminal, || {
+    let result = outside(terminal, events, || {
         draft::edit(&format!("{}-comment", task.id), "", |text| {
             add_comment(conn, &task.id, &view.author, text).map(|_| ())
         })
@@ -276,24 +294,22 @@ fn write_comment(
     Ok(())
 }
 
-fn outside<T>(terminal: &mut DefaultTerminal, run: impl FnOnce() -> T) -> io::Result<T> {
+fn outside<T>(
+    terminal: &mut DefaultTerminal,
+    events: &mut Events,
+    run: impl FnOnce() -> T,
+) -> io::Result<T> {
+    let_go()?;
+    events.settle()?;
+
     disable_raw_mode()?;
-    execute!(
-        io::stdout(),
-        DisableBracketedPaste,
-        LeaveAlternateScreen,
-        Show
-    )?;
+    execute!(io::stdout(), LeaveAlternateScreen, Show)?;
 
     let result = run();
 
     enable_raw_mode()?;
-    execute!(
-        io::stdout(),
-        EnterAlternateScreen,
-        Clear(ClearType::All),
-        EnableBracketedPaste
-    )?;
+    execute!(io::stdout(), EnterAlternateScreen)?;
+    take_input()?;
     *terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
 
     Ok(result)
@@ -305,6 +321,17 @@ impl View {
             author,
             ..View::default()
         }
+    }
+
+    fn on_event(&mut self, conn: &Connection, event: Event) -> After {
+        match event {
+            Event::Key(key) if key.kind == KeyEventKind::Press => return self.on_key(conn, key),
+            Event::Mouse(mouse) => return self.on_mouse(conn, mouse),
+            Event::Paste(text) => self.paste(conn, &text),
+            _ => {}
+        }
+
+        After::Nothing
     }
 
     fn current(&self) -> Option<&Task> {
@@ -535,7 +562,10 @@ fn is_match(task: &Task, find: &str) -> bool {
 mod tests {
     use ratatui::{
         backend::TestBackend,
-        crossterm::event::{KeyCode, KeyEvent, KeyModifiers},
+        crossterm::event::{
+            KeyCode, KeyEvent, KeyModifiers, MouseEvent,
+            MouseEventKind::{ScrollDown, ScrollUp},
+        },
     };
 
     use super::{
@@ -880,6 +910,38 @@ mod tests {
         press(&mut view, &conn, "j ");
         assert_eq!(titles(&view), ["c", "a"]);
         assert_eq!(summary(&view), "2 open · 2 closed · APP-2 is in progress");
+    }
+
+    #[test]
+    fn the_wheel_moves_but_never_types() {
+        let conn = conn_with(&["a", "b", "c"]);
+        let mut view = View::new("me".to_owned());
+        view.load(&conn).unwrap();
+        let wheel = |view: &mut View, kind| {
+            let mouse = MouseEvent {
+                kind,
+                column: 4,
+                row: 4,
+                modifiers: KeyModifiers::NONE,
+            };
+            assert!(matches!(view.on_mouse(&conn, mouse), After::Nothing));
+        };
+
+        for (kind, picked) in [(ScrollDown, 1), (ScrollDown, 2), (ScrollUp, 1)] {
+            wheel(&mut view, kind);
+            assert_eq!(view.picked, picked);
+        }
+
+        press(&mut view, &conn, "?");
+        wheel(&mut view, ScrollDown);
+        assert!(matches!(view.mode, Mode::Help { top: 1 }));
+        press(&mut view, &conn, "?");
+
+        press(&mut view, &conn, "/b");
+        view.fail("kept");
+        wheel(&mut view, ScrollDown);
+        assert!(matches!(&view.mode, Mode::Search(input) if input.text() == "b"));
+        assert!(view.action_error.is_some());
     }
 
     #[test]
