@@ -8,17 +8,7 @@ pub fn on_key(
 ) -> io::Result<Flow> {
     state.notice = None;
 
-    if state.drag == Drag::Released {
-        state.drag = Drag::Idle;
-        screen_mut(
-            state.tab,
-            &mut state.opened,
-            &mut state.pulls,
-            &mut state.work,
-        )
-        .nav
-        .anchor = None;
-    }
+    let was_dragged = keep_dragged(state, key.code);
 
     if state.prompt.is_some() {
         prompt_key(state, layout, key.code)?;
@@ -53,6 +43,10 @@ pub fn on_key(
         return Ok(Flow::Done);
     }
 
+    if was_dragged && key.code == KeyCode::Esc {
+        return Ok(Flow::Done);
+    }
+
     match global_key(terminal, state, layout, key)? {
         Flow::Pass => {}
         flow => return Ok(flow),
@@ -67,6 +61,24 @@ pub fn on_key(
     }
 
     Ok(Flow::Done)
+}
+
+fn keep_dragged(state: &mut State, code: KeyCode) -> bool {
+    let screen = screen_mut(
+        state.tab,
+        &mut state.opened,
+        &mut state.pulls,
+        &mut state.work,
+    );
+    let had_selection = screen.text_drag.has_selection();
+
+    if had_selection && matches!(code, KeyCode::Char(' ' | 'c' | 'y' | 'Y')) {
+        screen.text_drag.pick_rows(&mut screen.nav);
+    } else {
+        screen.clear_dragged();
+    }
+
+    had_selection
 }
 
 fn global_key(
@@ -267,15 +279,21 @@ fn toggle_tree(nav: &mut Nav) {
 }
 
 fn copy_lines(state: &mut State) -> io::Result<()> {
-    let Screen { patch, nav, .. } = screen_mut(
+    let screen = screen_mut(
         state.tab,
         &mut state.opened,
         &mut state.pulls,
         &mut state.work,
     );
 
-    state.notice = copy_picked(&patch.lines, &patch.rows, *nav)?;
-    nav.anchor = None;
+    state.notice = if screen.text_drag.has_selection() {
+        copy_dragged(screen)?
+    } else {
+        copy_picked(&screen.patch.lines, &screen.patch.rows, screen.nav)?
+    };
+
+    screen.clear_dragged();
+    screen.nav.anchor = None;
 
     Ok(())
 }
@@ -680,6 +698,10 @@ pub fn on_mouse(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Re
         return Ok(());
     }
 
+    if event.kind == MouseEventKind::Down(MouseButton::Left) {
+        clear_dragged(state);
+    }
+
     if state.tab == Tab::Prs && pulls_mouse(state, layout.height, event) {
         return Ok(());
     }
@@ -688,7 +710,7 @@ pub fn on_mouse(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Re
         return Ok(());
     }
 
-    let spot = spot_at(&state.spots, event.column, event.row);
+    let spot = spot_under(&state.spots, event.column, event.row);
 
     match (event.kind, spot) {
         (MouseEventKind::ScrollDown, _) => wheel(state, layout, spot, true),
@@ -701,7 +723,17 @@ pub fn on_mouse(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Re
     }
 }
 
-fn spot_at(spots: &[(Rect, Spot)], column: u16, row: u16) -> Option<Spot> {
+fn clear_dragged(state: &mut State) {
+    screen_mut(
+        state.tab,
+        &mut state.opened,
+        &mut state.pulls,
+        &mut state.work,
+    )
+    .clear_dragged();
+}
+
+fn spot_under(spots: &[(Rect, Spot)], column: u16, row: u16) -> Option<Spot> {
     let at = Position::new(column, row);
 
     spots
@@ -833,18 +865,40 @@ fn drag(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Result<()>
         return Ok(());
     }
 
-    let Screen { patch, nav, .. } = screen_mut(
+    let screen = screen_mut(
+        state.tab,
+        &mut state.opened,
+        &mut state.pulls,
+        &mut state.work,
+    );
+    let pointer = Position::new(event.column, event.row);
+
+    match event.kind {
+        MouseEventKind::Down(MouseButton::Left) => press_code(screen, &state.drawn, pointer),
+        MouseEventKind::Drag(MouseButton::Left) => drag_code(screen, &state.drawn, pointer),
+        MouseEventKind::Up(MouseButton::Left) => {
+            drag_code(screen, &state.drawn, pointer);
+
+            if let Some(notice) = release_code(screen)? {
+                state.notice = Some(notice);
+            }
+        }
+        _ => {}
+    }
+
+    Ok(())
+}
+
+pub fn scroll_dragged(state: &mut State, layout: &Layout) -> bool {
+    let pane = drag_pane(&state.drawn, layout);
+    let screen = screen_mut(
         state.tab,
         &mut state.opened,
         &mut state.pulls,
         &mut state.work,
     );
 
-    if mouse_drag(nav, &mut state.drag, event, &state.drawn) {
-        state.notice = copy_picked(&patch.lines, &patch.rows, *nav)?;
-    }
-
-    Ok(())
+    scroll_code(screen, &state.drawn, pane)
 }
 
 #[cfg(test)]

@@ -134,6 +134,7 @@ pub fn comment_on_lines(terminal: &mut DefaultTerminal, state: &mut State) -> io
 
     if land_saved(state, saved, &body)? {
         state.notice = Some(format!("commented on {label}"));
+        state.work.clear_dragged();
         state.work.nav.anchor = None;
     }
 

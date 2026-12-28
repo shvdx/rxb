@@ -2,6 +2,7 @@ use super::*;
 
 const NOTE_GUTTER_COLS: usize = "1234 1234 ".len();
 const SIDE_GUTTER_COLS: usize = "1234 ".len();
+const MARK_COLS: usize = 2;
 const TAB_MARK: &str = "⇥";
 const THREAD_HINT: &str = " enter reply · resolve ";
 
@@ -56,13 +57,11 @@ pub fn draw_screen(
     draw_files(frame, list, screen, branch_part, &state.find, spots);
 
     let visible = nav.top..layout.range.end;
-    let drawn = if nav.is_split {
-        draw_split(frame, view, patch, visible, &state.find)
-    } else {
-        draw(frame, view, patch, visible, &state.find)
-    };
+    let drawn = draw_rows(frame, view, screen, visible, &state.find);
 
-    if nav.focus == Focus::Diff {
+    if screen.text_drag.has_selection() {
+        mark_dragged(frame, screen, &drawn);
+    } else if nav.focus == Focus::Diff {
         mark_selection(frame, nav, &drawn);
         mark_cursor(frame, view, &patch.lines, &patch.rows, nav, &drawn);
         hint_threads(frame, view, patch, nav, &drawn);
@@ -71,6 +70,20 @@ pub fn draw_screen(
     mark_notes(frame, view, patch, nav.is_split, &drawn);
 
     drawn
+}
+
+pub fn draw_rows(
+    frame: &mut Frame,
+    view: Rect,
+    screen: &Screen,
+    visible: Range<usize>,
+    find: &str,
+) -> Vec<(usize, Rect)> {
+    if screen.nav.is_split {
+        draw_split(frame, view, &screen.patch, visible, find)
+    } else {
+        draw(frame, view, &screen.patch, visible, find)
+    }
 }
 
 pub fn picture_area(body: Rect, layout: &Layout) -> Rect {
@@ -334,6 +347,27 @@ fn gutter(old: Option<u32>, new: Option<u32>) -> String {
     format!("{} {} ", num(old), num(new))
 }
 
+fn side_gutter(number: u32) -> String {
+    format!("{number:>4} ")
+}
+
+pub fn lead_cols(line: &diff::Line, is_split: bool, is_old: bool) -> usize {
+    let (old, new) = match line {
+        diff::Line::Same { old, new, .. } => (Some(*old), Some(*new)),
+        diff::Line::Del { old, .. } => (Some(*old), None),
+        diff::Line::Add { new, .. } => (None, Some(*new)),
+        _ => (None, None),
+    };
+    let own = if is_old { old } else { new };
+
+    let gutter = match own.filter(|_| is_split) {
+        Some(number) => side_gutter(number),
+        None => gutter(old, new),
+    };
+
+    gutter.len() + MARK_COLS
+}
+
 fn wrapped<'a>(
     gutter: String,
     mark: char,
@@ -342,7 +376,7 @@ fn wrapped<'a>(
     cols: usize,
 ) -> Vec<Line<'a>> {
     let blank = " ".repeat(gutter.len());
-    let pieces = breaks(code.text, cols.saturating_sub(gutter.len() + 2));
+    let pieces = breaks(code.text, cols.saturating_sub(gutter.len() + MARK_COLS));
 
     pieces
         .into_iter()
@@ -593,7 +627,7 @@ pub fn side<'a>(
         find,
     };
 
-    wrapped(format!("{n:>4} "), mark, code, style, cols)
+    wrapped(side_gutter(n), mark, code, style, cols)
 }
 
 fn mark_cursor(
