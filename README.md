@@ -135,6 +135,8 @@ rxb open paper.pdf               # a PDF, scrolls smoothly
 rxb open flow.mmd                # a mermaid diagram
 rxb open data.json               # JSON, also jsonc and jsonl
 rxb open data.json --at .files   # goes to a path, or prints it into a pipe
+rxb open Makefile                # any other file, as text or as a hex dump
+rxb open app.db --as hex         # the bytes of any file
 curl -s https://... | rxb open   # what is piped in, --as md if the guess is wrong
 rxb open README.md --split       # in a new pane on the right
 rxb open README.md --split=left  # or right, above, below
