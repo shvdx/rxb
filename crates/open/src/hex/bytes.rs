@@ -22,7 +22,7 @@ impl Bytes {
         let count = file.metadata()?.len();
 
         if count == 0 {
-            return Ok(Bytes::of_pipe(up_to(file, FILE_SIZE_MAX)?));
+            return Ok(Bytes::in_memory(up_to(file, FILE_SIZE_MAX)?));
         }
 
         Ok(Bytes {
@@ -31,7 +31,7 @@ impl Bytes {
         })
     }
 
-    pub fn of_pipe(bytes: Vec<u8>) -> Bytes {
+    pub fn in_memory(bytes: Vec<u8>) -> Bytes {
         Bytes {
             count: bytes.len() as u64,
             source: Source::Memory(bytes),
@@ -76,9 +76,9 @@ mod tests {
         fs::write(&path, b"0123456789").expect("a written file");
 
         let file = Bytes::of_file(&path).expect("a file");
-        let pipe = Bytes::of_pipe(b"0123456789".to_vec());
+        let memory = Bytes::in_memory(b"0123456789".to_vec());
 
-        for bytes in [&file, &pipe] {
+        for bytes in [&file, &memory] {
             let read = |start, count| bytes.read_at(start, count).expect("bytes");
 
             assert_eq!(bytes.count, 10);

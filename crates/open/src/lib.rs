@@ -6,7 +6,7 @@ use std::{
 };
 
 use clap::ValueEnum;
-use ratatui::text::Span;
+use ratatui::{style::Stylize, text::Span};
 use split::{Split, kept_open};
 
 mod border;
@@ -48,6 +48,7 @@ use input::{
 };
 use json::{mistake::page_of, tree::Tree};
 use markdown::code::painted;
+use notices::Notices;
 use page::{Block, CODE_COLORED_MAX, Code, Content, Page, Shape};
 use pdf::Pages;
 
@@ -151,12 +152,16 @@ impl Document {
         })
     }
 
-    fn again(input: &Input) -> io::Result<Document> {
-        if input.file.is_none() {
-            return Err(io::Error::other("piped input can be read only once"));
-        }
+    fn again(input: &Input, notices: &mut Notices) -> Option<Document> {
+        let document = if input.file.is_some() {
+            Document::open(input.clone())
+        } else {
+            Err(io::Error::other("piped input can be read only once"))
+        };
 
-        Document::open(input.clone())
+        document
+            .inspect_err(|err| notices.say(format!("can't reload: {err}").red()))
+            .ok()
     }
 }
 
@@ -197,7 +202,7 @@ fn piped_contents(kind: Option<Kind>) -> io::Result<Contents> {
     };
 
     match kind {
-        Kind::Hex => Ok(Contents::Hex(Bytes::of_pipe(bytes))),
+        Kind::Hex => Ok(Contents::Hex(Bytes::in_memory(bytes))),
         Kind::Image => {
             check_terminal()?;
 

@@ -113,6 +113,13 @@ impl Opened {
         self.screen().resized(area.width, area.height);
     }
 
+    pub fn again(mut self, is_first: bool, area: Rect) -> Go {
+        self.arrive(is_first, area);
+        self.screen().notices().say("reloaded".green());
+
+        Go::Again(self)
+    }
+
     pub fn screen(&mut self) -> &mut dyn Screen {
         match self {
             Opened::Page(view) => view.as_mut(),

@@ -552,23 +552,16 @@ impl Screen for View {
     }
 
     fn reload(&mut self) -> Go {
-        let document = match Document::again(&self.input) {
-            Ok(document) => document,
-            Err(err) => {
-                self.notices.say(format!("can't reload: {err}").red());
-                return Go::Nowhere;
-            }
+        let Some(document) = Document::again(&self.input, &mut self.notices) else {
+            return Go::Nowhere;
         };
 
-        let mut opened = match document.contents {
+        let opened = match document.contents {
             Contents::Json(tree) => Opened::Json(Box::new(self.followed(tree))),
             _ => Opened::new(document),
         };
 
-        opened.arrive(self.is_first, self.area);
-        opened.screen().notices().say("reloaded".green());
-
-        Go::Again(opened)
+        opened.again(self.is_first, self.area)
     }
 
     fn wait(&self) -> Duration {

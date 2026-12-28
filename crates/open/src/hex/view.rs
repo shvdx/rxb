@@ -228,15 +228,11 @@ impl Screen for View {
     }
 
     fn reload(&mut self) -> Go {
-        let document = match Document::again(&self.input) {
-            Ok(document) => document,
-            Err(err) => {
-                self.notices.say(format!("can't reload: {err}").red());
-                return Go::Nowhere;
-            }
+        let Some(document) = Document::again(&self.input, &mut self.notices) else {
+            return Go::Nowhere;
         };
 
-        let mut opened = match document.contents {
+        let opened = match document.contents {
             Contents::Hex(bytes) => {
                 let mut view = View::new(document.input, bytes);
                 view.top = self.top;
@@ -246,10 +242,7 @@ impl Screen for View {
             _ => Opened::new(document),
         };
 
-        opened.arrive(self.is_first, self.area);
-        opened.screen().notices().say("reloaded".green());
-
-        Go::Again(opened)
+        opened.again(self.is_first, self.area)
     }
 
     fn wait(&self) -> Duration {
@@ -307,7 +300,7 @@ mod tests {
     }
 
     fn view_of(bytes: Vec<u8>, cols: u16, rows: u16) -> View {
-        let mut view = View::new(Input::of_file("a.db".as_ref()), Bytes::of_pipe(bytes));
+        let mut view = View::new(Input::of_file("a.db".as_ref()), Bytes::in_memory(bytes));
         view.resized(cols, rows);
 
         view
