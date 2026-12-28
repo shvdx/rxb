@@ -3,7 +3,7 @@ use std::mem;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use rusqlite::Connection;
 
-use super::{After, Choice, Mode, Tab, Target, View};
+use super::{After, Choice, Mode, Tab, Target, View, mouse::Marking};
 use crate::{
     NO_PROJECT, current_project,
     db::{self, Entry, Project, State},
@@ -14,7 +14,29 @@ use crate::{
 impl View {
     pub fn on_key(&mut self, conn: &Connection, key: KeyEvent) -> After {
         let key = as_typed(key);
+        let has_selection = self.marking.has_selection();
 
+        self.said = None;
+
+        if self.marking.is_held {
+            self.marking = Marking::default();
+        }
+
+        if has_selection && key.code == KeyCode::Esc && matches!(self.mode, Mode::List) {
+            self.marking = Marking::default();
+            return After::Nothing;
+        }
+
+        let after = self.run_key(conn, key);
+
+        if matches!(self.mode, Mode::List) {
+            self.marking = Marking::default();
+        }
+
+        after
+    }
+
+    fn run_key(&mut self, conn: &Connection, key: KeyEvent) -> After {
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             return self.ctrl_key(key.code);
         }

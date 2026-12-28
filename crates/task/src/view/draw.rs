@@ -7,7 +7,7 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthStr;
 
-use super::{Choice, Mode, Tab, View};
+use super::{Choice, Mode, Tab, View, mouse::Sheet};
 use crate::{
     db::{State, Task},
     detail, frame,
@@ -138,9 +138,11 @@ fn draw_inside(frame: &mut Frame, view: &mut View, area: Rect) {
 
     match &mut view.page {
         Some(page) => {
-            let lines = page.visible_lines(above.width.into(), above.height.into());
+            let rows = page.fit(above.width.into(), above.height.into());
 
-            frame.render_widget(Paragraph::new(lines), above);
+            view.sheet = Sheet::new(above, page.top, rows);
+            view.sheet.draw(frame);
+            view.marking.draw(frame, &view.sheet);
         }
         None => draw_list(frame, view, above),
     }
@@ -410,6 +412,13 @@ pub fn tab_line(view: &View) -> Line<'static> {
 }
 
 pub fn summary(view: &View) -> String {
+    let said = view.said.as_ref();
+    let said = said.map_or(String::new(), |said| format!(" · {said}"));
+
+    format!("{}{said}", place(view))
+}
+
+fn place(view: &View) -> String {
     if let Some(page) = &view.page {
         if let Some(sub) = page.picked_sub() {
             let state = state_name(sub.state);

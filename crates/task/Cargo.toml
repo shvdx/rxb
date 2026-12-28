@@ -10,5 +10,6 @@ editor = { path = "../editor" }
 ratatui.workspace = true
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 tempfile.workspace = true
+text = { path = "../text" }
 theme = { path = "../theme" }
 unicode-width = "0.2.3"

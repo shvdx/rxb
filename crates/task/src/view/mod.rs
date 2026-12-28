@@ -5,7 +5,7 @@ mod mouse;
 use std::{
     io::{self, IsTerminal},
     mem, panic,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use ratatui::{
@@ -41,6 +41,7 @@ use crate::{
 };
 
 use draw::{draw, named_state};
+use mouse::{Marking, Sheet, line_count};
 use theme::Events;
 
 const REFRESH: Duration = Duration::from_secs(1);
@@ -159,6 +160,10 @@ struct View {
     unread_open: usize,
     unread_closed: usize,
 
+    sheet: Sheet,
+    marking: Marking,
+
+    said: Option<String>,
     notice: Option<String>,
     action_error: Option<String>,
     read_error: Option<String>,
@@ -168,6 +173,7 @@ enum After {
     Nothing,
     EditPage,
     Comment,
+    Copy(String),
     Quit,
 }
 
@@ -222,20 +228,32 @@ fn event_loop(
     view: &mut View,
 ) -> io::Result<()> {
     let mut events = Events::start()?;
+    let mut quiet_since = Instant::now();
 
     while !theme::is_asked_to_end() {
         terminal.draw(|frame| draw(frame, view))?;
 
-        let Some(event) = events.next(REFRESH)? else {
-            events.ask_again()?;
-            view.refresh(conn);
+        let quiet_left = REFRESH.saturating_sub(quiet_since.elapsed());
+
+        let Some(event) = events.next(view.drag_wait().min(quiet_left))? else {
+            view.scroll_drag();
+
+            if quiet_since.elapsed() >= REFRESH {
+                events.ask_again()?;
+                view.reload(conn);
+                quiet_since = Instant::now();
+            }
+
             continue;
         };
+
+        quiet_since = Instant::now();
 
         match view.on_event(conn, event) {
             After::Nothing => {}
             After::EditPage => edit_page(terminal, &mut events, conn, view)?,
             After::Comment => write_comment(terminal, &mut events, conn, view)?,
+            After::Copy(text) => view.say_copied(text::copy(&text, &line_count(&text))),
             After::Quit => break,
         }
     }
@@ -328,6 +346,7 @@ impl View {
             Event::Key(key) if key.kind == KeyEventKind::Press => return self.on_key(conn, key),
             Event::Mouse(mouse) => return self.on_mouse(conn, mouse),
             Event::Paste(text) => self.paste(conn, &text),
+            Event::Resize(..) => self.marking = Marking::default(),
             _ => {}
         }
 
@@ -338,6 +357,12 @@ impl View {
         match &self.page {
             Some(page) => Some(page.picked_sub().unwrap_or(&page.task)),
             None => self.tasks.get(self.picked),
+        }
+    }
+
+    fn reload(&mut self, conn: &Connection) {
+        if !self.marking.is_held {
+            self.refresh(conn);
         }
     }
 
@@ -574,14 +599,14 @@ mod tests {
     };
     use crate::{db::Entry, tests::conn_with};
 
-    fn press(view: &mut View, conn: &Connection, keys: &str) {
+    pub fn press(view: &mut View, conn: &Connection, keys: &str) {
         for key in keys.chars() {
             let after = view.on_key(conn, KeyCode::Char(key).into());
             assert!(matches!(after, After::Nothing));
         }
     }
 
-    fn screen(view: &mut View, width: u16, height: u16) -> Vec<String> {
+    pub fn screen(view: &mut View, width: u16, height: u16) -> Vec<String> {
         let mut terminal = Terminal::new(TestBackend::new(width + 2, height + 2)).unwrap();
         terminal.draw(|frame| draw(frame, view)).unwrap();
 

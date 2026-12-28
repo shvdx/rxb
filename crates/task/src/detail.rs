@@ -5,6 +5,7 @@ use ratatui::{
 
 use crate::{
     db::Task,
+    row::Row,
     style::state_name,
     text::{ago, shorten, wrap},
 };
@@ -19,7 +20,7 @@ pub fn lines(task: &Task, width: usize) -> Vec<Line<'static>> {
     let mut lines = vec![
         Line::styled(format!(" {}", "─".repeat(room)), theme::rule()),
         Line::from(Span::from(format!(" {title}")).bold()),
-        about_line(task),
+        about_row(task).line,
     ];
 
     if task.notes.is_empty() {
@@ -35,8 +36,10 @@ pub fn lines(task: &Task, width: usize) -> Vec<Line<'static>> {
     lines
 }
 
-pub fn about_line(task: &Task) -> Line<'static> {
-    Line::styled(format!(" {}", about(task)), theme::muted())
+pub fn about_row(task: &Task) -> Row {
+    let line = Line::from(vec![Span::from(" "), Span::from(about(task))]);
+
+    Row::new(line.style(theme::muted()), 1..2)
 }
 
 pub fn about(task: &Task) -> String {

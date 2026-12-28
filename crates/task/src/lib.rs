@@ -6,6 +6,7 @@ mod folder;
 mod frame;
 mod input;
 mod page;
+mod row;
 mod style;
 mod text;
 mod tree;
