@@ -337,7 +337,7 @@ fn foot_lines(view: &View, width: usize) -> (Vec<Line<'static>>, Option<u16>) {
             choices,
             picked,
         } => {
-            lines.push(Line::from(*question).bold());
+            lines.push(Line::from(question.clone()).bold());
             lines.extend(choice_lines(choices, *picked));
         }
         Mode::Write { target, input } => {

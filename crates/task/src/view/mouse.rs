@@ -26,6 +26,9 @@ pub struct Marking {
     drag: Drag<Spot<usize>>,
     is_in_detail: bool,
     marked: Vec<Text>,
+
+    pub items: Vec<usize>,
+    pub ids: Vec<String>,
     pub is_held: bool,
 }
 
@@ -123,22 +126,42 @@ impl View {
         }
 
         self.marking.marked = marked.iter().map(|(_, text, _)| (*text).clone()).collect();
+        self.marking.ids = self.marked_tasks(&items);
         self.pick_marked(&items);
+        self.marking.items = items;
 
         After::Copy(copied)
     }
 
+    fn marked_tasks(&self, items: &[usize]) -> Vec<String> {
+        let task_at = |item: &usize| match &self.page {
+            Some(page) => page.sub_at(*item),
+            None => self.tasks.get(*item),
+        };
+        let ids = items.iter().map(|item| Some(task_at(item)?.id.clone()));
+
+        ids.collect::<Option<_>>().unwrap_or_default()
+    }
+
     fn pick_marked(&mut self, items: &[usize]) {
-        let item = if self.marking.is_upward() {
+        let last = if self.marking.is_upward() {
             items.first()
         } else {
             items.last()
         };
 
-        match (&mut self.page, item) {
-            (Some(page), Some(item)) if items.len() == 1 => page.picked = *item,
-            (None, Some(item)) => self.pick(*item),
-            _ => {}
+        let Some(&last) = last else {
+            return;
+        };
+
+        match &mut self.page {
+            None => self.pick(last),
+            Some(page) => {
+                let is_task = |item: &&usize| page.sub_at(**item).is_none();
+                let on_task = items.iter().rfind(is_task);
+
+                page.picked = on_task.copied().unwrap_or(last);
+            }
         }
     }
 
@@ -333,9 +356,15 @@ mod tests {
 
     use super::*;
     use crate::{
-        add_comment, add_sub, save_text,
+        add_comment, add_sub,
+        db::State,
+        save_text,
         tests::conn_with,
-        view::tests::{press, screen},
+        view::{
+            draw::summary,
+            keys::ONE_TASK,
+            tests::{press, screen},
+        },
     };
 
     fn mouse(view: &mut View, conn: &Connection, kind: MouseEventKind, at: (u16, u16)) -> After {
@@ -535,5 +564,123 @@ mod tests {
         let rows = screen(&mut view, 40, 10);
         assert!(rows[9].starts_with(" ▌ APP-20"), "{rows:#?}");
         assert!(view.marking.has_selection());
+    }
+
+    fn states(view: &View) -> Vec<(&str, State)> {
+        let states = view.tasks.iter().map(|task| (task.id.as_str(), task.state));
+
+        states.collect()
+    }
+
+    #[test]
+    fn keys_move_every_marked_task() {
+        let conn = conn_with(&["a", "b", "c", "d"]);
+        let mut view = View::new("me".to_owned());
+        view.load(&conn).unwrap();
+        screen(&mut view, 60, 14);
+
+        drag(&mut view, &conn, (4, 3), (12, 5));
+        press(&mut view, &conn, "J");
+        assert_eq!(view.action_error.as_deref(), Some(ONE_TASK));
+
+        press(&mut view, &conn, "t");
+        assert_eq!(
+            states(&view),
+            [
+                ("APP-1", State::Todo),
+                ("APP-2", State::Todo),
+                ("APP-3", State::Todo),
+                ("APP-4", State::Backlog)
+            ]
+        );
+        assert_eq!(summary(&view), "4 open · 0 closed · 3 tasks are todo");
+        assert!(!view.marking.has_selection());
+
+        screen(&mut view, 60, 14);
+        drag(&mut view, &conn, (12, 5), (4, 4));
+        press(&mut view, &conn, "c");
+        assert_eq!(screen(&mut view, 60, 16)[12], " close 2 tasks as?");
+        view.reload(&conn);
+        press(&mut view, &conn, "j");
+        view.on_key(&conn, KeyCode::Enter.into());
+        assert_eq!(summary(&view), "2 open · 2 closed · 2 tasks are canceled");
+
+        view.on_key(&conn, KeyCode::Tab.into());
+        screen(&mut view, 60, 14);
+        drag(&mut view, &conn, (4, 3), (12, 4));
+        press(&mut view, &conn, " ");
+        assert_eq!(
+            summary(&view),
+            "4 open · 0 closed · 2 tasks are in progress"
+        );
+    }
+
+    #[test]
+    fn a_failed_move_leaves_the_others_moved() {
+        let conn = conn_with(&["a", "b", "c"]);
+        let mut view = View::new("me".to_owned());
+        view.load(&conn).unwrap();
+        screen(&mut view, 60, 14);
+
+        drag(&mut view, &conn, (4, 3), (12, 5));
+        conn.execute_batch("UPDATE task SET deleted_at = 1 WHERE num = 2;")
+            .unwrap();
+        press(&mut view, &conn, "s");
+
+        assert_eq!(
+            states(&view),
+            [("APP-1", State::Progress), ("APP-3", State::Progress)]
+        );
+        assert_eq!(view.said.as_deref(), Some("2 tasks are in progress"));
+        assert!(view.action_error.as_ref().unwrap().contains("APP-2"));
+    }
+
+    #[test]
+    fn marked_sub_issues_move_without_their_parent() {
+        let conn = conn_with(&["Login"]);
+        for title in ["Form", "Token", "Logout"] {
+            add_sub(&conn, "APP-1", title, "", "me").unwrap();
+        }
+        let mut view = page_with(&conn, "note");
+        let rows = screen(&mut view, 60, 20);
+        let head = rows.iter().position(|row| row.starts_with(" Sub-issues"));
+        let head = head.unwrap() as u16 + 1;
+
+        let text = drag(&mut view, &conn, (2, head), (40, head + 2));
+        assert_eq!(
+            text,
+            "Sub-issues 0/3\nAPP-2 backlog Form\nAPP-3 backlog Token"
+        );
+        press(&mut view, &conn, "m");
+        assert_eq!(view.action_error.as_deref(), Some(ONE_TASK));
+
+        press(&mut view, &conn, " ");
+        let page = view.page.as_ref().unwrap();
+        let closed = page.subs.iter().filter(|sub| sub.state.is_closed());
+        assert_eq!(closed.count(), 2);
+        assert_eq!(page.task.state, State::Backlog);
+        assert!(summary(&view).ends_with(" · 2 tasks are done"));
+
+        screen(&mut view, 60, 20);
+        drag(&mut view, &conn, (2, 4), (40, head + 2));
+        press(&mut view, &conn, "s");
+        let page = view.page.as_ref().unwrap();
+        assert_eq!(page.task.state, State::Progress);
+        assert_eq!(page.subs[0].state, State::Backlog);
+    }
+
+    #[test]
+    fn several_marked_comments_are_not_deleted() {
+        let conn = conn_with(&["Login"]);
+        let mut view = page_with(&conn, "");
+        add_comment(&conn, "APP-1", "claude", "three").unwrap();
+        view.reload(&conn);
+        let rows = screen(&mut view, 40, 20);
+        let row = rows.iter().position(|row| row == " │ one").unwrap() as u16 + 1;
+
+        drag(&mut view, &conn, (4, row), (6, row + 4));
+        press(&mut view, &conn, "dd");
+        assert!(matches!(view.mode, Mode::List));
+        assert_eq!(view.page.as_ref().unwrap().activity.len(), 3);
     }
 }

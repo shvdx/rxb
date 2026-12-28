@@ -69,7 +69,7 @@ enum Mode {
     #[default]
     List,
     Choose {
-        question: &'static str,
+        question: String,
         choices: Vec<Choice>,
         picked: usize,
     },
@@ -124,7 +124,7 @@ enum Choice {
     ShowAll,
     Show(Project),
     AddTo(Project),
-    CloseAs(State),
+    CloseAs(State, Vec<String>),
 }
 
 impl Choice {
@@ -132,7 +132,7 @@ impl Choice {
         match self {
             Choice::ShowAll => ("all", "every project"),
             Choice::Show(project) | Choice::AddTo(project) => (&project.key, &project.name),
-            Choice::CloseAs(state) => (state_name(*state), ""),
+            Choice::CloseAs(state, _) => (state_name(*state), ""),
         }
     }
 }
@@ -549,12 +549,60 @@ impl View {
     }
 
     fn toggle_done(&mut self, conn: &Connection) {
-        let state = self.current().map(|task| task.state);
+        let Some(task) = self.current() else {
+            return;
+        };
 
-        match state {
-            Some(state) if state.is_closed() => self.move_picked(conn, State::Progress),
-            Some(_) => self.move_picked(conn, State::Done),
-            None => {}
+        let is_closed = match self.marking.ids.as_slice() {
+            [] | [_] => task.state.is_closed(),
+            ids => ids.iter().all(|id| self.is_closed(id)),
+        };
+
+        let state = if is_closed {
+            State::Progress
+        } else {
+            State::Done
+        };
+
+        self.move_marked(conn, state);
+    }
+
+    fn is_closed(&self, id: &str) -> bool {
+        let subs = self.page.iter().flat_map(|page| &page.subs);
+        let task = self.tasks.iter().chain(subs).find(|task| task.id == id);
+
+        task.is_some_and(|task| task.state.is_closed())
+    }
+
+    fn move_marked(&mut self, conn: &Connection, state: State) {
+        let ids = mem::take(&mut self.marking.ids);
+
+        self.move_all(conn, &ids, state);
+    }
+
+    fn move_all(&mut self, conn: &Connection, ids: &[String], state: State) {
+        if ids.len() < 2 {
+            return self.move_picked(conn, state);
+        }
+
+        let moved = ids
+            .iter()
+            .map(|id| move_task(conn, id, state, &self.author));
+        let (moved, failed): (Vec<_>, Vec<_>) = moved.partition(Result::is_ok);
+        let errors = failed.into_iter().filter_map(Result::err);
+        let errors: Vec<String> = errors.map(|err| err.to_string()).collect();
+
+        let name = state_name(state);
+        self.said = match moved.len() {
+            0 => None,
+            1 => Some(format!("1 task is {name}")),
+            count => Some(format!("{count} tasks are {name}")),
+        };
+
+        self.refresh(conn);
+
+        if !errors.is_empty() {
+            self.fail(errors.join("; "));
         }
     }
 

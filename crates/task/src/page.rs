@@ -87,7 +87,11 @@ impl Page {
     }
 
     pub fn picked_sub(&self) -> Option<&Task> {
-        self.subs.get(self.picked.checked_sub(1)?)
+        self.sub_at(self.picked)
+    }
+
+    pub fn sub_at(&self, item: usize) -> Option<&Task> {
+        self.subs.get(item.checked_sub(1)?)
     }
 
     pub fn picked_activity(&self) -> Option<&Activity> {
