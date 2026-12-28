@@ -61,6 +61,21 @@ impl Row {
         }
     }
 
+    pub fn indented(text: String) -> Row {
+        let line = Line::from(vec![Span::from(" "), Span::from(text)]);
+
+        Row::new(line, 1..2)
+    }
+
+    pub fn ended_at(mut self, kept: usize, mark: &'static str) -> Row {
+        if let Some(text) = &mut self.text {
+            text.shown.truncate(kept);
+            self.line = Row::indented(format!("{}{mark}", text.shown)).line;
+        }
+
+        self
+    }
+
     pub fn wrapped(source: &str, width: usize, row: impl Fn(String) -> Row) -> Vec<Row> {
         let written: Rc<str> = source.into();
         let mut start = 0;

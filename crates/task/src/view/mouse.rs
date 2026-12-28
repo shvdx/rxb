@@ -24,6 +24,7 @@ pub struct Sheet {
 #[derive(Default)]
 pub struct Marking {
     drag: Drag<Spot<usize>>,
+    is_in_detail: bool,
     marked: Vec<Text>,
     pub is_held: bool,
 }
@@ -70,12 +71,23 @@ impl View {
 
         self.said = None;
         self.marking = Marking::default();
+        self.marking.is_in_detail = self.detail.area.contains(pointer);
 
-        if self.sheet.area.contains(pointer) {
+        let sheet = self.marked_sheet();
+
+        if sheet.area.contains(pointer) {
+            let spot = sheet.spot_at(pointer);
+
             self.marking.is_held = true;
-            self.marking
-                .drag
-                .press(pointer, self.sheet.spot_at(pointer));
+            self.marking.drag.press(pointer, spot);
+        }
+    }
+
+    fn marked_sheet(&self) -> &Sheet {
+        if self.marking.is_in_detail {
+            &self.detail
+        } else {
+            &self.sheet
         }
     }
 
@@ -86,7 +98,7 @@ impl View {
     }
 
     fn select_to(&mut self, pointer: Position) {
-        if let Some(spot) = self.sheet.spot_at(pointer) {
+        if let Some(spot) = self.marked_sheet().spot_at(pointer) {
             self.marking.drag.select_to(spot);
         }
     }
@@ -98,24 +110,36 @@ impl View {
             return After::Nothing;
         }
 
-        let marked = self.marking.rows(&self.sheet);
-        let text = copied_text(marked.iter().map(|(_, text, shown)| (*text, shown.clone())));
-
-        if text.trim().is_empty() {
-            self.marking = Marking::default();
-            return After::Nothing;
-        }
+        let marked = self.marking.rows(self.marked_sheet());
+        let texts = marked.iter().map(|(_, text, shown)| (*text, shown.clone()));
+        let copied = copied_text(texts);
 
         let mut items: Vec<usize> = marked.iter().filter_map(|(row, ..)| row.item).collect();
         items.dedup();
 
-        self.marking.marked = marked.iter().map(|(_, text, _)| (*text).clone()).collect();
-
-        if let ([item], Some(page)) = (items.as_slice(), &mut self.page) {
-            page.picked = *item;
+        if copied.trim().is_empty() {
+            self.marking = Marking::default();
+            return After::Nothing;
         }
 
-        After::Copy(text)
+        self.marking.marked = marked.iter().map(|(_, text, _)| (*text).clone()).collect();
+        self.pick_marked(&items);
+
+        After::Copy(copied)
+    }
+
+    fn pick_marked(&mut self, items: &[usize]) {
+        let item = if self.marking.is_upward() {
+            items.first()
+        } else {
+            items.last()
+        };
+
+        match (&mut self.page, item) {
+            (Some(page), Some(item)) if items.len() == 1 => page.picked = *item,
+            (None, Some(item)) => self.pick(*item),
+            _ => {}
+        }
     }
 
     pub fn say_copied(&mut self, copied: io::Result<String>) {
@@ -126,17 +150,23 @@ impl View {
     }
 
     pub fn drag_wait(&self) -> Duration {
-        self.marking.drag.wait(self.sheet.pane())
+        self.marking.drag.wait(self.marked_sheet().pane())
     }
 
     pub fn scroll_drag(&mut self) {
-        if let Some(step) = self.marking.drag.scroll(self.sheet.pane()) {
+        let pane = self.marked_sheet().pane();
+
+        if let Some(step) = self.marking.drag.scroll(pane) {
             self.scroll(step.is_down);
             self.select_to(step.pointer);
         }
     }
 
     fn scroll(&mut self, is_down: bool) {
+        if self.marking.is_in_detail {
+            return;
+        }
+
         let pane = self.sheet.pane();
 
         if is_down && pane.can_go_down {
@@ -145,9 +175,23 @@ impl View {
             self.sheet.top -= 1;
         }
 
-        if let Some(page) = &mut self.page {
-            page.top = self.sheet.top;
+        match &mut self.page {
+            Some(page) => page.top = self.sheet.top,
+            None => self.top = self.sheet.top,
         }
+    }
+
+    pub fn draw_sheets(&mut self, frame: &mut Frame) {
+        self.sheet.draw(frame);
+        self.detail.draw(frame);
+
+        let sheet = if self.marking.is_in_detail {
+            &self.detail
+        } else {
+            &self.sheet
+        };
+
+        self.marking.draw(frame, sheet);
     }
 }
 
@@ -156,7 +200,7 @@ impl Sheet {
         Sheet { area, top, rows }
     }
 
-    pub fn draw(&self, frame: &mut Frame) {
+    fn draw(&self, frame: &mut Frame) {
         let visible = self.rows.iter().skip(self.top).take(self.height());
         let lines: Vec<Line> = visible.map(|row| row.line.clone()).collect();
 
@@ -201,7 +245,13 @@ impl Marking {
         self.drag.selection.is_some()
     }
 
-    pub fn draw(&mut self, frame: &mut Frame, sheet: &Sheet) {
+    fn is_upward(&self) -> bool {
+        let selection = self.drag.selection.as_ref();
+
+        selection.is_some_and(|selection| selection.head < selection.anchor)
+    }
+
+    fn draw(&mut self, frame: &mut Frame, sheet: &Sheet) {
         if !self.is_held && self.is_changed(sheet) {
             *self = Marking::default();
         }
@@ -283,7 +333,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        add_comment, save_text,
+        add_comment, add_sub, save_text,
         tests::conn_with,
         view::tests::{press, screen},
     };
@@ -423,5 +473,67 @@ mod tests {
         let after = mouse(&mut view, &conn, up, (2, 6));
         assert!(matches!(after, After::Copy(text) if text == "1\n2\n3\n4\n5"));
         assert_eq!(view.drag_wait(), Duration::MAX);
+    }
+
+    #[test]
+    fn list_rows_are_copied_as_id_and_title() {
+        let conn = conn_with(&["Login", "A title that is too long", "Upload"]);
+        add_sub(&conn, "APP-1", "Form", "", "me").unwrap();
+        let mut view = View::new("me".to_owned());
+        view.load(&conn).unwrap();
+        let rows = screen(&mut view, 34, 10);
+        assert!(rows[4].contains("A title th…"), "{rows:#?}");
+
+        let text = drag(&mut view, &conn, (1, 3), (30, 6));
+        let expected = "APP-1 Login\nAPP-4 Form\nAPP-2 A title that is too long\nAPP-3 Upload";
+        assert_eq!(text, expected);
+        assert_eq!(view.picked, 3);
+
+        assert_eq!(drag(&mut view, &conn, (16, 4), (6, 4)), "APP-4 For");
+        assert_eq!(view.picked, 1);
+        assert_eq!(drag(&mut view, &conn, (1, 1), (30, 2)), "");
+    }
+
+    #[test]
+    fn the_pane_below_the_list_is_its_own() {
+        let conn = conn_with(&["Login", "Upload"]);
+        save_text(&conn, "APP-1", "Login\n\n1\n2\n3\nfour\n5").unwrap();
+        let mut view = View::new("me".to_owned());
+        view.load(&conn).unwrap();
+        let rows = screen(&mut view, 60, 16);
+        assert_eq!(rows[15], " four …");
+
+        assert_eq!(drag(&mut view, &conn, (2, 15), (20, 17)), "3\nfour");
+        assert_eq!(drag(&mut view, &conn, (3, 11), (1, 2)), "Lo");
+        assert_eq!(view.picked, 0);
+    }
+
+    #[test]
+    fn a_drag_scrolls_the_list_and_ends_in_view() {
+        let titles: Vec<String> = (1..=30).map(|n| format!("task {n}")).collect();
+        let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+        let conn = conn_with(&titles);
+        let mut view = View::new("me".to_owned());
+        view.load(&conn).unwrap();
+        screen(&mut view, 40, 10);
+
+        hold(&mut view, &conn, (4, 4), (30, 11));
+
+        for _ in 0..12 {
+            view.marking.drag.scrolled_at -= DRAG_SCROLL;
+            view.scroll_drag();
+            screen(&mut view, 40, 10);
+        }
+
+        let up = MouseEventKind::Up(MouseButton::Left);
+        let After::Copy(text) = mouse(&mut view, &conn, up, (30, 11)) else {
+            panic!("nothing was copied");
+        };
+        assert!(text.starts_with("APP-2 task 2\n"));
+        assert!(text.ends_with("APP-20 task 20"), "{text}");
+
+        let rows = screen(&mut view, 40, 10);
+        assert!(rows[9].starts_with(" ▌ APP-20"), "{rows:#?}");
+        assert!(view.marking.has_selection());
     }
 }

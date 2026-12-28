@@ -161,6 +161,7 @@ struct View {
     unread_closed: usize,
 
     sheet: Sheet,
+    detail: Sheet,
     marking: Marking,
 
     said: Option<String>,

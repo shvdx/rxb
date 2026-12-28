@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::{mem, ops::Range};
 
 use ratatui::{
     style::{Color, Style, Stylize},
@@ -262,9 +262,12 @@ fn author_color(others: &[String], author: &str) -> Color {
 }
 
 fn task_rows(task: &Task, room: usize) -> Vec<Row> {
-    let mut rows = Row::wrapped(&task.title, room, |text| {
-        Row::new(indented(text).bold(), 1..2)
-    });
+    let mut rows = Row::wrapped(&task.title, room, Row::indented);
+
+    for row in &mut rows {
+        row.line = mem::take(&mut row.line).bold();
+    }
+
     rows.extend([about_row(task), Row::gap()]);
 
     if task.notes.is_empty() {
@@ -272,16 +275,10 @@ fn task_rows(task: &Task, room: usize) -> Vec<Row> {
         rows.push(Row::bare(Line::styled(hint, theme::muted())));
     } else {
         let lines = task.notes.lines();
-        rows.extend(
-            lines.flat_map(|line| Row::wrapped(line, room, |text| Row::new(indented(text), 1..2))),
-        );
+        rows.extend(lines.flat_map(|line| Row::wrapped(line, room, Row::indented)));
     }
 
     rows
-}
-
-fn indented(text: String) -> Line<'static> {
-    Line::from(vec![Span::from(" "), Span::from(text)])
 }
 
 fn activity_heading(count: usize, room: usize) -> Row {
@@ -385,8 +382,6 @@ fn activity_rows(
 
 #[cfg(test)]
 mod tests {
-    use std::mem;
-
     use super::*;
     use crate::db::{Project, State};
 

@@ -14,6 +14,7 @@ use crate::{
     input::Input,
     open_subs_note,
     page::Page,
+    row::{Cell, Row},
     style::{UNREAD_COLOR, color_of, state_name},
     text::{ago, pad, shorten, wrap},
     tree::{Branch, Columns, branches, group_name, root_count, title_note},
@@ -24,6 +25,7 @@ const TABS: [(Tab, &str); 2] = [(Tab::Open, "Open"), (Tab::Closed, "Closed")];
 const LIST_ROWS_MIN: u16 = 8;
 const CHOICE_ROWS_MAX: usize = 8;
 const TITLE_WIDTH_MIN: usize = 24;
+const MARK_COLS: usize = 3;
 
 const LIST_HINTS: &[&str] = &[
     "j/k",
@@ -141,11 +143,12 @@ fn draw_inside(frame: &mut Frame, view: &mut View, area: Rect) {
             let rows = page.fit(above.width.into(), above.height.into());
 
             view.sheet = Sheet::new(above, page.top, rows);
-            view.sheet.draw(frame);
-            view.marking.draw(frame, &view.sheet);
+            view.detail = Sheet::default();
         }
         None => draw_list(frame, view, above),
     }
+
+    view.draw_sheets(frame);
 
     frame.render_widget(Paragraph::new(foot_lines), foot);
 
@@ -157,13 +160,13 @@ fn draw_inside(frame: &mut Frame, view: &mut View, area: Rect) {
 }
 
 fn draw_list(frame: &mut Frame, view: &mut View, area: Rect) {
-    let detail_lines = match view.tasks.get(view.picked) {
-        Some(task) => detail::lines(task, area.width.into()),
+    let detail_rows = match view.tasks.get(view.picked) {
+        Some(task) => detail::rows(task, area.width.into()),
         None => Vec::new(),
     };
 
     let rows_needed = 1 + LIST_ROWS_MIN + detail::HEIGHT;
-    let has_detail = !detail_lines.is_empty() && area.height >= rows_needed;
+    let has_detail = !detail_rows.is_empty() && area.height >= rows_needed;
     let detail_height = if has_detail { detail::HEIGHT } else { 0 };
 
     let [labels, body, detail] = Layout::vertical([
@@ -174,19 +177,22 @@ fn draw_list(frame: &mut Frame, view: &mut View, area: Rect) {
     .areas(area);
 
     let columns = fitted_columns(&view.tasks, body.width.into());
-    let (lines, picked_line) = body_lines(view, &columns);
+    let (rows, picked_row) = body_rows(view, &columns);
 
     view.list_rows = body.height.into();
-    view.top = scroll_top(view.top, picked_line, lines.len(), view.list_rows);
+    view.top = if view.marking.is_held {
+        view.top.min(rows.len().saturating_sub(view.list_rows))
+    } else {
+        scroll_top(view.top, picked_row, rows.len(), view.list_rows)
+    };
 
-    let visible = lines.into_iter().skip(view.top).take(view.list_rows);
+    view.sheet = Sheet::new(body, view.top, rows);
+    view.detail = Sheet::new(detail, 0, detail_rows);
 
     frame.render_widget(date_labels(&columns), labels);
-    frame.render_widget(Paragraph::new(visible.collect::<Vec<_>>()), body);
-    frame.render_widget(Paragraph::new(detail_lines), detail);
 }
 
-fn body_lines(view: &View, columns: &Columns) -> (Vec<Line<'static>>, usize) {
+fn body_rows(view: &View, columns: &Columns) -> (Vec<Row>, usize) {
     if view.tasks.is_empty() {
         let hint = match (view.find.is_empty(), view.tab) {
             (false, _) => " nothing matches",
@@ -194,39 +200,42 @@ fn body_lines(view: &View, columns: &Columns) -> (Vec<Line<'static>>, usize) {
             (true, Tab::Closed) => " nothing closed yet",
         };
 
-        return (vec![Line::from(hint)], 0);
+        return (vec![Row::bare(hint)], 0);
     }
 
     let branches = branches(&view.tasks);
 
-    let mut lines = Vec::new();
+    let mut rows = Vec::new();
     let mut picked_at = 0;
     let mut heading = None;
 
     for (index, (task, branch)) in view.tasks.iter().zip(&branches).enumerate() {
         if *branch == Branch::Root && heading != Some(task.state) {
             if heading.is_some() {
-                lines.push(Line::default());
+                rows.push(Row::bare(""));
             }
 
             let count = root_count(&view.tasks, &branches, task.state);
-            lines.push(heading_line(task.state, count));
+            rows.push(Row::bare(heading_line(task.state, count)));
             heading = Some(task.state);
         }
 
         let is_picked = index == view.picked;
 
         if is_picked {
-            picked_at = lines.len();
+            picked_at = rows.len();
         }
 
-        lines.push(task_line(task, *branch, columns, is_picked));
+        rows.push(Row {
+            item: Some(index),
+            ..task_row(task, *branch, columns, is_picked)
+        });
     }
 
-    (lines, picked_at)
+    (rows, picked_at)
 }
 
-fn task_line(task: &Task, branch: Branch, columns: &Columns, is_picked: bool) -> Line<'static> {
+fn task_row(task: &Task, branch: Branch, columns: &Columns, is_picked: bool) -> Row {
     let color = color_of(task.state);
 
     let note_width = title_note(task, branch).width();
@@ -241,7 +250,14 @@ fn task_line(task: &Task, branch: Branch, columns: &Columns, is_picked: bool) ->
         Branch::Middle | Branch::Last => last.fg(color),
     };
 
-    let mut line = picked_line(text.into(), color, is_picked);
+    let id = &text[branch.mark().len()..text.len() - title.len()];
+    let cells = [(id, task.id.as_str()), (&title, &task.title)];
+    let cells = cells.map(|(shown, source)| Cell { shown, source });
+
+    let lead = MARK_COLS + branch.mark().width();
+    let copied = Row::cells(Line::default(), lead, &cells);
+
+    let mut line = picked_line(text.clone().into(), color, is_picked);
 
     if task.is_unread {
         let mark = if is_picked { " ▌" } else { "  " };
@@ -254,7 +270,7 @@ fn task_line(task: &Task, branch: Branch, columns: &Columns, is_picked: bool) ->
     line.push_span(last);
     line.push_span(Span::styled(dates, theme::muted()));
 
-    line
+    Row { line, ..copied }
 }
 
 fn heading_line(state: State, count: usize) -> Line<'static> {
