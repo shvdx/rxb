@@ -87,6 +87,13 @@ pub const HEX_KEYS: &Keys = &[
         ],
     ),
     (
+        "mouse",
+        &[
+            ("drag", "select bytes and copy them, as numbers or letters"),
+            ("shift drag", "select like the terminal does"),
+        ],
+    ),
+    (
         "other",
         &[("r", "reload the file"), ("?", "this help"), ("q", "quit")],
     ),

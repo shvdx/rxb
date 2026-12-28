@@ -6,18 +6,26 @@ use std::{
 
 use ratatui::{
     Frame,
-    crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEventKind},
-    layout::Rect,
-    style::Stylize,
+    crossterm::event::{
+        Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
+        MouseEventKind,
+    },
+    layout::{Position, Rect},
+    style::{Style, Stylize},
     text::Line,
 };
+use text::{Drag, Pane, Released};
 
-use super::{bytes::Bytes, line::Grid};
+use super::{
+    bytes::Bytes,
+    line::{Grid, Side},
+};
 use crate::{
     Contents, Document,
     border::{Labels, border},
     help::{HEX_KEYS, draw_help, help_key},
     input::Input,
+    link::cols_of,
     notices::Notices,
     screen::{Go, Opened, Screen},
     sheet::REFRESH,
@@ -27,6 +35,7 @@ use crate::{
 const HINTS: &[&str] = &["j/k", "^d/^u", "gg/G", "? help", "q quit"];
 const HELP_HINTS: &[&str] = &["j/k", "esc close"];
 
+const COPIED_MAX: usize = 1024 * 1024;
 const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
 
 pub struct View {
@@ -43,6 +52,9 @@ pub struct View {
 
     pub is_first: bool,
     pending_g: bool,
+
+    drag: Drag<u64>,
+    side: Side,
 
     help: Option<usize>,
     notices: Notices,
@@ -64,6 +76,9 @@ impl View {
 
             is_first: true,
             pending_g: false,
+
+            drag: Drag::default(),
+            side: Side::default(),
 
             help: None,
             notices: Notices::default(),
@@ -114,6 +129,29 @@ impl View {
 
         for ((row, start), area) in rows.zip(starts).zip(self.column.rows()) {
             frame.render_widget(self.grid.line(start, row), area);
+            self.mark_selected(frame, start, row.len(), area);
+        }
+    }
+
+    fn mark_selected(&self, frame: &mut Frame, start: u64, count: usize, area: Rect) {
+        let Some(selection) = &self.drag.selection else {
+            return;
+        };
+
+        let (first, last) = selection.ends();
+        let nth = |byte: u64| usize::try_from(byte.saturating_sub(start)).unwrap_or(count);
+        let bytes = nth(first).min(count)..nth(last + 1).min(count);
+
+        if bytes.is_empty() {
+            return;
+        }
+
+        let marked = Style::new().bg(theme::tints().select);
+
+        for side in [Side::Numbers, Side::Letters] {
+            let cols = self.grid.cols_of(side, &bytes);
+
+            frame.buffer_mut().set_style(cols_of(area, &cols), marked);
         }
     }
 
@@ -148,10 +186,117 @@ impl View {
             KeyCode::Char('g') if !after_g => self.pending_g = true,
             KeyCode::Char('g') | KeyCode::Home => self.go_to(0),
             KeyCode::Char('G') | KeyCode::End => self.go_to(u64::MAX),
+            KeyCode::Esc => self.drag.selection = None,
             _ => {}
         }
 
         Go::Nowhere
+    }
+
+    fn on_mouse(&mut self, mouse: MouseEvent) {
+        let pointer = Position::new(mouse.column, mouse.row);
+
+        match mouse.kind {
+            MouseEventKind::ScrollDown => self.scroll(true, 1),
+            MouseEventKind::ScrollUp => self.scroll(false, 1),
+            MouseEventKind::Down(MouseButton::Left) => self.press(pointer),
+            MouseEventKind::Drag(MouseButton::Left) => self.drag_to(pointer),
+            MouseEventKind::Up(MouseButton::Left) => {
+                self.drag_to(pointer);
+
+                if self.drag.release() == Released::Selected {
+                    self.copy_selected();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn press(&mut self, pointer: Position) {
+        let col = pointer.x.saturating_sub(self.column.x);
+
+        self.side = self.grid.side_at(col.into());
+        self.drag.press(pointer, self.byte_at(pointer));
+    }
+
+    fn drag_to(&mut self, pointer: Position) {
+        if self.drag.move_to(pointer) {
+            self.select_to(pointer);
+        }
+    }
+
+    fn select_to(&mut self, pointer: Position) {
+        if let Some(byte) = self.byte_at(pointer) {
+            self.drag.select_to(byte);
+        }
+    }
+
+    fn byte_at(&self, pointer: Position) -> Option<u64> {
+        let last = self.bytes.count.checked_sub(1)?;
+
+        if pointer.y < self.column.top() {
+            return Some(self.top.min(last));
+        }
+
+        let row = u64::from(pointer.y - self.column.top());
+
+        if row >= self.height() {
+            return Some((self.top + self.height() * self.per_row() - 1).min(last));
+        }
+
+        let col = pointer.x.saturating_sub(self.column.x);
+        let nth = self.grid.byte_at(self.side, col.into());
+
+        Some((self.top + row * self.per_row() + nth as u64).min(last))
+    }
+
+    fn copy_selected(&mut self) {
+        match self.selected() {
+            Ok(bytes) if bytes.is_empty() => {}
+            Ok(bytes) => {
+                let what = size_text(bytes.len() as u64);
+
+                self.notices
+                    .say_copied(text::copy(&self.side.text_of(&bytes), &what));
+            }
+            Err(err) => self.notices.say(format!("can't copy, {err}").red()),
+        }
+    }
+
+    fn selected(&self) -> io::Result<Vec<u8>> {
+        let Some(selection) = &self.drag.selection else {
+            return Ok(Vec::new());
+        };
+
+        let (first, last) = selection.ends();
+        let count = usize::try_from(last - first + 1).unwrap_or(usize::MAX);
+
+        if count > COPIED_MAX {
+            let most = size_text(COPIED_MAX as u64);
+
+            return Err(io::Error::other(format!("{most} is the most at once")));
+        }
+
+        self.bytes.read_at(first, count)
+    }
+
+    fn pane(&self) -> Pane {
+        Pane {
+            area: self.column,
+            can_go_up: self.top > 0,
+            can_go_down: self.top < self.last_top(),
+        }
+    }
+
+    fn scroll_drag(&mut self) -> bool {
+        let Some(step) = self.drag.scroll(self.pane()) else {
+            return false;
+        };
+
+        self.scroll(step.is_down, 1);
+        self.select_to(step.pointer);
+
+        true
     }
 
     fn scroll(&mut self, is_down: bool, row_count: u64) {
@@ -166,10 +311,14 @@ impl View {
 
     fn go_to(&mut self, byte: u64) {
         let per_row = self.per_row();
-        let rows = self.bytes.count.div_ceil(per_row);
-        let last_top = rows.saturating_sub(self.height()) * per_row;
 
-        self.top = byte.min(last_top) / per_row * per_row;
+        self.top = byte.min(self.last_top()) / per_row * per_row;
+    }
+
+    fn last_top(&self) -> u64 {
+        let rows = self.bytes.count.div_ceil(self.per_row());
+
+        rows.saturating_sub(self.height()) * self.per_row()
     }
 
     fn height(&self) -> u64 {
@@ -189,6 +338,7 @@ impl Screen for View {
     fn resized(&mut self, cols: u16, rows: u16) {
         self.area = Rect::new(0, 0, cols, rows);
         self.column = self.area.inner(PANE_MARGIN);
+        self.drag = Drag::default();
 
         self.grid = Grid::new(self.bytes.count, self.column.width.into());
         self.go_to(self.top);
@@ -216,11 +366,7 @@ impl Screen for View {
         match event {
             Event::Resize(cols, rows) => self.resized(cols, rows),
             Event::Key(key) if key.kind != KeyEventKind::Release => return self.on_key(key),
-            Event::Mouse(mouse) if self.help.is_none() => match mouse.kind {
-                MouseEventKind::ScrollDown => self.scroll(true, 1),
-                MouseEventKind::ScrollUp => self.scroll(false, 1),
-                _ => {}
-            },
+            Event::Mouse(mouse) if self.help.is_none() => self.on_mouse(mouse),
             _ => {}
         }
 
@@ -246,11 +392,15 @@ impl Screen for View {
     }
 
     fn wait(&self) -> Duration {
-        REFRESH.min(self.notices.time_left())
+        REFRESH
+            .min(self.notices.time_left())
+            .min(self.drag.wait(self.pane()))
     }
 
     fn take_news(&mut self) -> bool {
-        self.notices.drop_old()
+        let has_news = self.notices.drop_old();
+
+        self.scroll_drag() || has_news
     }
 
     fn notices(&mut self) -> &mut Notices {
@@ -286,6 +436,7 @@ mod tests {
     use std::fs;
 
     use ratatui::{Terminal, backend::TestBackend};
+    use text::DRAG_SCROLL;
 
     use super::*;
 
@@ -352,6 +503,74 @@ mod tests {
 
         view.resized(80, 200);
         assert_eq!(view.top, 0);
+    }
+
+    fn drag(view: &mut View, from: (u16, u16), to: (u16, u16)) -> String {
+        view.press(from.into());
+        view.drag_to(to.into());
+
+        view.side.text_of(&view.selected().expect("bytes"))
+    }
+
+    #[test]
+    fn dragging_selects_numbers_or_letters() {
+        let bytes: Vec<u8> = (0x40..=0x7f).collect();
+        let mut view = view_of(bytes, 80, 6);
+
+        assert_eq!(drag(&mut view, (12, 1), (18, 1)), "40 41 42");
+        assert_eq!(drag(&mut view, (18, 1), (13, 1)), "40 41 42");
+        assert_eq!(drag(&mut view, (62, 1), (65, 1)), "@ABC");
+        assert_eq!(drag(&mut view, (77, 1), (63, 2)), "OPQ");
+        assert_eq!(drag(&mut view, (58, 1), (0, 2)), "4f 50");
+        assert_eq!(drag(&mut view, (77, 4), (79, 5)), "·");
+        assert_eq!(drag(&mut view, (12, 1), (12, 1)), "");
+
+        drag(&mut view, (65, 1), (62, 2));
+        view.update(&mut Vec::new()).expect("updated");
+
+        let mut terminal = Terminal::new(TestBackend::new(80, 6)).expect("a test terminal");
+        let drawn = terminal.draw(|frame| view.draw(frame)).expect("a frame");
+        let select = theme::tints().select;
+        let marked = |row: u16| -> String {
+            let cells = (0..80).map(|col| &drawn.buffer[(col, row)]);
+            let cells = cells.filter(|cell| cell.bg == select);
+
+            cells.map(|cell| cell.symbol()).collect()
+        };
+
+        let first = "43 44 45 46 47  48 49 4a 4b 4c 4d 4e 4fCDEFGHIJKLMNO";
+        assert_eq!(marked(1), first);
+        assert_eq!(marked(2), "50P");
+        assert_eq!(marked(3), "");
+
+        view.on_key(KeyCode::Esc.into());
+        assert_eq!(view.selected().expect("bytes"), b"");
+    }
+
+    #[test]
+    fn dragging_scrolls_at_the_edges_and_has_a_limit() {
+        let mut view = view_of(vec![1; 3_000_000], 80, 6);
+        drag(&mut view, (12, 1), (12, 5));
+
+        assert!(view.wait() <= DRAG_SCROLL);
+        for _ in 0..3 {
+            view.drag.scrolled_at -= DRAG_SCROLL;
+            assert!(view.take_news());
+        }
+
+        assert_eq!(view.top, 48);
+        assert_eq!(view.selected().expect("bytes").len(), 7 * 16);
+
+        press(&mut view, "G");
+        view.drag_to(Position::new(20, 3));
+        let error = view.selected().expect_err("too much");
+        assert_eq!(error.to_string(), "1.0 MB is the most at once");
+
+        view.resized(80, 7);
+        assert_eq!(view.drag.selection, None);
+
+        let mut empty = view_of(Vec::new(), 80, 6);
+        assert_eq!(drag(&mut empty, (12, 1), (30, 3)), "");
     }
 
     #[test]
