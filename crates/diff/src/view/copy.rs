@@ -35,10 +35,8 @@ impl TextDrag {
 
     pub fn pick_rows(&self, nav: &mut Nav) {
         if let Some(selection) = &self.drag.selection {
-            let (anchor, head) = (selection.anchor.row, selection.head.row);
-
-            nav.anchor = (anchor != head).then_some(anchor);
-            nav.cursor = head;
+            nav.anchor = Some(selection.anchor.row);
+            nav.cursor = selection.head.row;
         }
     }
 }
@@ -531,7 +529,7 @@ mod tests {
     }
 
     #[test]
-    fn keys_act_on_the_rows_of_a_drag_over_several_lines() {
+    fn keys_act_on_the_rows_of_a_drag() {
         let mut screen = screen(PATCH, false);
 
         dragged(&mut screen, AREA, (CODE, 5), (CODE + 1, 3));
@@ -545,7 +543,7 @@ mod tests {
 
         dragged(&mut screen, AREA, (CODE, 3), (CODE + 1, 3));
         screen.text_drag.pick_rows(&mut screen.nav);
-        assert_eq!((screen.nav.anchor, screen.nav.cursor), (None, 2));
+        assert_eq!(selection(screen.nav), Some(2..=2));
     }
 
     #[test]
