@@ -1,7 +1,6 @@
 use std::ops::Range;
 
 use ratatui::text::Span;
-use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
     link::addresses_in,
@@ -12,153 +11,105 @@ use crate::{
 const BORDERS: &str = "─│╭╮╰╯├┤┬┴┼";
 const PICTURE_ROOM: char = '\u{a0}';
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct Spot {
-    block: usize,
-    nth: usize,
+pub type Spot = text::Spot<(usize, usize)>;
+pub type Selection = text::Selection<Spot>;
 
-    start: usize,
-    end: usize,
+pub fn spot_at(rows: &[Row], index: usize, col: Option<usize>) -> Spot {
+    let row = &rows[index];
+    let nth = index - rows_of(rows, row.block).start;
+
+    let col = col.and_then(|col| col.checked_sub(row.lead_cols()));
+    let col = col.map(|col| col.saturating_add(row.hidden_cols()));
+
+    text::Spot::at((row.block, nth), &row.text(), col)
 }
 
-pub struct Selection {
-    pub anchor: Spot,
-    pub head: Spot,
+pub fn address_at(rows: &[Row], spot: Spot) -> Option<String> {
+    let goes_on = |row: &&Row| row.joint == Joint::None;
+    let index = index_of(rows, spot);
+
+    let start = index - rows[1..=index].iter().rev().take_while(goes_on).count();
+    let end = index + rows[index + 1..].iter().take_while(goes_on).count();
+
+    let before: String = rows[start..index].iter().map(Row::text).collect();
+    let after: String = rows[index..=end].iter().map(Row::text).collect();
+
+    let at = before.len() + spot.start;
+    let line = before + &after;
+    let mut addresses = addresses_in(&line).into_iter();
+
+    addresses
+        .find(|address| address.contains(&at))
+        .map(|address| line[address].to_owned())
 }
 
-impl Spot {
-    pub fn at(rows: &[Row], index: usize, col: Option<usize>) -> Spot {
+fn index_of(rows: &[Row], spot: Spot) -> usize {
+    let (block, nth) = spot.row;
+    let index = rows_of(rows, block).start + nth;
+
+    index.min(rows.len().saturating_sub(1))
+}
+
+fn bytes_in(rows: &[Row], selection: &Selection, index: usize) -> Option<Range<usize>> {
+    let text = rows.get(index)?.text();
+    let on_row = |spot: Spot| spot.on(index_of(rows, spot));
+    let selection = text::Selection {
+        anchor: on_row(selection.anchor),
+        head: on_row(selection.head),
+    };
+
+    selection.bytes(index, &text)
+}
+
+pub fn selected_cols(rows: &[Row], selection: &Selection, index: usize) -> Option<Range<usize>> {
+    let bytes = bytes_in(rows, selection, index)?;
+    let row = &rows[index];
+
+    if is_edge(row) {
+        return None;
+    }
+
+    let text = row.text();
+    let room = row.seen.as_ref().map_or(usize::MAX, Range::len);
+    let col = |at: usize| {
+        let col = text::text_cols(&text[..at]).saturating_sub(row.hidden_cols());
+
+        row.lead_cols() + col.min(room)
+    };
+
+    Some(col(bytes.start)..col(bytes.end))
+}
+
+pub fn selected_text(rows: &[Row], selection: &Selection) -> String {
+    let (first, last) = selection.ends();
+    let (first, last) = (index_of(rows, first), index_of(rows, last));
+    let mut out = String::new();
+
+    for index in first..=last {
         let row = &rows[index];
-        let text = row.text();
+        let bytes = bytes_in(rows, selection, index).unwrap_or_default();
 
-        let mut symbols = text.grapheme_indices(true);
-        let mut used = row.lead_cols();
-
-        let hidden = row.hidden_cols();
-        let col = col.filter(|col| *col >= used);
-
-        let bytes = match col.map(|col| col.saturating_add(hidden)) {
-            Some(col) => symbols
-                .find(|(_, symbol)| {
-                    used += text::symbol_cols(symbol);
-                    used > col
-                })
-                .map_or(text.len()..text.len(), |(at, symbol)| at..at + symbol.len()),
-            None => 0..0,
+        let is_whole = bytes.start == 0 && first < last;
+        let Some(text) = words(row, &bytes) else {
+            continue;
         };
 
-        Spot {
-            block: row.block,
-            nth: index - rows_of(rows, row.block).start,
-
-            start: bytes.start,
-            end: bytes.end,
-        }
-    }
-
-    fn index(self, rows: &[Row]) -> usize {
-        let index = rows_of(rows, self.block).start + self.nth;
-
-        index.min(rows.len().saturating_sub(1))
-    }
-
-    pub fn address(self, rows: &[Row]) -> Option<String> {
-        let goes_on = |row: &&Row| row.joint == Joint::None;
-        let index = self.index(rows);
-
-        let start = index - rows[1..=index].iter().rev().take_while(goes_on).count();
-        let end = index + rows[index + 1..].iter().take_while(goes_on).count();
-
-        let before: String = rows[start..index].iter().map(Row::text).collect();
-        let after: String = rows[index..=end].iter().map(Row::text).collect();
-
-        let at = before.len() + self.start;
-        let line = before + &after;
-        let mut addresses = addresses_in(&line).into_iter();
-
-        addresses
-            .find(|address| address.contains(&at))
-            .map(|address| line[address].to_owned())
-    }
-}
-
-impl Selection {
-    fn ends(&self) -> (Spot, Spot) {
-        (self.anchor.min(self.head), self.anchor.max(self.head))
-    }
-
-    fn bytes(&self, rows: &[Row], index: usize) -> Option<Range<usize>> {
-        let (first, last) = self.ends();
-        let (first_index, last_index) = (first.index(rows), last.index(rows));
-
-        if index < first_index || index > last_index {
-            return None;
+        if index > first {
+            out.push_str(match row.joint {
+                Joint::NewLine => "\n",
+                Joint::Space => " ",
+                Joint::None => "",
+            });
         }
 
-        let text = rows[index].text();
-        let start = if index == first_index { first.start } else { 0 };
-        let end = if index == last_index {
-            last.end
-        } else {
-            text.len()
-        };
-
-        let start = text.floor_char_boundary(start);
-        let end = text.ceil_char_boundary(end).max(start);
-
-        Some(start..end)
-    }
-
-    pub fn cols(&self, rows: &[Row], index: usize) -> Option<Range<usize>> {
-        let bytes = self.bytes(rows, index)?;
-        let row = &rows[index];
-
-        if is_edge(row) {
-            return None;
+        if is_whole {
+            out.push_str(&mark(row));
         }
 
-        let text = row.text();
-        let room = row.seen.as_ref().map_or(usize::MAX, Range::len);
-        let col = |at: usize| {
-            let col = text::text_cols(&text[..at]).saturating_sub(row.hidden_cols());
-
-            row.lead_cols() + col.min(room)
-        };
-
-        Some(col(bytes.start)..col(bytes.end))
+        out.push_str(&text);
     }
 
-    pub fn text(&self, rows: &[Row]) -> String {
-        let (first, last) = self.ends();
-        let first = first.index(rows);
-        let mut out = String::new();
-
-        for index in first..=last.index(rows) {
-            let row = &rows[index];
-            let bytes = self.bytes(rows, index).unwrap_or_default();
-
-            let is_whole = bytes.start == 0 && first < last.index(rows);
-            let Some(text) = words(row, &bytes) else {
-                continue;
-            };
-
-            if index > first {
-                out.push_str(match row.joint {
-                    Joint::NewLine => "\n",
-                    Joint::Space => " ",
-                    Joint::None => "",
-                });
-            }
-
-            if is_whole {
-                out.push_str(&mark(row));
-            }
-
-            out.push_str(&text);
-        }
-
-        out.trim_matches('\n').to_owned()
-    }
+    out.trim_matches('\n').to_owned()
 }
 
 fn words(row: &Row, bytes: &Range<usize>) -> Option<String> {
@@ -231,8 +182,8 @@ mod tests {
 
     fn picked(source: &str, cols: usize, from: (usize, usize), to: (usize, usize)) -> String {
         let rows = text_rows(&blocks(source), cols);
-        let spot = |(row, col)| Spot::at(&rows, row, Some(col));
-        let selection = |anchor, head| Selection { anchor, head }.text(&rows);
+        let spot = |(row, col)| spot_at(&rows, row, Some(col));
+        let selection = |anchor, head| selected_text(&rows, &Selection { anchor, head });
 
         let text = selection(spot(from), spot(to));
         assert_eq!(selection(spot(to), spot(from)), text);
@@ -271,7 +222,7 @@ mod tests {
     #[test]
     fn an_address_is_found_over_wrapped_lines() {
         let rows = text_rows(&blocks("see `https://a.b/cdefghij` x"), 10);
-        let address = |row, col| Spot::at(&rows, row, Some(col)).address(&rows);
+        let address = |row, col| address_at(&rows, spot_at(&rows, row, Some(col)));
 
         let lines: Vec<String> = rows.iter().map(Row::text).collect();
         assert_eq!(lines, ["see", "https://a.", "b/cdefghij", "x"]);
@@ -293,30 +244,30 @@ mod tests {
         }
 
         let selection = |from, to| Selection {
-            anchor: Spot::at(&rows, 1, Some(from)),
-            head: Spot::at(&rows, to, Some(5)),
+            anchor: spot_at(&rows, 1, Some(from)),
+            head: spot_at(&rows, to, Some(5)),
         };
 
-        assert_eq!(selection(3, 1).text(&rows), "567");
-        assert_eq!(selection(3, 1).cols(&rows, 1), Some(3..6));
+        assert_eq!(selected_text(&rows, &selection(3, 1)), "567");
+        assert_eq!(selected_cols(&rows, &selection(3, 1), 1), Some(3..6));
 
         let both = selection(3, 2);
-        assert_eq!(both.text(&rows), "56789abcdef\nxy");
-        assert_eq!(both.cols(&rows, 1), Some(3..12));
-        assert_eq!(both.cols(&rows, 2), Some(2..2));
-        assert_eq!(selection(3, 3).cols(&rows, 3), None);
+        assert_eq!(selected_text(&rows, &both), "56789abcdef\nxy");
+        assert_eq!(selected_cols(&rows, &both, 1), Some(3..12));
+        assert_eq!(selected_cols(&rows, &both, 2), Some(2..2));
+        assert_eq!(selected_cols(&rows, &selection(3, 3), 3), None);
     }
 
     #[test]
     fn the_cells_of_a_selection_are_known() {
         let rows = text_rows(&blocks("- one two three"), 9);
         let selection = Selection {
-            anchor: Spot::at(&rows, 1, Some(3)),
-            head: Spot::at(&rows, 0, Some(6)),
+            anchor: spot_at(&rows, 1, Some(3)),
+            head: spot_at(&rows, 0, Some(6)),
         };
 
-        assert_eq!(selection.cols(&rows, 0), Some(6..9));
-        assert_eq!(selection.cols(&rows, 1), Some(2..4));
-        assert_eq!(selection.cols(&rows, 2), None);
+        assert_eq!(selected_cols(&rows, &selection, 0), Some(6..9));
+        assert_eq!(selected_cols(&rows, &selection, 1), Some(2..4));
+        assert_eq!(selected_cols(&rows, &selection, 2), None);
     }
 }

@@ -3,7 +3,7 @@ use std::{
     iter, mem,
     path::Path,
     sync::Arc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use ratatui::{
@@ -17,6 +17,7 @@ use ratatui::{
     style::{Style, Stylize},
     text::Line,
 };
+use text::{Drag, Pane, Released};
 
 use crate::{
     Contents, Document,
@@ -33,14 +34,13 @@ use crate::{
     page::{Block, Shape},
     rows::{Place, Row},
     screen::{Go, Opened, Screen},
-    select::{Selection, Spot},
+    select::{Spot, address_at, selected_cols, selected_text, spot_at},
     sheet::Sheet,
 };
 
 const JUMPS_MAX: usize = 100;
 
 pub const WHEEL_ROWS: usize = 1;
-pub const DRAG_SCROLL: Duration = Duration::from_millis(50);
 
 pub const NOTHING: &str = "this file has no text to show";
 pub const PANE_MARGIN: Margin = Margin::new(2, 1);
@@ -97,16 +97,7 @@ pub struct View {
     help: Option<usize>,
     notices: Notices,
 
-    press: Option<Press>,
-    selection: Option<Selection>,
-}
-
-struct Press {
-    mouse: MouseEvent,
-    pointer: Position,
-
-    spot: Spot,
-    scrolled_at: Instant,
+    drag: Drag<Spot>,
 }
 
 struct Before {
@@ -151,8 +142,7 @@ impl View {
             help: None,
             notices: Notices::default(),
 
-            press: None,
-            selection: None,
+            drag: Drag::default(),
         }
     }
 
@@ -179,14 +169,14 @@ impl View {
     }
 
     fn draw_selection(&self, buffer: &mut Buffer, column: Rect) {
-        let Some(selection) = &self.selection else {
+        let Some(selection) = &self.drag.selection else {
             return;
         };
 
         let select = theme::tints().select;
 
         for (index, line) in self.shown_rows(column) {
-            if let Some(cols) = selection.cols(&self.sheet.rows, index) {
+            if let Some(cols) = selected_cols(&self.sheet.rows, selection, index) {
                 buffer.set_style(cols_of(line, &cols), Style::new().bg(select));
             }
         }
@@ -334,8 +324,8 @@ impl View {
     }
 
     fn copy_selected(&mut self) {
-        let selected = self.selection.as_ref();
-        let text = selected.map_or_else(String::new, |it| it.text(&self.sheet.rows));
+        let selected = self.drag.selection.as_ref();
+        let text = selected.map_or_else(String::new, |it| selected_text(&self.sheet.rows, it));
 
         if !text.trim().is_empty() {
             self.notices.say_copied(text::copy(&text, &lines_in(&text)));
@@ -481,7 +471,7 @@ impl View {
                 self.find.go_back(&self.sheet.shown());
                 self.show_match();
             }
-            KeyCode::Esc if self.selection.is_some() => self.selection = None,
+            KeyCode::Esc if self.drag.selection.is_some() => self.drag.selection = None,
             KeyCode::Esc => self.find = Find::default(),
             _ => {}
         }
@@ -608,6 +598,7 @@ impl View {
     }
 
     fn on_mouse(&mut self, mouse: MouseEvent) -> After {
+        let pointer = Position::new(mouse.column, mouse.row);
         let is_sideways = mouse.modifiers.contains(KeyModifiers::SHIFT);
         let is_ctrl = mouse.modifiers.contains(KeyModifiers::CONTROL);
         let is_outline = self.help.is_none() && self.outline.is_over(mouse.column, mouse.row);
@@ -621,17 +612,17 @@ impl View {
             MouseEventKind::Down(MouseButton::Left | MouseButton::Right)
                 if is_ctrl && self.help.is_none() =>
             {
-                return self.open_at(mouse);
+                return self.open_at(pointer);
             }
-            MouseEventKind::Down(MouseButton::Left) if self.help.is_none() => self.press(mouse),
-            MouseEventKind::Drag(MouseButton::Left) => self.drag(mouse),
-            MouseEventKind::Up(MouseButton::Left) => return self.release(mouse),
+            MouseEventKind::Down(MouseButton::Left) if self.help.is_none() => self.press(pointer),
+            MouseEventKind::Drag(MouseButton::Left) => self.drag_to(pointer),
+            MouseEventKind::Up(MouseButton::Left) => return self.release(pointer),
             MouseEventKind::ScrollDown if is_outline => self.outline.scroll(true),
             MouseEventKind::ScrollUp if is_outline => self.outline.scroll(false),
-            MouseEventKind::ScrollRight => self.swipe(mouse, true),
-            MouseEventKind::ScrollLeft => self.swipe(mouse, false),
-            MouseEventKind::ScrollDown if is_sideways => self.swipe(mouse, true),
-            MouseEventKind::ScrollUp if is_sideways => self.swipe(mouse, false),
+            MouseEventKind::ScrollRight => self.swipe(pointer, true),
+            MouseEventKind::ScrollLeft => self.swipe(pointer, false),
+            MouseEventKind::ScrollDown if is_sideways => self.swipe(pointer, true),
+            MouseEventKind::ScrollUp if is_sideways => self.swipe(pointer, false),
             MouseEventKind::ScrollDown => self.wheel(true),
             MouseEventKind::ScrollUp => self.wheel(false),
             _ => {}
@@ -640,71 +631,44 @@ impl View {
         After::Nothing
     }
 
-    fn open_at(&self, mouse: MouseEvent) -> After {
+    fn open_at(&self, pointer: Position) -> After {
         let address = || {
-            self.row_at(mouse)?;
+            self.row_at(pointer)?;
 
-            let spot = self.spot_at(Position::new(mouse.column, mouse.row))?;
-            let address = spot.address(&self.sheet.rows)?;
+            let spot = self.spot_at(pointer)?;
+            let address = address_at(&self.sheet.rows, spot)?;
 
             target_of(&address).map(Arc::new)
         };
 
-        self.link_at(mouse)
+        self.link_at(pointer)
             .or_else(address)
             .map_or(After::Nothing, After::Follow)
     }
 
-    fn press(&mut self, mouse: MouseEvent) {
-        let pointer = Position::new(mouse.column, mouse.row);
-
-        self.selection = None;
-        self.press = self.spot_at(pointer).map(|spot| Press {
-            mouse,
-            pointer,
-
-            spot,
-            scrolled_at: Instant::now(),
-        });
+    fn press(&mut self, pointer: Position) {
+        self.drag.press(pointer, self.spot_at(pointer));
     }
 
-    fn drag(&mut self, mouse: MouseEvent) {
-        let pointer = Position::new(mouse.column, mouse.row);
-
-        let Some(press) = &mut self.press else {
-            return;
-        };
-
-        let is_moved = press.pointer != pointer;
-        press.pointer = pointer;
-
-        if is_moved {
+    fn drag_to(&mut self, pointer: Position) {
+        if self.drag.move_to(pointer) {
             self.select_to(pointer);
         }
     }
 
-    fn release(&mut self, mouse: MouseEvent) -> After {
-        self.drag(mouse);
+    fn release(&mut self, pointer: Position) -> After {
+        self.drag_to(pointer);
 
-        let Some(press) = self.press.take() else {
-            return After::Nothing;
-        };
-
-        if self.selection.is_some() {
-            After::CopySelected
-        } else {
-            self.click(press.mouse)
+        match self.drag.release() {
+            Released::Nothing => After::Nothing,
+            Released::Click(pointer) => self.click(pointer),
+            Released::Selected => After::CopySelected,
         }
     }
 
     fn select_to(&mut self, pointer: Position) {
-        let Some(head) = self.spot_at(pointer) else {
-            return;
-        };
-
-        if let Some(press) = &self.press {
-            let anchor = press.spot;
-            self.selection = Some(Selection { anchor, head });
+        if let Some(head) = self.spot_at(pointer) {
+            self.drag.select_to(head);
         }
     }
 
@@ -715,7 +679,7 @@ impl View {
         let (first, line) = shown.next()?;
 
         if pointer.y < line.y {
-            return Some(Spot::at(rows, first, None));
+            return Some(spot_at(rows, first, None));
         }
 
         let below = iter::once((first, line)).chain(shown);
@@ -727,99 +691,79 @@ impl View {
             pointer.x.checked_sub(line.x).map(usize::from)
         };
 
-        Some(Spot::at(rows, index, col))
+        Some(spot_at(rows, index, col))
     }
 
     fn drag_wait(&self) -> Duration {
-        let press = self.press.as_ref();
-        let outside = press.filter(|press| self.scroll_of(press.pointer).is_some());
-
-        outside.map_or(Duration::MAX, |press| {
-            DRAG_SCROLL.saturating_sub(press.scrolled_at.elapsed())
-        })
+        self.drag.wait(self.pane_to_drag())
     }
 
-    fn scroll_of(&self, pointer: Position) -> Option<bool> {
-        self.selection.as_ref()?;
-
-        if pointer.y < self.column.top() {
-            (self.sheet.top > 0).then_some(false)
-        } else {
-            let is_below = pointer.y >= self.column.bottom();
-
-            (is_below && self.sheet.top < self.sheet.last_top()).then_some(true)
+    fn pane_to_drag(&self) -> Pane {
+        Pane {
+            area: self.column,
+            can_go_up: self.sheet.top > 0,
+            can_go_down: self.sheet.top < self.sheet.last_top(),
         }
     }
 
     fn scroll_drag(&mut self) -> bool {
-        if self.drag_wait() > Duration::ZERO {
-            return false;
-        }
-
-        let Some(press) = &mut self.press else {
+        let Some(step) = self.drag.scroll(self.pane_to_drag()) else {
             return false;
         };
 
-        press.scrolled_at = Instant::now();
-        let pointer = press.pointer;
-
-        match self.scroll_of(pointer) {
-            Some(true) => self.sheet.scroll_down(1),
-            Some(false) => self.sheet.scroll_up(1),
-            None => return false,
+        if step.is_down {
+            self.sheet.scroll_down(1);
+        } else {
+            self.sheet.scroll_up(1);
         }
 
-        self.select_to(pointer);
+        self.select_to(step.pointer);
 
         true
     }
 
-    fn click(&mut self, mouse: MouseEvent) -> After {
-        if let Some(block) = self.copy_button_at(mouse) {
+    fn click(&mut self, pointer: Position) -> After {
+        if let Some(block) = self.copy_button_at(pointer) {
             return After::Copy(block);
         }
 
-        if let Some(target) = self.link_at(mouse) {
+        if let Some(target) = self.link_at(pointer) {
             return After::Follow(target);
         }
 
-        if let Some(summary) = self.summary_at(mouse) {
+        if let Some(summary) = self.summary_at(pointer) {
             self.sheet.toggle(summary);
         }
 
         After::Nothing
     }
 
-    fn copy_button_at(&self, mouse: MouseEvent) -> Option<usize> {
-        let spot = Position::new(mouse.column, mouse.row);
-
+    fn copy_button_at(&self, pointer: Position) -> Option<usize> {
         self.shown_rows(self.column)
-            .find(|(index, area)| is_on_button(&self.sheet.rows[*index], *area, spot))
+            .find(|(index, area)| is_on_button(&self.sheet.rows[*index], *area, pointer))
             .map(|(index, _)| self.sheet.rows[index].block)
     }
 
-    fn link_at(&self, mouse: MouseEvent) -> Option<Arc<Target>> {
-        let spot = Position::new(mouse.column, mouse.row);
+    fn link_at(&self, pointer: Position) -> Option<Arc<Target>> {
         let mut rows = self.shown_rows(self.column);
 
         rows.find_map(|(index, line)| {
             let mut links = self.sheet.rows[index].links.iter();
-            let link = links.find(|link| link.area(line).contains(spot))?;
+            let link = links.find(|link| link.area(line).contains(pointer))?;
 
             Some(Arc::clone(&link.target))
         })
     }
 
-    fn summary_at(&self, mouse: MouseEvent) -> Option<usize> {
-        self.sheet.summary_at(self.row_at(mouse)?)
+    fn summary_at(&self, pointer: Position) -> Option<usize> {
+        self.sheet.summary_at(self.row_at(pointer)?)
     }
 
-    fn row_at(&self, mouse: MouseEvent) -> Option<usize> {
-        let spot = Position::new(mouse.column, mouse.row);
+    fn row_at(&self, pointer: Position) -> Option<usize> {
         let mut shown = self.shown_rows(self.column);
 
         shown
-            .find(|(_, area)| area.contains(spot))
+            .find(|(_, area)| area.contains(pointer))
             .map(|(index, _)| index)
     }
 
@@ -832,8 +776,8 @@ impl View {
         }
     }
 
-    fn swipe(&mut self, mouse: MouseEvent, is_right: bool) {
-        if let Some(row) = self.row_at(mouse) {
+    fn swipe(&mut self, pointer: Position, is_right: bool) {
+        if let Some(row) = self.row_at(pointer) {
             self.sheet.swipe(row, is_right);
         }
     }
@@ -848,8 +792,7 @@ impl Screen for View {
         self.area = Rect::new(0, 0, cols, rows);
         self.sheet.measure_cells();
 
-        self.press = None;
-        self.selection = None;
+        self.drag = Drag::default();
     }
 
     fn update(&mut self, mut out: &mut dyn Write) -> io::Result<()> {
@@ -954,6 +897,7 @@ mod tests {
     use std::fs;
 
     use ratatui::{Terminal, backend::TestBackend, text::Span};
+    use text::DRAG_SCROLL;
 
     use super::*;
     use crate::markdown::blocks;
@@ -1016,8 +960,8 @@ mod tests {
             view.on_event(mouse(MouseEventKind::Drag(MouseButton::Left), column, row))
         };
         let selected = |view: &View| {
-            let selection = view.selection.as_ref();
-            selection.map(|it| it.text(&view.sheet.rows))
+            let selection = view.drag.selection.as_ref();
+            selection.map(|it| selected_text(&view.sheet.rows, it))
         };
 
         view.on_event(mouse(MouseEventKind::Down(MouseButton::Left), 6, 2));
@@ -1032,7 +976,7 @@ mod tests {
         assert!(view.drag_wait() <= DRAG_SCROLL);
 
         for _ in 0..100 {
-            view.press.as_mut().expect("a press").scrolled_at -= DRAG_SCROLL;
+            view.drag.scrolled_at -= DRAG_SCROLL;
             view.scroll_drag();
             draw(&mut view, 30, 8);
         }

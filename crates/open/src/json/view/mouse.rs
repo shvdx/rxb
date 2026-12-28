@@ -1,26 +1,19 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ratatui::{
     crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind},
     layout::Position,
 };
+use text::{Pane, Released};
 
 use crate::{
     json::{
-        select::{Selection, Spot, address_at},
+        select::{Spot, address_at, selected_text},
         view::{After, View},
     },
     screen::Go,
-    view::{DRAG_SCROLL, WHEEL_ROWS, lines_in},
+    view::{WHEEL_ROWS, lines_in},
 };
-
-pub struct Press {
-    pointer: Position,
-    moved_to: Position,
-
-    spot: Spot,
-    pub scrolled_at: Instant,
-}
 
 impl View {
     pub fn on_mouse(&mut self, mouse: MouseEvent) -> After {
@@ -36,7 +29,7 @@ impl View {
                 return After::Go(self.open_at(pointer));
             }
             MouseEventKind::Down(MouseButton::Left) if self.help.is_none() => self.press(pointer),
-            MouseEventKind::Drag(MouseButton::Left) => self.drag(pointer),
+            MouseEventKind::Drag(MouseButton::Left) => self.drag_to(pointer),
             MouseEventKind::Up(MouseButton::Left) => return self.release(pointer),
             _ => {}
         }
@@ -74,14 +67,7 @@ impl View {
     }
 
     fn press(&mut self, pointer: Position) {
-        self.selection = None;
-        self.press = self.spot_at(pointer).map(|spot| Press {
-            pointer,
-            moved_to: pointer,
-
-            spot,
-            scrolled_at: Instant::now(),
-        });
+        self.drag.press(pointer, self.spot_at(pointer));
     }
 
     fn spot_at(&self, pointer: Position) -> Option<Spot> {
@@ -97,47 +83,29 @@ impl View {
         })
     }
 
-    fn drag(&mut self, pointer: Position) {
-        let Some(press) = &mut self.press else {
-            return;
-        };
-
-        let is_moved = press.moved_to != pointer;
-        press.moved_to = pointer;
-
-        if is_moved {
+    fn drag_to(&mut self, pointer: Position) {
+        if self.drag.move_to(pointer) {
             self.select_to(pointer);
         }
     }
 
     fn select_to(&mut self, pointer: Position) {
-        if let (Some(head), Some(press)) = (self.spot_at(pointer), &self.press) {
-            let anchor = press.spot;
-            self.selection = Some(Selection { anchor, head });
+        if let Some(head) = self.spot_at(pointer) {
+            self.drag.select_to(head);
         }
     }
 
     fn release(&mut self, pointer: Position) -> After {
-        self.drag(pointer);
+        self.drag_to(pointer);
 
-        let Some(press) = self.press.take() else {
-            return After::Nothing;
-        };
-
-        let Some(selection) = &self.selection else {
-            self.click(press.pointer);
-            return After::Nothing;
-        };
-
-        let text = selection.text(&self.painter(), &self.listing.rows);
-
-        if text.trim().is_empty() {
-            return After::Nothing;
+        match self.drag.release() {
+            Released::Nothing => After::Nothing,
+            Released::Click(pointer) => {
+                self.click(pointer);
+                After::Nothing
+            }
+            Released::Selected => self.selected_to_copy(),
         }
-
-        let what = lines_in(&text);
-
-        After::Copy { text, what }
     }
 
     fn click(&mut self, pointer: Position) {
@@ -147,43 +115,39 @@ impl View {
         }
     }
 
-    pub fn drag_wait(&self) -> Duration {
-        let press = self.press.as_ref();
-        let outside = press.filter(|press| self.scroll_of(press.moved_to).is_some());
+    fn selected_to_copy(&self) -> After {
+        let selection = self.drag.selection.as_ref();
+        let text = selection.map(|it| selected_text(it, &self.painter()));
 
-        outside.map_or(Duration::MAX, |press| {
-            DRAG_SCROLL.saturating_sub(press.scrolled_at.elapsed())
-        })
+        match text {
+            Some(text) if !text.trim().is_empty() => {
+                let what = lines_in(&text);
+
+                After::Copy { text, what }
+            }
+            _ => After::Nothing,
+        }
     }
 
-    fn scroll_of(&self, pointer: Position) -> Option<bool> {
-        self.selection.as_ref()?;
+    pub fn drag_wait(&self) -> Duration {
+        self.drag.wait(self.pane())
+    }
 
-        if pointer.y < self.column.top() {
-            return (self.top > 0).then_some(false);
+    fn pane(&self) -> Pane {
+        Pane {
+            area: self.column,
+            can_go_up: self.top > 0,
+            can_go_down: self.top < self.last_top(),
         }
-
-        let is_below = pointer.y >= self.column.bottom();
-
-        (is_below && self.top < self.last_top()).then_some(true)
     }
 
     pub fn scroll_drag(&mut self) -> bool {
-        if self.drag_wait() > Duration::ZERO {
-            return false;
-        }
-
-        let Some(press) = &mut self.press else {
+        let Some(step) = self.drag.scroll(self.pane()) else {
             return false;
         };
 
-        press.scrolled_at = Instant::now();
-        let pointer = press.moved_to;
-
-        if let Some(is_down) = self.scroll_of(pointer) {
-            self.scroll(is_down, 1);
-            self.select_to(pointer);
-        }
+        self.scroll(step.is_down, 1);
+        self.select_to(step.pointer);
 
         true
     }

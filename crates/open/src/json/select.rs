@@ -19,62 +19,54 @@ pub struct Spot {
     pub col: usize,
 }
 
-pub struct Selection {
-    pub anchor: Spot,
-    pub head: Spot,
+pub type Selection = text::Selection<Spot>;
+
+pub fn selected_cols(selection: &Selection, row: usize, shown_cols: usize) -> Option<Range<usize>> {
+    let (first, last) = selection.ends();
+
+    if row < first.row || row > last.row {
+        return None;
+    }
+
+    let start = if row == first.row { first.col } else { 0 };
+    let end = if row == last.row {
+        last.col.saturating_add(1)
+    } else {
+        shown_cols
+    };
+
+    Some(start.min(shown_cols)..end.min(shown_cols))
 }
 
-impl Selection {
-    fn ends(&self) -> (Spot, Spot) {
-        (self.anchor.min(self.head), self.anchor.max(self.head))
-    }
+pub fn selected_text(selection: &Selection, painter: &Painter) -> String {
+    let (first, last) = selection.ends();
+    let rows = &painter.listing.rows;
+    let mut out = String::new();
 
-    pub fn cols(&self, row: usize, shown_cols: usize) -> Option<Range<usize>> {
-        let (first, last) = self.ends();
-
-        if row < first.row || row > last.row {
-            return None;
-        }
-
-        let start = if row == first.row { first.col } else { 0 };
-        let end = if row == last.row {
-            last.col.saturating_add(1)
-        } else {
-            shown_cols
+    for index in first.row..=last.row {
+        let Some(&row) = rows.get(index) else {
+            break;
         };
 
-        Some(start.min(shown_cols)..end.min(shown_cols))
-    }
+        let shown_cols = painter.line(row, false).width();
+        let cols = selected_cols(selection, index, shown_cols).unwrap_or_default();
 
-    pub fn text(&self, painter: &Painter, rows: &[Row]) -> String {
-        let (first, last) = self.ends();
-        let mut out = String::new();
+        let plain = painter.plain(row);
+        let start = plain.byte_at(cols.start);
+        let end = if cols.end == shown_cols {
+            plain.text.len()
+        } else {
+            plain.byte_at(cols.end)
+        };
 
-        for index in first.row..=last.row {
-            let Some(&row) = rows.get(index) else {
-                break;
-            };
-
-            let shown_cols = painter.line(row, false).width();
-            let cols = self.cols(index, shown_cols).unwrap_or_default();
-
-            let plain = painter.plain(row);
-            let start = plain.byte_at(cols.start);
-            let end = if cols.end == shown_cols {
-                plain.text.len()
-            } else {
-                plain.byte_at(cols.end)
-            };
-
-            if index > first.row {
-                out.push_str(painter.listing.before(row));
-            }
-
-            out.push_str(&plain.text[start..end.max(start)]);
+        if index > first.row {
+            out.push_str(painter.listing.before(row));
         }
 
-        out
+        out.push_str(&plain.text[start..end.max(start)]);
     }
+
+    out
 }
 
 impl Plain {
@@ -162,15 +154,15 @@ mod tests {
     #[test]
     fn what_is_marked_is_copied_without_the_signs() {
         with_listing(|painter| {
-            let rows = &painter.listing.rows;
             let text = |anchor: (usize, usize), head: (usize, usize)| {
                 let spot = |(row, col)| Spot { row, col };
 
-                Selection {
+                let selection = Selection {
                     anchor: spot(anchor),
                     head: spot(head),
-                }
-                .text(painter, rows)
+                };
+
+                selected_text(&selection, painter)
             };
 
             assert_eq!(text((1, 4), (1, 6)), "\"a\"");
