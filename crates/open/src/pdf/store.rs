@@ -103,7 +103,7 @@ impl Store {
         for (page, drawing) in drawings.extract_if(.., |page, drawing| is_unwanted(*page, drawing))
         {
             if let State::Drawn { sent, .. } = drawing.state {
-                self.leaving.extend((0..sent).map(|band| id_of(page, band)));
+                self.leaving.extend(ids_of(page, sent));
             }
         }
     }
@@ -162,20 +162,19 @@ impl Store {
         let mut left = count_max;
 
         for &page in &self.order {
-            let drawing = self
-                .drawings
-                .get_mut(&page)
-                .map(|drawing| &mut drawing.state);
-
-            let Some(State::Drawn { bands, sent }) = drawing else {
+            let Some(drawing) = self.drawings.get_mut(&page) else {
                 continue;
             };
 
-            for band in bands.iter().skip(*sent).take(left) {
-                band.send(id_of(page, *sent), out)?;
+            match next_commands(page, &mut drawing.state, &mut left) {
+                Ok(commands) => out.write_all(&commands)?,
+                Err(err) => {
+                    if let State::Drawn { sent, .. } = drawing.state {
+                        self.leaving.extend(ids_of(page, sent));
+                    }
 
-                *sent += 1;
-                left -= 1;
+                    drawing.state = State::Failed(err.to_string());
+                }
             }
         }
 
@@ -256,6 +255,25 @@ fn wanted(layout: &Layout, at: u64, is_down: bool) -> Vec<usize> {
         .chain(near.flatten())
         .take_while(has_room)
         .collect()
+}
+
+fn next_commands(page: usize, state: &mut State, left: &mut usize) -> io::Result<Vec<u8>> {
+    let mut commands = Vec::new();
+
+    if let State::Drawn { bands, sent } = state {
+        for band in bands.iter_mut().skip(*sent).take(*left) {
+            commands.extend(band.command(id_of(page, *sent))?);
+
+            *sent += 1;
+            *left -= 1;
+        }
+    }
+
+    Ok(commands)
+}
+
+fn ids_of(page: usize, count: usize) -> impl Iterator<Item = u32> {
+    (0..count).map(move |band| id_of(page, band))
 }
 
 fn id_of(page: usize, band: usize) -> u32 {

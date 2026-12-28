@@ -34,10 +34,11 @@ pub struct Picture {
 pub struct Band {
     size: (u32, u32),
     data: Data,
+    file: Option<TempPath>,
 }
 
 enum Data {
-    File(TempPath),
+    Packed(Vec<u8>),
     Png(String),
 }
 
@@ -102,38 +103,51 @@ impl Band {
         let data = if is_remote {
             Data::Png(base64(&png_of(colors, size)?))
         } else {
-            Data::File(file_of(colors)?)
+            Data::Packed(packed(colors)?)
         };
 
-        Ok(Band { size, data })
+        Ok(Band {
+            size,
+            data,
+            file: None,
+        })
     }
 
-    pub fn send(&self, id: u32, mut out: &mut dyn Write) -> io::Result<()> {
+    pub fn command(&mut self, id: u32) -> io::Result<Vec<u8>> {
         let (width, height) = self.size;
+        let mut out = Vec::new();
 
         match &self.data {
-            Data::File(file) => {
+            Data::Packed(data) => {
+                let file = self.file.insert(file_of(data)?);
                 let name = base64(file.as_os_str().as_encoded_bytes());
 
                 write!(
                     out,
                     "\x1b_Ga=t,f=24,o=z,s={width},v={height},t=t,i={id},q=2;{name}\x1b\\"
-                )
+                )?;
             }
             Data::Png(data) => {
                 Upload::new(id, data.clone()).write_some(usize::MAX, &mut out)?;
-
-                Ok(())
             }
         }
+
+        Ok(out)
     }
 }
 
-fn file_of(colors: &[u8]) -> io::Result<TempPath> {
-    let mut file = tempfile::Builder::new().prefix(FILE_START).tempfile()?;
-    file.write_all(&packed(colors)?)?;
+fn file_of(data: &[u8]) -> io::Result<TempPath> {
+    let written = tempfile::Builder::new()
+        .prefix(FILE_START)
+        .tempfile()
+        .and_then(|mut file| file.write_all(data).map(|()| file));
 
-    Ok(file.into_temp_path())
+    match written {
+        Ok(file) => Ok(file.into_temp_path()),
+        Err(err) => Err(io::Error::other(format!(
+            "can't write a temporary file: {err}"
+        ))),
+    }
 }
 
 fn packed(colors: &[u8]) -> io::Result<Vec<u8>> {
@@ -194,7 +208,7 @@ mod tests {
             assert!(bands.len() as u32 <= BANDS_MAX);
 
             let written = bands.iter().flat_map(|band| match &band.data {
-                Data::File(file) => unpacked(&fs::read(file).expect("a file"), band.size),
+                Data::Packed(data) => unpacked(data, band.size),
                 Data::Png(_) => panic!("a png"),
             });
             assert!(written.eq(picture.colors.iter().copied()));
@@ -211,26 +225,29 @@ mod tests {
     }
 
     #[test]
-    fn a_file_is_gone_with_its_band_and_a_remote_band_is_a_png() {
+    fn a_band_is_a_file_only_from_its_command_until_it_is_dropped() {
         let picture = picture(40, 30);
-        let near = picture.bands(false).expect("bands");
-        let Data::File(file) = &near[0].data else {
-            panic!("no file");
-        };
-        let file = file.to_path_buf();
-        assert!(file.exists());
+        let mut near = picture.bands(false).expect("bands");
+        assert!(near[0].file.is_none());
 
-        let mut out = Vec::new();
-        near[0].send(7, &mut out).expect("sent");
-        assert!(out.starts_with(b"\x1b_Ga=t,f=24,o=z,s=40,v=30,t=t,i=7,q=2;"));
+        let command = near[0].command(7).expect("a command");
+        assert!(command.starts_with(b"\x1b_Ga=t,f=24,o=z,s=40,v=30,t=t,i=7,q=2;"));
+
+        let file = near[0].file.as_ref().expect("a file").to_path_buf();
+        let written = fs::read(&file).expect("a file");
+        assert_eq!(unpacked(&written, near[0].size), picture.colors);
 
         drop(near);
         assert!(!file.exists());
+    }
 
-        let far = picture.bands(true).expect("bands");
-        out.clear();
-        far[0].send(7, &mut out).expect("sent");
-        assert!(out.starts_with(b"\x1b_Ga=t,f=100,t=d,i=7,q=2,m="));
+    #[test]
+    fn a_remote_band_is_a_png() {
+        let mut far = picture(40, 30).bands(true).expect("bands");
+
+        let command = far[0].command(7).expect("a command");
+        assert!(command.starts_with(b"\x1b_Ga=t,f=100,t=d,i=7,q=2,m="));
+        assert!(far[0].file.is_none());
     }
 
     #[test]

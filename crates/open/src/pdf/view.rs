@@ -158,6 +158,7 @@ impl View {
                 height: 1,
                 ..column
             };
+            let note = text::clip(&note, column.width.into()).to_owned();
             let note = Line::styled(note, theme::muted()).centered();
 
             frame.render_widget(note, line.intersection(column));
@@ -387,7 +388,10 @@ mod tests {
 
     fn view(page_count: usize) -> View {
         let store = Store::drawn_by(|ask| match ask.page {
-            1 => Err(io::Error::other("it is damaged")),
+            1 => Err(io::Error::other(format!(
+                "it is damaged{}",
+                " a lot".repeat(20)
+            ))),
             _ => Ok(Picture {
                 width: ask.width,
                 height: ask.width,
@@ -512,7 +516,7 @@ mod tests {
         press(&mut view, "jjjjjjjjjjjjjjjjjjjj");
         let screen = draw(&mut view);
         assert!(screen.contains("╰ 2/3 ─"), "{screen}");
-        assert!(screen.contains("can't show page 2: it is damaged"));
+        assert!(screen.contains("│ can't show page 2: it is damaged a lot a lot"));
     }
 
     #[test]
