@@ -53,9 +53,10 @@ use page::{Block, CODE_COLORED_MAX, Code, Content, Page, Shape};
 use pdf::Pages;
 
 pub use input::{KIND_HELP, Kind};
-pub use lines::markdown_lines;
+pub use lines::{Markdown, markdown_lines};
 pub use pdf::{DRAW_COMMAND, draw_pdf};
 pub use pictures::Pictures;
+pub use select::Spot as MarkdownSpot;
 pub use split::{HELP as SPLIT_HELP, Side};
 pub use workers::is_working;
 

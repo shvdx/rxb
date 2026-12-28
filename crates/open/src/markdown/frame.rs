@@ -66,9 +66,9 @@ pub fn draw_frame(buffer: &mut Buffer, row: &Row, line: Rect, button: &str) {
     }
 }
 
-pub fn framed_line(row: Row) -> Line<'static> {
+pub fn framed_line(row: &Row) -> Line<'static> {
     let Some(frame) = row.frame else {
-        return row.line;
+        return row.line.clone();
     };
 
     let [left, fill, right] = frame.edge.symbols();
@@ -77,13 +77,12 @@ pub fn framed_line(row: Row) -> Line<'static> {
     let used = CODE_INDENT + spans_cols(row.content()) + end_cols;
     let rest = fill.repeat(frame.cols.saturating_sub(used));
 
-    let mut spans = row.line.spans;
-    let content = spans.split_off(row.lead);
+    let mut spans = row.line.spans[..row.lead].to_vec();
     let indent = spans.pop().expect("code is indented");
     assert_eq!(indent.width(), CODE_INDENT);
 
     spans.push(Span::styled(format!("{left}{gap}"), theme::rule()));
-    spans.extend(content);
+    spans.extend_from_slice(row.content());
     spans.push(Span::styled(format!("{gap}{rest}{right}"), theme::rule()));
 
     Line::from(spans)
@@ -241,7 +240,7 @@ mod tests {
                 draw_frame(&mut drawn, &row, area, "");
 
                 let mut framed = Buffer::empty(area);
-                framed.set_line(0, 0, &framed_line(row), cols);
+                framed.set_line(0, 0, &framed_line(&row), cols);
 
                 assert_eq!(seen(&framed), seen(&drawn));
             }
