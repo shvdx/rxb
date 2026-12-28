@@ -54,6 +54,7 @@ pub struct Sheet {
     pub top: usize,
     pub height: usize,
     place: Place,
+    start_line: Option<u32>,
     picked: Option<usize>,
 }
 
@@ -84,6 +85,7 @@ impl Sheet {
             top: 0,
             height: 0,
             place: Place::default(),
+            start_line: None,
             picked: None,
         }
     }
@@ -93,6 +95,7 @@ impl Sheet {
         let strips = before.strips.iter();
 
         self.place = before.place().moved(&moves);
+        self.start_line = before.text_line(before.top);
         self.folds.keep(&before.folds, &moves);
         self.strips = strips
             .filter_map(|(&block, &start)| Some((moves.exact(block)?, start)))
@@ -132,6 +135,8 @@ impl Sheet {
             self.album.forget_diagrams();
         }
 
+        let line = self.start_line.take().or_else(|| self.text_line(self.top));
+
         let blocks = 0..self.blocks.len();
         self.unfinished = blocks
             .filter(|&block| !self.block_jobs(block).is_empty())
@@ -140,8 +145,33 @@ impl Sheet {
 
         self.rows = self.lay_out_blocks(0..self.blocks.len(), room);
         self.rows_for = Some((room, tints));
-        self.top = self.place.top(&self.rows).min(self.last_top());
         self.has_new_rows = true;
+
+        match line {
+            Some(line) => self.scroll_to(self.row_of_line(line)),
+            None => self.top = self.place.top(&self.rows).min(self.last_top()),
+        }
+    }
+
+    fn text_line(&self, row: usize) -> Option<u32> {
+        let block = self.rows.get(row)?.block;
+
+        if !matches!(self.blocks[block].content, Content::Text(_)) {
+            return None;
+        }
+
+        let lines = self.rows[..=row].iter().filter(|row| row.starts_line());
+
+        u32::try_from(lines.count()).ok()
+    }
+
+    fn row_of_line(&self, line: u32) -> usize {
+        let rows = self.rows.iter().enumerate();
+        let mut starts = rows.filter(|(_, row)| row.starts_line());
+
+        let found = starts.nth(line.saturating_sub(1) as usize);
+
+        found.map_or(self.rows.len(), |(index, _)| index)
     }
 
     fn lay_out_blocks(&mut self, blocks: Range<usize>, room: Room) -> Vec<Row> {
@@ -266,7 +296,9 @@ impl Sheet {
         let has_pictures = self.album.is_on;
 
         match &self.blocks[block].content {
-            Content::Code(code) if code.colored.get().is_none() => vec![Job::Color(block)],
+            Content::Code(code) | Content::Text(code) if code.colored.get().is_none() => {
+                vec![Job::Color(block)]
+            }
             Content::Diagram(_) if has_pictures && !self.album.has_diagram(block) => {
                 vec![Job::Draw(block, tints)]
             }
@@ -390,6 +422,10 @@ impl Sheet {
     }
 
     pub fn line_at(&self, top: usize) -> u32 {
+        if let Some(line) = self.text_line(top) {
+            return line;
+        }
+
         let has_text = |row: &Row| row.frame.is_some() || !row.content().is_empty();
         let mut shown = self.rows.iter().enumerate().skip(top);
 
@@ -570,7 +606,7 @@ impl Sheet {
 fn give_up(job: &Job, blocks: &[Block]) {
     match job {
         Job::Color(block) => {
-            if let Content::Code(code) = &blocks[*block].content {
+            if let Content::Code(code) | Content::Text(code) = &blocks[*block].content {
                 code.colored.get_or_init(|| code::painted("", &code.source));
             }
         }

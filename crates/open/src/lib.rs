@@ -6,6 +6,7 @@ use std::{
 };
 
 use clap::ValueEnum;
+use ratatui::text::Span;
 use split::{Split, kept_open};
 
 mod border;
@@ -14,6 +15,7 @@ mod diagram;
 mod find;
 mod folds;
 mod help;
+mod hex;
 mod img;
 mod input;
 mod json;
@@ -34,17 +36,19 @@ mod sheet;
 mod view;
 mod workers;
 
+use hex::bytes::Bytes;
 use img::{
     album::check_terminal,
     decode::{size_in, size_of},
     picture::{Address, Found, Picture},
 };
 use input::{
-    Input, PIPE_NAME, check_file, guessed, is_pdf, is_picture, kind_of, piped, read, read_pdf,
-    text_of,
+    Input, PIPE_NAME, check_file, guessed, is_pdf, kind_for, language_of, piped, read, read_pdf,
+    text_as, with_hex,
 };
 use json::{mistake::page_of, tree::Tree};
-use page::{Block, Content};
+use markdown::code::painted;
+use page::{Block, CODE_COLORED_MAX, Code, Content, Page, Shape};
 use pdf::Pages;
 
 pub use input::{KIND_HELP, Kind};
@@ -70,9 +74,10 @@ struct Document {
 }
 
 enum Contents {
-    Page { blocks: Vec<Block>, is_alone: bool },
+    Page { blocks: Vec<Block>, shape: Shape },
     Json(Tree),
     Pdf(Pages),
+    Hex(Bytes),
 }
 
 pub fn run(options: Options) -> io::Result<()> {
@@ -136,7 +141,7 @@ impl Document {
     fn open(input: Input) -> io::Result<Document> {
         let contents = match &input.file {
             Some(file) => file_contents(file, input.kind)?,
-            None => piped_contents(piped()?, input.kind)?,
+            None => piped_contents(input.kind)?,
         };
 
         Ok(Document {
@@ -158,60 +163,57 @@ impl Document {
 fn file_contents(file: &Path, kind: Option<Kind>) -> io::Result<Contents> {
     check_file(file)?;
 
-    let kind = match kind {
-        Some(kind) => kind,
-        None => kind_of(file)?,
+    let name = file.file_name().unwrap_or(file.as_os_str());
+    let name = name.to_string_lossy();
+
+    match kind_for(file, kind)? {
+        Kind::Hex => Ok(Contents::Hex(Bytes::of_file(file)?)),
+        Kind::Image => {
+            check_terminal()?;
+            size_of(file).map_err(with_hex)?;
+
+            Ok(Contents::alone(picture(&name, None)))
+        }
+        Kind::Pdf => {
+            check_terminal()?;
+
+            let bytes = read_pdf(file)?;
+            let has_mark = is_pdf(&bytes);
+            let pages =
+                Pages::open(bytes).map_err(|err| if has_mark { err } else { with_hex(err) })?;
+
+            Ok(Contents::Pdf(pages))
+        }
+        Kind::Text => Ok(Contents::text(&name, read(file, Kind::Text)?)),
+        kind => Ok(Contents::of(kind, read(file, kind)?)),
+    }
+}
+
+fn piped_contents(kind: Option<Kind>) -> io::Result<Contents> {
+    let (bytes, kind) = piped(kind)?;
+
+    let Some(kind) = kind else {
+        return Ok(guessed(text_as(Kind::Markdown, &bytes)?));
     };
 
     match kind {
-        Kind::Image => check_terminal()?,
+        Kind::Hex => Ok(Contents::Hex(Bytes::of_pipe(bytes))),
+        Kind::Image => {
+            check_terminal()?;
+
+            let found = Found::Picture {
+                size: size_in(&bytes)?,
+                fetched: Some(bytes),
+            };
+
+            Ok(Contents::alone(picture(PIPE_NAME, Some(found))))
+        }
         Kind::Pdf => {
             check_terminal()?;
-            return Ok(Contents::Pdf(Pages::open(read_pdf(file)?)?));
+            Ok(Contents::Pdf(Pages::open(bytes)?))
         }
-        kind => return Ok(Contents::of(kind, read(file)?)),
+        kind => Ok(Contents::of(kind, text_as(kind, &bytes)?)),
     }
-
-    size_of(file)?;
-
-    let name = file.file_name().unwrap_or(file.as_os_str());
-
-    Ok(Contents::alone(picture(&name.to_string_lossy(), None)))
-}
-
-fn piped_contents(bytes: Vec<u8>, kind: Option<Kind>) -> io::Result<Contents> {
-    let holds_pdf = match kind {
-        Some(kind) => kind == Kind::Pdf,
-        None => is_pdf(&bytes),
-    };
-
-    if holds_pdf {
-        check_terminal()?;
-        return Ok(Contents::Pdf(Pages::open(bytes)?));
-    }
-
-    let is_image = match kind {
-        Some(kind) => kind == Kind::Image,
-        None => is_picture(&bytes),
-    };
-
-    if is_image {
-        check_terminal()?;
-
-        let found = Found::Picture {
-            size: size_in(&bytes)?,
-            fetched: Some(bytes),
-        };
-
-        return Ok(Contents::alone(picture(PIPE_NAME, Some(found))));
-    }
-
-    let source = text_of(&bytes)?;
-
-    Ok(match kind {
-        Some(kind) => Contents::of(kind, source),
-        None => guessed(source),
-    })
 }
 
 fn picture(name: &str, found: Option<Found>) -> Content {
@@ -232,7 +234,8 @@ impl Contents {
             Kind::Markdown => Contents::markdown(&source),
             Kind::Json => Contents::json(source),
             Kind::Mermaid => Contents::diagram(source),
-            Kind::Image | Kind::Pdf => unreachable!("only text is read as text"),
+            Kind::Text => Contents::text("", source),
+            Kind::Hex | Kind::Image | Kind::Pdf => unreachable!("only text is read as text"),
         }
     }
 
@@ -251,26 +254,37 @@ impl Contents {
         Contents::alone(Content::Diagram(source))
     }
 
+    fn text(name: &str, source: String) -> Contents {
+        if source.is_empty() {
+            let mut page = Page::default();
+            page.add_tight(vec![Span::styled("this file is empty", theme::muted())]);
+
+            return Contents::page(page.finish());
+        }
+
+        let code = Code::plain(language_of(name), &source);
+
+        if source.len() > CODE_COLORED_MAX {
+            code.colored.get_or_init(|| painted("", &source));
+        }
+
+        Contents::Page {
+            blocks: vec![Block::alone(Content::Text(code))],
+            shape: Shape::Text,
+        }
+    }
+
     fn page(blocks: Vec<Block>) -> Contents {
         Contents::Page {
             blocks,
-            is_alone: false,
+            shape: Shape::Column,
         }
     }
 
     fn alone(content: Content) -> Contents {
-        let block = Block {
-            anchors: Vec::new(),
-            lead: Vec::new(),
-            content,
-            gap: None,
-            is_centered: false,
-            line: 1,
-        };
-
         Contents::Page {
-            blocks: vec![block],
-            is_alone: true,
+            blocks: vec![Block::alone(content)],
+            shape: Shape::Picture,
         }
     }
 }

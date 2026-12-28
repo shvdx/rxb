@@ -76,6 +76,22 @@ pub const PDF_KEYS: &Keys = &[
     ),
 ];
 
+pub const HEX_KEYS: &Keys = &[
+    (
+        "move",
+        &[
+            ("j / k", "one row down / up; the arrows and the wheel too"),
+            ("^d / ^u", "half a page down / up"),
+            ("gg / G", "top / bottom"),
+            ("backspace", "back to the file with the link"),
+        ],
+    ),
+    (
+        "other",
+        &[("r", "reload the file"), ("?", "this help"), ("q", "quit")],
+    ),
+];
+
 pub const JSON_KEYS: &Keys = &[
     (
         "move",

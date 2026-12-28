@@ -23,6 +23,13 @@ const HTML_OPEN_MAX: usize = 256;
 const BULLET: &str = "• ";
 const NO_SUMMARY: &str = "Details";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    Column,
+    Picture,
+    Text,
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Block {
     pub line: u32,
@@ -32,6 +39,20 @@ pub struct Block {
     pub content: Content,
     pub gap: Option<usize>,
     pub is_centered: bool,
+}
+
+impl Block {
+    pub fn alone(content: Content) -> Block {
+        Block {
+            line: 1,
+            anchors: Vec::new(),
+
+            lead: Vec::new(),
+            content,
+            gap: None,
+            is_centered: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -55,6 +76,7 @@ pub enum Content {
         is_open: bool,
     },
     Code(Code),
+    Text(Code),
     Diagram(String),
     Table(Table),
     Facts(Facts),

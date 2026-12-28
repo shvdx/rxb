@@ -30,7 +30,7 @@ use crate::{
     markdown::frame::{COPIED, COPY, draw_frame, is_on_button},
     notices::Notices,
     outline::Outline,
-    page::Block,
+    page::{Block, Shape},
     rows::{Place, Row},
     screen::{Go, Opened, Screen},
     select::{Selection, Spot},
@@ -79,7 +79,7 @@ pub struct View {
     input: Input,
     name: String,
     is_editable: bool,
-    is_alone: bool,
+    shape: Shape,
 
     sheet: Sheet,
     outline: Outline,
@@ -116,7 +116,7 @@ struct Before {
 }
 
 impl View {
-    pub fn of(input: Input, blocks: Vec<Block>, is_alone: bool) -> View {
+    pub fn of(input: Input, blocks: Vec<Block>, shape: Shape) -> View {
         let album = Album::new(can_show_pictures());
         let outline = Outline::new(&blocks);
         let sheet = Sheet::new(blocks, input.folder(), album);
@@ -125,16 +125,16 @@ impl View {
             name: input.name(),
             is_editable: input.editable().is_ok(),
             input,
-            ..View::new("", sheet, outline, is_alone)
+            ..View::new("", sheet, outline, shape)
         }
     }
 
-    fn new(name: &str, sheet: Sheet, outline: Outline, is_alone: bool) -> View {
+    fn new(name: &str, sheet: Sheet, outline: Outline, shape: Shape) -> View {
         View {
             input: Input::default(),
             name: name.to_owned(),
             is_editable: false,
-            is_alone,
+            shape,
             sheet,
             outline,
 
@@ -226,10 +226,9 @@ impl View {
 
     fn lay_out(&mut self, area: Rect) -> Rect {
         let inner = self.outline.split(area.inner(PANE_MARGIN));
-        let column = if self.is_alone {
-            inner
-        } else {
-            inner.centered_horizontally(Constraint::Max(TEXT_COLS_MAX))
+        let column = match self.shape {
+            Shape::Column => inner.centered_horizontally(Constraint::Max(TEXT_COLS_MAX)),
+            Shape::Picture | Shape::Text => inner,
         };
 
         self.pane = inner;
@@ -242,10 +241,9 @@ impl View {
         self.outline
             .follow(self.sheet.current_block(), &self.sheet.folds);
 
-        self.column = if self.is_alone {
-            self.around_picture(column)
-        } else {
-            column
+        self.column = match self.shape {
+            Shape::Picture => self.around_picture(column),
+            Shape::Column | Shape::Text => column,
         };
 
         self.column
@@ -284,7 +282,7 @@ impl View {
             HELP_HINTS
         } else if self.find.is_typing {
             TYPING_HINTS
-        } else if self.is_alone && self.is_whole() {
+        } else if self.shape == Shape::Picture && self.is_whole() {
             PICTURE_HINTS
         } else if !self.find.query.is_empty() {
             FOUND_HINTS
@@ -915,8 +913,8 @@ impl Screen for View {
         };
 
         let mut opened = match document.contents {
-            Contents::Page { blocks, is_alone } => {
-                let view = self.followed(View::of(document.input, blocks, is_alone));
+            Contents::Page { blocks, shape } => {
+                let view = self.followed(View::of(document.input, blocks, shape));
 
                 Opened::Page(Box::new(view))
             }
@@ -967,15 +965,15 @@ mod tests {
     use super::*;
     use crate::markdown::blocks;
 
-    fn view_of(name: &str, sheet: Sheet, is_alone: bool) -> View {
-        View::new(name, sheet, Outline::new(&[]), is_alone)
+    fn view_of(name: &str, sheet: Sheet, shape: Shape) -> View {
+        View::new(name, sheet, Outline::new(&[]), shape)
     }
 
     fn new_view(name: &str, blocks: Vec<Block>) -> View {
         let outline = Outline::new(&blocks);
         let sheet = Sheet::new(blocks, "".as_ref(), Album::new(false));
 
-        View::new(name, sheet, outline, false)
+        View::new(name, sheet, outline, Shape::Column)
     }
 
     fn draw(view: &mut View, cols: u16, rows: u16) -> String {
@@ -1123,7 +1121,7 @@ mod tests {
         let mut view = view_of(
             "a.png",
             Sheet::new(blocks, "".as_ref(), Album::new(false)),
-            true,
+            Shape::Picture,
         );
 
         let screen = draw(&mut view, 40, 7);
@@ -1146,7 +1144,7 @@ mod tests {
         let mut view = view_of(
             "a.mmd",
             Sheet::new(blocks, "".as_ref(), Album::new(true)),
-            true,
+            Shape::Picture,
         );
 
         assert!(draw(&mut view, 36, 20).contains("j/k"));
@@ -1167,7 +1165,7 @@ mod tests {
         let mut view = view_of(
             "a.md",
             Sheet::new(blocks, "".as_ref(), Album::new(true)),
-            false,
+            Shape::Column,
         );
 
         let screen = draw(&mut view, 200, 30);
@@ -1207,7 +1205,7 @@ mod tests {
         let mut view = view_of(
             "a.md",
             Sheet::new(blocks, folder.path(), Album::new(true)),
-            false,
+            Shape::Column,
         );
 
         assert!(draw(&mut view, 52, 16).contains(" 1-2/4 ›"));
@@ -1656,8 +1654,10 @@ mod tests {
         let web = view.follow(&target("https://a.b/c"));
         assert!(matches!(web, Go::Browse(address) if address == "https://a.b/c"));
 
+        let script = view.follow(&target("c.command"));
+        assert!(matches!(script, Go::To(Opened::Page(view)) if view.shape == Shape::Text));
+
         for (source, message) in [
-            ("c.command", "c.command: can't show .command files yet"),
             ("gone.md", "gone.md: No such file"),
             (".", "this is a folder"),
             ("file:///x.md", "can't open file:///x.md"),
@@ -1665,5 +1665,57 @@ mod tests {
             assert!(matches!(view.follow(&target(source)), Go::Nowhere));
             assert!(draw(&mut view, 90, 20).contains(message), "{source}");
         }
+    }
+
+    #[test]
+    fn a_text_file_keeps_its_line_when_it_changes_or_gets_narrower() {
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let file = folder.path().join("a.log");
+        let lines = |count: usize| -> String {
+            let long = "word ".repeat(30);
+
+            (1..=count)
+                .map(|nth| match nth % 3 {
+                    0 => "\n".to_owned(),
+                    1 => format!("{nth} {long}\n"),
+                    _ => format!("{nth}\n"),
+                })
+                .collect()
+        };
+        fs::write(&file, lines(300)).expect("a written file");
+
+        let document = Document::open(Input::of_file(&file)).expect("a document");
+        let Opened::Page(mut view) = Opened::new(document) else {
+            panic!("not a page");
+        };
+
+        view.resized(200, 12);
+        assert!(draw(&mut view, 200, 12).contains("│ 1 word word"));
+
+        view.sheet.scroll_to(99);
+        view.resized(60, 12);
+        assert!(
+            draw(&mut view, 60, 12)
+                .lines()
+                .nth(1)
+                .is_some_and(|it| it.contains("100 word"))
+        );
+        assert_eq!(view.sheet.line_at(view.sheet.top), 100);
+        assert_eq!(view.sheet.line_at(view.sheet.top + 1), 100);
+
+        fs::write(&file, lines(900)).expect("a longer file");
+        let Go::Again(Opened::Page(mut view)) = view.reload() else {
+            panic!("not reloaded");
+        };
+
+        assert!(
+            draw(&mut view, 60, 12)
+                .lines()
+                .nth(1)
+                .is_some_and(|it| it.contains("100 word"))
+        );
+
+        fs::write(&file, b"\0").expect("a file of bytes");
+        assert!(matches!(view.reload(), Go::Again(Opened::Hex(_))));
     }
 }

@@ -66,7 +66,7 @@ impl Loader {
     }
 
     fn color(&self, block: usize) {
-        if let Content::Code(code) = &self.blocks[block].content {
+        if let Content::Code(code) | Content::Text(code) = &self.blocks[block].content {
             code.color();
         }
     }
