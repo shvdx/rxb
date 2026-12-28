@@ -10,6 +10,7 @@ mod fonts;
 mod glide;
 mod layout;
 mod limits;
+mod size;
 mod store;
 pub mod view;
 mod wire;
@@ -17,9 +18,9 @@ mod wire;
 pub use draw::draw_pdf;
 
 use crate::img::decode::FILE_SIZE_MAX;
-use bands::Picture;
-use draw::{PAGES_MAX, PICTURE_SIZE_MAX, SIZE_BYTES};
+use bands::{PICTURE_SIZE_MAX, Picture, picture_in};
 use limits::Stop;
+use size::{PAGES_MAX, SIZE_BYTES, sizes_in};
 use wire::{Ask, WIRE_VERSION, read_answer, write_bytes};
 
 pub const DRAW_COMMAND: &str = "draw-pdf";
@@ -136,7 +137,7 @@ impl Artist {
             Err(reason) => return Ok(Err(reason)),
         };
 
-        let sizes = draw::sizes_in(&sizes).ok_or(io::ErrorKind::InvalidData)?;
+        let sizes = sizes_in(&sizes).ok_or(io::ErrorKind::InvalidData)?;
 
         Ok(Ok(sizes))
     }
@@ -149,7 +150,7 @@ impl Artist {
             Err(reason) => return Ok(Err(reason)),
         };
 
-        let picture = draw::picture_in(answer).ok_or(io::ErrorKind::InvalidData)?;
+        let picture = picture_in(answer).ok_or(io::ErrorKind::InvalidData)?;
 
         Ok(Ok(picture))
     }

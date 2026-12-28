@@ -11,11 +11,13 @@ use tempfile::TempPath;
 use text::base64;
 use zlib_rs::{DeflateConfig, ReturnCode, compress_bound, compress_slice};
 
+use super::size::SIZE_BYTES;
 use crate::img::kitty::Upload;
 
 pub const BANDS_MAX: u32 = 32;
 const BAND_PIXELS: u32 = 512 * 1024;
 pub const RGB_BYTES: usize = 3;
+pub const PICTURE_SIZE_MAX: u64 = 17 * 1024 * 1024 * RGB_BYTES as u64;
 const FASTEST: i32 = 1;
 
 const FILE_START: &str = "tty-graphics-protocol-";
@@ -35,6 +37,32 @@ pub struct Band {
 enum Pixels {
     File(TempPath),
     Png(String),
+}
+
+pub fn picture_in(mut bytes: Vec<u8>) -> Option<Picture> {
+    let ([width, height], colors) =
+        bytes
+            .split_first_chunk::<SIZE_BYTES>()
+            .map(|(size, rest)| {
+                let (sides, _) = size.as_chunks::<4>();
+
+                ([sides[0], sides[1]].map(u32::from_le_bytes), rest)
+            })?;
+
+    let count = u64::from(width) * u64::from(height);
+    let size = count.checked_mul(RGB_BYTES as u64)?;
+
+    if size == 0 || colors.len() as u64 != size {
+        return None;
+    }
+
+    bytes.drain(..SIZE_BYTES);
+
+    Some(Picture {
+        width,
+        height,
+        colors: bytes,
+    })
 }
 
 pub fn band_height(width: u32, height: u32) -> u32 {
@@ -201,5 +229,21 @@ mod tests {
         out.clear();
         far[0].send(7, &mut out).expect("sent");
         assert!(out.starts_with(b"\x1b_Ga=t,f=100,t=d,i=7,q=2,m="));
+    }
+
+    #[test]
+    fn a_picture_has_as_many_colors_as_pixels() {
+        let answer = |width: u32, height: u32, count: usize| {
+            let mut answer = [width, height].map(u32::to_le_bytes).concat();
+            answer.resize(SIZE_BYTES + count, 0);
+
+            picture_in(answer)
+        };
+
+        assert!(answer(2, 3, 18).is_some());
+        assert!(answer(2, 3, 17).is_none());
+        assert!(answer(0, 3, 0).is_none());
+        assert!(answer(u32::MAX, u32::MAX, 3).is_none());
+        assert!(picture_in(vec![0; 7]).is_none());
     }
 }

@@ -4,7 +4,7 @@ use ratatui::layout::{Constraint, Rect};
 
 use super::{
     bands::{band_height, bands_in},
-    draw::pixels_for,
+    size::pixels_for,
 };
 use crate::view::TEXT_COLS_MAX;
 
