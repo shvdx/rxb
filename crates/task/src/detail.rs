@@ -1,7 +1,4 @@
-use ratatui::{
-    style::Stylize,
-    text::{Line, Span},
-};
+use ratatui::text::{Line, Span};
 
 use crate::{
     db::Task,
@@ -31,14 +28,14 @@ pub fn rows(task: &Task, width: usize) -> Vec<Row> {
 
 fn title_row(task: &Task, room: usize) -> Row {
     let title = shorten(&task.title, room);
-    let line = Row::indented(title.clone()).line;
+    let line = Row::indented(title.clone()).bold().line;
 
     let cell = Cell {
         shown: &title,
         source: &task.title,
     };
 
-    Row::cells(line.bold(), 1, &[cell])
+    Row::cells(line, 1, &[cell])
 }
 
 pub fn about_row(task: &Task) -> Row {

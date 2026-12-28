@@ -87,11 +87,7 @@ impl View {
     }
 
     fn marked_sheet(&self) -> &Sheet {
-        if self.marking.is_in_detail {
-            &self.detail
-        } else {
-            &self.sheet
-        }
+        self.marking.sheet(&self.sheet, &self.detail)
     }
 
     fn drag_to(&mut self, pointer: Position) {
@@ -117,13 +113,13 @@ impl View {
         let texts = marked.iter().map(|(_, text, shown)| (*text, shown.clone()));
         let copied = copied_text(texts);
 
-        let mut items: Vec<usize> = marked.iter().filter_map(|(row, ..)| row.item).collect();
-        items.dedup();
-
         if copied.trim().is_empty() {
             self.marking = Marking::default();
             return After::Nothing;
         }
+
+        let mut items: Vec<usize> = marked.iter().filter_map(|(row, ..)| row.item).collect();
+        items.dedup();
 
         self.marking.marked = marked.iter().map(|(_, text, _)| (*text).clone()).collect();
         self.marking.ids = self.marked_tasks(&items);
@@ -208,12 +204,7 @@ impl View {
         self.sheet.draw(frame);
         self.detail.draw(frame);
 
-        let sheet = if self.marking.is_in_detail {
-            &self.detail
-        } else {
-            &self.sheet
-        };
-
+        let sheet = self.marking.sheet(&self.sheet, &self.detail);
         self.marking.draw(frame, sheet);
     }
 }
@@ -266,6 +257,10 @@ impl Sheet {
 impl Marking {
     pub fn has_selection(&self) -> bool {
         self.drag.selection.is_some()
+    }
+
+    fn sheet<'a>(&self, sheet: &'a Sheet, detail: &'a Sheet) -> &'a Sheet {
+        if self.is_in_detail { detail } else { sheet }
     }
 
     fn is_upward(&self) -> bool {

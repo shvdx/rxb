@@ -585,15 +585,17 @@ impl View {
             return self.move_picked(conn, state);
         }
 
-        let moved = ids
-            .iter()
-            .map(|id| move_task(conn, id, state, &self.author));
-        let (moved, failed): (Vec<_>, Vec<_>) = moved.partition(Result::is_ok);
-        let errors = failed.into_iter().filter_map(Result::err);
-        let errors: Vec<String> = errors.map(|err| err.to_string()).collect();
+        let mut errors = Vec::new();
+
+        for id in ids {
+            if let Err(err) = move_task(conn, id, state, &self.author) {
+                errors.push(err.to_string());
+            }
+        }
 
         let name = state_name(state);
-        self.said = match moved.len() {
+
+        self.said = match ids.len() - errors.len() {
             0 => None,
             1 => Some(format!("1 task is {name}")),
             count => Some(format!("{count} tasks are {name}")),

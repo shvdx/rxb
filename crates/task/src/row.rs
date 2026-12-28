@@ -67,6 +67,12 @@ impl Row {
         Row::new(line, 1..2)
     }
 
+    pub fn bold(mut self) -> Row {
+        self.line.style = self.line.style.bold();
+
+        self
+    }
+
     pub fn ended_at(mut self, kept: usize, mark: &'static str) -> Row {
         if let Some(text) = &mut self.text {
             text.shown.truncate(kept);

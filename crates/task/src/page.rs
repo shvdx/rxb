@@ -1,4 +1,4 @@
-use std::{mem, ops::Range};
+use std::ops::Range;
 
 use ratatui::{
     style::{Color, Style, Stylize},
@@ -197,10 +197,9 @@ impl Page {
             rows.extend([Row::gap(), heading(subs_heading(&self.task), room)]);
         }
 
-        for (index, row) in sub_rows(&self.subs, self.picked, room)
-            .into_iter()
-            .enumerate()
-        {
+        let subs = sub_rows(&self.subs, self.picked, room);
+
+        for (index, row) in subs.into_iter().enumerate() {
             self.items.push(self.items_end()..rows.len());
             rows.extend(numbered(vec![row], index + 1));
         }
@@ -266,12 +265,7 @@ fn author_color(others: &[String], author: &str) -> Color {
 }
 
 fn task_rows(task: &Task, room: usize) -> Vec<Row> {
-    let mut rows = Row::wrapped(&task.title, room, Row::indented);
-
-    for row in &mut rows {
-        row.line = mem::take(&mut row.line).bold();
-    }
-
+    let mut rows = Row::wrapped(&task.title, room, |text| Row::indented(text).bold());
     rows.extend([about_row(task), Row::gap()]);
 
     if task.notes.is_empty() {
@@ -386,6 +380,8 @@ fn activity_rows(
 
 #[cfg(test)]
 mod tests {
+    use std::mem;
+
     use super::*;
     use crate::db::{Project, State};
 
