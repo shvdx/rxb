@@ -16,6 +16,10 @@ impl Glide {
         self.at.round() as u64
     }
 
+    pub fn target(&self) -> u64 {
+        self.target.round() as u64
+    }
+
     pub fn is_moving(&self) -> bool {
         self.moved_at.is_some()
     }

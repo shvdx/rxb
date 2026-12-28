@@ -28,6 +28,12 @@ pub struct Part {
     pub to: Pixels,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fit {
+    Width,
+    Page,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Place {
     page: usize,
@@ -46,26 +52,37 @@ pub struct Layout {
 #[derive(Debug, Clone, Copy)]
 struct Sheet {
     top: u64,
+    wish: u32,
     width: u32,
     height: u32,
 }
 
 impl Layout {
-    pub fn new(sizes: &[(f32, f32)], pane: Rect, cell: CellSize) -> Layout {
+    pub fn new(sizes: &[(f32, f32)], pane: Rect, cell: CellSize, fit: Fit) -> Layout {
         assert!(cell.width > 0);
         assert!(cell.height > 0);
 
-        let column = pane.centered_horizontally(Constraint::Max(TEXT_COLS_MAX));
-        let width = (u32::from(column.width) * cell.width).max(1);
+        let column = match fit {
+            Fit::Width => pane.centered_horizontally(Constraint::Max(TEXT_COLS_MAX)),
+            Fit::Page => pane,
+        };
+        let width = u32::from(column.width) * cell.width;
+        let height = u32::from(column.height) * cell.height;
 
         let mut pages = Vec::with_capacity(sizes.len());
         let mut top = 0;
 
         for &size in sizes {
-            let (width, height) = pixels_for(size, width).unwrap_or((1, 1));
+            let wish = match fit {
+                Fit::Width => width,
+                Fit::Page => width.min((height as f32 * size.0 / size.1) as u32),
+            }
+            .max(1);
+            let (width, height) = pixels_for(size, wish).unwrap_or((1, 1));
 
             pages.push(Sheet {
                 top,
+                wish,
                 width: width.into(),
                 height: height.into(),
             });
@@ -95,6 +112,28 @@ impl Layout {
 
     pub fn count(&self) -> usize {
         self.pages.len()
+    }
+
+    pub fn wish(&self, page: usize) -> u32 {
+        self.pages[page].wish
+    }
+
+    pub fn page_after(&self, at: u64) -> u64 {
+        let next = self.pages.partition_point(|page| page.top <= at);
+
+        self.pages.get(next).map_or(self.end(), |page| page.top)
+    }
+
+    pub fn page_before(&self, at: u64) -> u64 {
+        let next = self.pages.partition_point(|page| page.top < at);
+
+        self.pages[..next].last().map_or(0, |page| page.top)
+    }
+
+    pub fn start_of(&self, page: usize) -> Place {
+        assert!(page < self.pages.len());
+
+        Place { page, share: 0.0 }
     }
 
     pub fn pixels(&self, page: usize) -> u64 {
@@ -275,7 +314,12 @@ mod tests {
     };
 
     fn layout() -> Layout {
-        Layout::new(&[(100.0, 200.0), (100.0, 50.0), (50.0, 100.0)], PANE, CELL)
+        Layout::new(
+            &[(100.0, 200.0), (100.0, 50.0), (50.0, 100.0)],
+            PANE,
+            CELL,
+            Fit::Width,
+        )
     }
 
     #[test]
@@ -341,7 +385,12 @@ mod tests {
             width: 17,
             height: 34,
         };
-        let layout = Layout::new(&[(612.0, 792.0); 3], Rect::new(1, 1, 100, 60), cell);
+        let layout = Layout::new(
+            &[(612.0, 792.0); 3],
+            Rect::new(1, 1, 100, 60),
+            cell,
+            Fit::Width,
+        );
 
         for at in (0..=layout.end()).step_by(7) {
             for page in layout.seen(at) {
@@ -411,6 +460,7 @@ mod tests {
                 ..PANE
             },
             CELL,
+            Fit::Width,
         );
 
         for at in [0, 500, 1020, 1100] {
@@ -420,8 +470,40 @@ mod tests {
             assert!(back.abs_diff(at) <= 3, "{at} => {there} => {back}");
         }
 
-        let fewer = Layout::new(&[(1.0, 1.0)], PANE, CELL);
+        let fewer = Layout::new(&[(1.0, 1.0)], PANE, CELL, Fit::Width);
         assert_eq!(fewer.at(wide.place(wide.end())), fewer.end());
+    }
+
+    #[test]
+    fn a_whole_page_fits_the_pane() {
+        let sizes = [(100.0, 200.0), (300.0, 100.0), (1.0, 90_000.0)];
+        let layout = Layout::new(&sizes, PANE, CELL, Fit::Page);
+        let sides: Vec<(u32, u32)> = layout
+            .pages
+            .iter()
+            .map(|page| (page.width, page.height))
+            .collect();
+
+        assert_eq!(sides[..2], [(300, 600), (500, 167)]);
+        assert_eq!(layout.wish(0), 300);
+
+        let first = layout.part(0, 0).expect("a part");
+        assert_eq!((first.to.x, first.to.y, first.to.height), (120, 20, 600));
+    }
+
+    #[test]
+    fn the_next_and_the_last_page_start_at_the_top() {
+        let layout = layout();
+
+        assert_eq!(layout.page_after(0), 1020);
+        assert_eq!(layout.page_after(1019), 1020);
+        assert_eq!(layout.page_after(1020), 1290);
+        assert_eq!(layout.page_after(1290), layout.end());
+
+        assert_eq!(layout.page_before(1290), 1020);
+        assert_eq!(layout.page_before(1021), 1020);
+        assert_eq!(layout.page_before(1020), 0);
+        assert_eq!(layout.page_before(0), 0);
     }
 
     #[test]
@@ -432,7 +514,7 @@ mod tests {
                 height,
                 ..PANE
             };
-            let layout = Layout::new(&[(9.0, 9.0), (1.0, 90_000.0)], pane, CELL);
+            let layout = Layout::new(&[(9.0, 9.0), (1.0, 90_000.0)], pane, CELL, Fit::Width);
 
             for at in [0, layout.end()] {
                 let parts = layout.seen(at).filter_map(|page| layout.part(page, at));

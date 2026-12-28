@@ -26,12 +26,16 @@ const PAGE_IDS: usize = (IMAGES_MAX / BANDS_MAX) as usize;
 
 pub struct Store {
     workers: Workers<Ask, io::Result<Vec<Band>>>,
-    width: u32,
-    states: BTreeMap<usize, State>,
+    states: BTreeMap<usize, Drawing>,
 
     order: Vec<usize>,
     leaving: Vec<u32>,
     placed: Vec<(u32, usize)>,
+}
+
+struct Drawing {
+    wish: u32,
+    state: State,
 }
 
 enum State {
@@ -54,7 +58,6 @@ impl Store {
     pub fn drawn_by(draw: impl Fn(&Ask) -> io::Result<Picture> + Send + Sync + 'static) -> Store {
         Store {
             workers: Workers::with_threads(1, move |ask| draw(ask)?.bands(is_remote())),
-            width: 0,
             states: BTreeMap::new(),
 
             order: Vec::new(),
@@ -64,36 +67,40 @@ impl Store {
     }
 
     pub fn want(&mut self, layout: &Layout, at: u64, is_down: bool) {
-        if self.width != layout.width() {
-            self.width = layout.width();
-            self.forget(|_, _| true);
-        }
-
         let wanted = wanted(layout, at, is_down);
-        self.forget(|page, state| !matches!(state, State::Failed(_)) && !wanted.contains(&page));
+
+        self.forget(|page, Drawing { wish, state }| {
+            let is_failed = matches!(state, State::Failed(_));
+
+            *wish != layout.wish(page) || !is_failed && !wanted.contains(&page)
+        });
 
         for &page in &wanted {
-            self.states
-                .entry(page)
-                .or_insert_with(|| State::Asked(Instant::now()));
+            self.states.entry(page).or_insert_with(|| Drawing {
+                wish: layout.wish(page),
+                state: State::Asked(Instant::now()),
+            });
         }
 
         self.order = wanted;
 
-        let is_asked = |page: &&usize| matches!(self.states[*page], State::Asked(_));
-        let asks = self.order.iter().filter(is_asked).map(|&page| Ask {
-            page: page as u32,
-            width: self.width,
+        let asks = self.order.iter().filter_map(|page| {
+            let Drawing { wish, state } = &self.states[page];
+
+            matches!(state, State::Asked(_)).then_some(Ask {
+                page: *page as u32,
+                width: *wish,
+            })
         });
 
         self.workers.want(asks.collect());
     }
 
-    fn forget(&mut self, is_unwanted: impl Fn(usize, &State) -> bool) {
+    fn forget(&mut self, is_unwanted: impl Fn(usize, &Drawing) -> bool) {
         let states = &mut self.states;
 
-        for (page, state) in states.extract_if(.., |page, state| is_unwanted(*page, state)) {
-            if let State::Drawn { sent, .. } = state {
+        for (page, drawing) in states.extract_if(.., |page, drawing| is_unwanted(*page, drawing)) {
+            if let State::Drawn { sent, .. } = drawing.state {
                 self.leaving.extend((0..sent).map(|band| id_of(page, band)));
             }
         }
@@ -104,13 +111,13 @@ impl Store {
         let has_news = !done.is_empty();
 
         for (ask, drawn) in done {
-            let state = self.states.get_mut(&(ask.page as usize));
+            let drawing = self.states.get_mut(&(ask.page as usize));
 
-            let Some(state) = state.filter(|_| ask.width == self.width) else {
+            let Some(drawing) = drawing.filter(|drawing| drawing.wish == ask.width) else {
                 continue;
             };
 
-            *state = match drawn {
+            drawing.state = match drawn {
                 Some(Ok(bands)) => State::Drawn { bands, sent: 0 },
                 Some(Err(err)) => State::Failed(err.to_string()),
                 None => State::Failed("it is damaged".to_owned()),
@@ -123,17 +130,19 @@ impl Store {
     pub fn is_busy(&self) -> bool {
         let mut states = self.states.values();
 
-        states.any(|state| matches!(state, State::Asked(_)))
+        states.any(|drawing| matches!(drawing.state, State::Asked(_)))
     }
 
     pub fn has_unsent(&self) -> bool {
         let mut states = self.states.values();
 
-        states.any(|state| matches!(state, State::Drawn { bands, sent } if *sent < bands.len()))
+        states.any(
+            |drawing| matches!(&drawing.state, State::Drawn { bands, sent } if *sent < bands.len()),
+        )
     }
 
     pub fn note(&self, page: usize) -> Option<String> {
-        match self.states.get(&page)? {
+        match &self.states.get(&page)?.state {
             State::Asked(asked_at) if asked_at.elapsed() >= SLOW_TIME => {
                 Some(format!("page {} is being drawn", page + 1))
             }
@@ -151,7 +160,9 @@ impl Store {
         let mut left = count_max;
 
         for &page in &self.order {
-            let Some(State::Drawn { bands, sent }) = self.states.get_mut(&page) else {
+            let drawing = self.states.get_mut(&page).map(|drawing| &mut drawing.state);
+
+            let Some(State::Drawn { bands, sent }) = drawing else {
                 continue;
             };
 
@@ -177,7 +188,9 @@ impl Store {
         let mut placed = Vec::new();
 
         for page in layout.seen(at) {
-            let Some(State::Drawn { sent, .. }) = self.states.get(&page) else {
+            let drawing = self.states.get(&page).map(|drawing| &drawing.state);
+
+            let Some(State::Drawn { sent, .. }) = drawing else {
                 continue;
             };
 
@@ -282,7 +295,10 @@ mod tests {
     use ratatui::layout::Rect;
 
     use super::*;
-    use crate::pdf::{bands::RGB_BYTES, layout::CellSize};
+    use crate::pdf::{
+        bands::RGB_BYTES,
+        layout::{CellSize, Fit},
+    };
 
     const CELL: CellSize = CellSize {
         width: 10,
@@ -300,7 +316,12 @@ mod tests {
     };
 
     fn layout(cols: u16) -> Layout {
-        Layout::new(&[(1.0, 1.0); 9], Rect::new(1, 1, cols, 20), CELL)
+        Layout::new(
+            &[(1.0, 1.0); 9],
+            Rect::new(1, 1, cols, 20),
+            CELL,
+            Fit::Width,
+        )
     }
 
     fn picture(ask: &Ask) -> io::Result<Picture> {
@@ -359,7 +380,12 @@ mod tests {
 
     #[test]
     fn a_large_page_is_sent_band_by_band() {
-        let layout = Layout::new(&[(1.0, 1.0)], Rect::new(1, 1, 100, 60), CELL_LARGE);
+        let layout = Layout::new(
+            &[(1.0, 1.0)],
+            Rect::new(1, 1, 100, 60),
+            CELL_LARGE,
+            Fit::Width,
+        );
         let mut store = Store::drawn_by(picture);
         store.want(&layout, 0, true);
 
@@ -467,7 +493,7 @@ mod tests {
             width: 40,
             height: 80,
         };
-        let layout = Layout::new(&[(1.0, 1.0); 9], Rect::new(1, 1, 100, 60), cell);
+        let layout = Layout::new(&[(1.0, 1.0); 9], Rect::new(1, 1, 100, 60), cell, Fit::Width);
 
         let wanted = wanted(&layout, 0, true);
         let pixels: u64 = wanted.iter().map(|&page| layout.pixels(page)).sum();

@@ -18,7 +18,7 @@ use ratatui::{
 use super::{
     Pages,
     glide::{GLIDE_FRAME, Glide},
-    layout::{CellSize, Layout, Place},
+    layout::{CellSize, Fit, Layout, Place},
     store::Store,
 };
 use crate::{
@@ -32,7 +32,8 @@ use crate::{
     view::PANE_MARGIN,
 };
 
-const HINTS: &[&str] = &["j/k", "^d/^u", "gg/G", "? help", "q quit"];
+const HINTS: &[&str] = &["j/k", "]/[ page", "z whole page", "? help", "q quit"];
+const PAGE_HINTS: &[&str] = &["j/k", "]/[ page", "z full width", "? help", "q quit"];
 const HELP_HINTS: &[&str] = &["j/k", "esc close"];
 
 const MOVING_BANDS: usize = 1;
@@ -51,6 +52,7 @@ pub struct View {
     store: Store,
     layout: Layout,
     cell: CellSize,
+    fit: Fit,
     start: Option<Place>,
 
     area: Rect,
@@ -74,7 +76,7 @@ impl View {
     }
 
     fn of(input: Input, sizes: Vec<(f32, f32)>, store: Store) -> View {
-        let layout = Layout::new(&sizes, Rect::default(), CELL);
+        let layout = Layout::new(&sizes, Rect::default(), CELL, Fit::Width);
 
         View {
             name: input.name(),
@@ -84,6 +86,7 @@ impl View {
             store,
             layout,
             cell: CELL,
+            fit: Fit::Width,
             start: None,
 
             area: Rect::default(),
@@ -103,11 +106,11 @@ impl View {
     fn lay_out(&mut self) {
         let place = match self.start.take() {
             Some(start) => start,
-            None => self.layout.place(self.glide.at()),
+            None => self.layout.place(self.glide.target()),
         };
 
         let pane = self.area.inner(PANE_MARGIN);
-        self.layout = Layout::new(&self.sizes, pane, self.cell);
+        self.layout = Layout::new(&self.sizes, pane, self.cell, self.fit);
 
         self.glide.jump(self.layout.at(place));
     }
@@ -117,8 +120,8 @@ impl View {
 
         let (back, hints): (&[&str], _) = match self.help {
             Some(_) => (&[], HELP_HINTS),
-            None if self.is_first => (&[], HINTS),
-            None => (&["backspace back"], HINTS),
+            None if self.is_first => (&[], self.hints()),
+            None => (&["backspace back"], self.hints()),
         };
 
         Labels {
@@ -128,6 +131,13 @@ impl View {
             find: None,
             message: self.notices.message(),
             hints: [back, hints].concat(),
+        }
+    }
+
+    fn hints(&self) -> &'static [&'static str] {
+        match self.fit {
+            Fit::Width => HINTS,
+            Fit::Page => PAGE_HINTS,
         }
     }
 
@@ -186,10 +196,25 @@ impl View {
             KeyCode::Char('g') if !after_g => self.pending_g = true,
             KeyCode::Char('g') | KeyCode::Home => self.go_to(0),
             KeyCode::Char('G') | KeyCode::End => self.go_to(u64::MAX),
+            KeyCode::Char(']') => self.go_to(self.layout.page_after(self.glide.target())),
+            KeyCode::Char('[') => self.go_to(self.layout.page_before(self.glide.target())),
+            KeyCode::Char('z') => self.change_fit(),
             _ => {}
         }
 
         Go::Nowhere
+    }
+
+    fn change_fit(&mut self) {
+        let page = self.layout.page_at(self.glide.target());
+
+        self.start = Some(self.layout.start_of(page));
+        self.fit = match self.fit {
+            Fit::Width => Fit::Page,
+            Fit::Page => Fit::Width,
+        };
+
+        self.lay_out();
     }
 
     fn scroll_half(&mut self, half_count: i64) {
@@ -206,7 +231,7 @@ impl View {
     }
 
     fn go_to(&mut self, target: u64) {
-        self.is_down = target > 0;
+        self.is_down = target > self.glide.target();
         self.glide.go_to(target, self.layout.end(), Instant::now());
     }
 }
@@ -285,7 +310,8 @@ impl Screen for View {
         let mut opened = match document.contents {
             Contents::Pdf(pages) => {
                 let mut view = View::new(document.input, pages);
-                view.start = Some(self.layout.place(self.glide.at()));
+                view.start = Some(self.layout.place(self.glide.target()));
+                view.fit = self.fit;
 
                 Opened::Pdf(Box::new(view))
             }
@@ -437,6 +463,38 @@ mod tests {
     }
 
     #[test]
+    fn brackets_go_from_page_to_page() {
+        let mut view = view(5);
+        let tops: Vec<u64> = (1..5).map(|page| page * 464).collect();
+
+        press(&mut view, "]");
+        assert_eq!(view.glide.at(), tops[0]);
+        press(&mut view, "]]");
+        assert_eq!(view.glide.at(), tops[2]);
+        press(&mut view, "j[");
+        assert_eq!(view.glide.at(), tops[2]);
+        press(&mut view, "[[[[[");
+        assert_eq!(view.glide.at(), 0);
+        press(&mut view, "]]]]]]]");
+        assert_eq!(view.glide.at(), view.layout.end());
+    }
+
+    #[test]
+    fn z_shows_a_whole_page_and_back() {
+        let mut view = view(5);
+        press(&mut view, "]]jj");
+        assert!(draw(&mut view).contains("z whole page"));
+
+        press(&mut view, "z");
+        assert_eq!(view.glide.at(), view.layout.at(view.layout.start_of(2)));
+        assert_eq!(view.layout.seen(view.glide.at()), 2..3);
+        assert!(draw(&mut view).contains("z full width"));
+
+        press(&mut view, "]z");
+        assert_eq!(view.layout.page_at(view.glide.at()), 3);
+    }
+
+    #[test]
     fn the_border_has_the_page_and_a_failed_page_its_reason() {
         let mut view = view(3);
         settle(&mut view);
@@ -459,7 +517,7 @@ mod tests {
         assert!(!whole.contains("p=2"));
 
         press(&mut view, "?");
-        assert!(draw(&mut view).contains("half a page down / up"));
+        assert!(draw(&mut view).contains("half a screen down / up"));
         assert!(settle(&mut view).contains("p=2"));
 
         press(&mut view, "j?");

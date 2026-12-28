@@ -13,6 +13,7 @@ use hayro::{
 
 use super::{
     bands::{Picture, RGB_BYTES},
+    fonts,
     limits::{Stop, Watch},
     wire::{Ask, WIRE_VERSION, read_bytes, write_answer},
 };
@@ -45,6 +46,7 @@ fn serve(source: &mut impl Read, out: &mut impl Write, watch: &Watch) -> io::Res
         Err(reason) => return write_answer(out, Err(reason)),
     };
     let pages = pdf.pages();
+    let settings = fonts::settings();
 
     let sizes: Vec<u8> = pages
         .iter()
@@ -60,7 +62,7 @@ fn serve(source: &mut impl Read, out: &mut impl Write, watch: &Watch) -> io::Res
 
         let drawn = page
             .ok_or("there is no such page")
-            .and_then(|page| watch.during(|| drawn(page, ask.width)));
+            .and_then(|page| watch.during(|| drawn(page, ask.width, &settings)));
 
         write_answer(out, drawn.as_deref().map_err(|reason| *reason))?;
     }
@@ -103,7 +105,11 @@ fn is_side(side: f32) -> bool {
     side.is_finite() && side > 0.0
 }
 
-fn drawn(page: &Page, width: u32) -> Result<Vec<u8>, &'static str> {
+fn drawn(
+    page: &Page,
+    width: u32,
+    interpreter: &InterpreterSettings,
+) -> Result<Vec<u8>, &'static str> {
     let sides = page.render_dimensions();
     let (width, height) = pixels_for(sides, width).ok_or("its size makes no sense")?;
 
@@ -117,7 +123,7 @@ fn drawn(page: &Page, width: u32) -> Result<Vec<u8>, &'static str> {
     let picture = render(
         page,
         &RenderCache::new(),
-        &InterpreterSettings::default(),
+        interpreter,
         &RenderSettings::default(),
         &settings,
     );

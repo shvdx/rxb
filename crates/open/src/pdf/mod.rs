@@ -6,6 +6,7 @@ use std::{
 
 mod bands;
 mod draw;
+mod fonts;
 mod glide;
 mod layout;
 mod limits;
@@ -265,7 +266,9 @@ mod tests {
 
     #[test]
     fn a_page_that_ends_an_artist_after_others_is_tried_again() {
-        const DRAWN: &str = r"head -c 8 > /dev/null; printf '\000\013\000\000\000\000\000\000\000\001\000\000\000\001\000\000\000abc'";
+        const DRAWN: &str = r"head -c 8 > /dev/null
+            printf '\000\013\000\000\000\000\000\000\000'
+            printf '\001\000\000\000\001\000\000\000abc'";
         static STARTS: AtomicUsize = AtomicUsize::new(0);
 
         let start = || {
