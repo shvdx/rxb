@@ -348,17 +348,26 @@ pub fn draw_head(frame: &mut Frame, area: Rect, head: &[Line<'static>]) {
     let block = Block::new()
         .borders(Borders::BOTTOM)
         .border_style(palette::rule());
-    let inner = block.inner(area);
-    let picks = head_picks(head.len(), inner.height as usize);
     let more = Line::styled(" …", palette::muted());
 
     frame.render_widget(block, area);
 
-    for (y, pick) in (inner.y..inner.bottom()).zip(picks) {
+    for (pick, rect) in head_rows(area, head.len()) {
         let line = pick.map_or_else(|| more.clone(), |k| head[k].clone());
 
-        frame.render_widget(line, row_rect(inner, y));
+        frame.render_widget(line, rect);
     }
+}
+
+pub fn head_rows(area: Rect, len: usize) -> Vec<(Option<usize>, Rect)> {
+    let room = area.height.saturating_sub(1);
+    let picks = head_picks(len, room.into());
+
+    picks
+        .into_iter()
+        .zip(area.y..area.y + room)
+        .map(|(pick, y)| (pick, row_rect(area, y)))
+        .collect()
 }
 
 fn head_picks(len: usize, room: usize) -> Vec<Option<usize>> {

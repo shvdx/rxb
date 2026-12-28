@@ -2,6 +2,7 @@ mod branches;
 mod commits;
 mod copy;
 mod diff_tab;
+mod header;
 mod keys;
 mod log;
 mod popups;
@@ -69,6 +70,7 @@ use branches::*;
 use commits::*;
 use copy::*;
 use diff_tab::*;
+use header::*;
 use keys::*;
 use log::*;
 use popups::*;
@@ -419,7 +421,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         "mouse",
         &[
             ("click", "pick a tab, file, folder, branch or commit"),
-            ("drag", "select and copy code or a pull request's text"),
+            ("drag", "select and copy code, a header or an overview"),
             ("space / c", "after a drag in a diff: act on its lines"),
             ("wheel", "scroll the pane under the pointer"),
             (
@@ -496,6 +498,7 @@ struct State {
     pictures: Pictures<Version>,
     drawn: Vec<(usize, Rect)>,
     spots: Vec<(Rect, Spot)>,
+    head_drag: HeadDrag,
 
     help: Option<usize>,
     pending_g: bool,
@@ -539,6 +542,7 @@ impl State {
             pictures: Pictures::new(|version: &Version| version.bytes(diff::root())),
             drawn: Vec::new(),
             spots: Vec::new(),
+            head_drag: HeadDrag::default(),
 
             help: None,
             pending_g: false,
@@ -903,7 +907,8 @@ fn on_idle(
     input_at: Instant,
     checked_at: &mut Instant,
 ) -> io::Result<()> {
-    let is_held = current(state).text_drag.is_held || state.pulls.is_text_held();
+    let is_held =
+        current(state).text_drag.is_held || state.pulls.is_text_held() || state.head_drag.is_held;
 
     if !is_waiting(state) && !is_held && state.pictures.wait().is_none() {
         state.events.ask_again()?;
@@ -1078,6 +1083,12 @@ fn draw_frame(frame: &mut Frame, state: &mut State, layout: &Layout) {
         {
             draw_pick_message(frame, body, layout.head_rows as u16, message);
         }
+    }
+
+    if !state.head_drag.is_idle() {
+        let head = shown_head(state, layout);
+
+        state.head_drag.mark(frame, head);
     }
 
     if state.tab == Tab::Prs {
@@ -1477,6 +1488,7 @@ fn is_quiet(state: &State) -> bool {
         && state.help.is_none()
         && current(state).nav.anchor.is_none()
         && current(state).text_drag.is_idle()
+        && state.head_drag.is_idle()
 }
 
 fn current(state: &State) -> &Screen {

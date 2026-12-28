@@ -155,6 +155,10 @@ impl Pulls {
         self.opened.as_mut()?.screen_mut()
     }
 
+    pub fn head_texts(&self, width: usize, head_rows: usize) -> Option<(HeadTexts, usize)> {
+        self.opened.as_ref()?.head_texts(width, head_rows)
+    }
+
     pub fn is_text_held(&self) -> bool {
         self.opened.as_ref().is_some_and(Opened::is_text_held)
     }

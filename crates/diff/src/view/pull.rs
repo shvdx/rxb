@@ -72,6 +72,7 @@ struct PullView {
     pick: usize,
     pick_top: usize,
     pick_rows: usize,
+    message_picks: Vec<Option<usize>>,
     in_commits: bool,
 
     commit_load: Option<(usize, Receiver<io::Result<String>>)>,
@@ -284,6 +285,34 @@ impl Opened {
         }
     }
 
+    pub fn head_texts(&self, width: usize, head_rows: usize) -> Option<(HeadTexts, usize)> {
+        let view = self.view.as_ref()?;
+
+        let Some(screen) = self.screen() else {
+            let lines = head_lines(view, self.tab, width);
+
+            return Some((texts_above_tabs(&lines), HEAD_ROWS.into()));
+        };
+
+        let mut head = texts_above_tabs(&screen.head);
+
+        if view.pick > 0 {
+            let start = screen.head.len().saturating_sub(view.message_picks.len());
+            let picks = view.message_picks.iter();
+            let rows = message_rows(&view.detail.commits[view.pick - 1], width);
+
+            head.drawn.truncate(start);
+            head.drawn
+                .extend(picks.map(|pick| pick.map(|row| start + row)));
+
+            head.texts.truncate(start);
+            head.texts
+                .extend(rows.into_iter().map(|(_, text)| Some(text)));
+        }
+
+        Some((head, head_rows))
+    }
+
     pub fn press_text(&mut self, line: usize, left: u16, pointer: Position) -> bool {
         let nav = &mut self.overview;
 
@@ -400,6 +429,19 @@ impl Opened {
         if self.load.is_none() {
             self.load = Some(gh::load_pr(diff::root(), self.number));
         }
+    }
+}
+
+fn texts_above_tabs(lines: &[Line]) -> HeadTexts {
+    let is_text = |row: usize| row < TAB_ROW.into();
+    let texts = lines
+        .iter()
+        .enumerate()
+        .map(|(row, line)| is_text(row).then(|| HeadText::of(line)));
+
+    HeadTexts {
+        drawn: (0..lines.len()).map(Some).collect(),
+        texts: texts.collect(),
     }
 }
 
@@ -599,6 +641,7 @@ fn pull_view(detail: PrDetail, diff: io::Result<String>) -> PullView {
         pick: 0,
         pick_top: 0,
         pick_rows: 0,
+        message_picks: Vec::new(),
         in_commits: true,
 
         commit_load: None,
@@ -748,8 +791,11 @@ pub fn prepare_pull(opened: &mut Opened, width: usize, cap: usize) {
         let room = cap.saturating_sub(lines.len() + 1);
         let commit = &view.detail.commits[view.pick - 1];
 
+        let rows = message_rows(commit, width);
+
+        view.message_picks = message_picks(rows.len(), room);
         lines.push(count_rule(view.pick, view.detail.commits.len(), width));
-        lines.extend(message_lines(commit, width, room));
+        lines.extend(message_lines(&rows, &view.message_picks));
     }
 
     let screen = match &mut view.screens[view.pick] {
@@ -1024,49 +1070,75 @@ fn count_rule(pick: usize, count: usize, width: usize) -> Line<'static> {
     ])
 }
 
-fn message_lines(commit: &PrCommit, width: usize, room: usize) -> Vec<Line<'static>> {
+fn message_lines(
+    rows: &[(Line<'static>, HeadText)],
+    picks: &[Option<usize>],
+) -> Vec<Line<'static>> {
+    let more = Line::styled(" …", palette::muted());
+
+    picks
+        .iter()
+        .map(|pick| pick.map_or_else(|| more.clone(), |row| rows[row].0.clone()))
+        .collect()
+}
+
+fn message_picks(count: usize, room: usize) -> Vec<Option<usize>> {
+    if count <= room {
+        return (0..count).map(Some).collect();
+    }
+
+    let kept = room.saturating_sub(2);
+    let mut picks: Vec<Option<usize>> = (0..kept).map(Some).collect();
+
+    picks.extend([None, Some(count - 1)]);
+    picks.truncate(room);
+
+    picks
+}
+
+fn message_rows(commit: &PrCommit, width: usize) -> Vec<(Line<'static>, HeadText)> {
     let muted = palette::muted();
     let cols = width.saturating_sub(1);
     let body: Vec<&str> = commit.body.lines().collect();
     let trailers = trailer_start(&body);
     let headline = clip(&commit.headline, cols).to_owned();
 
-    let mut lines = vec![Line::styled(
-        format!(" {headline}"),
-        Style::new().add_modifier(Modifier::BOLD),
+    let bold = Style::new().add_modifier(Modifier::BOLD);
+    let blank = || (Line::raw(""), HeadText::line(""));
+
+    let mut rows = vec![(
+        Line::styled(format!(" {headline}"), bold),
+        HeadText::line(&commit.headline),
     )];
 
     if !body.is_empty() {
-        lines.push(Line::raw(""));
+        rows.push(blank());
     }
 
     for (k, line) in body.iter().enumerate() {
         let style = if k >= trailers { muted } else { Style::new() };
 
         if line.trim().is_empty() {
-            lines.push(Line::raw(""));
+            rows.push(blank());
         }
 
-        for row in word_wrap(line, cols) {
-            lines.push(Line::styled(format!(" {row}"), style));
+        for text in HeadText::wrapped(line, cols) {
+            rows.push((Line::styled(format!(" {}", text.text), style), text));
         }
     }
 
-    if lines.len() + 1 > room {
-        lines.truncate(room.saturating_sub(2));
-        lines.push(Line::styled(" …", muted));
-    }
-
-    lines.push(Line::from(vec![
+    let meta = Line::from(vec![
         Span::raw(" "),
         Span::styled(commit.sha.clone(), Style::new().fg(Color::Yellow)),
         Span::styled(" · ", muted),
         Span::styled(commit.author.clone(), Style::new().fg(Color::Blue)),
         Span::styled(format!(" · {} · {}", commit.date, commit.age), muted),
-    ]));
-    lines.truncate(room);
+    ]);
+    let text = HeadText::of(&meta);
 
-    lines
+    rows.push((meta, text));
+
+    rows
 }
 
 pub fn draw_pull(frame: &mut Frame, area: Rect, opened: &mut Opened) {
@@ -2109,7 +2181,9 @@ mod tests {
             age: "1 hour ago".to_owned(),
         };
         let text = |room: usize| -> Vec<String> {
-            message_lines(&commit, 40, room)
+            let rows = message_rows(&commit, 40);
+
+            message_lines(&rows, &message_picks(rows.len(), room))
                 .iter()
                 .map(Line::to_string)
                 .collect()
@@ -2120,6 +2194,7 @@ mod tests {
         assert_eq!(text(20)[6], " Signed-off-by: a <a@b>");
         assert_eq!(text(4), [" drop flags", "", " …", meta]);
         assert_eq!(text(2), [" …", meta]);
+        assert_eq!(text(1), [" …"]);
         assert_eq!(text(0).len(), 0);
     }
 

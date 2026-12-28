@@ -64,7 +64,7 @@ pub fn on_key(
 }
 
 fn keep_dragged(state: &mut State, code: KeyCode) -> bool {
-    let had_text = state.pulls.clear_text();
+    let had_text = state.pulls.clear_text() | state.head_drag.clear();
     let screen = screen_mut(
         state.tab,
         &mut state.opened,
@@ -708,6 +708,10 @@ pub fn on_mouse(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Re
         MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
     );
 
+    if is_dragging && state.head_drag.is_held {
+        return drag_head(state, layout, event);
+    }
+
     if is_dragging && state.pulls.is_text_held() {
         return drag_pull_text(state, event);
     }
@@ -721,6 +725,15 @@ pub fn on_mouse(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Re
     }
 
     if in_review(state) && review_mouse(state, event) {
+        return Ok(());
+    }
+
+    if event.kind == MouseEventKind::Down(MouseButton::Left)
+        && let Some(head) = shown_head(state, layout)
+        && state
+            .head_drag
+            .press(head, Position::new(event.column, event.row))
+    {
         return Ok(());
     }
 
@@ -746,6 +759,23 @@ fn clear_dragged(state: &mut State) {
     )
     .clear_dragged();
     state.pulls.clear_text();
+    state.head_drag.clear();
+}
+
+fn drag_head(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Result<()> {
+    if let Some(head) = shown_head(state, layout) {
+        state
+            .head_drag
+            .drag_to(&head, Position::new(event.column, event.row));
+    }
+
+    if event.kind == MouseEventKind::Up(MouseButton::Left)
+        && let Some(notice) = state.head_drag.release()?
+    {
+        state.notice = Some(notice);
+    }
+
+    Ok(())
 }
 
 fn spot_under(spots: &[(Rect, Spot)], column: u16, row: u16) -> Option<Spot> {
