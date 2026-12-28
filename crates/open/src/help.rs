@@ -58,6 +58,24 @@ pub const PAGE_KEYS: &Keys = &[
     ),
 ];
 
+pub const PDF_KEYS: &Keys = &[
+    (
+        "move",
+        &[
+            ("j / k", "scroll down / up; the arrows and the wheel too"),
+            ("^d / ^u", "half a screen down / up"),
+            ("] / [", "next / previous page"),
+            ("gg / G", "top / bottom"),
+            ("z", "the whole page, or its full width"),
+            ("backspace", "back to the file with the link"),
+        ],
+    ),
+    (
+        "other",
+        &[("r", "reload the file"), ("?", "this help"), ("q", "quit")],
+    ),
+];
+
 pub const JSON_KEYS: &Keys = &[
     (
         "move",

@@ -1,7 +1,7 @@
 # `rxb`
 
-A terminal toolbox: a git and pull request view, a viewer for markdown, JSON, pictures and diagrams,
-live iOS and Android simulators over kitty graphics (Rex, Ghostty), and a task list.
+A terminal toolbox: a git and pull request view, a viewer for markdown, JSON, PDF, pictures and
+diagrams, live iOS and Android simulators over kitty graphics (Rex, Ghostty), and a task list.
 
 It's opinionated, built from first principles, and grows whenever I need something. And it
 **actually works!** Use it if it fits, patch it if it doesn't.
@@ -131,6 +131,7 @@ keys.
 ```sh
 rxb open README.md               # markdown
 rxb open photo.jpg               # a picture: png, jpg, gif, webp or svg
+rxb open paper.pdf               # a PDF, scrolls smoothly
 rxb open flow.mmd                # a mermaid diagram
 rxb open data.json               # JSON, also jsonc and jsonl
 rxb open data.json --at .files   # goes to a path, or prints it into a pipe
@@ -139,8 +140,8 @@ rxb open README.md --split       # in a new pane on the right
 rxb open README.md --split=left  # or right, above, below
 ```
 
-Pictures and diagrams need a terminal that shows kitty graphics, like Rex or Ghostty. Markdown and
-JSON work in any terminal.
+Pictures, diagrams and PDFs need a terminal that shows kitty graphics, like Rex or Ghostty. Markdown
+and JSON work in any terminal.
 
 ## sim
 

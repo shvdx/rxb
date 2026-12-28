@@ -31,6 +31,7 @@ use crate::{
     Contents, Document, browser,
     json::view::View as JsonView,
     notices::Notices,
+    pdf::view::View as PdfView,
     sheet::{FRAME, REFRESH},
     view::View,
     workers::is_working,
@@ -53,6 +54,7 @@ pub enum Go {
 pub enum Opened {
     Page(Box<View>),
     Json(Box<JsonView>),
+    Pdf(Box<PdfView>),
 }
 
 pub trait Screen {
@@ -61,8 +63,17 @@ pub trait Screen {
 
     fn update(&mut self, out: &mut dyn Write) -> io::Result<()>;
     fn draw(&mut self, frame: &mut Frame);
+
+    fn place_pictures(&mut self, _: &mut dyn Write) -> io::Result<()> {
+        Ok(())
+    }
+
     fn handle(&mut self, event: Event) -> Go;
     fn reload(&mut self) -> Go;
+
+    fn frame_left(&self, drawn_at: Instant) -> Duration {
+        FRAME.saturating_sub(drawn_at.elapsed())
+    }
 
     fn wait(&self) -> Duration;
     fn take_news(&mut self) -> bool;
@@ -84,6 +95,7 @@ impl Opened {
                 Opened::Page(Box::new(View::of(input, blocks, is_alone)))
             }
             Contents::Json(tree) => Opened::Json(Box::new(JsonView::new(input, tree, at))),
+            Contents::Pdf(pages) => Opened::Pdf(Box::new(PdfView::new(input, pages))),
         }
     }
 
@@ -91,6 +103,7 @@ impl Opened {
         match self {
             Opened::Page(view) => view.is_first = is_first,
             Opened::Json(view) => view.is_first = is_first,
+            Opened::Pdf(view) => view.is_first = is_first,
         }
 
         self.screen().resized(area.width, area.height);
@@ -100,6 +113,7 @@ impl Opened {
         match self {
             Opened::Page(view) => view.as_mut(),
             Opened::Json(view) => view.as_mut(),
+            Opened::Pdf(view) => view.as_mut(),
         }
     }
 }
@@ -214,7 +228,7 @@ fn empty_terminal(area: Rect) -> io::Result<DefaultTerminal> {
 fn draw_at_once(terminal: &mut DefaultTerminal, view: &mut dyn Screen) -> io::Result<()> {
     execute!(io::stdout(), BeginSynchronizedUpdate)?;
 
-    let drawn = draw(terminal, view);
+    let drawn = draw(terminal, view).and_then(|()| view.place_pictures(&mut io::stdout()));
     let shown = execute!(io::stdout(), EndSynchronizedUpdate);
 
     drawn.and(shown)
@@ -234,6 +248,7 @@ fn next_go(events: &mut Events, view: &mut dyn Screen) -> io::Result<Go> {
     let Some(event) = next_event(events, view)? else {
         return Ok(Go::Nowhere);
     };
+
     let mut go = view.handle(event);
 
     for _ in 0..FRAME_EVENTS_MAX {
@@ -241,10 +256,11 @@ fn next_go(events: &mut Events, view: &mut dyn Screen) -> io::Result<Go> {
             break;
         }
 
-        let wait = FRAME.saturating_sub(drawn_at.elapsed());
+        let wait = view.frame_left(drawn_at);
         let Some(event) = events.next(wait)? else {
             break;
         };
+
         go = view.handle(event);
     }
 

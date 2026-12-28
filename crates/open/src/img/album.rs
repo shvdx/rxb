@@ -17,7 +17,7 @@ use crate::{
 };
 
 const NUMBER_BITS: u32 = ID_BITS / 2;
-const IMAGES_MAX: u32 = (1 << NUMBER_BITS) - 1;
+pub const IMAGES_MAX: u32 = (1 << NUMBER_BITS) - 1;
 
 const SENT_MAX: usize = 16;
 const BYTES_PER_PIXEL: u64 = 4;
@@ -185,13 +185,13 @@ impl Album {
     }
 
     fn free_id(&mut self) -> Option<u32> {
-        let own = (process::id() & IMAGES_MAX) << NUMBER_BITS;
-
         for _ in 0..IMAGES_MAX {
             self.last_id = self.last_id % IMAGES_MAX + 1;
 
-            if !self.images.contains_key(&(own | self.last_id)) {
-                return Some(own | self.last_id);
+            let id = image_id(self.last_id);
+
+            if !self.images.contains_key(&id) {
+                return Some(id);
             }
         }
 
@@ -449,6 +449,13 @@ impl Album {
 
         out.flush()
     }
+}
+
+pub fn image_id(number: u32) -> u32 {
+    assert!(number > 0);
+    assert!(number <= IMAGES_MAX);
+
+    (process::id() & IMAGES_MAX) << NUMBER_BITS | number
 }
 
 pub fn can_show_pictures() -> bool {

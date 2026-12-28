@@ -920,7 +920,7 @@ impl Screen for View {
 
                 Opened::Page(Box::new(view))
             }
-            Contents::Json(_) => Opened::new(document),
+            _ => Opened::new(document),
         };
 
         opened.arrive(self.is_first, self.area);

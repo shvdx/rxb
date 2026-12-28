@@ -40,6 +40,10 @@ enum Commands {
         )]
         split: Option<open::Side>,
     },
+    #[command(name = open::DRAW_COMMAND, hide = true)]
+    DrawPdf {
+        version: String,
+    },
     Sim {
         #[command(subcommand)]
         cmd: sim::Cmd,
@@ -111,6 +115,7 @@ fn main() {
             at,
             side: split,
         }),
+        Commands::DrawPdf { version } => open::draw_pdf(&version),
         Commands::Sim { cmd } => sim::run(cmd),
         Commands::Task { cmd } => task::run(cmd),
         Commands::Rex {

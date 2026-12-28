@@ -25,6 +25,7 @@ mod moves;
 mod notices;
 mod outline;
 mod page;
+mod pdf;
 mod pictures;
 mod rows;
 mod screen;
@@ -38,12 +39,17 @@ use img::{
     decode::{size_in, size_of},
     picture::{Address, Found, Picture},
 };
-use input::{Input, PIPE_NAME, check_file, guessed, is_picture, kind_of, piped, read, text_of};
+use input::{
+    Input, PIPE_NAME, check_file, guessed, is_pdf, is_picture, kind_of, piped, read, read_pdf,
+    text_of,
+};
 use json::{mistake::page_of, tree::Tree};
 use page::{Block, Content};
+use pdf::Pages;
 
 pub use input::{KIND_HELP, Kind};
 pub use lines::markdown_lines;
+pub use pdf::{DRAW_COMMAND, draw_pdf};
 pub use pictures::Pictures;
 pub use split::{HELP as SPLIT_HELP, Side};
 pub use workers::is_working;
@@ -66,6 +72,7 @@ struct Document {
 enum Contents {
     Page { blocks: Vec<Block>, is_alone: bool },
     Json(Tree),
+    Pdf(Pages),
 }
 
 pub fn run(options: Options) -> io::Result<()> {
@@ -156,11 +163,15 @@ fn file_contents(file: &Path, kind: Option<Kind>) -> io::Result<Contents> {
         None => kind_of(file)?,
     };
 
-    if kind != Kind::Image {
-        return Ok(Contents::of(kind, read(file)?));
+    match kind {
+        Kind::Image => check_terminal()?,
+        Kind::Pdf => {
+            check_terminal()?;
+            return Ok(Contents::Pdf(Pages::open(read_pdf(file)?)?));
+        }
+        kind => return Ok(Contents::of(kind, read(file)?)),
     }
 
-    check_terminal()?;
     size_of(file)?;
 
     let name = file.file_name().unwrap_or(file.as_os_str());
@@ -169,6 +180,16 @@ fn file_contents(file: &Path, kind: Option<Kind>) -> io::Result<Contents> {
 }
 
 fn piped_contents(bytes: Vec<u8>, kind: Option<Kind>) -> io::Result<Contents> {
+    let holds_pdf = match kind {
+        Some(kind) => kind == Kind::Pdf,
+        None => is_pdf(&bytes),
+    };
+
+    if holds_pdf {
+        check_terminal()?;
+        return Ok(Contents::Pdf(Pages::open(bytes)?));
+    }
+
     let is_image = match kind {
         Some(kind) => kind == Kind::Image,
         None => is_picture(&bytes),
@@ -211,7 +232,7 @@ impl Contents {
             Kind::Markdown => Contents::markdown(&source),
             Kind::Json => Contents::json(source),
             Kind::Mermaid => Contents::diagram(source),
-            Kind::Image => unreachable!("a picture has no text"),
+            Kind::Image | Kind::Pdf => unreachable!("only text is read as text"),
         }
     }
 

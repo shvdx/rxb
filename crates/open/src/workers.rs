@@ -14,6 +14,7 @@ const THREAD_NAME: &str = "rxb worker";
 
 pub struct Workers<Job, Done> {
     shared: Arc<Shared<Job, Done>>,
+    threads: usize,
     has_threads: bool,
 
     sender: Sender<(Job, Option<Done>)>,
@@ -46,6 +47,15 @@ where
     Done: Send + 'static,
 {
     pub fn new(work: impl Fn(&Job) -> Done + Send + Sync + 'static) -> Workers<Job, Done> {
+        Workers::with_threads(THREADS, work)
+    }
+
+    pub fn with_threads(
+        threads: usize,
+        work: impl Fn(&Job) -> Done + Send + Sync + 'static,
+    ) -> Workers<Job, Done> {
+        assert!(threads > 0);
+
         let (sender, receiver) = channel();
 
         let queue = Queue {
@@ -60,6 +70,7 @@ where
                 queue: Mutex::new(queue),
                 has_news: Condvar::new(),
             }),
+            threads,
             has_threads: false,
 
             sender,
@@ -86,7 +97,7 @@ where
     fn start_threads(&mut self) {
         self.has_threads = true;
 
-        for _ in 0..THREADS {
+        for _ in 0..self.threads {
             let shared = Arc::clone(&self.shared);
             let sender = self.sender.clone();
 
