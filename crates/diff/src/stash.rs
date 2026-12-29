@@ -96,7 +96,13 @@ pub fn push(root: &'static Path, what: What, name: String) -> Job {
     let title = "git stash push".to_owned();
 
     running("stashing", "stashed", title, move |on_text| {
-        pushed(root, &what, &name, on_text)
+        let ended = pushed(root, &what, &name, on_text);
+
+        if let Err(refusal) = &ended {
+            on_text(&refusal.to_string());
+        }
+
+        ended
     })
 }
 
@@ -106,12 +112,19 @@ fn pushed(
     name: &str,
     on_text: &mut dyn FnMut(&str),
 ) -> io::Result<ExitStatus> {
-    let mut args = match what {
-        What::Paths(_) => vec!["--literal-pathspecs"],
-        What::Everything | What::Tracked => Vec::new(),
+    let paths = match what {
+        What::Paths(paths) => stashable(root, paths)?,
+        What::Everything | What::Tracked => Stashable::default(),
     };
+    let list = path_list(&paths.all)?;
+
+    let from = format!("--pathspec-from-file={}", list.path().display());
     let message = format!("--message={name}");
-    let mut list = NamedTempFile::new()?;
+    let mut args = Vec::new();
+
+    if !paths.all.is_empty() {
+        args.push("--literal-pathspecs");
+    }
 
     args.extend(["stash", "push", "--quiet"]);
 
@@ -123,38 +136,109 @@ fn pushed(
         args.push(&message);
     }
 
-    if let What::Paths(paths) = what {
-        for path in stashable(root, paths)? {
-            write!(list, "{path}\0")?;
-        }
-    }
-
-    let from = format!("--pathspec-from-file={}", list.path().display());
-
-    if matches!(what, What::Paths(_)) {
+    if !paths.all.is_empty() {
         args.extend([from.as_str(), "--pathspec-file-nul"]);
     }
 
-    git::sync(root, &args, on_text)
-}
+    let before = git::stash_ids(root)?;
 
-fn stashable<'a>(root: &Path, paths: &'a [String]) -> io::Result<Vec<&'a str>> {
-    let on_disk = |path: &&str| fs::symlink_metadata(root.join(path)).is_ok();
-    let (mut found, missing): (Vec<&str>, Vec<&str>) =
-        paths.iter().map(String::as_str).partition(on_disk);
-
-    for part in missing.chunks(PATHS_PER_CALL) {
+    for part in paths.staged_deletions.chunks(PATHS_PER_CALL) {
         git::unstage(root, part)?;
-
-        let indexed = git::indexed(root, part)?;
-
-        found.extend(
-            part.iter()
-                .filter(|&&path| indexed.iter().any(|known| known == path)),
-        );
     }
 
-    Ok(found)
+    let mut text = String::new();
+    let ended = git::sync(root, &args, |chunk| text.push_str(chunk));
+
+    if !ended.as_ref().is_ok_and(ExitStatus::success) {
+        stage_deletions(root, &paths.staged_deletions)?;
+        text.push_str(if git::stash_ids(root)? == before {
+            "\nno stash was made\n"
+        } else {
+            "\ngit stopped halfway and made a stash, look at it before you delete it\n"
+        });
+    }
+
+    on_text(text.trim_start());
+
+    ended
+}
+
+fn path_list(paths: &[&str]) -> io::Result<NamedTempFile> {
+    let mut list = NamedTempFile::new()?;
+
+    for path in paths {
+        write!(list, "{path}\0")?;
+    }
+
+    Ok(list)
+}
+
+fn stage_deletions(root: &Path, paths: &[&str]) -> io::Result<()> {
+    let still_gone: Vec<&str> = paths
+        .iter()
+        .copied()
+        .filter(|path| !is_on_disk(root, path))
+        .collect();
+
+    for part in still_gone.chunks(PATHS_PER_CALL) {
+        git::uncache(root, part)?;
+    }
+
+    Ok(())
+}
+
+#[derive(Default)]
+struct Stashable<'a> {
+    all: Vec<&'a str>,
+    staged_deletions: Vec<&'a str>,
+}
+
+fn stashable<'a>(root: &Path, paths: &'a [String]) -> io::Result<Stashable<'a>> {
+    let (mut all, missing): (Vec<&str>, Vec<&str>) = paths
+        .iter()
+        .map(String::as_str)
+        .partition(|path| is_on_disk(root, path));
+    let mut staged_deletions = Vec::new();
+
+    for part in missing.chunks(PATHS_PER_CALL) {
+        let indexed = git::indexed(root, part)?;
+        let committed = git::committed(root, part)?;
+        let is_in = |list: &[String], path: &str| list.iter().any(|known| known == path);
+
+        for &path in part {
+            match (is_in(&indexed, path), is_in(&committed, path)) {
+                (true, true) => all.push(path),
+                (false, true) => {
+                    all.push(path);
+                    staged_deletions.push(path);
+                }
+                (true, false) => {
+                    return Err(io::Error::other(format!(
+                        "{path} is staged but gone from the disk: \
+                         unstage it, or stash everything"
+                    )));
+                }
+                (false, false) => {}
+            }
+        }
+    }
+
+    if all.is_empty() {
+        let refusal = paths.first().map_or("nothing to stash".to_owned(), |path| {
+            format!("{path} is gone")
+        });
+
+        return Err(io::Error::other(refusal));
+    }
+
+    Ok(Stashable {
+        all,
+        staged_deletions,
+    })
+}
+
+fn is_on_disk(root: &Path, path: &str) -> bool {
+    fs::symlink_metadata(root.join(path)).is_ok()
 }
 
 fn number_of(root: &Path, sha: &str) -> io::Result<usize> {
@@ -454,6 +538,72 @@ pub mod tests {
         assert!(take(root, &list[1], "pop").0);
         assert!(root.join("moved.txt").exists());
         assert!(!root.join("a.txt").exists());
+    }
+
+    fn refused(root: &Path, paths: &[&str]) -> String {
+        let paths = paths.iter().map(|&path| path.to_owned()).collect();
+        let before = status(root);
+        let refusal = pushed(root, &What::Paths(paths), "", &mut |_| ()).expect_err("refused");
+
+        assert_eq!(status(root), before);
+        assert_eq!(stashes(root).expect("stashes"), []);
+
+        refusal.to_string()
+    }
+
+    #[test]
+    fn a_file_that_is_gone_never_stashes_the_others() {
+        let dir = repo();
+        let root = dir.path();
+
+        fs::write(root.join("a.txt"), "changed\n").expect("write");
+        fs::write(root.join("ghost.txt"), "staged\n").expect("write");
+        run(root, &["add", "ghost.txt"]);
+        fs::remove_file(root.join("ghost.txt")).expect("removed");
+
+        for paths in [&["ghost.txt"][..], &["a.txt", "ghost.txt"]] {
+            let refusal = refused(root, paths);
+
+            assert!(refusal.starts_with("ghost.txt is staged"), "{refusal}");
+        }
+
+        assert_eq!(refused(root, &["never.txt"]), "never.txt is gone");
+        assert_eq!(refused(root, &[]), "nothing to stash");
+
+        run(root, &["rm", "-q", "--cached", "-f", "ghost.txt"]);
+        push_all(
+            root,
+            &What::Paths(vec!["a.txt".to_owned(), "never.txt".to_owned()]),
+            "",
+        );
+        assert_eq!(status(root), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_failed_stash_leaves_staged_deletions_staged() {
+        let dir = repo();
+        let root = dir.path();
+
+        run(root, &["rm", "-q", "a.txt"]);
+        run(root, &["mv", "b.txt", "c.txt"]);
+
+        let before = status(root);
+        let paths = ["a.txt", "b.txt", "c.txt"].map(str::to_owned);
+        let lock = root.join(".git/refs/stash.lock");
+
+        fs::write(&lock, "").expect("locked");
+
+        let mut text = String::new();
+        let mut on_text = |chunk: &str| text.push_str(chunk);
+        let ended = pushed(root, &What::Paths(paths.to_vec()), "", &mut on_text);
+
+        assert!(!ended.expect("git ran").success());
+        assert!(text.ends_with("no stash was made\n"), "{text}");
+        assert_eq!(status(root), before);
+
+        fs::remove_file(&lock).expect("unlocked");
+        push_all(root, &What::Paths(paths.to_vec()), "");
+        assert_eq!(status(root), Vec::<String>::new());
     }
 
     #[test]

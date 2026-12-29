@@ -140,6 +140,15 @@ pub fn indexed(root: &Path, paths: &[&str]) -> io::Result<Vec<String>> {
     Ok(out.split_terminator('\0').map(str::to_owned).collect())
 }
 
+pub fn committed(root: &Path, paths: &[&str]) -> io::Result<Vec<String>> {
+    let out = git(root, &[0], |cmd| {
+        cmd.args(["ls-tree", "-r", "-z", "--name-only", "HEAD", "--"])
+            .args(paths)
+    })?;
+
+    Ok(out.split_terminator('\0').map(str::to_owned).collect())
+}
+
 pub fn drop_stash(root: &Path, number: usize) -> io::Result<String> {
     git(root, &[0], |cmd| {
         cmd.args(["stash", "drop", "--quiet"])
