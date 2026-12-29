@@ -3,6 +3,7 @@ mod commits;
 mod copy;
 mod diff_tab;
 mod header;
+mod issues;
 mod keys;
 mod log;
 mod popups;
@@ -72,6 +73,7 @@ use commits::*;
 use copy::*;
 use diff_tab::*;
 use header::*;
+use issues::*;
 use keys::*;
 use log::*;
 use popups::*;
@@ -93,12 +95,14 @@ pub enum Tab {
     Diff,
     Commits,
     Prs,
+    Issues,
 }
 
-const TAGS: [(Tab, &str); 3] = [
+const TAGS: [(Tab, &str); 4] = [
     (Tab::Diff, "Diff"),
     (Tab::Commits, "Commits"),
     (Tab::Prs, "PRs"),
+    (Tab::Issues, "Issues"),
 ];
 
 const IDLE_TICK: Duration = Duration::from_secs(1);
@@ -444,6 +448,19 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "issues",
+        &[
+            ("j / k", "move"),
+            ("gg / G", "top / bottom"),
+            ("enter", "apply the status or label, go to the list"),
+            ("h / l", "filters / list"),
+            ("esc", "clear find; back to the filters"),
+            ("/", "find in the list: number, title, author, label"),
+            ("n / N", "next / previous match"),
+            ("r", "load issues again"),
+        ],
+    ),
+    (
         "conflicts",
         &[
             ("o", "take ours for the file or folder"),
@@ -533,7 +550,9 @@ struct State {
     branches: Vec<Branch>,
     stashes: Stashes,
     stash_ask: Option<StashAsk>,
+
     pulls: Pulls,
+    issues: Issues,
 
     comments: Vec<Comment>,
     review: Option<ReviewList>,
@@ -579,7 +598,9 @@ impl State {
             branches,
             stashes: Stashes::default(),
             stash_ask: None,
+
             pulls: Pulls::new(),
+            issues: Issues::new(),
 
             comments: Vec::new(),
             review: None,
@@ -901,10 +922,16 @@ fn note_failed(state: &mut State, result: io::Result<()>) {
 }
 
 fn land_synced(state: &mut State) -> io::Result<()> {
-    match sync_pulls(&mut state.pulls, state.tab) {
-        Some(synced) => tell(state, synced),
-        None => Ok(()),
+    let landed = [
+        sync_pulls(&mut state.pulls, state.tab),
+        sync_issues(&mut state.issues, state.tab),
+    ];
+
+    for synced in landed.into_iter().flatten() {
+        tell(state, synced)?;
     }
+
+    Ok(())
 }
 
 fn land_log(state: &mut State) {
@@ -957,7 +984,9 @@ fn is_waiting(state: &State) -> bool {
     let log = &state.history.log;
     let wants_log = state.tab == Tab::Commits && log.wants_rest();
 
-    state.job.is_some() || state.pulls.is_loading() || wants_log || log.is_loading()
+    let is_loading = state.pulls.is_loading() || state.issues.is_loading();
+
+    state.job.is_some() || is_loading || wants_log || log.is_loading()
 }
 
 fn on_idle(
@@ -1126,6 +1155,8 @@ fn draw_frame(frame: &mut Frame, state: &mut State, layout: &Layout) {
         );
     } else if state.tab == Tab::Prs && state.pulls.screen().is_none() {
         draw_pulls(frame, body, &mut state.pulls, &state.find);
+    } else if state.tab == Tab::Issues {
+        draw_issues(frame, body, &mut state.issues, &state.find);
     } else if in_review(state) {
         draw_review(frame, body, state);
     } else {
@@ -1202,12 +1233,12 @@ fn frame_block(state: &State, layout: &Layout, width: u16) -> Block<'static> {
         ),
         |prompt| prompt.target,
     );
-    let is_searchable =
-        matches!(state.tab, Tab::Diff | Tab::Commits | Tab::Prs) && !in_review(state);
 
-    if is_searchable && (state.prompt.is_some() || !query.is_empty()) {
+    if !in_review(state) && (state.prompt.is_some() || !query.is_empty()) {
         let count = if state.tab == Tab::Prs && state.pulls.screen().is_none() {
             pull_count(&state.pulls, query)
+        } else if state.tab == Tab::Issues {
+            issue_count(&state.issues, query)
         } else {
             search_count(target, patch, collapsed, *nav, &state.history, query)
         };
@@ -1225,10 +1256,10 @@ fn status_bar(state: &State, layout: &Layout) -> Line<'static> {
     } else if let Some(running) = &state.job {
         Some(format!("{}…", running.doing))
     } else {
-        let busy = if state.tab == Tab::Prs {
-            state.pulls.busy()
-        } else {
-            state.pulls.sending()
+        let busy = match state.tab {
+            Tab::Prs => state.pulls.busy(),
+            Tab::Issues => state.issues.busy().or(state.pulls.sending()),
+            Tab::Diff | Tab::Commits => state.pulls.sending(),
         };
 
         busy.map(|busy| format!("{busy}…"))
@@ -1244,6 +1275,8 @@ fn status_bar(state: &State, layout: &Layout) -> Line<'static> {
         review_status(state, note.as_deref())
     } else if state.tab == Tab::Prs && state.pulls.screen().is_none() {
         pulls_status(&state.pulls, note.as_deref())
+    } else if state.tab == Tab::Issues {
+        issues_status(&state.issues, note.as_deref())
     } else if state.tab == Tab::Prs
         && let Some(message) = state.pulls.pick_message()
     {
@@ -1394,7 +1427,7 @@ fn hints_of(state: &State, layout: &Layout) -> &'static [&'static str] {
         (_, Focus::Diff) if in_pr_screen => PR_DIFF_HINTS,
         _ if in_prs && state.pulls.on_checks() => CHECK_HINTS,
         _ if in_prs && state.pulls.is_open() => PULL_HINTS,
-        _ if in_prs => PR_HINTS,
+        _ if in_prs || state.tab == Tab::Issues => PR_HINTS,
         (true, _) => COMMIT_HINTS,
         (false, Focus::List) if layout.in_branches => BRANCH_HINTS,
         (false, Focus::List) if layout.in_stashes => STASH_HINTS,
@@ -1450,6 +1483,11 @@ fn reload_now(state: &mut State) {
 
     if state.tab == Tab::Prs {
         state.pulls.reload();
+        return;
+    }
+
+    if state.tab == Tab::Issues {
+        state.issues.reload();
         return;
     }
 

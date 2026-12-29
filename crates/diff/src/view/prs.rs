@@ -2,7 +2,7 @@ use super::*;
 
 use std::sync::mpsc::Receiver;
 
-use crate::gh::{self, Checks, PRS_MAX, PRS_PAGE, Pr, PrPage, PrState, ThreadAct};
+use crate::gh::{self, Checks, LIST_MAX, LIST_PAGE, Pr, PrPage, PrState, ThreadAct};
 
 const STATUSES: [(PrState, &str); 3] = [
     (PrState::Open, "Open"),
@@ -10,7 +10,7 @@ const STATUSES: [(PrState, &str); 3] = [
     (PrState::Closed, "Closed"),
 ];
 pub const PRS_BAND: usize = 2;
-const BRANCH_COLS_MIN: usize = 4;
+const RIGHT_COLS_MIN: usize = 4;
 
 const _: () = assert!(matches!(TAGS[PRS_BAND].0, Tab::Prs));
 
@@ -25,7 +25,7 @@ pub struct Pulls {
     author_top: usize,
     side: Side,
 
-    load: Load,
+    load: Load<PrPage>,
     totals: [u32; 3],
     cursors: [Option<String>; 3],
     error: Option<String>,
@@ -35,14 +35,14 @@ pub struct Pulls {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Side {
+pub enum Side {
     Filters,
     List,
 }
 
-enum Load {
+pub enum Load<P> {
     Idle,
-    Running(Receiver<io::Result<Vec<PrPage>>>),
+    Running(Receiver<io::Result<Vec<P>>>),
     Done,
 }
 
@@ -55,14 +55,41 @@ pub enum PullSpot {
     Commit(usize),
 }
 
+pub struct FilterPane<'a> {
+    pub rows: Vec<FilterRow<'a>>,
+    pub status_count: usize,
+    pub title: &'a str,
+
+    pub band: (Color, Color),
+    pub cursor: Option<usize>,
+}
+
+pub type FilterRow<'a> = (&'a str, String, bool);
+
 #[derive(Debug, Clone, Copy)]
-struct PullCols {
+pub struct RowCols {
     number: usize,
     age: usize,
     author: usize,
 }
 
-type FilterRow<'a> = (&'a str, String, bool);
+impl RowCols {
+    pub fn of<'a>(rows: impl Iterator<Item = (u32, &'a str, &'a str)>) -> RowCols {
+        let mut cols = RowCols {
+            number: 0,
+            age: 0,
+            author: 0,
+        };
+
+        for (number, age, author) in rows {
+            cols.number = cols.number.max(number.to_string().len() + 1);
+            cols.age = cols.age.max(age.len());
+            cols.author = cols.author.max(author.width()).min(AUTHOR_COLS_MAX);
+        }
+
+        cols
+    }
+}
 
 impl Pulls {
     pub fn new() -> Pulls {
@@ -91,7 +118,7 @@ impl Pulls {
         let k = status_index(self.status);
         let loaded = count_of(&self.prs, self.status);
 
-        self.cursors[k].is_some() && loaded < PRS_MAX as usize
+        self.cursors[k].is_some() && loaded < LIST_MAX as usize
     }
 
     fn row_count(&self) -> usize {
@@ -348,31 +375,18 @@ pub fn draw_pulls(frame: &mut Frame, area: Rect, pulls: &mut Pulls, find: &str) 
     }
 
     let authors = pulls.authors();
-    let statuses = STATUSES
-        .iter()
-        .map(|&(state, name)| (name, status_count(pulls, state)));
-    let authored = authors
-        .iter()
-        .map(|&(name, count)| (name, count.to_string()));
-    let widest = statuses
-        .chain(authored)
-        .map(|(name, count)| filter_cols(name, &count))
-        .max()
-        .unwrap_or(0);
+    let filters = FilterPane {
+        rows: filter_rows(pulls, &authors),
+        status_count: STATUSES.len(),
+        title: " Authors",
 
-    let pane_cols = pane_width(widest, area.width as usize) as u16;
-    let pane = Rect {
-        width: pane_cols,
-        ..area
+        band: palette::tints().tab_bands[PRS_BAND],
+        cursor: (pulls.side == Side::Filters).then_some(pulls.filter),
     };
-    let list = Rect {
-        x: area.x + pane_cols,
-        width: area.width.saturating_sub(pane_cols),
-        ..area
-    };
+    let (pane, list) = split_filters(area, &filters.rows);
 
     let mut author_top = pulls.author_top;
-    let filters = draw_filters(frame, pane, pulls, &authors, &mut author_top);
+    let filters = draw_filters(frame, pane, &filters, &mut author_top);
     let rows = draw_pull_rows(frame, list, pulls, find);
 
     pulls.author_top = author_top;
@@ -394,16 +408,32 @@ fn count_of(prs: &[Pr], state: PrState) -> usize {
     prs.iter().filter(|pr| pr.state == state).count()
 }
 
-fn filter_cols(name: &str, count: &str) -> usize {
-    name.width() + count.len() + 4
+pub fn split_filters(area: Rect, rows: &[FilterRow]) -> (Rect, Rect) {
+    let widest = rows
+        .iter()
+        .map(|(name, count, _)| name.width() + count.len() + 4)
+        .max()
+        .unwrap_or(0);
+
+    let pane_cols = pane_width(widest, area.width as usize) as u16;
+    let pane = Rect {
+        width: pane_cols,
+        ..area
+    };
+    let list = Rect {
+        x: area.x + pane_cols,
+        width: area.width.saturating_sub(pane_cols),
+        ..area
+    };
+
+    (pane, list)
 }
 
-fn draw_filters(
+pub fn draw_filters(
     frame: &mut Frame,
     area: Rect,
-    pulls: &Pulls,
-    authors: &[(&str, usize)],
-    author_top: &mut usize,
+    filters: &FilterPane,
+    top: &mut usize,
 ) -> Vec<(Rect, usize)> {
     if area.width == 0 {
         return Vec::new();
@@ -413,8 +443,9 @@ fn draw_filters(
         .borders(Borders::RIGHT)
         .border_style(palette::rule());
     let inner = block.inner(area);
+    let count = filters.status_count;
     let statuses = Rect {
-        height: (STATUSES.len() as u16).min(inner.height),
+        height: (count as u16).min(inner.height),
         ..inner
     };
     let below = Rect {
@@ -423,25 +454,17 @@ fn draw_filters(
         ..inner
     };
 
-    let rows = filter_rows(pulls, authors);
-    let cursor = (pulls.side == Side::Filters).then_some(pulls.filter);
-    let status_cursor = cursor.filter(|&k| k < STATUSES.len());
-    let author_cursor = cursor.and_then(|k| k.checked_sub(STATUSES.len()));
-    let band = palette::tints().tab_bands[PRS_BAND];
+    let (status_rows, rows) = filters.rows.split_at(count);
+    let status_cursor = filters.cursor.filter(|&k| k < count);
+    let cursor = filters.cursor.and_then(|k| k.checked_sub(count));
 
     frame.render_widget(block, area);
 
-    let (status_rows, author_rows) = rows.split_at(STATUSES.len());
     let mut drawn = draw_filter_rows(frame, statuses, status_rows, status_cursor, &mut 0);
+    let list = draw_band(frame, below, filters.title, filters.band, true);
+    let listed = draw_filter_rows(frame, list, rows, cursor, top);
 
-    let list = draw_band(frame, below, " Authors", band, true);
-    let authors = draw_filter_rows(frame, list, author_rows, author_cursor, author_top);
-
-    drawn.extend(
-        authors
-            .into_iter()
-            .map(|(rect, k)| (rect, k + STATUSES.len())),
-    );
+    drawn.extend(listed.into_iter().map(|(rect, k)| (rect, k + count)));
 
     drawn
 }
@@ -525,54 +548,47 @@ fn draw_pull_rows(frame: &mut Frame, area: Rect, pulls: &Pulls, find: &str) -> V
     }
 
     let prs = shown.iter().map(|&k| &pulls.prs[k]);
-    let cols = PullCols {
-        number: prs
-            .clone()
-            .map(|pr| pr.number.to_string().len() + 1)
-            .max()
-            .unwrap_or(0),
-        age: prs.clone().map(|pr| pr.age.len()).max().unwrap_or(0),
-        author: prs
-            .map(|pr| pr.author.width())
-            .max()
-            .unwrap_or(0)
-            .min(AUTHOR_COLS_MAX),
-    };
-    let first = kept_top(pulls.top, pulls.at, area.height as usize);
-    let has_cursor = pulls.side == Side::List;
+    let cols = RowCols::of(
+        prs.clone()
+            .map(|pr| (pr.number, pr.age.as_str(), pr.author.as_str())),
+    );
 
+    let first = kept_top(pulls.top, pulls.at, area.height as usize);
+    let cursor = (pulls.side == Side::List).then_some(pulls.at);
+    let more = pulls
+        .has_more()
+        .then(|| (more_line(pulls), Line::default()));
+    let rows = prs
+        .map(|pr| pull_line(pr, cols, area.width as usize, find))
+        .chain(more);
+
+    draw_list_rows(frame, area, rows, first, cursor)
+}
+
+pub fn draw_list_rows(
+    frame: &mut Frame,
+    area: Rect,
+    rows: impl Iterator<Item = (Line<'static>, Line<'static>)>,
+    first: usize,
+    cursor: Option<usize>,
+) -> Vec<(Rect, usize)> {
     let mut drawn = Vec::new();
 
-    for (y, (row, &k)) in (area.y..area.bottom()).zip(shown.iter().enumerate().skip(first)) {
+    for (y, (row, (line, right))) in (area.y..area.bottom()).zip(rows.enumerate().skip(first)) {
         let rect = row_rect(area, y);
-        let branch_rect = Rect {
+        let right_rect = Rect {
             width: rect.width.saturating_sub(1),
             ..rect
         };
-        let (line, branch) = pull_line(&pulls.prs[k], cols, area.width as usize, find);
 
         frame.render_widget(line, rect);
-        frame.render_widget(branch.right_aligned(), branch_rect);
+        frame.render_widget(right.right_aligned(), right_rect);
 
-        if has_cursor && row == pulls.at {
+        if cursor == Some(row) {
             tint(frame, rect, palette::tints().select);
         }
 
         drawn.push((rect, row));
-    }
-
-    let more_y = area.y + shown.len().saturating_sub(first) as u16;
-
-    if pulls.has_more() && more_y < area.bottom() {
-        let rect = row_rect(area, more_y);
-
-        frame.render_widget(more_line(pulls), rect);
-
-        if has_cursor && pulls.at == shown.len() {
-            tint(frame, rect, palette::tints().select);
-        }
-
-        drawn.push((rect, shown.len()));
     }
 
     drawn
@@ -585,10 +601,15 @@ pub fn kept_top(top: usize, at: usize, height: usize) -> usize {
 fn more_line(pulls: &Pulls) -> Line<'static> {
     let loaded = count_of(&pulls.prs, pulls.status);
     let total = status_count(pulls, pulls.status);
-    let text = if pulls.is_loading() {
-        format!(" ── {loaded} of {total} loaded · loading {PRS_PAGE} more… ──")
+
+    more_label(loaded, &total, pulls.is_loading())
+}
+
+pub fn more_label(loaded: usize, total: &str, is_loading: bool) -> Line<'static> {
+    let text = if is_loading {
+        format!(" ── {loaded} of {total} loaded · loading {LIST_PAGE} more… ──")
     } else {
-        format!(" ── {loaded} of {total} loaded · enter loads {PRS_PAGE} more ──")
+        format!(" ── {loaded} of {total} loaded · enter loads {LIST_PAGE} more ──")
     };
 
     Line::styled(text, palette::muted())
@@ -627,41 +648,68 @@ fn pulls_message(pulls: &Pulls, is_empty: bool) -> Option<String> {
     Some(format!("no {} pull requests", name.to_lowercase()))
 }
 
-fn pull_line(pr: &Pr, cols: PullCols, width: usize, find: &str) -> (Line<'static>, Line<'static>) {
-    let number = format!("{:<cols$}", format!("#{}", pr.number), cols = cols.number);
-    let age = format!("{:<cols$}", pr.age, cols = cols.age);
-    let author = clip(&pr.author, cols.author);
+fn pull_line(pr: &Pr, cols: RowCols, width: usize, find: &str) -> (Line<'static>, Line<'static>) {
+    let mut spans = lead_spans(pr.number, &pr.age, &pr.author, cols, find);
+
+    spans.extend([check_span(pr.checks), Span::raw(" ")]);
+
+    if pr.is_draft {
+        spans.push(Span::styled("draft ", palette::muted()));
+    }
+
+    titled_row(spans, &pr.title, (&pr.branch, Color::Magenta), width, find)
+}
+
+pub fn lead_spans(
+    number: u32,
+    age: &str,
+    author: &str,
+    cols: RowCols,
+    find: &str,
+) -> Vec<Span<'static>> {
+    let number = format!("{:<cols$}", format!("#{number}"), cols = cols.number);
+    let age = format!("{age:<cols$}", cols = cols.age);
+    let author = clip(author, cols.author);
     let author = format!("{author}{}", " ".repeat(cols.author - author.width()));
-    let muted = palette::muted();
 
     let mut spans = vec![Span::raw(" ")];
 
     spans.extend(lit(&number, Style::new().fg(Color::Yellow), find));
-    spans.extend([Span::raw("  "), Span::styled(age, muted), Span::raw("  ")]);
+    spans.extend([
+        Span::raw("  "),
+        Span::styled(age, palette::muted()),
+        Span::raw("  "),
+    ]);
     spans.extend(lit(&author, Style::new().fg(Color::Blue), find));
-    spans.extend([Span::raw("  "), check_span(pr.checks), Span::raw(" ")]);
+    spans.push(Span::raw("  "));
 
-    if pr.is_draft {
-        spans.push(Span::styled("draft ", muted));
-    }
+    spans
+}
 
+pub fn titled_row(
+    mut spans: Vec<Span<'static>>,
+    title: &str,
+    (right, color): (&str, Color),
+    width: usize,
+    find: &str,
+) -> (Line<'static>, Line<'static>) {
     let used: usize = spans.iter().map(Span::width).sum();
     let room = width.saturating_sub(used + 1);
-    let branch = clip(&pr.branch, room / 2);
-    let branch = if branch.width() < BRANCH_COLS_MIN.min(pr.branch.width()) {
+    let kept = clip(right, room / 2);
+    let kept = if kept.width() < RIGHT_COLS_MIN.min(right.width()) {
         ""
     } else {
-        branch
+        kept
     };
-    let gap = if branch.is_empty() { 0 } else { 1 };
+    let gap = if kept.is_empty() { 0 } else { 1 };
 
-    let title = clip(&pr.title, room.saturating_sub(branch.width() + gap));
+    let title = clip(title, room.saturating_sub(kept.width() + gap));
 
     spans.extend(lit(title, Style::new(), find));
 
-    let branch = Line::from(lit(branch, Style::new().fg(Color::Magenta), find));
+    let right = Line::from(lit(kept, Style::new().fg(color), find));
 
-    (Line::from(spans), branch)
+    (Line::from(spans), right)
 }
 
 pub fn check_span(checks: Checks) -> Span<'static> {
@@ -1167,7 +1215,7 @@ mod tests {
         pulls.status = PrState::Open;
         land_pulls(
             &mut pulls,
-            Ok(vec![page(PrState::Open, open(0..PRS_MAX), true)]),
+            Ok(vec![page(PrState::Open, open(0..LIST_MAX), true)]),
         );
 
         assert!(!pulls.has_more());

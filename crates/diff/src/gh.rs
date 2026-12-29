@@ -35,11 +35,11 @@ const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
-pub const PRS_PAGE: u32 = 200;
-pub const PRS_MAX: u32 = 1000;
-const PRS_REQUEST: u32 = 100;
-const _: () = assert!(PRS_PAGE.is_multiple_of(PRS_REQUEST));
-const _: () = assert!(PRS_MAX.is_multiple_of(PRS_PAGE));
+pub const LIST_PAGE: u32 = 200;
+pub const LIST_MAX: u32 = 1000;
+const LIST_REQUEST: u32 = 100;
+const _: () = assert!(LIST_PAGE.is_multiple_of(LIST_REQUEST));
+const _: () = assert!(LIST_MAX.is_multiple_of(LIST_PAGE));
 
 const PRS_QUERY: &str = "query($owner: String!, $repo: String!, $states: [PullRequestState!],
     $after: String) {
@@ -51,6 +51,21 @@ const PRS_QUERY: &str = "query($owner: String!, $repo: String!, $states: [PullRe
       nodes {
         number title isDraft headRefName createdAt state author { login }
         commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+      }
+    }
+  }
+}";
+
+const ISSUES_QUERY: &str = "query($owner: String!, $repo: String!, $states: [IssueState!],
+    $after: String) {
+  repository(owner: $owner, name: $repo) {
+    issues(states: $states, first: 100, after: $after,
+        orderBy: {field: CREATED_AT, direction: DESC}) {
+      totalCount
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        number title createdAt state author { login }
+        labels(first: 20) { nodes { name } }
       }
     }
   }
@@ -149,6 +164,34 @@ pub struct PrPage {
     pub next: Option<String>,
     pub is_first: bool,
 }
+
+#[derive(Debug)]
+pub struct Issue {
+    pub number: u32,
+    pub title: String,
+    pub author: String,
+
+    pub state: IssueState,
+    pub labels: Vec<String>,
+    pub age: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IssueState {
+    Open,
+    Closed,
+}
+
+#[derive(Debug)]
+pub struct IssuePage {
+    pub state: IssueState,
+    pub issues: Vec<Issue>,
+    pub total: u32,
+    pub next: Option<String>,
+    pub is_first: bool,
+}
+
+type Batch<T> = (Vec<T>, u32, Option<String>);
 
 pub struct Loaded {
     pub detail: PrDetail,
@@ -489,6 +532,21 @@ pub fn load(
     root: &'static Path,
     wanted: Vec<(PrState, Option<String>)>,
 ) -> Receiver<io::Result<Vec<PrPage>>> {
+    load_pages(root, wanted, pr_page)
+}
+
+pub fn load_issues(
+    root: &'static Path,
+    wanted: Vec<(IssueState, Option<String>)>,
+) -> Receiver<io::Result<Vec<IssuePage>>> {
+    load_pages(root, wanted, issue_page)
+}
+
+fn load_pages<S: Send + 'static, P: Send + 'static>(
+    root: &'static Path,
+    wanted: Vec<(S, Option<String>)>,
+    page_of: fn(&Path, S, Option<String>) -> io::Result<P>,
+) -> Receiver<io::Result<Vec<P>>> {
     assert!(!wanted.is_empty());
 
     background(move || {
@@ -519,31 +577,67 @@ pub fn answer<T>(receiver: &Receiver<io::Result<T>>) -> Option<io::Result<T>> {
     }
 }
 
-fn page_of(root: &Path, state: PrState, after: Option<String>) -> io::Result<PrPage> {
+fn pr_page(root: &Path, state: PrState, after: Option<String>) -> io::Result<PrPage> {
+    let is_first = after.is_none();
     let state_arg = format!("states[]={}", state_name(state));
-    let mut page = PrPage {
+    let (mut prs, total, next) = read_pages(root, PRS_QUERY, &state_arg, after, parse_pr_page)?;
+
+    prs.retain(|pr| pr.state == state);
+
+    Ok(PrPage {
         state,
-        prs: Vec::new(),
-        total: 0,
-        is_first: after.is_none(),
-        next: after,
+        prs,
+        total,
+        next,
+        is_first,
+    })
+}
+
+fn issue_page(root: &Path, state: IssueState, after: Option<String>) -> io::Result<IssuePage> {
+    let is_first = after.is_none();
+    let state_arg = match state {
+        IssueState::Open => "states[]=OPEN",
+        IssueState::Closed => "states[]=CLOSED",
     };
+    let (mut issues, total, next) =
+        read_pages(root, ISSUES_QUERY, state_arg, after, parse_issue_page)?;
 
-    for _ in 0..PRS_PAGE / PRS_REQUEST {
-        let json = graphql(root, PRS_QUERY, &state_arg, page.next.as_deref())?;
-        let (prs, total, next) = parse_pr_page(&json, now_seconds())?;
+    issues.retain(|issue| issue.state == state);
 
-        page.prs
-            .extend(prs.into_iter().filter(|pr| pr.state == state));
-        page.total = total;
-        page.next = next;
+    Ok(IssuePage {
+        state,
+        issues,
+        total,
+        next,
+        is_first,
+    })
+}
 
-        if page.next.is_none() {
+fn read_pages<T>(
+    root: &Path,
+    query: &str,
+    arg: &str,
+    after: Option<String>,
+    parse: fn(&str, u64) -> io::Result<Batch<T>>,
+) -> io::Result<Batch<T>> {
+    let mut items = Vec::new();
+    let mut total = 0;
+    let mut next = after;
+
+    for _ in 0..LIST_PAGE / LIST_REQUEST {
+        let json = graphql(root, query, arg, next.as_deref())?;
+        let (batch, count, cursor) = parse(&json, now_seconds())?;
+
+        items.extend(batch);
+        total = count;
+        next = cursor;
+
+        if next.is_none() {
             break;
         }
     }
 
-    Ok(page)
+    Ok((items, total, next))
 }
 
 fn graphql(root: &Path, query: &str, arg: &str, after: Option<&str>) -> io::Result<String> {
@@ -584,25 +678,39 @@ fn now_seconds() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
-fn parse_pr_page(json: &str, now: u64) -> io::Result<(Vec<Pr>, u32, Option<String>)> {
+fn parse_pr_page(json: &str, now: u64) -> io::Result<Batch<Pr>> {
+    parse_page(json, "pullRequests", |node| {
+        parse_pr(node, now, "createdAt", rollup_checks(node))
+    })
+}
+
+fn parse_issue_page(json: &str, now: u64) -> io::Result<Batch<Issue>> {
+    parse_page(json, "issues", |node| {
+        let labels = node.get("labels").unwrap_or(&Value::Null);
+
+        parse_issue(node, now, list(labels, "nodes"))
+    })
+}
+
+fn parse_page<T>(
+    json: &str,
+    field: &str,
+    parse: impl Fn(&Value) -> io::Result<T>,
+) -> io::Result<Batch<T>> {
     let value: Value = serde_json::from_str(json).map_err(io::Error::other)?;
     let page = value
-        .pointer("/data/repository/pullRequests")
-        .ok_or_else(|| missing("pullRequests"))?;
+        .pointer(&format!("/data/repository/{field}"))
+        .ok_or_else(|| missing(field))?;
 
-    let total = page
-        .get("totalCount")
-        .and_then(Value::as_u64)
-        .and_then(|total| u32::try_from(total).ok())
-        .ok_or_else(|| missing("totalCount"))?;
-    let prs = list(page, "nodes")
+    let total = count(page, "totalCount")?;
+    let items = list(page, "nodes")
         .iter()
-        .map(|node| parse_pr(node, now, "createdAt", rollup_checks(node)))
-        .collect::<io::Result<Vec<Pr>>>()?;
+        .map(parse)
+        .collect::<io::Result<Vec<T>>>()?;
 
-    assert!(prs.len() <= PRS_REQUEST as usize);
+    assert!(items.len() <= LIST_REQUEST as usize);
 
-    Ok((prs, total, next_of(page)))
+    Ok((items, total, next_of(page)))
 }
 
 fn next_of(page: &Value) -> Option<String> {
@@ -628,13 +736,6 @@ fn rollup_checks(node: &Value) -> Checks {
 }
 
 fn parse_pr(item: &Value, now: u64, stamp_key: &str, checks: Checks) -> io::Result<Pr> {
-    let number = item
-        .get("number")
-        .and_then(Value::as_u64)
-        .and_then(|number| u32::try_from(number).ok())
-        .filter(|&number| number > 0)
-        .ok_or_else(|| missing("number"))?;
-
     let state = match text(item, "state")? {
         "OPEN" => PrState::Open,
         "MERGED" => PrState::Merged,
@@ -642,14 +743,10 @@ fn parse_pr(item: &Value, now: u64, stamp_key: &str, checks: Checks) -> io::Resu
         other => return Err(io::Error::other(format!("gh: unknown state {other}"))),
     };
 
-    let stamp = text(item, stamp_key)?;
-    let stamp = epoch_seconds(stamp).ok_or_else(|| missing(stamp_key))?;
-    let author = item.get("author").unwrap_or(&Value::Null);
-
     Ok(Pr {
-        number,
+        number: number_of(item)?,
         title: text(item, "title")?.to_owned(),
-        author: text(author, "login").unwrap_or("ghost").to_owned(),
+        author: login_of(item),
         branch: text(item, "headRefName")?.to_owned(),
 
         state,
@@ -658,8 +755,46 @@ fn parse_pr(item: &Value, now: u64, stamp_key: &str, checks: Checks) -> io::Resu
             .and_then(Value::as_bool)
             .unwrap_or(false),
         checks,
-        age: age_text(now.saturating_sub(stamp)),
+        age: age_text(now.saturating_sub(stamp_of(item, stamp_key)?)),
     })
+}
+
+fn parse_issue(item: &Value, now: u64, labels: &[Value]) -> io::Result<Issue> {
+    let state = match text(item, "state")? {
+        "OPEN" => IssueState::Open,
+        "CLOSED" => IssueState::Closed,
+        other => return Err(io::Error::other(format!("gh: unknown state {other}"))),
+    };
+
+    Ok(Issue {
+        number: number_of(item)?,
+        title: text(item, "title")?.to_owned(),
+        author: login_of(item),
+
+        state,
+        labels: label_names(labels)?,
+        age: age_text(now.saturating_sub(stamp_of(item, "createdAt")?)),
+    })
+}
+
+fn number_of(item: &Value) -> io::Result<u32> {
+    count(item, "number")
+        .ok()
+        .filter(|&number| number > 0)
+        .ok_or_else(|| missing("number"))
+}
+
+fn login_of(item: &Value) -> String {
+    let author = item.get("author").unwrap_or(&Value::Null);
+
+    text(author, "login").unwrap_or("ghost").to_owned()
+}
+
+fn label_names(labels: &[Value]) -> io::Result<Vec<String>> {
+    labels
+        .iter()
+        .map(|label| text(label, "name").map(str::to_owned))
+        .collect()
 }
 
 fn text<'a>(item: &'a Value, key: &str) -> io::Result<&'a str> {
@@ -847,10 +982,6 @@ fn parse_pr_detail(json: &str, now: u64) -> io::Result<PrDetail> {
         "" => None,
         decision => Some(verdict_of(decision)?),
     };
-    let labels = list(&item, "labels")
-        .iter()
-        .map(|label| text(label, "name").map(str::to_owned))
-        .collect::<io::Result<Vec<String>>>()?;
 
     Ok(PrDetail {
         pr: parse_pr(
@@ -870,7 +1001,7 @@ fn parse_pr_detail(json: &str, now: u64) -> io::Result<PrDetail> {
         deletions: count(&item, "deletions")?,
         review,
         has_conflicts: text(&item, "mergeable").is_ok_and(|answer| answer == "CONFLICTING"),
-        labels,
+        labels: label_names(list(&item, "labels"))?,
 
         commits: commits_of(list(&item, "commits"), now)?,
         hidden_commits: 0,
@@ -1069,10 +1200,8 @@ fn stamp_of(item: &Value, key: &str) -> io::Result<u64> {
 }
 
 fn note_of(item: &Value, at: Option<u64>, verdict: Option<Verdict>, now: u64) -> io::Result<Note> {
-    let author = item.get("author").unwrap_or(&Value::Null);
-
     Ok(Note {
-        author: text(author, "login").unwrap_or("ghost").to_owned(),
+        author: login_of(item),
         age: at.map_or_else(|| UNSENT.to_owned(), |at| age_text(now.saturating_sub(at))),
         at: at.unwrap_or(now),
 
@@ -1518,6 +1647,34 @@ mod tests {
 
         assert_eq!(repo_host("git.corp/o/r"), Some("git.corp"));
         assert_eq!(repo_host("o/r"), None);
+    }
+
+    #[test]
+    fn issues_come_with_their_labels_and_total() {
+        let page = r#"{"data": {"repository": {"issues": {
+            "totalCount": 31,
+            "pageInfo": {"hasNextPage": true, "endCursor": "Y3Vy"},
+            "nodes": [
+                {"number": 48, "title": "crash", "createdAt": "2026-07-10T00:00:00Z",
+                 "state": "OPEN", "author": {"login": "bo"},
+                 "labels": {"nodes": [{"name": "bug"}, {"name": "ui"}]}},
+                {"number": 45, "title": "theme", "createdAt": "2026-07-10T00:00:00Z",
+                 "state": "CLOSED", "author": null, "labels": null}
+            ]
+        }}}}"#;
+        let (issues, total, next) = parse_issue_page(page, NOW).unwrap();
+
+        assert_eq!(
+            (issues.len(), total, next.as_deref()),
+            (2, 31, Some("Y3Vy"))
+        );
+        assert_eq!(issues[0].labels, ["bug", "ui"]);
+        assert_eq!((issues[0].number, issues[0].state), (48, IssueState::Open));
+        assert_eq!(issues[1].author, "ghost");
+        assert!(issues[1].labels.is_empty());
+
+        assert!(parse_issue_page(&page.replace("CLOSED", "LOST"), NOW).is_err());
+        assert!(parse_issue_page(&page.replace("issues", "pullRequests"), NOW).is_err());
     }
 
     #[test]

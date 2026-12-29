@@ -36,6 +36,8 @@ pub fn on_key(
         review_key(terminal, state, key)?;
     } else if layout.in_log {
         log_key(state, key.code);
+    } else if state.tab == Tab::Issues {
+        issues_key(state, key.code, layout.height);
     } else if state.tab != Tab::Prs || !prs_key(terminal, state, key, layout.height)? {
         screen_key(terminal, state, layout, key)?;
     }
@@ -289,7 +291,7 @@ fn close_opened(state: &mut State) -> bool {
     match state.tab {
         Tab::Diff => state.opened.stash.take().is_some(),
         Tab::Commits => state.opened.commit.take().is_some(),
-        Tab::Prs => false,
+        Tab::Prs | Tab::Issues => false,
     }
 }
 
@@ -746,28 +748,18 @@ pub fn on_mouse(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Re
         clear_dragged(state);
     }
 
-    let is_dragging = matches!(
-        event.kind,
-        MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
-    );
-
-    if is_dragging && state.head_drag.is_held {
-        return drag_head(state, layout, event);
-    }
-
-    if is_dragging && state.pulls.is_text_held() {
-        return drag_pull_text(state, event);
-    }
-
-    if is_dragging && current(state).text_drag.is_held {
-        return drag(state, layout, event);
-    }
-
-    if state.tab == Tab::Prs && pulls_mouse(state, layout.height, event) {
+    if drag_held(state, layout, event)? {
         return Ok(());
     }
 
-    if in_review(state) && review_mouse(state, event) {
+    let is_done = match state.tab {
+        Tab::Diff => in_review(state) && review_mouse(state, event),
+        Tab::Commits => false,
+        Tab::Prs => pulls_mouse(state, layout.height, event),
+        Tab::Issues => issues_mouse(state, layout.height, event),
+    };
+
+    if is_done {
         return Ok(());
     }
 
@@ -809,6 +801,29 @@ fn clear_dragged(state: &mut State) {
     .clear_dragged();
     state.pulls.clear_text();
     state.head_drag.clear();
+}
+
+fn drag_held(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Result<bool> {
+    let is_dragging = matches!(
+        event.kind,
+        MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
+    );
+
+    if !is_dragging {
+        return Ok(false);
+    }
+
+    if state.head_drag.is_held {
+        drag_head(state, layout, event)?;
+    } else if state.pulls.is_text_held() {
+        drag_pull_text(state, event)?;
+    } else if current(state).text_drag.is_held {
+        drag(state, layout, event)?;
+    } else {
+        return Ok(false);
+    }
+
+    Ok(true)
 }
 
 fn drag_head(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Result<()> {
@@ -969,6 +984,7 @@ fn drag(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Result<()>
         Tab::Diff => true,
         Tab::Commits => !layout.in_log,
         Tab::Prs => state.pulls.screen().is_some(),
+        Tab::Issues => false,
     };
 
     if !has_code {

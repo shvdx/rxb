@@ -7,6 +7,7 @@ pub enum Target {
     Branches,
     Log,
     Pulls,
+    Issues,
 }
 
 pub struct Prompt {
@@ -17,24 +18,30 @@ pub struct Prompt {
     nav: Nav,
     entry: usize,
     tree_top: usize,
+
     at: usize,
     top: usize,
     pull: usize,
+    issue: usize,
 }
 
 impl Prompt {
-    fn new(target: Target, nav: Nav, history: &History, pull: usize, find: &str) -> Prompt {
+    fn new(target: Target, nav: Nav, state: &State) -> Prompt {
+        let history = &state.history;
+
         Prompt {
             typed: String::new(),
-            before: find.to_owned(),
+            before: state.find.clone(),
             target,
 
             nav,
             entry: history.entry,
             tree_top: history.tree_top,
+
             at: history.at,
             top: history.top,
-            pull,
+            pull: state.pulls.at,
+            issue: state.issues.at,
         }
     }
 
@@ -48,13 +55,7 @@ impl Prompt {
 }
 
 pub fn open_prompt(state: &mut State, target: Target, nav: Nav) {
-    state.prompt = Some(Prompt::new(
-        target,
-        nav,
-        &state.history,
-        state.pulls.at,
-        &state.find,
-    ));
+    state.prompt = Some(Prompt::new(target, nav, state));
 }
 
 pub fn prompt_key(state: &mut State, layout: &Layout, code: KeyCode) -> io::Result<()> {
@@ -86,6 +87,7 @@ pub fn prompt_key(state: &mut State, layout: &Layout, code: KeyCode) -> io::Resu
 
     state.find.clone_from(query);
     state.pulls.at = prompt.pull;
+    state.issues.at = prompt.issue;
 
     let Screen {
         patch,
@@ -106,20 +108,19 @@ pub fn prompt_key(state: &mut State, layout: &Layout, code: KeyCode) -> io::Resu
         return Ok(());
     }
 
-    if prompt.target == Target::Pulls {
-        seek_pull(&mut state.pulls, &prompt.typed);
-        return Ok(());
+    match prompt.target {
+        Target::Pulls => seek_pull(&mut state.pulls, &prompt.typed),
+        Target::Issues => seek_issue(&mut state.issues, &prompt.typed),
+        target => prompt_seek(
+            target,
+            &prompt.typed,
+            patch,
+            collapsed,
+            nav,
+            &mut state.history,
+            layout.range.clone(),
+        ),
     }
-
-    prompt_seek(
-        prompt.target,
-        &prompt.typed,
-        patch,
-        collapsed,
-        nav,
-        &mut state.history,
-        layout.range.clone(),
-    );
 
     Ok(())
 }
@@ -183,7 +184,7 @@ fn prompt_seek(
                 history.at = k;
             }
         }
-        Target::Pulls => unreachable!("pulls seek in prs.rs"),
+        Target::Pulls | Target::Issues => unreachable!("each seeks in its own list"),
     }
 }
 
@@ -310,7 +311,7 @@ pub fn search_count(
         Target::Log => tally(history.log.commits.len(), history.at, |k| {
             commit_hit(&history.log.commits[k], query)
         }),
-        Target::Pulls => unreachable!("pulls count in prs.rs"),
+        Target::Pulls | Target::Issues => unreachable!("each counts in its own list"),
     }
 }
 
