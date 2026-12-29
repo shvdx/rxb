@@ -12,7 +12,7 @@ use rusqlite::Connection;
 use text::{Drag, Pane, Released, Selection, Spot};
 
 use super::{After, Mode, View};
-use crate::row::{Row, Text, copied_text};
+use crate::row::{Piece, Row, Text, copied_text, marked_cols, pieces};
 
 #[derive(Default)]
 pub struct Sheet {
@@ -21,11 +21,18 @@ pub struct Sheet {
     rows: Vec<Row>,
 }
 
+struct Marked<'a> {
+    index: usize,
+    row: &'a Row,
+    text: &'a Text,
+    shown: Range<usize>,
+}
+
 #[derive(Default)]
 pub struct Marking {
     drag: Drag<Spot<usize>>,
     is_in_detail: bool,
-    marked: Vec<Text>,
+    marked: Vec<String>,
 
     pub items: Vec<usize>,
     pub ids: Vec<String>,
@@ -110,18 +117,19 @@ impl View {
         }
 
         let marked = self.marking.rows(self.marked_sheet());
-        let texts = marked.iter().map(|(_, text, shown)| (*text, shown.clone()));
-        let copied = copied_text(texts);
+        let pieces = pieces_of(&marked);
+        let copied = copied_text(&pieces);
 
         if copied.trim().is_empty() {
             self.marking = Marking::default();
             return After::Nothing;
         }
 
-        let mut items: Vec<usize> = marked.iter().filter_map(|(row, ..)| row.item).collect();
+        let tinted = marked.iter().filter(|row| row.cols(&pieces).is_some());
+        let mut items: Vec<usize> = tinted.filter_map(|marked| marked.row.item).collect();
         items.dedup();
 
-        self.marking.marked = marked.iter().map(|(_, text, _)| (*text).clone()).collect();
+        self.marking.marked = marked.iter().map(|row| row.text.shown.clone()).collect();
         self.marking.ids = self.marked_tasks(&items);
         self.pick_marked(&items);
         self.marking.items = items;
@@ -225,6 +233,12 @@ impl Sheet {
         self.area.height.into()
     }
 
+    fn area_of(&self, row: usize) -> Option<Rect> {
+        let nth = row.checked_sub(self.top)?;
+
+        self.area.rows().nth(nth)
+    }
+
     fn pane(&self) -> Pane {
         Pane {
             area: self.area,
@@ -274,33 +288,26 @@ impl Marking {
             *self = Marking::default();
         }
 
-        let Some(selection) = &self.drag.selection else {
-            return;
-        };
+        let marked = self.rows(sheet);
+        let pieces = pieces_of(&marked);
+        let tint = Style::new().bg(theme::tints().select);
 
-        let marked = Style::new().bg(theme::tints().select);
-        let rows = sheet.rows.iter().enumerate().skip(sheet.top);
+        for row in marked {
+            let area = sheet.area_of(row.index);
 
-        for ((index, row), area) in rows.zip(sheet.area.rows()) {
-            let Some(text) = &row.text else {
-                continue;
-            };
-            let Some(cols) = selection.cols(index, &text.shown) else {
-                continue;
-            };
-
-            let cols = text.lead + cols.start..text.lead + cols.end;
-            frame.buffer_mut().set_style(part_of(area, &cols), marked);
+            if let Some((area, cols)) = area.zip(row.cols(&pieces)) {
+                frame.buffer_mut().set_style(part_of(area, &cols), tint);
+            }
         }
     }
 
     fn is_changed(&self, sheet: &Sheet) -> bool {
-        let marked = self.rows(sheet).into_iter().map(|(_, text, _)| text);
+        let marked = self.rows(sheet).into_iter().map(|row| &row.text.shown);
 
         !marked.eq(&self.marked)
     }
 
-    fn rows<'a>(&self, sheet: &'a Sheet) -> Vec<(&'a Row, &'a Text, Range<usize>)> {
+    fn rows<'a>(&self, sheet: &'a Sheet) -> Vec<Marked<'a>> {
         let Some(selection) = &self.drag.selection else {
             return Vec::new();
         };
@@ -308,13 +315,28 @@ impl Marking {
         let rows = sheet.rows.iter().enumerate();
         let marked = rows.filter_map(|(index, row)| {
             let text = row.text.as_ref()?;
-            let bytes = marked_bytes(selection, index, text)?;
+            let shown = marked_bytes(selection, index, text)?;
 
-            Some((row, text, bytes))
+            Some(Marked {
+                index,
+                row,
+                text,
+                shown,
+            })
         });
 
         marked.collect()
     }
+}
+
+impl Marked<'_> {
+    fn cols(&self, pieces: &[Piece]) -> Option<Range<usize>> {
+        marked_cols(pieces, self.text, &self.shown)
+    }
+}
+
+fn pieces_of<'a>(marked: &[Marked<'a>]) -> Vec<Piece<'a>> {
+    pieces(marked.iter().map(|row| (row.text, row.shown.clone())))
 }
 
 fn marked_bytes(
@@ -346,7 +368,7 @@ pub fn line_count(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use ratatui::crossterm::event::KeyModifiers;
+    use ratatui::{Terminal, backend::TestBackend, crossterm::event::KeyModifiers};
     use text::DRAG_SCROLL;
 
     use super::*;
@@ -356,7 +378,7 @@ mod tests {
         save_text,
         tests::conn_with,
         view::{
-            draw::summary,
+            draw::{draw, summary},
             keys::ONE_TASK,
             tests::{press, screen},
         },
@@ -398,28 +420,78 @@ mod tests {
         view
     }
 
-    #[test]
-    fn a_page_is_copied_as_it_was_written() {
-        let conn = conn_with(&["Login"]);
-        let mut view = page_with(&conn, "fix the crash when it starts\n\n\tcargo test");
-        let rows = screen(&mut view, 20, 16);
-        assert_eq!(
-            rows[3..7],
-            [" fix the crash when", " it starts", "", "     cargo test"]
-        );
+    fn line_of(rows: &[String], text: &str) -> u16 {
+        let index = rows.iter().position(|row| row.contains(text));
 
-        let text = drag(&mut view, &conn, (2, 4), (20, 7));
-        assert_eq!(text, "fix the crash when it starts\n\n\tcargo test");
+        index.unwrap_or_else(|| panic!("no {text} in {rows:#?}")) as u16 + 1
+    }
+
+    fn tinted(view: &mut View, size: (u16, u16)) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(size.0, size.1)).unwrap();
+        terminal.draw(|frame| draw(frame, view)).unwrap();
+
+        let tint = theme::tints().select;
+        let buffer = terminal.backend().buffer();
+        let rows = buffer.content().chunks(size.0.into()).map(|row| {
+            let cells = row.iter().filter(|cell| cell.bg == tint);
+            cells.map(|cell| cell.symbol()).collect::<String>()
+        });
+
+        rows.filter(|row| !row.is_empty()).collect()
+    }
+
+    #[test]
+    fn a_page_is_copied_without_wraps_and_frames() {
+        let conn = conn_with(&["Login"]);
+        let notes = "fix **the** crash when it starts\n\n```\ncargo test\n    -q\n```";
+        let mut view = page_with(&conn, notes);
+        let rows = screen(&mut view, 20, 24);
+        assert_eq!(rows[3..6], [" fix the crash when", " it starts", ""]);
+
+        let end = (19, line_of(&rows, "-q") + 1);
+        let text = drag(&mut view, &conn, (2, 4), end);
+        assert_eq!(text, "fix the crash when it starts\n\ncargo test\n    -q");
+        let expected = ["fix the crash when", "it starts", "cargo test", "    -q"];
+        assert_eq!(tinted(&mut view, (22, 26)), expected);
+
         assert_eq!(drag(&mut view, &conn, (6, 5), (12, 4)), "ash when it st");
         assert_eq!(drag(&mut view, &conn, (2, 1), (4, 1)), "Log");
         assert_eq!(drag(&mut view, &conn, (3, 1), (3, 1)), "");
         assert_eq!(drag(&mut view, &conn, (0, 0), (9, 5)), "");
+    }
 
-        let bar = rows.iter().position(|row| row == " │ one").unwrap() as u16 + 1;
-        assert_eq!(
-            drag(&mut view, &conn, (1, bar), (19, bar + 1)),
-            "one\n  two"
-        );
+    #[test]
+    fn a_drag_goes_from_the_notes_into_a_comment() {
+        let conn = conn_with(&["Login"]);
+        let mut view = page_with(&conn, "- a *note*");
+        for _ in 0..2 {
+            add_comment(&conn, "APP-1", "claude", "same `text`").unwrap();
+        }
+        view.reload(&conn);
+        let rows = screen(&mut view, 40, 24);
+
+        let same = line_of(&rows, "│ same");
+        let text = drag(&mut view, &conn, (4, 4), (7, line_of(&rows, "│ one") + 1));
+        assert!(text.starts_with("a note\n\nActivity 4\n"), "{text}");
+        assert!(text.ends_with("claude · just now\none\ntwo"), "{text}");
+
+        assert_eq!(drag(&mut view, &conn, (9, same), (30, same)), "text");
+        assert_eq!(tinted(&mut view, (42, 26)), ["text"]);
+        assert_eq!(view.page.as_ref().unwrap().picked, 3);
+    }
+
+    #[test]
+    fn text_that_markdown_hides_is_shown_as_it_is() {
+        let conn = conn_with(&["Login"]);
+        let mut view = page_with(&conn, "<!-- not yet -->");
+        add_comment(&conn, "APP-1", "claude", "<!-- a -->\n<!-- b -->").unwrap();
+        view.reload(&conn);
+        let rows = screen(&mut view, 40, 24);
+        assert_eq!(rows[3], " <!-- not yet -->");
+
+        let row = line_of(&rows, "│ <!-- a -->");
+        let text = drag(&mut view, &conn, (4, row), (30, row + 1));
+        assert_eq!(text, "<!-- a -->\n<!-- b -->");
     }
 
     #[test]

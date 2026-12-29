@@ -2,6 +2,7 @@ mod author;
 mod db;
 mod detail;
 mod draft;
+mod drawn;
 mod folder;
 mod frame;
 mod input;

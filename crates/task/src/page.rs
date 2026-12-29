@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::{iter, mem, ops::Range, rc::Rc};
 
 use ratatui::{
     style::{Color, Style, Stylize},
@@ -9,6 +9,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::{
     db::{Activity, Entry, Task},
     detail::about_row,
+    drawn::Drawn,
     row::{Cell, Row},
     style::{UNREAD_COLOR, color_of, state_name},
     text::{ago, shorten},
@@ -16,6 +17,7 @@ use crate::{
 };
 
 const TEXT_WIDTH_MAX: usize = 100;
+const BAR: &str = "│ ";
 
 const AUTHOR_COLORS: [Color; 4] = [Color::Magenta, Color::Blue, Color::Green, Color::Yellow];
 
@@ -30,6 +32,7 @@ pub struct Page {
     pub top: usize,
     height: usize,
     items: Vec<Range<usize>>,
+    drawn: Vec<Rc<Drawn>>,
 }
 
 impl Page {
@@ -45,6 +48,7 @@ impl Page {
             top: 0,
             height: 0,
             items: Vec::new(),
+            drawn: Vec::new(),
         };
 
         page.set_activity(activity);
@@ -190,7 +194,10 @@ impl Page {
         let room = width.saturating_sub(2);
         let text_room = room.min(TEXT_WIDTH_MAX);
 
-        let mut rows = numbered(task_rows(&self.task, text_room), 0);
+        self.draw_markdown(text_room);
+        let mut drawn = self.drawn.iter();
+
+        let mut rows = numbered(task_rows(&self.task, drawn.next(), text_room), 0);
         self.items.clear();
 
         if !self.subs.is_empty() {
@@ -223,12 +230,28 @@ impl Page {
             let color = author_color(&others, &activity.author);
 
             let start = rows.len();
-            let entry = activity_rows(activity, color, mark, is_new, text_room);
+            let entry = activity_rows(activity, color, mark, is_new, &mut drawn);
             rows.extend(numbered(entry, item));
             self.items.push(start..rows.len());
         }
 
         rows
+    }
+
+    fn draw_markdown(&mut self, room: usize) {
+        let comments = self.activity.iter().filter_map(|activity| {
+            let Entry::Comment(text) = &activity.entry else {
+                return None;
+            };
+
+            Some((text, room.saturating_sub(BAR.width())))
+        });
+        let texts = iter::once((&self.task.notes, room)).chain(comments);
+
+        let mut kept = mem::take(&mut self.drawn).into_iter();
+        let drawn = texts.map(|(text, cols)| Drawn::of(text, cols, kept.next()));
+
+        self.drawn = drawn.collect();
     }
 
     fn items_end(&self) -> usize {
@@ -264,7 +287,7 @@ fn author_color(others: &[String], author: &str) -> Color {
     })
 }
 
-fn task_rows(task: &Task, room: usize) -> Vec<Row> {
+fn task_rows(task: &Task, notes: Option<&Rc<Drawn>>, room: usize) -> Vec<Row> {
     let mut rows = Row::wrapped(&task.title, room, |text| Row::indented(text).bold());
     rows.extend([about_row(task), Row::gap()]);
 
@@ -272,11 +295,16 @@ fn task_rows(task: &Task, room: usize) -> Vec<Row> {
         let hint = " no notes yet, press e to write some";
         rows.push(Row::bare(Line::styled(hint, theme::muted())));
     } else {
-        let lines = task.notes.lines();
-        rows.extend(lines.flat_map(|line| Row::wrapped(line, room, Row::indented)));
+        rows.extend(text_rows(notes, &[Span::from(" ")]));
     }
 
     rows
+}
+
+fn text_rows(drawn: Option<&Rc<Drawn>>, lead: &[Span<'static>]) -> Vec<Row> {
+    let drawn = drawn.expect("every text is drawn");
+
+    Row::markdown(drawn, lead)
 }
 
 fn activity_heading(count: usize, room: usize) -> Row {
@@ -333,12 +361,12 @@ fn heading(name: String, room: usize) -> Row {
     Row::new(line, 1..2)
 }
 
-fn activity_rows(
+fn activity_rows<'a>(
     activity: &Activity,
     color: Color,
     mark: &str,
     is_new: bool,
-    room: usize,
+    drawn: &mut impl Iterator<Item = &'a Rc<Drawn>>,
 ) -> Vec<Row> {
     let author = Span::from(activity.author.clone()).fg(color);
     let age = Span::styled(format!(" · {}", ago(activity.at)), theme::muted());
@@ -358,20 +386,12 @@ fn activity_rows(
 
             vec![Row::new(spans.into(), 1..5)]
         }
-        Entry::Comment(comment) => {
-            let bar = Span::from("│ ").fg(color);
-            let row = |text: String| {
-                let spans = vec![mark.clone(), bar.clone(), text.into()];
-
-                Row::new(spans.into(), 2..3)
-            };
-
+        Entry::Comment(_) => {
+            let bar = Span::from(BAR).fg(color);
             let head = vec![mark.clone(), author.bold(), age, new];
-            let mut rows = vec![Row::new(head.into(), 1..3)];
 
-            for line in comment.lines() {
-                rows.extend(Row::wrapped(line, room.saturating_sub(2), row));
-            }
+            let mut rows = vec![Row::new(head.into(), 1..3)];
+            rows.extend(text_rows(drawn.next(), &[mark, bar]));
 
             rows
         }
@@ -380,8 +400,6 @@ fn activity_rows(
 
 #[cfg(test)]
 mod tests {
-    use std::mem;
-
     use super::*;
     use crate::db::{Project, State};
 

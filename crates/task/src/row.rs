@@ -1,25 +1,47 @@
-use std::{ops::Range, rc::Rc};
+use std::{iter, ops::Range, rc::Rc};
 
+use ::text::{Selection, line_cols};
+use open::MarkdownSpot;
 use ratatui::text::{Line, Span};
 
-use crate::text::{TAB, wrapped};
+use crate::{
+    drawn::Drawn,
+    text::{TAB, wrapped},
+};
 
-#[derive(Debug)]
 pub struct Row {
     pub line: Line<'static>,
     pub text: Option<Text>,
     pub item: Option<usize>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Text {
     pub shown: String,
     pub lead: usize,
+    origin: Origin,
+}
 
+enum Origin {
+    Written(Written),
+    Markdown { drawn: Rc<Drawn>, line: usize },
+}
+
+pub struct Written {
     source: Rc<str>,
     start: usize,
     unwritten: Vec<Range<usize>>,
     ends_source: bool,
+}
+
+pub enum Piece<'a> {
+    Written {
+        from: &'a Written,
+        range: Range<usize>,
+    },
+    Markdown {
+        drawn: &'a Rc<Drawn>,
+        selection: Selection<MarkdownSpot>,
+    },
 }
 
 pub struct Cell<'a> {
@@ -45,17 +67,18 @@ impl Row {
         let shown = line.spans[spans].iter().map(|span| span.content.as_ref());
 
         let shown: String = shown.collect();
-        let source = shown.as_str().into();
+        let written = Written {
+            source: shown.as_str().into(),
+            start: 0,
+            unwritten: Vec::new(),
+            ends_source: false,
+        };
 
         Row {
             text: Some(Text {
                 shown,
                 lead,
-
-                source,
-                start: 0,
-                unwritten: Vec::new(),
-                ends_source: false,
+                origin: Origin::Written(written),
             }),
             ..Row::bare(line)
         }
@@ -91,9 +114,14 @@ impl Row {
             let mut row = row(part.text);
 
             if let Some(text) = &mut row.text {
-                text.source = written.clone();
-                text.start = start;
-                text.unwritten.push(0..part.hang);
+                let unwritten = 0..part.hang;
+
+                text.origin = Origin::Written(Written {
+                    source: written.clone(),
+                    start,
+                    unwritten: iter::once(unwritten).collect(),
+                    ends_source: false,
+                });
             }
 
             start += count;
@@ -102,6 +130,46 @@ impl Row {
         });
 
         rows.collect()
+    }
+
+    pub fn markdown(drawn: &Rc<Drawn>, lead: &[Span<'static>]) -> Vec<Row> {
+        if drawn.lines.is_empty() {
+            return Row::plain(drawn, lead);
+        }
+
+        let lines = drawn.lines.iter().enumerate();
+
+        let rows = lines.map(|(index, line)| {
+            let mut line = line.clone();
+            line.spans.splice(..0, lead.iter().cloned());
+
+            let spans = lead.len()..line.spans.len();
+            let mut row = Row::new(line, spans);
+
+            if let Some(text) = &mut row.text {
+                text.origin = Origin::Markdown {
+                    drawn: drawn.clone(),
+                    line: index,
+                };
+            }
+
+            row
+        });
+
+        rows.collect()
+    }
+
+    fn plain(drawn: &Drawn, lead: &[Span<'static>]) -> Vec<Row> {
+        let row = |text: String| {
+            let spans = [lead, &[Span::from(text)]].concat();
+
+            Row::new(spans.into(), lead.len()..lead.len() + 1)
+        };
+        let lines = drawn.source.lines();
+
+        lines
+            .flat_map(|line| Row::wrapped(line, drawn.cols, row))
+            .collect()
     }
 
     pub fn cells(line: Line<'static>, lead: usize, cells: &[Cell]) -> Row {
@@ -119,16 +187,18 @@ impl Row {
         }
 
         let sources: Vec<&str> = cells.iter().map(|cell| cell.source).collect();
+        let written = Written {
+            source: sources.join(" ").into(),
+            start: 0,
+            unwritten,
+            ends_source: true,
+        };
 
         Row {
             text: Some(Text {
                 shown,
                 lead,
-
-                source: sources.join(" ").into(),
-                start: 0,
-                unwritten,
-                ends_source: true,
+                origin: Origin::Written(written),
             }),
             ..Row::bare(line)
         }
@@ -139,12 +209,10 @@ impl Row {
     }
 }
 
-impl Text {
-    fn source_range(&self, shown: Range<usize>) -> Range<usize> {
-        let is_whole_end = self.ends_source && shown.end == self.shown.len();
-
+impl Written {
+    fn range(&self, shown: Range<usize>, is_whole_end: bool) -> Range<usize> {
         let start = self.source_at(shown.start, false);
-        let end = if is_whole_end {
+        let end = if self.ends_source && is_whole_end {
             self.source.len()
         } else {
             self.source_at(shown.end, true)
@@ -186,24 +254,106 @@ fn shown_len(letter: char) -> usize {
     }
 }
 
-pub fn copied_text<'a>(marked: impl Iterator<Item = (&'a Text, Range<usize>)>) -> String {
-    let mut lines: Vec<(&Text, Range<usize>)> = Vec::new();
+pub fn pieces<'a>(marked: impl Iterator<Item = (&'a Text, Range<usize>)>) -> Vec<Piece<'a>> {
+    let mut pieces = Vec::new();
 
     for (text, shown) in marked {
-        let written = text.source_range(shown);
+        let next = Piece::new(text, shown);
 
-        match lines.last_mut() {
-            Some((line, range)) if Rc::ptr_eq(&line.source, &text.source) => {
-                range.end = written.end;
+        match (pieces.last_mut(), next) {
+            (
+                Some(Piece::Written { from, range }),
+                Piece::Written {
+                    from: next,
+                    range: more,
+                },
+            ) if Rc::ptr_eq(&from.source, &next.source) => {
+                range.end = more.end;
             }
-            _ => lines.push((text, written)),
+            (
+                Some(Piece::Markdown { drawn, selection }),
+                Piece::Markdown {
+                    drawn: next,
+                    selection: more,
+                },
+            ) if Rc::ptr_eq(drawn, next) => {
+                selection.head = more.head;
+            }
+            (_, next) => pieces.push(next),
         }
     }
 
-    let lines = lines.into_iter();
-    let lines: Vec<&str> = lines.map(|(text, range)| &text.source[range]).collect();
+    pieces
+}
 
-    lines.join("\n").trim_end_matches(' ').to_owned()
+pub fn copied_text(pieces: &[Piece]) -> String {
+    let texts: Vec<String> = pieces.iter().filter_map(Piece::text).collect();
+
+    texts.join("\n").trim_end_matches(' ').to_owned()
+}
+
+pub fn marked_cols(pieces: &[Piece], text: &Text, shown: &Range<usize>) -> Option<Range<usize>> {
+    let cols = match &text.origin {
+        Origin::Written(_) => cols_in(&text.shown, shown),
+        Origin::Markdown { drawn, line } => {
+            let selection = pieces.iter().find_map(|piece| piece.selection_in(drawn))?;
+
+            drawn.markdown.selected_cols(selection, *line)?
+        }
+    };
+
+    (!cols.is_empty()).then(|| text.lead + cols.start..text.lead + cols.end)
+}
+
+fn cols_in(shown: &str, bytes: &Range<usize>) -> Range<usize> {
+    line_cols(&shown[..bytes.start])..line_cols(&shown[..bytes.end])
+}
+
+impl<'a> Piece<'a> {
+    fn new(text: &'a Text, shown: Range<usize>) -> Piece<'a> {
+        let is_whole_end = shown.end == text.shown.len();
+
+        match &text.origin {
+            Origin::Written(from) => Piece::Written {
+                from,
+                range: from.range(shown, is_whole_end),
+            },
+            Origin::Markdown { drawn, line } => {
+                let cols = cols_in(&text.shown, &shown);
+                let last = if is_whole_end {
+                    usize::MAX
+                } else {
+                    cols.end.saturating_sub(1)
+                };
+
+                let spot = |col| drawn.markdown.spot_at(*line, Some(col));
+                let selection = Selection {
+                    anchor: spot(cols.start),
+                    head: spot(last),
+                };
+
+                Piece::Markdown { drawn, selection }
+            }
+        }
+    }
+
+    fn text(&self) -> Option<String> {
+        match self {
+            Piece::Written { from, range } => Some(from.source[range.clone()].to_owned()),
+            Piece::Markdown { drawn, selection } => {
+                let text = drawn.markdown.selected_text(selection);
+
+                (!text.is_empty()).then_some(text)
+            }
+        }
+    }
+
+    fn selection_in(&self, shown: &Rc<Drawn>) -> Option<&Selection<MarkdownSpot>> {
+        match self {
+            Piece::Markdown { drawn, selection } if Rc::ptr_eq(drawn, shown) => Some(selection),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -219,7 +369,7 @@ mod tests {
     fn copied(rows: &[Row], from: (usize, usize), to: (usize, usize)) -> String {
         let marked = rows.iter().enumerate().skip(from.0).take(to.0 + 1 - from.0);
 
-        copied_text(marked.map(|(index, row)| {
+        copied_text(&pieces(marked.map(|(index, row)| {
             let start = if index == from.0 { from.1 } else { 0 };
             let end = if index == to.0 {
                 to.1
@@ -228,7 +378,7 @@ mod tests {
             };
 
             (row.text.as_ref().unwrap(), start..end)
-        }))
+        })))
     }
 
     #[test]
@@ -245,7 +395,7 @@ mod tests {
             let last = rows.len() - 1;
             let whole = copied(&rows, (0, 0), (last, rows[last].shown().len()));
 
-            assert_eq!(whole, source.trim_end_matches(' '), "{rows:?}");
+            assert_eq!(whole, source.trim_end_matches(' '));
         }
     }
 
