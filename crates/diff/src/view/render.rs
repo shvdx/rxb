@@ -17,7 +17,7 @@ struct Code<'a, 'b> {
 pub fn draw_screen(
     frame: &mut Frame,
     area: Rect,
-    state: &State,
+    state: &mut State,
     layout: &Layout,
     spots: &mut Vec<(Rect, Spot)>,
 ) -> Vec<(usize, Rect)> {
@@ -57,7 +57,8 @@ pub fn draw_screen(
     draw_head(frame, head_area, head);
     spots.push((list, Spot::Files));
     spots.push((view, Spot::View));
-    draw_files(frame, list, screen, below, &state.find, spots);
+
+    let list_tops = draw_files(frame, list, screen, below, &state.find, spots);
 
     let visible = nav.top..layout.range.end;
     let drawn = draw_rows(frame, view, screen, visible, &state.find);
@@ -71,6 +72,15 @@ pub fn draw_screen(
     }
 
     mark_notes(frame, view, patch, nav.is_split, &drawn);
+
+    let screen = screen_mut(
+        state.tab,
+        &mut state.opened,
+        &mut state.pulls,
+        &mut state.work,
+    );
+
+    screen.nav.list_tops = list_tops;
 
     drawn
 }

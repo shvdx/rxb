@@ -5,6 +5,7 @@ pub struct Nav {
     pub focus: Focus,
     pub entry: usize,
     pub selected: usize,
+    pub list_tops: [usize; 5],
     pub top: usize,
 
     pub cursor: usize,
@@ -148,6 +149,7 @@ impl Screen {
             focus: Focus::List,
             entry,
             selected: patch.tree.get(entry).and_then(|at| at.file).unwrap_or(0),
+            list_tops: [0; 5],
             top: 0,
 
             cursor: 0,

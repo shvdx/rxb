@@ -1118,7 +1118,7 @@ fn draw_frame(frame: &mut Frame, state: &mut State, layout: &Layout) {
         draw_log(
             frame,
             body,
-            &state.history,
+            &mut state.history,
             &state.branches,
             &state.find,
             &mut state.spots,

@@ -16,6 +16,7 @@ pub struct Prompt {
 
     nav: Nav,
     entry: usize,
+    tree_top: usize,
     at: usize,
     top: usize,
     pull: usize,
@@ -30,6 +31,7 @@ impl Prompt {
 
             nav,
             entry: history.entry,
+            tree_top: history.tree_top,
             at: history.at,
             top: history.top,
             pull,
@@ -39,6 +41,7 @@ impl Prompt {
     fn restore(&self, nav: &mut Nav, history: &mut History) {
         *nav = self.nav;
         history.entry = self.entry;
+        history.tree_top = self.tree_top;
         history.at = self.at;
         history.top = self.top;
     }

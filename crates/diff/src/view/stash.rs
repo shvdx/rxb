@@ -250,15 +250,20 @@ pub fn draw_stashes(
     area: Rect,
     below: Below,
     has_above: bool,
+    top: &mut usize,
 ) -> Vec<(Rect, Spot)> {
     let Stashes { list, at, .. } = below.stashes;
     let tints = palette::tints();
 
-    let rows = draw_band(frame, area, " Stash", tints.tab_bands[1], has_above);
-    let first = at.saturating_sub((rows.height as usize).saturating_sub(1));
+    let title = format!(" Stash {}", list.len());
+    let rows = draw_band(frame, area, &title, tints.tab_bands[1], has_above);
+
+    *top = settled_top(*top, Some(*at), list.len(), rows.height);
+
+    let shown = list.iter().enumerate().skip(*top);
     let mut spots = vec![(area, Spot::Stashes)];
 
-    for (y, (k, stash)) in (rows.y..rows.bottom()).zip(list.iter().enumerate().skip(first)) {
+    for (y, (k, stash)) in (rows.y..rows.bottom()).zip(shown) {
         let rect = row_rect(rows, y);
         let is_picked = below.in_stashes && k == *at;
 

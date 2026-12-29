@@ -33,6 +33,7 @@ pub struct History {
     pub tree: Vec<Entry>,
     pub collapsed: Vec<bool>,
     pub entry: usize,
+    pub tree_top: usize,
 
     pub branch: Option<usize>,
     pub focus: Pane,
@@ -58,6 +59,7 @@ impl History {
             tree: Vec::new(),
             collapsed: Vec::new(),
             entry: 0,
+            tree_top: 0,
 
             branch: None,
             focus: Pane::Branches,
@@ -84,6 +86,12 @@ impl History {
         rows
     }
 
+    pub fn settled_top(&self, rows: &[usize], top: usize, height: u16) -> usize {
+        let at = rows.iter().position(|&k| k == self.entry);
+
+        settled_top(top, at, rows.len(), height)
+    }
+
     pub fn set_branches(&mut self, branches: &[Branch], shown: Option<&str>) {
         self.tree = branch_entries(branches);
         self.collapsed = vec![false; self.tree.len()];
@@ -107,7 +115,7 @@ impl History {
 pub fn draw_log(
     frame: &mut Frame,
     area: Rect,
-    history: &History,
+    history: &mut History,
     branches: &[Branch],
     find: &str,
     spots: &mut Vec<(Rect, Spot)>,

@@ -108,10 +108,16 @@ fn branch_label<'a>(
     Line::from(spans)
 }
 
+#[derive(Clone, Copy)]
+pub enum BranchMark {
+    Cursor(Color),
+    Shown(Option<usize>),
+}
+
 pub fn draw_branches(
     frame: &mut Frame,
     area: Rect,
-    history: &History,
+    history: &mut History,
     branches: &[Branch],
     find: &str,
 ) -> Vec<(Rect, Spot)> {
@@ -123,41 +129,38 @@ pub fn draw_branches(
         .borders(Borders::RIGHT)
         .border_style(palette::rule());
     let inner = block.inner(area);
-    let cursor = (history.focus == Pane::Branches).then_some(palette::tints().branch_select);
+    let mark = if history.focus == Pane::Branches {
+        BranchMark::Cursor(palette::tints().branch_select)
+    } else {
+        BranchMark::Shown(history.branch)
+    };
+    let rows = history.rows();
 
+    history.tree_top = history.settled_top(&rows, history.tree_top, inner.height);
     frame.render_widget(block, area);
 
-    draw_branch_rows(
-        frame,
-        inner,
-        history,
-        branches,
-        cursor,
-        history.branch,
-        find,
-    )
+    let shown = &rows[history.tree_top..];
+
+    draw_branch_rows(frame, inner, history, shown, branches, mark, find)
 }
 
 pub fn draw_branch_rows(
     frame: &mut Frame,
     area: Rect,
     history: &History,
+    shown: &[usize],
     branches: &[Branch],
-    cursor: Option<Color>,
-    marked: Option<usize>,
+    mark: BranchMark,
     find: &str,
 ) -> Vec<(Rect, Spot)> {
-    let shown = history.rows();
-    let at = shown.iter().position(|&k| k == history.entry).unwrap_or(0);
-    let first = at.saturating_sub((area.height as usize).saturating_sub(1));
     let mut rows = Vec::new();
 
-    for (y, &k) in (area.y..area.bottom()).zip(shown.iter().skip(first)) {
+    for (y, &k) in (area.y..area.bottom()).zip(shown) {
         let rect = row_rect(area, y);
         let entry = &history.tree[k];
-        let is_marked = match cursor {
-            Some(_) => k == history.entry,
-            None => entry.file.is_some() && entry.file == marked,
+        let is_marked = match mark {
+            BranchMark::Cursor(_) => k == history.entry,
+            BranchMark::Shown(branch) => entry.file.is_some() && entry.file == branch,
         };
         let is_head = entry.file.is_some_and(|branch| branches[branch].is_head);
         let label = branch_label(entry, is_marked, is_head, history.collapsed[k], find);
@@ -165,7 +168,7 @@ pub fn draw_branch_rows(
         frame.render_widget(label, rect);
 
         if k == history.entry
-            && let Some(color) = cursor
+            && let BranchMark::Cursor(color) = mark
         {
             tint(frame, rect, color);
         }
