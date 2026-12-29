@@ -387,7 +387,7 @@ pub mod tests {
                 "{text}"
             );
             assert_eq!(status(root), ["UU a.txt"]);
-            assert_eq!(stashes(root).expect("stashes"), list);
+            assert_eq!(number_of(root, &list[0].sha).expect("kept"), 0);
 
             run(root, &["reset", "-q", "--hard"]);
         }
