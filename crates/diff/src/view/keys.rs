@@ -14,36 +14,7 @@ pub fn on_key(
 
     let was_dragged = keep_dragged(state, key.code);
 
-    if state.prompt.is_some() {
-        prompt_key(state, layout, key.code)?;
-        return Ok(Flow::Done);
-    }
-
-    if state.stash_ask.is_some() {
-        stash_ask_key(state, key.code);
-        return Ok(Flow::Done);
-    }
-
-    if state.command.is_some() {
-        command_key(terminal, state, key.code)?;
-        return Ok(Flow::Done);
-    }
-
-    if state.output.is_some() {
-        output_key(state, key.code)?;
-        return Ok(Flow::Done);
-    }
-
-    if let Some(top) = state.help {
-        state.help = match key.code {
-            KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') => None,
-            KeyCode::Char('j') | KeyCode::Down => Some(top.saturating_add(1)),
-            KeyCode::Char('k') | KeyCode::Up => Some(top.saturating_sub(1)),
-            KeyCode::Char('g') | KeyCode::Home => Some(0),
-            KeyCode::Char('G') | KeyCode::End => Some(usize::MAX),
-            _ => Some(top),
-        };
-
+    if popup_key(terminal, state, layout, key.code)? {
         return Ok(Flow::Done);
     }
 
@@ -70,6 +41,48 @@ pub fn on_key(
     }
 
     Ok(Flow::Done)
+}
+
+fn popup_key(
+    terminal: &mut DefaultTerminal,
+    state: &mut State,
+    layout: &Layout,
+    code: KeyCode,
+) -> io::Result<bool> {
+    if state.prompt.is_some() {
+        prompt_key(state, layout, code)?;
+        return Ok(true);
+    }
+
+    if state.stash_ask.is_some() {
+        stash_ask_key(state, code);
+        return Ok(true);
+    }
+
+    if state.command.is_some() {
+        command_key(terminal, state, code)?;
+        return Ok(true);
+    }
+
+    if state.output.is_some() {
+        output_key(state, code)?;
+        return Ok(true);
+    }
+
+    if let Some(top) = state.help {
+        state.help = match code {
+            KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') => None,
+            KeyCode::Char('j') | KeyCode::Down => Some(top.saturating_add(1)),
+            KeyCode::Char('k') | KeyCode::Up => Some(top.saturating_sub(1)),
+            KeyCode::Char('g') | KeyCode::Home => Some(0),
+            KeyCode::Char('G') | KeyCode::End => Some(usize::MAX),
+            _ => Some(top),
+        };
+
+        return Ok(true);
+    }
+
+    Ok(false)
 }
 
 fn keep_dragged(state: &mut State, code: KeyCode) -> bool {
@@ -220,22 +233,9 @@ fn screen_key(
     let code = key.code;
     let nav = current(state).nav;
 
-    if tab == Tab::Commits
-        && nav.focus == Focus::List
-        && code == KeyCode::Esc
-        && state.find.is_empty()
-    {
-        state.opened.commit = None;
-        return Ok(());
-    }
+    let closes = code == KeyCode::Esc && nav.focus == Focus::List && state.find.is_empty();
 
-    if tab == Tab::Diff
-        && state.opened.stash.is_some()
-        && nav.focus == Focus::List
-        && code == KeyCode::Esc
-        && state.find.is_empty()
-    {
-        state.opened.stash = None;
+    if closes && close_opened(state) {
         return Ok(());
     }
 
@@ -247,13 +247,7 @@ fn screen_key(
     let has_files = !current(state).patch.files.is_empty();
 
     if code == KeyCode::Char('/') && (layout.in_branches || has_files) {
-        let target = target_of(false, layout.in_branches, state.history.focus, nav.focus);
-
-        if layout.in_stashes {
-            state.section = Section::Files;
-        }
-
-        open_prompt(state, target, nav);
+        find_in_screen(state, layout, nav);
         return Ok(());
     }
 
@@ -293,6 +287,24 @@ fn screen_key(
     }
 
     Ok(())
+}
+
+fn close_opened(state: &mut State) -> bool {
+    match state.tab {
+        Tab::Diff => state.opened.stash.take().is_some(),
+        Tab::Commits => state.opened.commit.take().is_some(),
+        Tab::Prs => false,
+    }
+}
+
+fn find_in_screen(state: &mut State, layout: &Layout, nav: Nav) {
+    let target = target_of(false, layout.in_branches, state.history.focus, nav.focus);
+
+    if layout.in_stashes {
+        state.section = Section::Files;
+    }
+
+    open_prompt(state, target, nav);
 }
 
 fn toggle_tree(nav: &mut Nav) {
