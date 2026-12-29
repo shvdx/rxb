@@ -58,7 +58,7 @@ const PRS_QUERY: &str = "query($owner: String!, $repo: String!, $states: [PullRe
 
 const PR_DETAIL_FIELDS: &str = "number,title,author,state,isDraft,headRefName,updatedAt,\
     statusCheckRollup,body,baseRefName,headRefOid,url,additions,deletions,reviewDecision,labels,\
-    commits,reviews,comments,changedFiles";
+    commits,reviews,comments,changedFiles,mergeable";
 
 const PR_PAGE: usize = 100;
 const PR_PAGES_MAX: usize = 10;
@@ -181,6 +181,7 @@ pub struct PrDetail {
     pub additions: u32,
     pub deletions: u32,
     pub review: Option<Verdict>,
+    pub has_conflicts: bool,
     pub labels: Vec<String>,
 
     pub commits: Vec<PrCommit>,
@@ -868,6 +869,7 @@ fn parse_pr_detail(json: &str, now: u64) -> io::Result<PrDetail> {
         additions: count(&item, "additions")?,
         deletions: count(&item, "deletions")?,
         review,
+        has_conflicts: text(&item, "mergeable").is_ok_and(|answer| answer == "CONFLICTING"),
         labels,
 
         commits: commits_of(list(&item, "commits"), now)?,
@@ -1441,6 +1443,21 @@ mod tests {
         assert_eq!((detail.additions, detail.deletions), (1102, 21));
         assert_eq!(detail.review, Some(Verdict::Required));
         assert_eq!(detail.labels, ["ui", "gh"]);
+    }
+
+    #[test]
+    fn conflicts_are_only_told_when_github_is_sure() {
+        let has_conflicts = |answer: &str| {
+            let json = DETAIL.replacen('{', &format!("{{{answer}"), 1);
+
+            parse_pr_detail(&json, NOW).unwrap().has_conflicts
+        };
+
+        assert!(has_conflicts(r#""mergeable": "CONFLICTING","#));
+        assert!(!has_conflicts(r#""mergeable": "MERGEABLE","#));
+        assert!(!has_conflicts(r#""mergeable": "UNKNOWN","#));
+        assert!(!has_conflicts(r#""mergeable": null,"#));
+        assert!(!has_conflicts(""));
     }
 
     #[test]

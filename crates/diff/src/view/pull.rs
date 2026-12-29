@@ -947,6 +947,13 @@ fn status_line(view: &PullView, width: usize) -> Line<'static> {
         parts.push(vec![verdict_span(verdict)]);
     }
 
+    if detail.has_conflicts && detail.pr.state == PrState::Open {
+        parts.push(vec![Span::styled(
+            format!("conflicts with {}", detail.base),
+            Style::new().fg(Color::Red),
+        )]);
+    }
+
     parts.push(checks_line(&checks).spans);
 
     if !view.drafts.is_empty() {
@@ -2052,6 +2059,7 @@ mod tests {
             additions: 10,
             deletions: 2,
             review: Some(Verdict::Required),
+            has_conflicts: false,
             labels: Vec::new(),
 
             commits: Vec::new(),
@@ -2943,6 +2951,29 @@ mod tests {
             assert!(full.starts_with(&line), "{line} in {width}");
             assert!(!line.ends_with([' ', '·']), "{line} in {width}");
         }
+    }
+
+    #[test]
+    fn conflicts_show_while_the_pull_request_is_open() {
+        let mut detail = detail(12);
+
+        detail.has_conflicts = true;
+
+        let mut opened = landed(detail, "");
+        let view = opened.view.as_mut().expect("view");
+
+        assert!(
+            status_line(view, 100)
+                .to_string()
+                .contains("conflicts with main · ")
+        );
+
+        view.detail.pr.state = PrState::Merged;
+        assert!(
+            !status_line(view, 100)
+                .to_string()
+                .contains("conflicts with")
+        );
     }
 
     #[test]
