@@ -1,6 +1,13 @@
-use std::{io, path::Path, process::ExitStatus};
+use std::{
+    fs,
+    io::{self, Write},
+    path::Path,
+    process::ExitStatus,
+};
 
-use crate::{Job, Line, empty_tree, git, parse, running};
+use tempfile::NamedTempFile;
+
+use crate::{Job, Line, PATHS_PER_CALL, empty_tree, git, parse, running};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stash {
@@ -78,6 +85,78 @@ pub fn stash_lines(root: &Path, stash: &Stash) -> io::Result<Vec<Line>> {
     Ok(lines)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum What {
+    Everything,
+    Tracked,
+    Paths(Vec<String>),
+}
+
+pub fn push(root: &'static Path, what: What, name: String) -> Job {
+    let title = "git stash push".to_owned();
+
+    running("stashing", "stashed", title, move |on_text| {
+        pushed(root, &what, &name, on_text)
+    })
+}
+
+fn pushed(
+    root: &Path,
+    what: &What,
+    name: &str,
+    on_text: &mut dyn FnMut(&str),
+) -> io::Result<ExitStatus> {
+    let mut args = match what {
+        What::Paths(_) => vec!["--literal-pathspecs"],
+        What::Everything | What::Tracked => Vec::new(),
+    };
+    let message = format!("--message={name}");
+    let mut list = NamedTempFile::new()?;
+
+    args.extend(["stash", "push", "--quiet"]);
+
+    if *what != What::Tracked {
+        args.push("--include-untracked");
+    }
+
+    if !name.is_empty() {
+        args.push(&message);
+    }
+
+    if let What::Paths(paths) = what {
+        for path in stashable(root, paths)? {
+            write!(list, "{path}\0")?;
+        }
+    }
+
+    let from = format!("--pathspec-from-file={}", list.path().display());
+
+    if matches!(what, What::Paths(_)) {
+        args.extend([from.as_str(), "--pathspec-file-nul"]);
+    }
+
+    git::sync(root, &args, on_text)
+}
+
+fn stashable<'a>(root: &Path, paths: &'a [String]) -> io::Result<Vec<&'a str>> {
+    let on_disk = |path: &&str| fs::symlink_metadata(root.join(path)).is_ok();
+    let (mut found, missing): (Vec<&str>, Vec<&str>) =
+        paths.iter().map(String::as_str).partition(on_disk);
+
+    for part in missing.chunks(PATHS_PER_CALL) {
+        git::unstage(root, part)?;
+
+        let indexed = git::indexed(root, part)?;
+
+        found.extend(
+            part.iter()
+                .filter(|&&path| indexed.iter().any(|known| known == path)),
+        );
+    }
+
+    Ok(found)
+}
+
 fn number_of(root: &Path, sha: &str) -> io::Result<usize> {
     git::stash_ids(root)?
         .lines()
@@ -145,7 +224,7 @@ pub fn delete(root: &Path, stash: &Stash) -> io::Result<()> {
 
 #[cfg(test)]
 pub mod tests {
-    use std::{fs, process::Command};
+    use std::process::Command;
 
     use tempfile::TempDir;
 
@@ -312,6 +391,69 @@ pub mod tests {
 
             run(root, &["reset", "-q", "--hard"]);
         }
+    }
+
+    fn push_all(root: &Path, what: &What, name: &str) {
+        let mut text = String::new();
+        let mut on_text = |chunk: &str| text.push_str(chunk);
+        let status = pushed(root, what, name, &mut on_text).expect("git ran");
+
+        assert!(status.success(), "{text}");
+    }
+
+    #[test]
+    fn what_is_stashed_leaves_and_the_rest_stays() {
+        let dir = repo();
+        let root = dir.path();
+
+        fs::write(root.join("a.txt"), "1\n").expect("write");
+        fs::write(root.join("b.txt"), "2\n").expect("write");
+        fs::write(root.join("new *.txt"), "hi\n").expect("write");
+        fs::write(root.join("new 2.txt"), "ho\n").expect("write");
+
+        push_all(
+            root,
+            &What::Paths(vec!["b.txt".to_owned(), "new *.txt".to_owned()]),
+            "two of them",
+        );
+        assert_eq!(status(root), [" M a.txt", "?? \"new 2.txt\""]);
+
+        push_all(root, &What::Tracked, "");
+        assert_eq!(status(root), ["?? \"new 2.txt\""]);
+
+        push_all(root, &What::Everything, "-m odd: name");
+        assert_eq!(status(root), Vec::<String>::new());
+
+        let list = stashes(root).expect("stashes");
+        let names: Vec<&str> = list.iter().map(|stash| stash.name.as_str()).collect();
+
+        assert_eq!(
+            names,
+            ["-m odd: name", "on main: first: commit", "two of them"]
+        );
+    }
+
+    #[test]
+    fn staged_renames_and_deletions_can_be_stashed_alone() {
+        let dir = repo();
+        let root = dir.path();
+        let paths = |list: &[&str]| What::Paths(list.iter().map(|&path| path.to_owned()).collect());
+
+        run(root, &["mv", "a.txt", "moved.txt"]);
+        run(root, &["rm", "-q", "b.txt"]);
+        push_all(root, &paths(&["moved.txt", "a.txt"]), "moved");
+        assert_eq!(status(root), ["D  b.txt"]);
+
+        push_all(root, &paths(&["b.txt"]), "deleted");
+        assert_eq!(status(root), Vec::<String>::new());
+
+        let list = stashes(root).expect("stashes");
+
+        assert!(take(root, &list[0], "pop").0);
+        assert_eq!(status(root), [" D b.txt"]);
+        assert!(take(root, &list[1], "pop").0);
+        assert!(root.join("moved.txt").exists());
+        assert!(!root.join("a.txt").exists());
     }
 
     #[test]

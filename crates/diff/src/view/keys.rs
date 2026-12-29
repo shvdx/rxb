@@ -19,6 +19,11 @@ pub fn on_key(
         return Ok(Flow::Done);
     }
 
+    if state.stash_ask.is_some() {
+        stash_ask_key(state, key.code);
+        return Ok(Flow::Done);
+    }
+
     if state.command.is_some() {
         command_key(terminal, state, key.code)?;
         return Ok(Flow::Done);
@@ -122,6 +127,7 @@ fn global_key(
         KeyCode::Char('c') if !ctrl && on_code => comment_on_lines(terminal, state)?,
         KeyCode::Char('c') if !ctrl && in_diff_tab => commit_staged(terminal, state)?,
         KeyCode::Char('R') if in_diff_tab => open_review(state),
+        KeyCode::Char('S') if in_diff_tab => ask_stash(state),
         KeyCode::Char(c @ ('f' | 'p' | 'P')) if !ctrl && in_diff_tab => start_sync(state, c)?,
         KeyCode::Char('g') if !after_g => state.pending_g = true,
         KeyCode::Tab if !state.prs_only => {
@@ -724,7 +730,7 @@ pub fn on_mouse(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Re
         return Ok(());
     }
 
-    if state.command.is_some() {
+    if state.command.is_some() || state.stash_ask.is_some() {
         return Ok(());
     }
 

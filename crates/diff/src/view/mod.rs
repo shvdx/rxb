@@ -119,6 +119,7 @@ const LIST_HINTS: &[&str] = &[
     "b branches",
     "e edit",
     "c commit",
+    "S stash",
     "R review",
     ": cmd",
     "? help",
@@ -322,6 +323,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
                 "c",
                 "commit staged changes, or a merge (diff tab, in the file list)",
             ),
+            ("S", "stash changes, asks what and a name (diff tab)"),
             ("R", "review your comments (diff tab)"),
             (":", "run a shell command"),
             ("?", "this help"),
@@ -527,6 +529,7 @@ struct State {
     history: History,
     branches: Vec<Branch>,
     stashes: Stashes,
+    stash_ask: Option<StashAsk>,
     pulls: Pulls,
 
     comments: Vec<Comment>,
@@ -572,6 +575,7 @@ impl State {
             history: History::new(Log::new(log), &branches),
             branches,
             stashes: Stashes::default(),
+            stash_ask: None,
             pulls: Pulls::new(),
 
             comments: Vec::new(),
@@ -1154,6 +1158,7 @@ fn draw_frame(frame: &mut Frame, state: &mut State, layout: &Layout) {
         draw_help(frame, state.help.as_mut()),
         draw_command(frame, state.command.as_ref(), &state.commands),
         draw_output(frame, state.output.as_mut()),
+        draw_stash_ask(frame, state.stash_ask.as_ref()),
     ];
     let covered = popups
         .into_iter()
@@ -1371,6 +1376,10 @@ fn hints_of(state: &State, layout: &Layout) -> &'static [&'static str] {
     let in_prs = state.tab == Tab::Prs;
     let in_pr_screen = in_prs && state.pulls.screen().is_some();
 
+    if let Some(ask) = &state.stash_ask {
+        return ask.hints();
+    }
+
     match (layout.in_log, nav.focus) {
         _ if state.output.is_some() => OUTPUT_HINTS,
         _ if state.command.is_some() => COMMAND_HINTS,
@@ -1530,6 +1539,7 @@ fn is_quiet(state: &State) -> bool {
         && state.command.is_none()
         && state.prompt.is_none()
         && state.help.is_none()
+        && state.stash_ask.is_none()
         && current(state).nav.anchor.is_none()
         && current(state).text_drag.is_idle()
         && state.head_drag.is_idle()

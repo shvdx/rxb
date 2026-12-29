@@ -1,14 +1,29 @@
 use super::*;
 
-use crate::stash::{self, Stash};
+use crate::stash::{self, Stash, What};
 
 const NAME_COLS_MAX: usize = 26;
+const ASK_COLS: u16 = 50;
 
 #[derive(Default)]
 pub struct Stashes {
     pub list: Vec<Stash>,
     pub at: usize,
     pub doomed: Option<String>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct StashAsk {
+    choices: Vec<Choice>,
+    picked: Option<usize>,
+    typed: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Choice {
+    key: char,
+    what: What,
+    label: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -274,9 +289,235 @@ fn stash_label(stash: &Stash, is_picked: bool, cols: usize) -> Line<'static> {
     ])
 }
 
+pub fn ask_stash(state: &mut State) {
+    let stages = &state.work.patch.stages;
+
+    if let Some(running) = &state.job {
+        state.notice = Some(format!("busy: {}…", running.doing));
+    } else if stages.is_empty() {
+        state.notice = Some("nothing to stash".to_owned());
+    } else if stages.contains(&Stage::Unmerged) {
+        state.notice = Some("resolve conflicts first".to_owned());
+    } else {
+        let entry = picked_entry(&state.work, shown_section(state));
+
+        state.stash_ask = Some(StashAsk::new(&state.work.patch, entry));
+    }
+}
+
+fn picked_entry(work: &Screen, section: Section) -> Option<usize> {
+    let Screen { patch, nav, .. } = work;
+    let of_file = |entry: &Entry| entry.file == Some(nav.selected);
+
+    match nav.focus {
+        Focus::Diff => patch.tree.iter().position(of_file),
+        Focus::List if section == Section::Files => Some(nav.entry),
+        Focus::List => None,
+    }
+}
+
+impl StashAsk {
+    fn new(patch: &Patch, entry: Option<usize>) -> StashAsk {
+        let is_new = |stage: &Stage| *stage == Stage::Untracked;
+        let has_both = patch.stages.iter().any(is_new) && !patch.stages.iter().all(is_new);
+
+        let mut choices = vec![Choice {
+            key: 'a',
+            what: What::Everything,
+            label: "everything".to_owned(),
+        }];
+
+        if has_both {
+            choices.push(Choice {
+                key: 't',
+                what: What::Tracked,
+                label: "without new files".to_owned(),
+            });
+        }
+
+        let paths = entry.map_or(Vec::new(), |entry| paths_under(patch, entry));
+
+        if let Some(entry) = entry.filter(|_| !paths.is_empty()) {
+            let Entry { name, file, .. } = &patch.tree[entry];
+            let slash = if file.is_none() { "/" } else { "" };
+
+            choices.push(Choice {
+                key: 'f',
+                what: What::Paths(paths),
+                label: format!("only {}{slash}", printable(name, 0)),
+            });
+        }
+
+        StashAsk {
+            choices,
+            picked: None,
+            typed: String::new(),
+        }
+    }
+
+    pub fn hints(&self) -> &'static [&'static str] {
+        match self.picked {
+            Some(_) => &["enter stash", "esc cancel"],
+            None => &["esc cancel"],
+        }
+    }
+
+    fn title(&self) -> String {
+        self.picked.map_or_else(
+            || "stash".to_owned(),
+            |picked| format!("stash {}", self.choices[picked].label),
+        )
+    }
+
+    fn question(&self, cols: usize) -> String {
+        if self.picked.is_none() {
+            let choices = self
+                .choices
+                .iter()
+                .map(|choice| format!("{} {}", choice.key, choice.label));
+            let choices: Vec<String> = choices.collect();
+
+            return format!(" {} · esc ", choices.join(" · "));
+        }
+
+        let room = cols.saturating_sub(" name: ▏".width());
+        let mut typed = self.typed.as_str();
+
+        while typed.width() > room {
+            let first = typed.graphemes(true).next().map_or(0, str::len);
+
+            typed = &typed[first..];
+        }
+
+        format!(" name: {typed}▏")
+    }
+}
+
+fn paths_under(patch: &Patch, entry: usize) -> Vec<String> {
+    let mut paths: Vec<&str> = files_under(&patch.tree, entry)
+        .into_iter()
+        .map(|file| patch.files[file])
+        .flat_map(|stat| {
+            iter::once(file_path(&patch.lines, stat)).chain(renamed_from(&patch.lines, stat))
+        })
+        .chain(hidden_under(patch, entry))
+        .collect();
+
+    paths.sort_unstable();
+    paths.dedup();
+
+    paths.into_iter().map(str::to_owned).collect()
+}
+
+pub fn stash_ask_key(state: &mut State, code: KeyCode) {
+    let Some(mut ask) = state.stash_ask.take() else {
+        return;
+    };
+
+    match (code, ask.picked) {
+        (KeyCode::Esc, _) => return,
+        (KeyCode::Enter, Some(picked)) => {
+            let what = ask.choices.swap_remove(picked).what;
+            let name = ask.typed.trim().to_owned();
+
+            state.job = Some(stash::push(diff::root(), what, name));
+            return;
+        }
+        (KeyCode::Char(key), None) => {
+            ask.picked = ask.choices.iter().position(|choice| choice.key == key);
+        }
+        (KeyCode::Char(symbol), Some(_)) => ask.typed.push(symbol),
+        (KeyCode::Backspace, Some(_)) => _ = ask.typed.pop(),
+        _ => {}
+    }
+
+    state.stash_ask = Some(ask);
+}
+
+pub fn draw_stash_ask(frame: &mut Frame, ask: Option<&StashAsk>) -> Rect {
+    let Some(ask) = ask else {
+        return Rect::default();
+    };
+
+    let area = frame.area();
+    let room = area.width.saturating_sub(4);
+    let question = ask.question(ASK_COLS.min(room).saturating_sub(2).into());
+    let title = cut_end(&ask.title(), room.saturating_sub(4).into());
+
+    let cols = match ask.picked {
+        Some(_) => ASK_COLS,
+        None => question.width() as u16 + 2,
+    };
+    let cols = cols.max(title.width() as u16 + 4).min(room);
+    let popup = centered(area, cols, 3.min(area.height));
+    let inner = draw_popup(frame, popup, &title);
+
+    frame.render_widget(Line::raw(question), inner);
+
+    popup
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn asked(sections: Vec<(Stage, Vec<diff::Line>)>, entry: Option<usize>) -> StashAsk {
+        StashAsk::new(&Patch::work(sections), entry)
+    }
+
+    fn changed(path: &str) -> Vec<diff::Line> {
+        let line = diff::Line::Add {
+            new: 1,
+            line: "x".into(),
+        };
+
+        vec![diff::Line::File(path.into()), line]
+    }
+
+    #[test]
+    fn only_choices_that_differ_are_asked() {
+        let keys = |ask: &StashAsk| -> String { ask.choices.iter().map(|it| it.key).collect() };
+        let changes = || (Stage::Unstaged, changed("src/a.rs"));
+        let new = || (Stage::Untracked, changed("src/new.rs"));
+
+        assert_eq!(keys(&asked(vec![changes()], None)), "a");
+        assert_eq!(keys(&asked(vec![new()], Some(1))), "af");
+        assert_eq!(keys(&asked(vec![changes(), new()], None)), "at");
+
+        let ask = asked(vec![changes(), new()], Some(0));
+        let wanted = What::Paths(vec!["src/a.rs".to_owned(), "src/new.rs".to_owned()]);
+
+        assert_eq!(keys(&ask), "atf");
+        assert_eq!(ask.choices[2].what, wanted);
+        assert_eq!(
+            ask.question(80),
+            " a everything · t without new files · f only src/ · esc "
+        );
+    }
+
+    #[test]
+    fn a_renamed_file_is_stashed_with_its_old_name() {
+        let mut lines = changed("b.rs");
+
+        lines.insert(1, diff::Line::Rename("a.rs".into()));
+
+        let patch = Patch::work(vec![(Stage::Staged, lines)]);
+
+        assert_eq!(paths_under(&patch, 0), ["a.rs", "b.rs"]);
+    }
+
+    #[test]
+    fn a_long_name_shows_its_end_while_typing() {
+        let mut ask = asked(vec![(Stage::Unstaged, changed("a.rs"))], None);
+
+        ask.picked = Some(0);
+        ask.typed = "0123456789漢字".to_owned();
+
+        assert_eq!(ask.question(40), " name: 0123456789漢字▏");
+        assert_eq!(ask.question(15), " name: 789漢字▏");
+        assert_eq!(ask.question(3), " name: ▏");
+        assert_eq!(ask.title(), "stash everything");
+    }
 
     #[test]
     fn a_long_name_leaves_room_for_the_age() {
