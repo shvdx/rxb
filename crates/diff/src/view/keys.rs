@@ -92,7 +92,7 @@ fn global_key(
     let after_quit = mem::take(&mut state.pending_quit);
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
 
-    let in_diff_tab = state.tab == Tab::Diff && !in_review(state);
+    let in_diff_tab = on_work(state);
     let has_code = !state.work.patch.files.is_empty();
     let on_code = in_diff_tab && has_code && state.work.nav.focus == Focus::Diff;
 
@@ -215,11 +215,17 @@ fn screen_key(
         && code == KeyCode::Esc
         && state.find.is_empty()
     {
-        state.opened = None;
+        state.opened.commit = None;
         return Ok(());
     }
 
-    if tab == Tab::Stash {
+    if tab == Tab::Diff
+        && state.opened.stash.is_some()
+        && nav.focus == Focus::List
+        && code == KeyCode::Esc
+        && state.find.is_empty()
+    {
+        state.opened.stash = None;
         return Ok(());
     }
 
@@ -233,7 +239,16 @@ fn screen_key(
     if code == KeyCode::Char('/') && (layout.in_branches || has_files) {
         let target = target_of(false, layout.in_branches, state.history.focus, nav.focus);
 
+        if layout.in_stashes {
+            state.section = Section::Files;
+        }
+
         open_prompt(state, target, nav);
+        return Ok(());
+    }
+
+    if layout.in_stashes {
+        stash_key(state, key);
         return Ok(());
     }
 
@@ -250,12 +265,12 @@ fn screen_key(
         return copy_lines(state);
     }
 
-    if tab == Tab::Diff && code == KeyCode::Char('e') {
+    if on_work(state) && code == KeyCode::Char('e') {
         state.notice = Some(edit_file(terminal, state)?);
         return Ok(());
     }
 
-    if tab == Tab::Diff
+    if on_work(state)
         && let KeyCode::Char(side @ ('o' | 't')) = code
     {
         state.notice = Some(take_conflict_side(state, side));
@@ -393,31 +408,21 @@ fn take_conflict_side(state: &mut State, side: char) -> String {
 }
 
 fn list_focus_key(state: &mut State, code: KeyCode) {
-    let tab = state.tab;
+    if on_work(state) && leave_files(state, code) {
+        return;
+    }
+
     let Screen {
         patch,
         nav,
         collapsed,
         ..
-    } = screen_mut(tab, &mut state.opened, &mut state.pulls, &mut state.work);
-
-    let shown = visible(&patch.tree, collapsed);
-    let branch_rows = state.history.rows();
-    let to_branches = match code {
-        KeyCode::Char('j') | KeyCode::Down if shown.last() == Some(&nav.entry) => {
-            branch_rows.first()
-        }
-        KeyCode::Char('G') | KeyCode::End => branch_rows.last(),
-        _ => None,
-    };
-
-    if tab == Tab::Diff
-        && let Some(&entry) = to_branches
-    {
-        state.on_branches = true;
-        state.history.entry = entry;
-        return;
-    }
+    } = screen_mut(
+        state.tab,
+        &mut state.opened,
+        &mut state.pulls,
+        &mut state.work,
+    );
 
     if patch.is_more(nav.entry) && matches!(code, KeyCode::Enter | KeyCode::Char('l')) {
         load_new_files(state);
@@ -440,6 +445,26 @@ fn list_focus_key(state: &mut State, code: KeyCode) {
         let reloaded = reload_work(state, false);
 
         note_failed(state, staged.and(reloaded));
+    }
+}
+
+fn leave_files(state: &mut State, code: KeyCode) -> bool {
+    let Screen {
+        patch,
+        nav,
+        collapsed,
+        ..
+    } = &state.work;
+    let is_last = visible(&patch.tree, collapsed).last() == Some(&nav.entry);
+
+    match code {
+        KeyCode::Char('j') | KeyCode::Down if is_last => {
+            enter_section(state, &[Section::Stash, Section::Branches], Edge::First)
+        }
+        KeyCode::Char('G') | KeyCode::End => {
+            enter_section(state, &[Section::Branches, Section::Stash], Edge::Last)
+        }
+        _ => false,
     }
 }
 
@@ -744,7 +769,13 @@ pub fn on_mouse(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Re
         (MouseEventKind::ScrollUp, _) => wheel(state, layout, spot, false),
         (
             MouseEventKind::Down(MouseButton::Left),
-            Some(spot @ (Spot::Tab(_) | Spot::File(_) | Spot::Branch(_) | Spot::Commit(_))),
+            Some(
+                spot @ (Spot::Tab(_)
+                | Spot::File(_)
+                | Spot::Stash(_)
+                | Spot::Branch(_)
+                | Spot::Commit(_)),
+            ),
         ) => click(state, layout, spot),
         _ => drag(state, layout, event),
     }
@@ -821,7 +852,7 @@ fn wheel(state: &mut State, layout: &Layout, spot: Option<Spot>, down: bool) -> 
             );
 
             if !visible(&patch.tree, collapsed).is_empty() {
-                state.on_branches = false;
+                state.section = Section::Files;
                 nav.focus = Focus::List;
                 list_key(
                     nav,
@@ -840,6 +871,11 @@ fn wheel(state: &mut State, layout: &Layout, spot: Option<Spot>, down: bool) -> 
         Some(Spot::Branches | Spot::Branch(_)) if !state.history.rows().is_empty() => {
             state.work.nav.focus = Focus::List;
             branches_key(state, step);
+        }
+        Some(Spot::Stashes | Spot::Stash(_)) => {
+            state.section = Section::Stash;
+            state.work.nav.focus = Focus::List;
+            stash_key(state, KeyEvent::from(step));
         }
         Some(Spot::Tab(_) | Spot::Branches | Spot::Branch(_)) | None => {}
     }
@@ -869,7 +905,7 @@ fn click(state: &mut State, layout: &Layout, spot: Spot) -> io::Result<()> {
                 collapsed[k] = !collapsed[k];
             }
 
-            state.on_branches = false;
+            state.section = Section::Files;
             nav.focus = Focus::List;
             pick(nav, &patch.tree, k);
 
@@ -883,15 +919,20 @@ fn click(state: &mut State, layout: &Layout, spot: Spot) -> io::Result<()> {
             follow_branch(&mut state.history, &state.branches)?;
         }
         Spot::Branch(k) => {
-            state.on_branches = true;
+            state.section = Section::Branches;
             state.work.nav.focus = Focus::List;
             pick_branch(&mut state.history, k);
+        }
+        Spot::Stash(k) => {
+            state.section = Section::Stash;
+            state.work.nav.focus = Focus::List;
+            state.stashes.at = k;
         }
         Spot::Commit(k) => {
             state.history.focus = Pane::Commits;
             state.history.at = k;
         }
-        Spot::View | Spot::Files | Spot::Branches | Spot::Log => {}
+        Spot::View | Spot::Files | Spot::Stashes | Spot::Branches | Spot::Log => {}
     }
 
     Ok(())
@@ -910,7 +951,6 @@ fn drag(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Result<()>
         Tab::Diff => true,
         Tab::Commits => !layout.in_log,
         Tab::Prs => state.pulls.screen().is_some(),
-        Tab::Stash => false,
     };
 
     if !has_code {

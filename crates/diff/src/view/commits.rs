@@ -398,7 +398,7 @@ pub fn log_key(state: &mut State, code: KeyCode) {
         Ok(Act::Open) => {
             if let Some(commit) = state.history.log.commits.get(state.history.at) {
                 match open_commit(commit) {
-                    Ok(screen) => state.opened = Some(screen),
+                    Ok(screen) => state.opened.commit = Some(screen),
                     Err(err) => state.notice = Some(failure(&err)),
                 }
             }

@@ -121,6 +121,16 @@ pub fn refs(root: &Path) -> io::Result<String> {
     })
 }
 
+pub fn stashes(root: &Path) -> io::Result<String> {
+    git(root, &[0], |cmd| {
+        cmd.args(["stash", "list", "--format=%H%x00%P%x00%cr%x00%gs"])
+    })
+}
+
+pub fn stash_ids(root: &Path) -> io::Result<String> {
+    git(root, &[0], |cmd| cmd.args(["stash", "list", "--format=%H"]))
+}
+
 pub fn remotes(root: &Path) -> io::Result<String> {
     git(root, &[0], |cmd| cmd.arg("remote"))
 }

@@ -187,7 +187,7 @@ pub fn jump_to_branches(state: &mut State) {
 
     if let Some(entry) = head.or(rows.first().copied()) {
         history.entry = entry;
-        state.on_branches = true;
+        state.section = Section::Branches;
         state.work.nav.show_tree = true;
         state.work.nav.focus = Focus::List;
     }
@@ -197,7 +197,7 @@ pub fn branches_key(state: &mut State, code: KeyCode) {
     let history = &mut state.history;
     let rows = history.rows();
 
-    state.on_branches = true;
+    state.section = Section::Branches;
 
     if !rows.contains(&history.entry) {
         history.entry = rows[0];
@@ -206,23 +206,23 @@ pub fn branches_key(state: &mut State, code: KeyCode) {
     let row = history.tree[history.entry].file;
     let is_top = rows.first() == Some(&history.entry);
 
-    let Screen {
-        patch,
-        nav,
-        collapsed,
-        ..
-    } = &mut state.work;
-    let files_shown = visible(&patch.tree, collapsed);
+    let has_left = match code {
+        KeyCode::Char('k') | KeyCode::Up if is_top => {
+            enter_section(state, &[Section::Stash, Section::Files], Edge::Last)
+        }
+        KeyCode::Char('g') | KeyCode::Home => {
+            enter_section(state, &[Section::Files, Section::Stash], Edge::First)
+        }
+        _ => false,
+    };
+
+    if has_left {
+        return;
+    }
+
+    let history = &mut state.history;
 
     match (code, row) {
-        (KeyCode::Char('k') | KeyCode::Up, _) if is_top && !files_shown.is_empty() => {
-            state.on_branches = false;
-            pick(nav, &patch.tree, files_shown[files_shown.len() - 1]);
-        }
-        (KeyCode::Char('g') | KeyCode::Home, _) if !files_shown.is_empty() => {
-            state.on_branches = false;
-            pick(nav, &patch.tree, files_shown[0]);
-        }
         (KeyCode::Char(' ') | KeyCode::Enter, Some(branch)) => {
             state.notice = start_switch(&mut state.job, history, &state.branches, branch);
         }

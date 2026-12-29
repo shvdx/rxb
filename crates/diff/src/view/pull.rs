@@ -895,7 +895,7 @@ fn fitted(parts: Vec<Vec<Span<'static>>>, width: usize) -> Line<'static> {
     Line::from(spans)
 }
 
-fn cut_end(text: &str, cols: usize) -> String {
+pub fn cut_end(text: &str, cols: usize) -> String {
     if text.width() <= cols {
         return text.to_owned();
     }

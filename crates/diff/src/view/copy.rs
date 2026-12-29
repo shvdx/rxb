@@ -498,6 +498,7 @@ mod tests {
         let layout = Layout {
             in_log: false,
             in_branches: false,
+            in_stashes: false,
 
             head_rows: 0,
             height: 3,

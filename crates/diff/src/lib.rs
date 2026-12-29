@@ -20,6 +20,7 @@ mod gh;
 mod git;
 mod names;
 mod review;
+mod stash;
 mod syntax;
 mod tree;
 mod view;
@@ -738,6 +739,7 @@ fn stamp(new_files_max: usize) -> io::Result<u64> {
 
     git::diff(root, ["--cached"])?.hash(&mut hasher);
     git::refs(root)?.hash(&mut hasher);
+    git::stash_ids(root)?.hash(&mut hasher);
 
     let (patch, blocked) = unstaged()?;
 

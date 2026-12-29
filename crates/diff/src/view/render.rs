@@ -45,16 +45,19 @@ pub fn draw_screen(
         width: layout.view_width as u16,
         ..body
     };
-    let branch_part = (state.tab == Tab::Diff).then_some((
-        &state.history,
-        &state.branches[..],
-        layout.in_branches,
-    ));
+    let below = (state.tab == Tab::Diff && state.opened.stash.is_none()).then_some(Below {
+        history: &state.history,
+        branches: &state.branches,
+        in_branches: layout.in_branches,
+
+        stashes: &state.stashes,
+        in_stashes: layout.in_stashes,
+    });
 
     draw_head(frame, head_area, head);
     spots.push((list, Spot::Files));
     spots.push((view, Spot::View));
-    draw_files(frame, list, screen, branch_part, &state.find, spots);
+    draw_files(frame, list, screen, below, &state.find, spots);
 
     let visible = nav.top..layout.range.end;
     let drawn = draw_rows(frame, view, screen, visible, &state.find);
@@ -805,6 +808,7 @@ mod tests {
             let layout = Layout {
                 in_log: false,
                 in_branches: false,
+                in_stashes: false,
 
                 head_rows: 5,
                 height: 35,
