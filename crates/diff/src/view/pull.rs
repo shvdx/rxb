@@ -14,11 +14,12 @@ const PULL_TABS: [(PullTab, &str); 3] = [
     (PullTab::Checks, "Checks"),
     (PullTab::Changes, "Changes"),
 ];
-const HEAD_ROWS: u16 = 6;
-const TAB_ROW: u16 = 4;
+const HEAD_ROWS: u16 = 7;
+const TAB_ROW: u16 = 5;
 
 pub const NOTE_INDENT: usize = 2;
 const HUNK_LINES_MAX: usize = 4;
+const BRANCH_COLS_CUT: usize = 12;
 const COMMIT_ROWS_MAX: usize = 7;
 const MESSAGE_ROWS_MIN: usize = 3;
 
@@ -810,9 +811,10 @@ fn head_lines(view: &PullView, tab: usize, width: usize) -> Vec<Line<'static>> {
     assert!(tab < PULL_TABS.len());
 
     vec![
-        pull_head(&view.detail, width),
+        title_line(&view.detail, width),
         Line::raw(""),
-        summary_line(view),
+        meta_line(&view.detail, width),
+        status_line(view, width),
         Line::raw(""),
         tabs_line(tab_counts(&view.detail), tab),
     ]
@@ -822,42 +824,108 @@ fn tab_counts(detail: &PrDetail) -> [usize; 3] {
     [detail.notes.len(), detail.runs.len(), detail.commits.len()]
 }
 
-fn pull_head(detail: &PrDetail, width: usize) -> Line<'static> {
+fn title_line(detail: &PrDetail, width: usize) -> Line<'static> {
     let pr = &detail.pr;
-    let muted = palette::muted();
-    let (state, color) = match (pr.state, pr.is_draft) {
-        (PrState::Open, true) => ("draft", palette::tints().muted),
-        (PrState::Open, false) => ("open", Color::Green),
-        (PrState::Merged, _) => ("merged", Color::Magenta),
-        (PrState::Closed, _) => ("closed", Color::Red),
+    let tints = palette::tints();
+    let (state, (bg, fg)) = match (pr.state, pr.is_draft) {
+        (PrState::Open, true) => (" draft ", (tints.muted, tints.background)),
+        (PrState::Open, false) => (" open ", tints.staged_band),
+        (PrState::Merged, _) => (" merged ", tints.branch_band),
+        (PrState::Closed, _) => (" closed ", tints.conflict_band),
     };
 
-    let meta = vec![
-        Span::styled(state, Style::new().fg(color)),
-        Span::styled(" · ", muted),
-        Span::styled(pr.author.clone(), Style::new().fg(Color::Blue)),
-        Span::styled(" · ", muted),
-        Span::styled(pr.branch.clone(), Style::new().fg(Color::Magenta)),
-        Span::styled(" → ", muted),
-        Span::styled(detail.base.clone(), Style::new().fg(Color::Magenta)),
-        Span::styled(format!(" · {} ", pr.age), muted),
-    ];
-    let meta_cols: usize = meta.iter().map(Span::width).sum();
+    let bold = Style::new().add_modifier(Modifier::BOLD);
+    let number = format!("#{}", pr.number);
+    let room = width.saturating_sub(state.width() + number.width() + 6);
 
-    let number = format!(" #{}  ", pr.number);
-    let room = width.saturating_sub(number.width() + meta_cols + 1);
-    let title = clip(&pr.title, room);
-    let gap = room - title.width() + 1;
-
-    let mut spans = vec![
+    Line::from(vec![
+        Span::raw(" "),
+        Span::styled(state, bold.fg(fg).bg(bg)),
+        Span::raw("  "),
+        Span::styled(cut_end(&pr.title, room), bold),
+        Span::raw("  "),
         Span::styled(number, Style::new().fg(Color::Yellow)),
-        Span::styled(title.to_owned(), Style::new().add_modifier(Modifier::BOLD)),
-        Span::raw(" ".repeat(gap)),
-    ];
+    ])
+}
 
-    spans.extend(meta);
+fn meta_line(detail: &PrDetail, width: usize) -> Line<'static> {
+    let pr = &detail.pr;
+    let purple = Style::new().fg(Color::Magenta);
+
+    let target = format!(" → {}", detail.base);
+    let room = width.saturating_sub(pr.author.width() + 5);
+    let has_target = pr.branch.width().min(BRANCH_COLS_CUT) + target.width() <= room;
+    let branch_cols = if has_target {
+        room - target.width()
+    } else {
+        room
+    };
+
+    let mut branches = vec![Span::styled(cut_middle(&pr.branch, branch_cols), purple)];
+
+    if has_target {
+        branches.push(Span::styled(" → ", palette::muted()));
+        branches.push(Span::styled(detail.base.clone(), purple));
+    }
+
+    let author = Span::styled(pr.author.clone(), Style::new().fg(Color::Blue));
+    let age = Span::styled(format!("updated {}", pr.age), palette::muted());
+
+    fitted(vec![vec![author], branches, vec![age]], width)
+}
+
+fn fitted(parts: Vec<Vec<Span<'static>>>, width: usize) -> Line<'static> {
+    let mut spans = vec![Span::raw(" ")];
+    let mut used = 1;
+
+    for (nth, part) in parts.into_iter().enumerate() {
+        let gap = if nth == 0 { "" } else { " · " };
+        let cols: usize = part.iter().map(Span::width).sum();
+
+        used += gap.width() + cols;
+
+        if nth > 0 && used >= width {
+            break;
+        }
+
+        spans.push(Span::styled(gap, palette::muted()));
+        spans.extend(part);
+    }
 
     Line::from(spans)
+}
+
+fn cut_end(text: &str, cols: usize) -> String {
+    if text.width() <= cols {
+        return text.to_owned();
+    }
+
+    let kept = clip(text, cols.saturating_sub(1));
+
+    format!("{}…", kept.trim_end())
+}
+
+fn cut_middle(text: &str, cols: usize) -> String {
+    if text.width() <= cols {
+        return text.to_owned();
+    }
+
+    let kept = cols.saturating_sub(1);
+    let start = clip(text, kept.div_ceil(2));
+
+    let mut used = 0;
+    let end: usize = text
+        .graphemes(true)
+        .rev()
+        .take_while(|symbol| {
+            used += symbol_cols(symbol);
+
+            used <= kept / 2
+        })
+        .map(str::len)
+        .sum();
+
+    format!("{start}…{}", &text[text.len() - end..])
 }
 
 fn file_count(view: &PullView) -> usize {
@@ -868,24 +936,32 @@ fn file_count(view: &PullView) -> usize {
         .map_or(listed, |screen| screen.patch.files.len())
 }
 
-fn summary_line(view: &PullView) -> Line<'static> {
+fn status_line(view: &PullView, width: usize) -> Line<'static> {
     let detail = &view.detail;
     let muted = palette::muted();
-    let files = file_count(view);
-    let commits = match (detail.commits.len(), detail.hidden_commits) {
-        (count, 0) => count.to_string(),
-        (count, hidden) => format!("{count} of {}", count + hidden),
-    };
     let checks: Vec<Checks> = detail.runs.iter().map(|run| run.checks).collect();
 
-    let mut spans = vec![Span::raw(" ")];
+    let mut parts = Vec::new();
 
     if let Some(verdict) = detail.review {
-        spans.push(verdict_span(verdict));
-        spans.push(Span::styled(" · ", muted));
+        parts.push(vec![verdict_span(verdict)]);
     }
 
-    spans.extend([
+    parts.push(checks_line(&checks).spans);
+
+    if !view.drafts.is_empty() {
+        parts.push(vec![Span::styled(
+            format!("{} pending", view.drafts.len()),
+            Style::new().fg(Color::Yellow),
+        )]);
+    }
+
+    let commits = match (detail.commits.len(), detail.hidden_commits) {
+        (count, 0) => plural(count, "commit"),
+        (count, hidden) => format!("{count} of {} commits", count + hidden),
+    };
+
+    parts.push(vec![
         Span::styled(
             format!("+{}", detail.additions),
             Style::new().fg(Color::Green),
@@ -895,19 +971,11 @@ fn summary_line(view: &PullView) -> Line<'static> {
             format!("−{}", detail.deletions),
             Style::new().fg(Color::Red),
         ),
-        Span::styled(format!(" · {files} files · {commits} commits · "), muted),
     ]);
-    spans.extend(checks_line(&checks).spans);
+    parts.push(vec![Span::styled(plural(file_count(view), "file"), muted)]);
+    parts.push(vec![Span::styled(commits, muted)]);
 
-    if !view.drafts.is_empty() {
-        spans.push(Span::styled(" · ", muted));
-        spans.push(Span::styled(
-            format!("{} pending", view.drafts.len()),
-            Style::new().fg(Color::Yellow),
-        ));
-    }
-
-    Line::from(spans)
+    fitted(parts, width)
 }
 
 fn verdict_span(verdict: Verdict) -> Span<'static> {
@@ -2683,7 +2751,7 @@ mod tests {
         let commits = detail.commits.len();
         let opened = landed(detail, "");
         let view = opened.view.as_ref().expect("view");
-        let summary = summary_line(view).to_string();
+        let summary = status_line(view, 100).to_string();
         let label = "too many to load, see GitHub: 312 commits, 1 review thread, 7 thread comments";
 
         assert!(summary.contains(&format!("{commits} of {} commits", commits + 312)));
@@ -2817,19 +2885,73 @@ mod tests {
 
         assert!(lines.contains(&"Pending review · 1 comment".to_owned()));
         assert!(lines.contains(&"  src/x.rs R10-R14  Use a slice.".to_owned()));
-        assert!(summary_line(view).to_string().ends_with(" · 1 pending"));
+        assert!(
+            status_line(view, 100)
+                .to_string()
+                .contains(" · 1 pending · ")
+        );
     }
 
     #[test]
-    fn the_head_keeps_the_meta_when_the_title_is_long() {
+    fn the_title_and_the_number_stay_in_a_narrow_window() {
+        let mut detail = detail(12);
+        let title = |detail: &PrDetail, width| title_line(detail, width).to_string();
+
+        assert_eq!(title(&detail, 80), "  open   rxb: diff: PRs tab  #12");
+        assert_eq!(title(&detail, 28), "  open   rxb: diff: P…  #12");
+
+        detail.pr.title = "漢字漢字漢字漢字漢字漢字".to_owned();
+
+        for width in 20..60 {
+            let line = title(&detail, width);
+
+            assert!(line.width() <= width, "{line} in {width}");
+            assert!(line.ends_with("  #12"), "{line}");
+        }
+    }
+
+    #[test]
+    fn the_age_goes_first_then_the_branch_is_cut_then_the_target_goes() {
         let mut detail = detail(12);
 
-        detail.pr.title = "a very long title ".repeat(10);
+        detail.pr.branch = "move-upvars-to-locals-for-tests".to_owned();
 
-        let line = pull_head(&detail, 80).to_string();
+        let meta = |width| meta_line(&detail, width).to_string();
 
-        assert_eq!(line.width(), 80);
-        assert!(line.starts_with(" #12  a very long"));
-        assert!(line.ends_with("open · shvdx · diff/prs → main · 4 minutes ago "));
+        assert_eq!(
+            meta(80),
+            " shvdx · move-upvars-to-locals-for-tests → main · updated 4 minutes ago"
+        );
+        assert_eq!(meta(60), " shvdx · move-upvars-to-locals-for-tests → main");
+        assert_eq!(meta(36), " shvdx · move-upva…for-tests → main");
+        assert_eq!(meta(26), " shvdx · move-upv…r-tests");
+    }
+
+    #[test]
+    fn whole_parts_leave_the_status_from_the_end() {
+        let mut opened = landed(reviewed(), "");
+        let view = opened.view.as_mut().expect("view");
+
+        view.drafts = vec![draft("f", 1..=1, "nit")];
+
+        let status = |width| status_line(view, width).to_string();
+        let full = status(200);
+
+        for width in 1..100 {
+            let line = status(width);
+
+            assert!(full.starts_with(&line), "{line} in {width}");
+            assert!(!line.ends_with([' ', '·']), "{line} in {width}");
+        }
+    }
+
+    #[test]
+    fn long_text_is_cut_to_its_columns() {
+        assert_eq!(cut_middle("abcdefgh", 8), "abcdefgh");
+        assert_eq!(cut_middle("abcdefgh", 6), "abc…gh");
+        assert_eq!(cut_middle("漢字漢字", 6), "漢…字");
+        assert_eq!(cut_middle("abc", 0), "…");
+        assert_eq!(cut_end("one two", 5), "one…");
+        assert_eq!(cut_end("one", 3), "one");
     }
 }
