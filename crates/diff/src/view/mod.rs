@@ -2,6 +2,7 @@ mod branches;
 mod commits;
 mod copy;
 mod diff_tab;
+mod header;
 mod keys;
 mod log;
 mod popups;
@@ -69,6 +70,7 @@ use branches::*;
 use commits::*;
 use copy::*;
 use diff_tab::*;
+use header::*;
 use keys::*;
 use log::*;
 use popups::*;
@@ -419,7 +421,8 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         "mouse",
         &[
             ("click", "pick a tab, file, folder, branch or commit"),
-            ("drag", "select and copy a diff"),
+            ("drag", "select and copy code, a header or an overview"),
+            ("space / c", "after a drag in a diff: act on its lines"),
             ("wheel", "scroll the pane under the pointer"),
             (
                 "shift drag",
@@ -455,13 +458,6 @@ enum Pane {
 enum Focus {
     List,
     Diff,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Drag {
-    Idle,
-    Held,
-    Released,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -502,7 +498,7 @@ struct State {
     pictures: Pictures<Version>,
     drawn: Vec<(usize, Rect)>,
     spots: Vec<(Rect, Spot)>,
-    drag: Drag,
+    head_drag: HeadDrag,
 
     help: Option<usize>,
     pending_g: bool,
@@ -546,7 +542,7 @@ impl State {
             pictures: Pictures::new(|version: &Version| version.bytes(diff::root())),
             drawn: Vec::new(),
             spots: Vec::new(),
-            drag: Drag::Idle,
+            head_drag: HeadDrag::default(),
 
             help: None,
             pending_g: false,
@@ -568,6 +564,17 @@ struct Layout {
     list_cols: usize,
     view_width: usize,
     range: Range<usize>,
+}
+
+impl Layout {
+    fn view(&self) -> Rect {
+        Rect {
+            x: 1 + self.list_cols as u16,
+            y: 1 + self.head_rows as u16,
+            width: self.view_width as u16,
+            height: self.height as u16,
+        }
+    }
 }
 
 pub struct Opening {
@@ -670,7 +677,11 @@ fn until_quit(
             continue;
         }
 
-        let Some(event) = state.events.next(tick_of(state))? else {
+        if scroll_dragged(state, &layout) {
+            continue;
+        }
+
+        let Some(event) = state.events.next(tick_of(state, &layout))? else {
             on_idle(state, &mut stamp, input_at, &mut checked_at)?;
             continue;
         };
@@ -868,14 +879,19 @@ fn show_failure(state: &mut State, title: String, text: String) -> io::Result<()
     mouse(false)
 }
 
-fn tick_of(state: &State) -> Duration {
-    if let Some(wait) = state.pictures.wait() {
+fn tick_of(state: &State, layout: &Layout) -> Duration {
+    let tick = if let Some(wait) = state.pictures.wait() {
         wait
     } else if is_waiting(state) {
         Duration::from_millis(100)
     } else {
         IDLE_TICK
-    }
+    };
+
+    let pane = drag_pane(&state.drawn, layout);
+
+    tick.min(current(state).text_drag.wait(pane))
+        .min(state.pulls.text_wait())
 }
 
 fn is_waiting(state: &State) -> bool {
@@ -891,7 +907,10 @@ fn on_idle(
     input_at: Instant,
     checked_at: &mut Instant,
 ) -> io::Result<()> {
-    if !is_waiting(state) && state.pictures.wait().is_none() {
+    let is_held =
+        current(state).text_drag.is_held || state.pulls.is_text_held() || state.head_drag.is_held;
+
+    if !is_waiting(state) && !is_held && state.pictures.wait().is_none() {
         state.events.ask_again()?;
     }
 
@@ -1064,6 +1083,12 @@ fn draw_frame(frame: &mut Frame, state: &mut State, layout: &Layout) {
         {
             draw_pick_message(frame, body, layout.head_rows as u16, message);
         }
+    }
+
+    if !state.head_drag.is_idle() {
+        let head = shown_head(state, layout);
+
+        state.head_drag.mark(frame, head);
     }
 
     if state.tab == Tab::Prs {
@@ -1462,7 +1487,8 @@ fn is_quiet(state: &State) -> bool {
         && state.prompt.is_none()
         && state.help.is_none()
         && current(state).nav.anchor.is_none()
-        && state.drag == Drag::Idle
+        && current(state).text_drag.is_idle()
+        && state.head_drag.is_idle()
 }
 
 fn current(state: &State) -> &Screen {

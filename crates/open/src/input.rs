@@ -1,4 +1,5 @@
 use std::{
+    fmt::Display,
     fs::{self, File},
     io::{self, Read},
     path::{Path, PathBuf},
@@ -13,6 +14,11 @@ pub const PIPE_NAME: &str = "stdin";
 
 const TEXT_SIZE_MAX: u64 = 16 * 1024 * 1024;
 const PDF_START: &[u8] = b"%PDF-";
+const UTF16_LITTLE: &[u8] = b"\xff\xfe";
+const UTF16_BIG: &[u8] = b"\xfe\xff";
+
+const START_SIZE: u64 = 8000;
+const CONTROLS_PER_TEXT: usize = 50;
 
 const DIAGRAMS: &[&str] = &[
     "architecture-beta",
@@ -56,6 +62,9 @@ pub enum Kind {
     #[value(alias = "picture")]
     Image,
     Pdf,
+    #[value(alias = "txt")]
+    Text,
+    Hex,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -89,14 +98,12 @@ impl Input {
         let is_svg = file
             .extension()
             .is_some_and(|it| it.eq_ignore_ascii_case("svg"));
-        let kind = self.kind.or_else(|| kind_of(file).ok());
 
-        if kind == Some(Kind::Image) && !is_svg {
-            return Err("a picture can't be edited".to_owned());
-        }
-
-        if kind == Some(Kind::Pdf) {
-            return Err("a PDF can't be edited".to_owned());
+        match kind_for(file, self.kind) {
+            Ok(Kind::Image) if !is_svg => return Err("a picture can't be edited".to_owned()),
+            Ok(Kind::Pdf) => return Err("a PDF can't be edited".to_owned()),
+            Ok(Kind::Hex) => return Err("bytes can't be edited here".to_owned()),
+            _ => {}
         }
 
         match File::options().write(true).open(file) {
@@ -126,30 +133,92 @@ pub fn check_file(file: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub fn kind_of(file: &Path) -> io::Result<Kind> {
-    let Some(ending) = file.extension() else {
-        return Err(io::Error::other(
-            "can't tell what this is without an ending, name it with --as",
-        ));
-    };
+pub fn kind_for(file: &Path, kind: Option<Kind>) -> io::Result<Kind> {
+    if let Some(kind) = kind.or_else(|| kind_of(file)) {
+        return Ok(kind);
+    }
 
-    let ending = ending.to_string_lossy().to_lowercase();
+    let mut start = Vec::new();
+    File::open(file)?.take(START_SIZE).read_to_end(&mut start)?;
+
+    Ok(kind_in(&start))
+}
+
+pub fn kind_of(file: &Path) -> Option<Kind> {
+    let ending = file.extension()?.to_string_lossy().to_lowercase();
 
     match ending.as_str() {
-        "json" | "jsonc" | "jsonl" | "ndjson" => Ok(Kind::Json),
-        "md" | "markdown" => Ok(Kind::Markdown),
-        "mermaid" | "mmd" => Ok(Kind::Mermaid),
-        "pdf" => Ok(Kind::Pdf),
-        "gif" | "jpeg" | "jpg" | "png" | "svg" | "webp" => Ok(Kind::Image),
-        _ => Err(io::Error::other(format!(
-            "can't show .{} files yet",
-            text::printable(&ending, 0)
-        ))),
+        "json" | "jsonc" | "jsonl" | "ndjson" => Some(Kind::Json),
+        "md" | "markdown" => Some(Kind::Markdown),
+        "mermaid" | "mmd" => Some(Kind::Mermaid),
+        "pdf" => Some(Kind::Pdf),
+        "gif" | "jpeg" | "jpg" | "png" | "svg" | "webp" => Some(Kind::Image),
+        _ => None,
     }
 }
 
-pub fn read(file: &Path) -> io::Result<String> {
-    text_of(&up_to(File::open(file)?, TEXT_SIZE_MAX)?)
+fn kind_in(bytes: &[u8]) -> Kind {
+    let start = &bytes[..bytes.len().min(START_SIZE as usize)];
+
+    if is_pdf(start) {
+        Kind::Pdf
+    } else if decode::has_picture_start(start) {
+        Kind::Image
+    } else if is_text(start) {
+        Kind::Text
+    } else {
+        Kind::Hex
+    }
+}
+
+fn is_text(start: &[u8]) -> bool {
+    if let Some(mut units) = utf16_units(start) {
+        return units.all(|unit| unit != 0);
+    }
+
+    if start.contains(&0) {
+        return false;
+    }
+
+    let is_utf8 = match str::from_utf8(start) {
+        Ok(_) => true,
+        Err(err) => err.error_len().is_none(),
+    };
+    let controls = start.iter().filter(|byte| is_control(**byte)).count();
+
+    is_utf8 || controls * CONTROLS_PER_TEXT <= start.len()
+}
+
+fn is_control(byte: u8) -> bool {
+    byte.is_ascii_control() && !matches!(byte, b'\x08'..=b'\r' | b'\x1b')
+}
+
+fn utf16_units(bytes: &[u8]) -> Option<impl Iterator<Item = u16>> {
+    let is_little = bytes.starts_with(UTF16_LITTLE);
+
+    if !is_little && !bytes.starts_with(UTF16_BIG) {
+        return None;
+    }
+
+    let (pairs, _) = bytes[UTF16_LITTLE.len()..].as_chunks::<2>();
+
+    Some(pairs.iter().map(move |&pair| {
+        if is_little {
+            u16::from_le_bytes(pair)
+        } else {
+            u16::from_be_bytes(pair)
+        }
+    }))
+}
+
+pub fn language_of(name: &str) -> &str {
+    let ending = Path::new(name).extension().and_then(|it| it.to_str());
+
+    ending.unwrap_or(name)
+}
+
+pub fn read(file: &Path, kind: Kind) -> io::Result<String> {
+    text_as(kind, &up_to(File::open(file)?, TEXT_SIZE_MAX)?)
 }
 
 pub fn read_pdf(file: &Path) -> io::Result<Vec<u8>> {
@@ -162,29 +231,49 @@ pub fn read_pdf(file: &Path) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn up_to(source: impl Read, size_max: u64) -> io::Result<Vec<u8>> {
+pub fn up_to(source: impl Read, size_max: u64) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     source.take(size_max + 1).read_to_end(&mut bytes)?;
 
     Ok(bytes)
 }
 
-pub fn text_of(bytes: &[u8]) -> io::Result<String> {
+pub fn text_as(kind: Kind, bytes: &[u8]) -> io::Result<String> {
+    if kind == Kind::Text {
+        return decoded(bytes);
+    }
+
     if is_pdf(bytes) {
         return Err(io::Error::other("this is a PDF, open it with --as pdf"));
     }
 
-    if bytes.len() as u64 > TEXT_SIZE_MAX {
-        return Err(too_large(TEXT_SIZE_MAX));
+    if bytes.contains(&0) && !is_text(bytes) {
+        return Err(with_hex("this is not a text file"));
     }
 
-    if bytes.contains(&0) {
-        return Err(io::Error::other("this is not a text file"));
+    decoded(bytes)
+}
+
+fn decoded(bytes: &[u8]) -> io::Result<String> {
+    if bytes.len() as u64 > TEXT_SIZE_MAX {
+        return Err(with_hex(too_large(TEXT_SIZE_MAX)));
+    }
+
+    if let Some(units) = utf16_units(bytes) {
+        let letters = char::decode_utf16(units);
+
+        return Ok(letters
+            .map(|letter| letter.unwrap_or(char::REPLACEMENT_CHARACTER))
+            .collect());
     }
 
     let source = String::from_utf8_lossy(bytes);
 
     Ok(source.trim_start_matches('\u{feff}').to_owned())
+}
+
+pub fn with_hex(reason: impl Display) -> io::Error {
+    io::Error::other(format!("{reason}, --as hex shows its bytes"))
 }
 
 fn too_large(size_max: u64) -> io::Error {
@@ -193,11 +282,13 @@ fn too_large(size_max: u64) -> io::Error {
     io::Error::other(format!("larger than {megabytes} MB"))
 }
 
-pub fn piped() -> io::Result<Vec<u8>> {
+pub fn piped(kind: Option<Kind>) -> io::Result<(Vec<u8>, Option<Kind>)> {
     let mut stdin = io::stdin();
     let mut bytes = up_to(&mut stdin, TEXT_SIZE_MAX)?;
 
-    if is_pdf(&bytes) || is_picture(&bytes) {
+    let kind = kind.or_else(|| guessed_kind(&bytes));
+
+    if matches!(kind, Some(Kind::Hex | Kind::Image | Kind::Pdf)) {
         let room = decode::FILE_SIZE_MAX - bytes.len() as u64;
         bytes.extend(up_to(&mut stdin, room)?);
     }
@@ -210,14 +301,22 @@ pub fn piped() -> io::Result<Vec<u8>> {
         return Err(io::Error::other("nothing was piped in"));
     }
 
-    Ok(bytes)
+    Ok((bytes, kind))
+}
+
+fn guessed_kind(bytes: &[u8]) -> Option<Kind> {
+    if is_picture(bytes) {
+        return Some(Kind::Image);
+    }
+
+    Some(kind_in(bytes)).filter(|kind| *kind != Kind::Text)
 }
 
 pub fn is_pdf(bytes: &[u8]) -> bool {
     bytes.starts_with(PDF_START)
 }
 
-pub fn is_picture(bytes: &[u8]) -> bool {
+fn is_picture(bytes: &[u8]) -> bool {
     let is_markup = bytes.trim_ascii_start().starts_with(b"<");
 
     if is_markup {
@@ -285,12 +384,17 @@ fn without_settings(source: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::page::Shape;
 
     fn guess(source: &str) -> &'static str {
         match guessed(source.to_owned()) {
             Contents::Json(_) => "json",
             Contents::Pdf(_) => "pdf",
-            Contents::Page { is_alone: true, .. } => "diagram",
+            Contents::Hex(_) => "hex",
+            Contents::Page {
+                shape: Shape::Picture,
+                ..
+            } => "diagram",
             Contents::Page { blocks, .. } => {
                 let start = format!("{:?}", blocks.first());
 
@@ -349,26 +453,34 @@ mod tests {
 
     #[test]
     fn only_readable_text_is_opened() {
-        let read_as = |bytes: &[u8]| text_of(bytes).map_err(|err| err.to_string());
+        let read_as = |bytes: &[u8]| text_as(Kind::Markdown, bytes).map_err(|err| err.to_string());
 
         assert_eq!(read_as(b"\xef\xbb\xbf# a"), Ok("# a".to_owned()));
         assert_eq!(read_as(b"\xff"), Ok("\u{fffd}".to_owned()));
         assert_eq!(read_as(b""), Ok(String::new()));
-        assert_eq!(read_as(b"a\0b"), Err("this is not a text file".to_owned()));
+        assert_eq!(
+            read_as(b"a\0b"),
+            Err("this is not a text file, --as hex shows its bytes".to_owned())
+        );
+
+        assert_eq!(read_as(b"\xff\xfea\0\xe4\0\n\0"), Ok("aä\n".to_owned()));
+        assert_eq!(read_as(b"\xfe\xff\0a\0\xe4\0"), Ok("aä".to_owned()));
+
+        let forced = text_as(Kind::Text, b"a\0b").expect("text");
+        assert_eq!(forced, "a\0b");
     }
 
     #[test]
     fn the_ending_decides_how_a_file_is_shown() {
-        let kind = |name: &str| kind_of(name.as_ref()).map_err(|err| err.to_string());
+        let kind = |name: &str| kind_of(name.as_ref());
 
-        assert_eq!(kind("a.MD"), Ok(Kind::Markdown));
-        assert_eq!(kind("a.PNG"), Ok(Kind::Image));
-        assert_eq!(kind("a.mmd"), Ok(Kind::Mermaid));
-        assert_eq!(kind("a.svg"), Ok(Kind::Image));
-        assert_eq!(kind("a.jsonl"), Ok(Kind::Json));
-        assert_eq!(kind("a.PDF"), Ok(Kind::Pdf));
-        assert_eq!(kind("a.mp4"), Err("can't show .mp4 files yet".to_owned()));
-        assert!(kind("a").is_err_and(|err| err.contains("--as")));
+        assert_eq!(kind("a.MD"), Some(Kind::Markdown));
+        assert_eq!(kind("a.PNG"), Some(Kind::Image));
+        assert_eq!(kind("a.mmd"), Some(Kind::Mermaid));
+        assert_eq!(kind("a.svg"), Some(Kind::Image));
+        assert_eq!(kind("a.jsonl"), Some(Kind::Json));
+        assert_eq!(kind("a.PDF"), Some(Kind::Pdf));
+        assert_eq!(["a.mp4", "a.toml", "Makefile"].map(kind), [None; 3]);
 
         let folder = tempfile::tempdir().expect("a temporary folder");
         let error = check_file(folder.path()).expect_err("a folder");
@@ -379,11 +491,61 @@ mod tests {
     }
 
     #[test]
+    fn the_first_bytes_tell_text_from_other_bytes() {
+        let cut_letter = [vec![b'a'; START_SIZE as usize - 1], "ä".into()].concat();
+        let late_zero = [vec![b'a'; START_SIZE as usize], vec![0]].concat();
+        let latin = b"gr\xfc\xdfe aus M\xfcnchen\n";
+        let noise: Vec<u8> = (1..=255).cycle().step_by(7).take(600).collect();
+
+        for text in [
+            &b""[..],
+            b"a = 1\n",
+            b"\x1b[31mred\x1b[0m\r\n",
+            latin,
+            b"\xff\xfea\0\n\0",
+            b"\xfe\xff\0a\0\n",
+            &cut_letter,
+            &late_zero,
+        ] {
+            assert_eq!(kind_in(text), Kind::Text, "{text:?}");
+        }
+
+        for bytes in [
+            &b"SQLite format 3\0"[..],
+            b"\x7fELF\x02\x01\x01\0",
+            b"\0",
+            b"\xff\xfea\0\0\0b\0",
+            &noise,
+        ] {
+            assert_eq!(kind_in(bytes), Kind::Hex, "{bytes:?}");
+        }
+
+        assert_eq!(kind_in(b"%PDF-1.7\0"), Kind::Pdf);
+        assert_eq!(kind_in(b"\x89PNG\r\n\x1a\n\0\0"), Kind::Image);
+    }
+
+    #[test]
+    fn piped_text_is_still_guessed_and_other_bytes_are_not() {
+        assert_eq!(guessed_kind(b"# a"), None);
+        assert_eq!(guessed_kind(b"{\"a\": 1}"), None);
+        assert_eq!(guessed_kind(b"\0\x01"), Some(Kind::Hex));
+        assert_eq!(guessed_kind(b"%PDF-1.7"), Some(Kind::Pdf));
+    }
+
+    #[test]
+    fn the_name_tells_the_language() {
+        assert_eq!(language_of("main.rs"), "rs");
+        assert_eq!(language_of("Makefile"), "Makefile");
+        assert_eq!(language_of(".gitignore"), ".gitignore");
+    }
+
+    #[test]
     fn only_text_files_that_can_be_written_are_editable() {
         let folder = tempfile::tempdir().expect("a temporary folder");
         let editable = |name: &str, is_read_only: bool| {
             let file = folder.path().join(name);
-            fs::write(&file, "a").expect("a written file");
+            let bytes = if name == "bytes" { "\0" } else { "a" };
+            fs::write(&file, bytes).expect("a written file");
 
             let mut permissions = fs::metadata(&file).expect("a file").permissions();
             permissions.set_readonly(is_read_only);
@@ -397,6 +559,8 @@ mod tests {
         assert!(!editable("a.png", false));
         assert!(!editable("a.pdf", false));
         assert!(!editable("b.json", true));
+        assert!(editable("a.toml", false));
+        assert!(!editable("bytes", false));
 
         assert!(Input::default().editable().is_err());
         assert!(
@@ -430,11 +594,14 @@ mod tests {
         assert_eq!(bytes.len(), 10);
 
         let large = vec![b'a'; TEXT_SIZE_MAX as usize + 1];
-        let error = text_of(&large).expect_err("too large");
-        assert_eq!(error.to_string(), "larger than 16 MB");
-        assert!(text_of(&large[1..]).is_ok());
+        let error = text_as(Kind::Text, &large).expect_err("too large");
+        assert_eq!(
+            error.to_string(),
+            "larger than 16 MB, --as hex shows its bytes"
+        );
+        assert!(text_as(Kind::Text, &large[1..]).is_ok());
 
-        let error = text_of(b"%PDF-1.7 ").expect_err("a PDF");
+        let error = text_as(Kind::Markdown, b"%PDF-1.7 ").expect_err("a PDF");
         assert_eq!(error.to_string(), "this is a PDF, open it with --as pdf");
     }
 }

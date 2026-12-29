@@ -9,20 +9,36 @@ const MINUTE: i64 = 60;
 const HOUR: i64 = 60 * MINUTE;
 const DAY: i64 = 24 * HOUR;
 
+pub const TAB: &str = "    ";
+
+pub struct Wrapped {
+    pub text: String,
+    pub hang: usize,
+}
+
 pub fn wrap(line: &str, width: usize) -> Vec<String> {
-    let line = line.replace('\t', "    ").replace(char::is_control, " ");
+    let rows = wrapped(line, width).into_iter();
+
+    rows.map(|row| row.text).collect()
+}
+
+pub fn wrapped(line: &str, width: usize) -> Vec<Wrapped> {
+    let line = line.replace('\t', TAB).replace(char::is_control, " ");
     let indent = indent_of(&line);
+    let hang = if indent * 2 > width { 0 } else { indent };
 
-    if indent == 0 || indent * 2 > width {
-        return wrap_words(&line, width);
-    }
-
-    let (start, text) = line.split_at(indent);
-    let rows = wrap_words(text, width - indent).into_iter().enumerate();
+    let (start, text) = line.split_at(hang);
+    let rows = wrap_words(text, width - hang).into_iter().enumerate();
 
     rows.map(|(index, row)| match index {
-        0 => format!("{start}{row}"),
-        _ => format!("{}{row}", " ".repeat(indent)),
+        0 => Wrapped {
+            text: format!("{start}{row}"),
+            hang: 0,
+        },
+        _ => Wrapped {
+            text: format!("{}{row}", " ".repeat(hang)),
+            hang,
+        },
     })
     .collect()
 }

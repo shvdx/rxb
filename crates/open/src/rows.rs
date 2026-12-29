@@ -11,7 +11,7 @@ use crate::{
         frame::Frame,
         inline::MUTED,
         laid::Laid,
-        parts::{code_parts, content_parts},
+        parts::{code_parts, content_parts, text_lines},
         table::spans_cols,
     },
     moves::Moves,
@@ -169,6 +169,7 @@ fn block_parts<'a>(
 
     match content {
         Content::Code(code) => (lead, code_parts(code, room, has_frame, strip_start)),
+        Content::Text(code) => (lead, text_lines(code, room.cols)),
         Content::Diagram(source) => {
             let outside = outside.unwrap_or(lead);
             let outside_room = room_beside(outside, pane);
@@ -292,6 +293,10 @@ impl Row {
 
     pub fn content(&self) -> &[Span<'static>] {
         &self.line.spans[self.lead..]
+    }
+
+    pub fn starts_line(&self) -> bool {
+        self.joint == Joint::NewLine
     }
 
     pub fn text(&self) -> String {

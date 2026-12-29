@@ -134,6 +134,7 @@ pub struct Screen {
     pub nav: Nav,
     pub collapsed: Vec<bool>,
     pub head: Vec<Line<'static>>,
+    pub text_drag: TextDrag,
 }
 
 impl Screen {
@@ -164,7 +165,16 @@ impl Screen {
             nav,
             collapsed,
             head: Vec::new(),
+            text_drag: TextDrag::default(),
         }
+    }
+
+    pub fn clear_dragged(&mut self) {
+        if self.text_drag.has_selection() {
+            self.nav.anchor = None;
+        }
+
+        self.text_drag = TextDrag::default();
     }
 }
 

@@ -17,7 +17,7 @@ const PULL_TABS: [(PullTab, &str); 3] = [
 const HEAD_ROWS: u16 = 6;
 const TAB_ROW: u16 = 4;
 
-const NOTE_INDENT: usize = 2;
+pub const NOTE_INDENT: usize = 2;
 const HUNK_LINES_MAX: usize = 4;
 const COMMIT_ROWS_MAX: usize = 7;
 const MESSAGE_ROWS_MIN: usize = 3;
@@ -72,6 +72,7 @@ struct PullView {
     pick: usize,
     pick_top: usize,
     pick_rows: usize,
+    message_picks: Vec<Option<usize>>,
     in_commits: bool,
 
     commit_load: Option<(usize, Receiver<io::Result<String>>)>,
@@ -80,6 +81,7 @@ struct PullView {
 
     drafts: Vec<Draft>,
     drafts_error: Option<String>,
+    overview: Option<OverviewPage>,
 
     thread_pick: Option<ThreadPick>,
     acting: Option<Acting>,
@@ -277,6 +279,91 @@ impl Opened {
         })
     }
 
+    pub fn leave_commits(&mut self) {
+        if let Some(view) = &mut self.view {
+            view.in_commits = false;
+        }
+    }
+
+    pub fn head_texts(&self, width: usize, head_rows: usize) -> Option<(HeadTexts, usize)> {
+        let view = self.view.as_ref()?;
+
+        let Some(screen) = self.screen() else {
+            let lines = head_lines(view, self.tab, width);
+
+            return Some((texts_above_tabs(&lines), HEAD_ROWS.into()));
+        };
+
+        let mut head = texts_above_tabs(&screen.head);
+
+        if view.pick > 0 {
+            let start = screen.head.len().saturating_sub(view.message_picks.len());
+            let picks = view.message_picks.iter();
+            let rows = message_rows(&view.detail.commits[view.pick - 1], width);
+
+            head.drawn.truncate(start);
+            head.drawn
+                .extend(picks.map(|pick| pick.map(|row| start + row)));
+
+            head.texts.truncate(start);
+            head.texts
+                .extend(rows.into_iter().map(|(_, text)| Some(text)));
+        }
+
+        Some((head, head_rows))
+    }
+
+    pub fn press_text(&mut self, line: usize, left: u16, pointer: Position) -> bool {
+        let nav = &mut self.overview;
+
+        match &mut self.view {
+            Some(view) if PULL_TABS[self.tab].0 == PullTab::Overview => {
+                kept_page(view, nav.cols).press(nav, line, left, pointer)
+            }
+            _ => false,
+        }
+    }
+
+    pub fn drag_text(&mut self, pointer: Position) {
+        if let Some(page) = overview_of(&mut self.view) {
+            page.drag_to(&self.overview, pointer);
+        }
+    }
+
+    pub fn scroll_text(&mut self) -> bool {
+        overview_of(&mut self.view).is_some_and(|page| page.scroll(&mut self.overview))
+    }
+
+    pub fn release_text(&mut self) -> io::Result<PullFlow> {
+        let Some(page) = overview_of(&mut self.view) else {
+            return Ok(PullFlow::Done);
+        };
+
+        if page.release() {
+            return Ok(pull_key(self, KeyCode::Enter));
+        }
+
+        let copied = copy_text(&page.selected_text())?;
+
+        Ok(copied.map_or(PullFlow::Done, PullFlow::Notice))
+    }
+
+    pub fn clear_text(&mut self) -> bool {
+        overview_of(&mut self.view).is_some_and(OverviewPage::clear_selection)
+    }
+
+    pub fn is_text_held(&self) -> bool {
+        let page = self.view.as_ref().and_then(|view| view.overview.as_ref());
+
+        page.is_some_and(OverviewPage::is_held)
+    }
+
+    pub fn text_wait(&self) -> Duration {
+        let page = self.view.as_ref().and_then(|view| view.overview.as_ref());
+
+        page.map_or(Duration::MAX, |page| page.wait(&self.overview))
+    }
+
     pub fn in_commits(&self) -> bool {
         self.changes().is_some_and(|view| view.in_commits)
     }
@@ -343,6 +430,23 @@ impl Opened {
             self.load = Some(gh::load_pr(diff::root(), self.number));
         }
     }
+}
+
+fn texts_above_tabs(lines: &[Line]) -> HeadTexts {
+    let is_text = |row: usize| row < TAB_ROW.into();
+    let texts = lines
+        .iter()
+        .enumerate()
+        .map(|(row, line)| is_text(row).then(|| HeadText::of(line)));
+
+    HeadTexts {
+        drawn: (0..lines.len()).map(Some).collect(),
+        texts: texts.collect(),
+    }
+}
+
+fn overview_of(view: &mut Option<PullView>) -> Option<&mut OverviewPage> {
+    view.as_mut()?.overview.as_mut()
 }
 
 pub fn open_pull(number: u32) -> Opened {
@@ -459,6 +563,7 @@ fn sync_comment(opened: &mut Opened) -> Option<Synced> {
 
     if let Some(view) = opened.view.as_mut() {
         view.detail.notes = notes;
+        view.overview = None;
     }
 
     Some(Synced::Notice("comment sent".to_owned()))
@@ -536,6 +641,7 @@ fn pull_view(detail: PrDetail, diff: io::Result<String>) -> PullView {
         pick: 0,
         pick_top: 0,
         pick_rows: 0,
+        message_picks: Vec::new(),
         in_commits: true,
 
         commit_load: None,
@@ -544,6 +650,7 @@ fn pull_view(detail: PrDetail, diff: io::Result<String>) -> PullView {
 
         drafts_error: drafts.as_ref().err().map(ToString::to_string),
         drafts: drafts.unwrap_or_default(),
+        overview: None,
 
         thread_pick: None,
         acting: None,
@@ -555,6 +662,8 @@ fn patch_screen(patch: &str) -> Screen {
 }
 
 fn place_notes(view: &mut PullView) {
+    view.overview = None;
+
     let Some(screen) = view.screens[0].as_mut() else {
         return;
     };
@@ -682,8 +791,11 @@ pub fn prepare_pull(opened: &mut Opened, width: usize, cap: usize) {
         let room = cap.saturating_sub(lines.len() + 1);
         let commit = &view.detail.commits[view.pick - 1];
 
+        let rows = message_rows(commit, width);
+
+        view.message_picks = message_picks(rows.len(), room);
         lines.push(count_rule(view.pick, view.detail.commits.len(), width));
-        lines.extend(message_lines(commit, width, room));
+        lines.extend(message_lines(&rows, &view.message_picks));
     }
 
     let screen = match &mut view.screens[view.pick] {
@@ -958,53 +1070,79 @@ fn count_rule(pick: usize, count: usize, width: usize) -> Line<'static> {
     ])
 }
 
-fn message_lines(commit: &PrCommit, width: usize, room: usize) -> Vec<Line<'static>> {
+fn message_lines(
+    rows: &[(Line<'static>, HeadText)],
+    picks: &[Option<usize>],
+) -> Vec<Line<'static>> {
+    let more = Line::styled(" …", palette::muted());
+
+    picks
+        .iter()
+        .map(|pick| pick.map_or_else(|| more.clone(), |row| rows[row].0.clone()))
+        .collect()
+}
+
+fn message_picks(count: usize, room: usize) -> Vec<Option<usize>> {
+    if count <= room {
+        return (0..count).map(Some).collect();
+    }
+
+    let kept = room.saturating_sub(2);
+    let mut picks: Vec<Option<usize>> = (0..kept).map(Some).collect();
+
+    picks.extend([None, Some(count - 1)]);
+    picks.truncate(room);
+
+    picks
+}
+
+fn message_rows(commit: &PrCommit, width: usize) -> Vec<(Line<'static>, HeadText)> {
     let muted = palette::muted();
     let cols = width.saturating_sub(1);
     let body: Vec<&str> = commit.body.lines().collect();
     let trailers = trailer_start(&body);
     let headline = clip(&commit.headline, cols).to_owned();
 
-    let mut lines = vec![Line::styled(
-        format!(" {headline}"),
-        Style::new().add_modifier(Modifier::BOLD),
+    let bold = Style::new().add_modifier(Modifier::BOLD);
+    let blank = || (Line::raw(""), HeadText::line(""));
+
+    let mut rows = vec![(
+        Line::styled(format!(" {headline}"), bold),
+        HeadText::line(&commit.headline),
     )];
 
     if !body.is_empty() {
-        lines.push(Line::raw(""));
+        rows.push(blank());
     }
 
     for (k, line) in body.iter().enumerate() {
         let style = if k >= trailers { muted } else { Style::new() };
 
         if line.trim().is_empty() {
-            lines.push(Line::raw(""));
+            rows.push(blank());
         }
 
-        for row in word_wrap(line, cols) {
-            lines.push(Line::styled(format!(" {row}"), style));
+        for text in HeadText::wrapped(line, cols) {
+            rows.push((Line::styled(format!(" {}", text.text), style), text));
         }
     }
 
-    if lines.len() + 1 > room {
-        lines.truncate(room.saturating_sub(2));
-        lines.push(Line::styled(" …", muted));
-    }
-
-    lines.push(Line::from(vec![
+    let meta = Line::from(vec![
         Span::raw(" "),
         Span::styled(commit.sha.clone(), Style::new().fg(Color::Yellow)),
         Span::styled(" · ", muted),
         Span::styled(commit.author.clone(), Style::new().fg(Color::Blue)),
         Span::styled(format!(" · {} · {}", commit.date, commit.age), muted),
-    ]));
-    lines.truncate(room);
+    ]);
+    let text = HeadText::of(&meta);
 
-    lines
+    rows.push((meta, text));
+
+    rows
 }
 
 pub fn draw_pull(frame: &mut Frame, area: Rect, opened: &mut Opened) {
-    let Some(view) = &opened.view else {
+    let Some(view) = &mut opened.view else {
         let message = opened
             .error
             .clone()
@@ -1034,12 +1172,7 @@ pub fn draw_pull(frame: &mut Frame, area: Rect, opened: &mut Opened) {
     if tab == PullTab::Overview {
         let width = (page.width as usize).saturating_sub(1);
 
-        draw_overview(
-            frame,
-            page,
-            overview_page(view, width),
-            &mut opened.overview,
-        );
+        draw_overview(frame, page, kept_page(view, width), &mut opened.overview);
         return;
     }
 
@@ -1081,75 +1214,64 @@ fn empty_page(tab: PullTab) -> &'static str {
     }
 }
 
-fn overview_page(view: &PullView, width: usize) -> (Vec<Line<'static>>, Vec<PageItem>) {
+fn kept_page(view: &mut PullView, width: usize) -> &mut OverviewPage {
+    let kept = view.overview.take().filter(|page| page.is_fresh(width));
+    let page = kept.unwrap_or_else(|| overview_page(view, width));
+
+    view.overview.insert(page)
+}
+
+fn overview_page(view: &PullView, width: usize) -> OverviewPage {
     let detail = &view.detail;
     let muted = palette::muted();
 
-    let mut lines = Vec::new();
+    let mut page = OverviewPage::new(width);
 
     if !detail.labels.is_empty() {
         let labels = detail.labels.join(" · ");
 
-        lines.push(Line::from(Span::styled(
-            labels,
-            Style::new().fg(Color::Cyan),
-        )));
+        page.lines
+            .push(Line::styled(labels, Style::new().fg(Color::Cyan)));
     }
 
-    lines.push(Line::from(Span::styled(detail.url.clone(), muted)));
+    page.lines.push(Line::styled(detail.url.clone(), muted));
 
     if let Some(hidden) = hidden_label(detail) {
-        lines.push(Line::styled(hidden, Style::new().fg(Color::Yellow)));
+        page.lines
+            .push(Line::styled(hidden, Style::new().fg(Color::Yellow)));
     }
 
-    lines.push(Line::raw(""));
+    page.lines.push(Line::raw(""));
+    page.items.push((0..page.lines.len(), OverviewItem::Top));
 
-    let top = (0..lines.len(), OverviewItem::Top);
-    let base = lines.len();
-    let (pending, drafts) = pending_lines(view, width);
+    push_pending(&mut page, view);
 
-    lines.extend(pending);
+    let body_start = page.lines.len();
 
-    let body_start = lines.len();
-    let body = markdown(&detail.body, 0, width);
-
-    if body.is_empty() {
-        lines.push(Line::from(Span::styled("no description", muted)));
+    if !page.push_markdown(&detail.body, 0) {
+        page.lines.push(Line::styled("no description", muted));
     }
 
-    lines.extend(body);
-
-    let head_end = lines.len();
+    page.items
+        .push((body_start..page.lines.len(), OverviewItem::Top));
 
     if !detail.notes.is_empty() {
         let bold = Style::new().add_modifier(Modifier::BOLD);
-        let rule = palette::rule();
+        let rule = "─".repeat(width.saturating_sub(1));
 
-        lines.push(Line::raw(""));
-        lines.push(Line::from(Span::styled(
-            "─".repeat(width.saturating_sub(1)),
-            rule,
-        )));
-        lines.push(Line::from(Span::styled("Conversation", bold)));
-        lines.push(Line::raw(""));
+        page.lines.push(Line::raw(""));
+        page.lines.push(Line::styled(rule, palette::rule()));
+        page.lines.push(Line::styled("Conversation", bold));
+        page.lines.push(Line::raw(""));
     }
 
-    let drafts = shifted(drafts, base);
-    let body = (body_start..head_end, OverviewItem::Top);
-    let (notes, items) = notes_lines(detail, width);
-    let items = shifted(items, lines.len());
+    push_notes(&mut page, detail);
 
-    lines.extend(notes);
+    let count = page.lines.len();
 
-    let items: Vec<PageItem> = iter::once(top)
-        .chain(drafts)
-        .chain(iter::once(body))
-        .chain(items)
-        .collect();
+    assert!(page.items.iter().all(|(range, _)| range.end <= count));
 
-    assert!(items.iter().all(|(range, _)| range.end <= lines.len()));
-
-    (lines, items)
+    page
 }
 
 fn hidden_label(detail: &PrDetail) -> Option<String> {
@@ -1168,40 +1290,26 @@ fn hidden_label(detail: &PrDetail) -> Option<String> {
     (!parts.is_empty()).then(|| format!("too many to load, see GitHub: {}", parts.join(", ")))
 }
 
-fn markdown(text: &str, indent: usize, width: usize) -> Vec<Line<'static>> {
-    let cols = width.saturating_sub(indent + 1).max(1);
-    let mut lines = open::markdown_lines(text, cols);
-
-    for line in &mut lines {
-        line.spans.insert(0, Span::raw(" ".repeat(indent)));
-    }
-
-    lines
-}
-
-fn shifted(items: Vec<PageItem>, base: usize) -> impl Iterator<Item = PageItem> {
-    items
-        .into_iter()
-        .map(move |(range, item)| (range.start + base..range.end + base, item))
-}
-
-fn pending_lines(view: &PullView, width: usize) -> (Vec<Line<'static>>, Vec<PageItem>) {
+fn push_pending(page: &mut OverviewPage, view: &PullView) {
+    let OverviewPage {
+        lines,
+        items,
+        width,
+        ..
+    } = page;
     let muted = palette::muted();
     let yellow = Style::new().fg(Color::Yellow);
 
-    let mut lines = Vec::new();
-    let mut items = Vec::new();
-
     if let Some(error) = &view.drafts_error {
         let text = format!("pending comments unreadable: {error}");
-        let rows = word_wrap(&text, width);
+        let rows = word_wrap(&text, *width);
 
         lines.extend(rows.into_iter().map(|row| Line::styled(row, yellow)));
         lines.push(Line::raw(""));
     }
 
     if view.drafts.is_empty() {
-        return (lines, items);
+        return;
     }
 
     lines.push(Line::styled(
@@ -1223,8 +1331,6 @@ fn pending_lines(view: &PullView, width: usize) -> (Vec<Line<'static>>, Vec<Page
     }
 
     lines.push(Line::raw(""));
-
-    (lines, items)
 }
 
 fn draft_span(draft: &Draft) -> LineSpan {
@@ -1235,14 +1341,11 @@ fn draft_span(draft: &Draft) -> LineSpan {
     }
 }
 
-fn notes_lines(detail: &PrDetail, width: usize) -> (Vec<Line<'static>>, Vec<PageItem>) {
+fn push_notes(page: &mut OverviewPage, detail: &PrDetail) {
     let muted = palette::muted();
 
-    let mut lines = Vec::new();
-    let mut items = Vec::new();
-
     for note in &detail.notes {
-        let start = lines.len();
+        let start = page.lines.len();
         let mut head = vec![Span::styled(
             note.author.clone(),
             Style::new().fg(Color::Blue),
@@ -1254,38 +1357,25 @@ fn notes_lines(detail: &PrDetail, width: usize) -> (Vec<Line<'static>>, Vec<Page
         }
 
         head.push(Span::styled(format!(" · {}", note.age), muted));
-        lines.push(Line::from(head));
-        lines.extend(markdown(&note.body, NOTE_INDENT, width));
-
-        items.push((start..lines.len(), OverviewItem::Note));
+        page.lines.push(Line::from(head));
+        page.push_markdown(&note.body, NOTE_INDENT);
+        page.items
+            .push((start..page.lines.len(), OverviewItem::Note));
 
         if let Some(review) = &note.review {
-            let base = lines.len();
-            let (comments, spots) = review_comment_lines(detail, review, width);
-
-            lines.extend(comments);
-            items.extend(shifted(spots, base));
+            push_review_comments(page, detail, review);
         }
 
-        lines.push(Line::raw(""));
+        page.lines.push(Line::raw(""));
     }
-
-    (lines, items)
 }
 
-fn review_comment_lines(
-    detail: &PrDetail,
-    review: &str,
-    width: usize,
-) -> (Vec<Line<'static>>, Vec<PageItem>) {
+fn push_review_comments(page: &mut OverviewPage, detail: &PrDetail, review: &str) {
     assert!(!review.is_empty());
 
     let muted = palette::muted();
     let indent = " ".repeat(NOTE_INDENT);
     let body_indent = " ".repeat(NOTE_INDENT * 2);
-
-    let mut lines = Vec::new();
-    let mut items = Vec::new();
 
     for (index, thread) in detail.threads.list.iter().enumerate() {
         let label = span_label(&thread_span(thread));
@@ -1299,36 +1389,35 @@ fn review_comment_lines(
         } else {
             ""
         };
-        let room = width.saturating_sub(body_indent.len());
+        let room = page.width.saturating_sub(body_indent.len());
 
         for (k, comment) in thread.comments.iter().enumerate() {
             if comment.review != review {
                 continue;
             }
 
-            let start = lines.len();
+            let start = page.lines.len();
 
-            lines.push(Line::from(vec![
+            page.lines.push(Line::from(vec![
                 Span::raw(indent.clone()),
                 Span::styled(format!("{label}{outdated}{resolved}"), muted),
             ]));
 
             if thread.is_resolved {
-                items.push((start..lines.len(), OverviewItem::Comment(index)));
+                page.items
+                    .push((start..page.lines.len(), OverviewItem::Comment(index)));
                 break;
             }
 
             if k == 0 {
-                lines.extend(hunk_lines(thread, &body_indent, room));
+                page.lines.extend(hunk_lines(thread, &body_indent, room));
             }
 
-            lines.extend(markdown(&comment.body, body_indent.len(), width));
-
-            items.push((start..lines.len(), OverviewItem::Comment(index)));
+            page.push_markdown(&comment.body, body_indent.len());
+            page.items
+                .push((start..page.lines.len(), OverviewItem::Comment(index)));
         }
     }
-
-    (lines, items)
 }
 
 fn hunk_lines(thread: &gh::Thread, indent: &str, cols: usize) -> Vec<Line<'static>> {
@@ -1653,10 +1742,10 @@ fn overview_tab_key(opened: &mut Opened, code: KeyCode) -> PullFlow {
         .view
         .as_mut()
         .expect("the overview has a loaded pull request");
-    let (_, items) = overview_page(view, opened.overview.cols);
     let armed = opened.deleting.take();
+    let page = kept_page(view, opened.overview.cols);
 
-    match overview_key(&mut opened.overview, &items, code) {
+    match overview_key(&mut opened.overview, &page.items, code) {
         PullFlow::Jump(item) => jump_to_item(view, &mut opened.tab, item),
         PullFlow::Delete(draft) if armed == Some(draft) => delete_draft(view, draft),
         PullFlow::Delete(draft) => {
@@ -1822,9 +1911,9 @@ pub fn pull_mouse(opened: &mut Opened, spot: PullSpot, wheel: Option<bool>) -> P
         PullSpot::Line(line) => {
             let picked = match PULL_TABS[opened.tab].0 {
                 PullTab::Overview => {
-                    let (_, items) = overview_page(view, opened.overview.cols);
+                    let page = kept_page(view, opened.overview.cols);
 
-                    opened.overview.pick_line(&items, line)
+                    opened.overview.pick_line(&page.items, line)
                 }
                 PullTab::Checks => view.checks.pick_line(&view.detail.runs, line),
                 PullTab::Changes => None,
@@ -2092,7 +2181,9 @@ mod tests {
             age: "1 hour ago".to_owned(),
         };
         let text = |room: usize| -> Vec<String> {
-            message_lines(&commit, 40, room)
+            let rows = message_rows(&commit, 40);
+
+            message_lines(&rows, &message_picks(rows.len(), room))
                 .iter()
                 .map(Line::to_string)
                 .collect()
@@ -2103,6 +2194,7 @@ mod tests {
         assert_eq!(text(20)[6], " Signed-off-by: a <a@b>");
         assert_eq!(text(4), [" drop flags", "", " …", meta]);
         assert_eq!(text(2), [" …", meta]);
+        assert_eq!(text(1), [" …"]);
         assert_eq!(text(0).len(), 0);
     }
 
@@ -2511,13 +2603,14 @@ mod tests {
         let view = opened.view.as_ref().expect("view");
 
         for width in [0, 1, 7, 40] {
-            let (lines, items) = overview_page(view, width);
+            let page = overview_page(view, width);
+            let count = page.lines.len();
 
-            assert!(items.iter().all(|(range, _)| range.end <= lines.len()));
+            assert!(page.items.iter().all(|(range, _)| range.end <= count));
         }
 
         let lines: Vec<String> = overview_page(view, 40)
-            .0
+            .lines
             .iter()
             .map(Line::to_string)
             .collect();
@@ -2536,13 +2629,45 @@ mod tests {
         let text = format!("## Why\n\n```rust\n{0}\n```\n\n{0}", "x".repeat(200));
 
         for (indent, width) in [(0, 40), (2, 40), (4, 100)] {
-            let lines = markdown(&text, indent, width);
-            let widest = lines.iter().map(Line::width).max();
+            let mut page = OverviewPage::new(width);
+
+            assert!(page.push_markdown(&text, indent));
+
+            let widest = page.lines.iter().map(Line::width).max();
 
             assert_eq!(widest, Some(width - 1), "indent {indent}");
         }
 
-        assert!(!markdown(&text, 4, 0).is_empty());
+        assert!(OverviewPage::new(0).push_markdown(&text, 4));
+    }
+
+    #[test]
+    fn a_kept_page_is_built_again_when_it_has_to_be() {
+        let mut opened = landed(reviewed(), "");
+        let view = opened.view.as_mut().expect("view");
+        let is_kept = |view: &mut PullView, width: usize| {
+            let kept = view.overview.is_some();
+            let mark = Line::raw("kept");
+
+            if let Some(page) = &mut view.overview {
+                page.lines.push(mark.clone());
+            }
+
+            kept && kept_page(view, width).lines.last() == Some(&mark)
+        };
+
+        kept_page(view, 40);
+        assert!(is_kept(view, 40));
+        assert!(!is_kept(view, 41));
+        assert!(is_kept(view, 41));
+
+        view.drafts = vec![draft("f", 2..=2, "why c")];
+        place_notes(view);
+        assert!(!is_kept(view, 41));
+
+        let lines = &kept_page(view, 41).lines;
+
+        assert!(lines.iter().any(|line| line.to_string().contains("why c")));
     }
 
     #[test]
@@ -2564,7 +2689,7 @@ mod tests {
         assert!(summary.contains(&format!("{commits} of {} commits", commits + 312)));
         assert!(
             overview_page(view, 100)
-                .0
+                .lines
                 .iter()
                 .any(|line| line.to_string() == label)
         );
@@ -2578,10 +2703,10 @@ mod tests {
             detail.body = body.to_owned();
 
             let opened = landed(detail, "");
-            let (lines, _) = overview_page(opened.view.as_ref().expect("view"), 40);
+            let page = overview_page(opened.view.as_ref().expect("view"), 40);
 
             assert!(
-                lines
+                page.lines
                     .iter()
                     .any(|line| line.to_string() == "no description"),
                 "{body:?}"
@@ -2596,7 +2721,7 @@ mod tests {
             let view = opened.view.as_ref().expect("view");
 
             overview_page(view, 40)
-                .0
+                .lines
                 .iter()
                 .map(|line| line.to_string().trim_end().to_owned())
                 .collect()
@@ -2685,7 +2810,7 @@ mod tests {
         view.drafts = vec![draft("src/x.rs", 10..=14, "Use a slice.\nThen sort.")];
 
         let lines: Vec<String> = overview_page(view, 60)
-            .0
+            .lines
             .iter()
             .map(Line::to_string)
             .collect();

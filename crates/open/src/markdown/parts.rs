@@ -20,7 +20,7 @@ use crate::{
         table::spans_cols,
     },
     page::{CODE_INDENT, Code, Content},
-    rows::{Part, Strip, cut, wrap_laid},
+    rows::{Part, Strip, cut, word_rows, wrap_laid},
 };
 
 pub fn content_parts(
@@ -44,7 +44,9 @@ pub fn content_parts(
         Content::Strip(pictures) => strip_parts(pictures, strip_start, room, album),
         Content::Rule => vec![rule(cols, theme::rule())],
         Content::Source(source) => source_parts(source, cols),
-        Content::Code(_) | Content::Diagram(_) => unreachable!("these have a frame"),
+        Content::Code(_) | Content::Text(_) | Content::Diagram(_) => {
+            unreachable!("these are laid out before")
+        }
     }
 }
 
@@ -111,17 +113,31 @@ fn heading(level: HeadingLevel, text: &Text, room: Room, album: &mut Album) -> V
 }
 
 pub fn code_parts(code: &Code, room: Room, has_frame: bool, start: usize) -> Vec<Part> {
-    let plain = || code::painted("", &code.source);
-    let lines = code
-        .colored
-        .get()
-        .map_or_else(|| Cow::Owned(plain()), Cow::Borrowed);
+    let lines = lines_of(code);
 
     if has_frame {
         framed_code(&code.language, &lines, room, start)
     } else {
         bare_code(&code.language, &lines, room.cols)
     }
+}
+
+pub fn text_lines(code: &Code, cols: usize) -> Vec<Part> {
+    let lines = lines_of(code);
+
+    let parts = lines.iter().flat_map(|line| {
+        let source = words(line);
+
+        cut(&line[..].into(), &source, &word_rows(&source, cols))
+    });
+
+    parts.collect()
+}
+
+fn lines_of(code: &Code) -> Cow<'_, [Vec<Span<'static>>]> {
+    let colored = code.colored.get().map(|lines| Cow::Borrowed(&lines[..]));
+
+    colored.unwrap_or_else(|| Cow::Owned(code::painted("", &code.source)))
 }
 
 fn bare_code(language: &str, lines: &[Vec<Span<'static>>], cols: usize) -> Vec<Part> {

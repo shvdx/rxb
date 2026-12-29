@@ -3,7 +3,7 @@ use std::mem;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use rusqlite::Connection;
 
-use super::{After, Choice, Mode, Tab, Target, View};
+use super::{After, Choice, Mode, Tab, Target, View, mouse::Marking};
 use crate::{
     NO_PROJECT, current_project,
     db::{self, Entry, Project, State},
@@ -11,10 +11,59 @@ use crate::{
     page::Page,
 };
 
+pub const ONE_TASK: &str = "mark only one task for this";
+
 impl View {
     pub fn on_key(&mut self, conn: &Connection, key: KeyEvent) -> After {
         let key = as_typed(key);
+        let has_selection = self.marking.has_selection();
 
+        self.said = None;
+
+        if self.marking.is_held {
+            self.marking = Marking::default();
+        }
+
+        if has_selection && key.code == KeyCode::Esc && matches!(self.mode, Mode::List) {
+            self.marking = Marking::default();
+            return After::Nothing;
+        }
+
+        if let Some(refusal) = self.refusal(key) {
+            self.fail(refusal);
+            return After::Nothing;
+        }
+
+        let after = self.run_key(conn, key);
+
+        if matches!(self.mode, Mode::List) {
+            self.marking = Marking::default();
+        }
+
+        after
+    }
+
+    fn refusal(&self, key: KeyEvent) -> Option<&'static str> {
+        if !matches!(self.mode, Mode::List) || key.modifiers.contains(KeyModifiers::CONTROL) {
+            return None;
+        }
+
+        let has_tasks = self.marking.ids.len() > 1;
+        let has_items = self.marking.items.len() > 1;
+
+        match (&self.page, key.code) {
+            (Some(page), KeyCode::Char('d')) if has_items && page.picked_activity().is_some() => {
+                Some("mark only one comment for this")
+            }
+            (Some(_), KeyCode::Char('m')) if has_tasks => Some(ONE_TASK),
+            (_, KeyCode::Enter | KeyCode::Char('e' | 'A' | 'J' | 'K')) if has_tasks => {
+                Some(ONE_TASK)
+            }
+            _ => None,
+        }
+    }
+
+    fn run_key(&mut self, conn: &Connection, key: KeyEvent) -> After {
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             return self.ctrl_key(key.code);
         }
@@ -122,10 +171,10 @@ impl View {
             KeyCode::Char('A') => self.start_sub(),
             KeyCode::Char('e') => self.start_edit(),
             KeyCode::Char('p') => self.start_show(conn),
-            KeyCode::Char('b') => self.move_picked(conn, State::Backlog),
-            KeyCode::Char('t' | 'n') => self.move_picked(conn, State::Todo),
-            KeyCode::Char('s') => self.move_picked(conn, State::Progress),
-            KeyCode::Char('r') => self.move_picked(conn, State::Review),
+            KeyCode::Char('b') => self.move_marked(conn, State::Backlog),
+            KeyCode::Char('t' | 'n') => self.move_marked(conn, State::Todo),
+            KeyCode::Char('s') => self.move_marked(conn, State::Progress),
+            KeyCode::Char('r') => self.move_marked(conn, State::Review),
             KeyCode::Char(' ') => self.toggle_done(conn),
             KeyCode::Char('c') => self.start_close(),
             KeyCode::Char('?') => self.mode = Mode::Help { top: 0 },
@@ -153,7 +202,7 @@ impl View {
         let picked = self.likely_project(conn, &projects);
 
         self.mode = Mode::Choose {
-            question: " new task in which project?",
+            question: " new task in which project?".to_owned(),
             choices: projects.into_iter().map(Choice::AddTo).collect(),
             picked,
         };
@@ -252,7 +301,7 @@ impl View {
         choices.extend(projects.into_iter().map(Choice::Show));
 
         self.mode = Mode::Choose {
-            question: " show which project?",
+            question: " show which project?".to_owned(),
             choices,
             picked,
         };
@@ -266,9 +315,16 @@ impl View {
         let states = [State::Done, State::Canceled, State::Duplicate];
         let picked = states.iter().position(|state| *state == task.state);
 
+        let ids = &self.marking.ids;
+        let question = match ids.len() {
+            0 | 1 => " close it as?".to_owned(),
+            count => format!(" close {count} tasks as?"),
+        };
+        let choices = states.map(|state| Choice::CloseAs(state, ids.clone()));
+
         self.mode = Mode::Choose {
-            question: " close it as?",
-            choices: states.map(Choice::CloseAs).into(),
+            question,
+            choices: choices.into(),
             picked: picked.unwrap_or(0),
         };
     }
@@ -289,9 +345,9 @@ impl View {
                 Choice::ShowAll => self.show(conn, None),
                 Choice::Show(project) => self.show(conn, Some(project)),
                 Choice::AddTo(project) => self.mode = Mode::add_to(project),
-                Choice::CloseAs(state) => {
+                Choice::CloseAs(state, ids) => {
                     self.mode = Mode::List;
-                    self.move_picked(conn, state);
+                    self.move_all(conn, &ids, state);
                 }
             },
             _ => {}

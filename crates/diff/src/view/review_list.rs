@@ -134,6 +134,7 @@ pub fn comment_on_lines(terminal: &mut DefaultTerminal, state: &mut State) -> io
 
     if land_saved(state, saved, &body)? {
         state.notice = Some(format!("commented on {label}"));
+        state.work.clear_dragged();
         state.work.nav.anchor = None;
     }
 
@@ -186,9 +187,9 @@ pub fn open_review(state: &mut State) {
 pub fn draw_review(frame: &mut Frame, area: Rect, state: &mut State) {
     let ReviewList { nav, codes } = state.review.as_mut().expect("the review is open");
     let cols = (area.width as usize).saturating_sub(1);
-    let page = review_page(codes, &state.comments, &state.work.patch, cols);
+    let (lines, items) = review_page(codes, &state.comments, &state.work.patch, cols);
 
-    draw_overview(frame, area, page, nav);
+    draw_items(frame, area, &lines, &items, nav, false);
 }
 
 fn review_page<'a>(

@@ -83,7 +83,7 @@ impl<Version: Clone + PartialEq + Send + 'static> Pictures<Version> {
     }
 
     pub fn can_show(&self, path: &str, size: u64) -> bool {
-        let is_picture = kind_of(Path::new(path)).is_ok_and(|kind| kind == Kind::Image);
+        let is_picture = kind_of(Path::new(path)) == Some(Kind::Image);
 
         self.album.is_on && is_picture && size <= FILE_SIZE_MAX
     }

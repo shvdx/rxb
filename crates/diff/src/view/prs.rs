@@ -155,6 +155,34 @@ impl Pulls {
         self.opened.as_mut()?.screen_mut()
     }
 
+    pub fn head_texts(&self, width: usize, head_rows: usize) -> Option<(HeadTexts, usize)> {
+        self.opened.as_ref()?.head_texts(width, head_rows)
+    }
+
+    pub fn is_text_held(&self) -> bool {
+        self.opened.as_ref().is_some_and(Opened::is_text_held)
+    }
+
+    pub fn text_wait(&self) -> Duration {
+        self.opened
+            .as_ref()
+            .map_or(Duration::MAX, Opened::text_wait)
+    }
+
+    pub fn scroll_text(&mut self) -> bool {
+        self.opened.as_mut().is_some_and(Opened::scroll_text)
+    }
+
+    pub fn clear_text(&mut self) -> bool {
+        self.opened.as_mut().is_some_and(Opened::clear_text)
+    }
+
+    pub fn leave_commits(&mut self) {
+        if let Some(opened) = &mut self.opened {
+            opened.leave_commits();
+        }
+    }
+
     pub fn in_commits(&self) -> bool {
         self.opened.as_ref().is_some_and(Opened::in_commits)
     }
@@ -881,12 +909,11 @@ pub fn pulls_mouse(state: &mut State, height: usize, event: MouseEvent) -> bool 
     }
 
     let at = Position::new(event.column, event.row);
-    let Some(spot) = pulls
+    let Some(&(rect, spot)) = pulls
         .clicks
         .iter()
         .rev()
         .find(|(rect, _)| rect.contains(at))
-        .map(|&(_, spot)| spot)
     else {
         return false;
     };
@@ -902,13 +929,40 @@ pub fn pulls_mouse(state: &mut State, height: usize, event: MouseEvent) -> bool 
         return true;
     };
 
-    match pull_mouse(opened, spot, wheel) {
+    if wheel.is_none()
+        && let PullSpot::Line(line) = spot
+        && opened.press_text(line, rect.x + 1, at)
+    {
+        return true;
+    }
+
+    let flow = pull_mouse(opened, spot, wheel);
+
+    tell_clicked(state, flow);
+
+    true
+}
+
+fn tell_clicked(state: &mut State, flow: PullFlow) {
+    match flow {
         PullFlow::Notice(text) => state.notice = Some(text),
         PullFlow::Open(url) => state.notice = Some(opened_in_browser(&url)),
         _ => {}
     }
+}
 
-    true
+pub fn drag_pull_text(state: &mut State, event: MouseEvent) -> io::Result<()> {
+    let opened = state.pulls.opened.as_mut().expect("its text is held");
+
+    opened.drag_text(Position::new(event.column, event.row));
+
+    if event.kind == MouseEventKind::Up(MouseButton::Left) {
+        let flow = opened.release_text()?;
+
+        tell_clicked(state, flow);
+    }
+
+    Ok(())
 }
 
 fn list_mouse(

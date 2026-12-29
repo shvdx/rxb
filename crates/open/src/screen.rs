@@ -29,6 +29,7 @@ use theme::Events;
 
 use crate::{
     Contents, Document, browser,
+    hex::view::View as HexView,
     json::view::View as JsonView,
     notices::Notices,
     pdf::view::View as PdfView,
@@ -55,6 +56,7 @@ pub enum Opened {
     Page(Box<View>),
     Json(Box<JsonView>),
     Pdf(Box<PdfView>),
+    Hex(Box<HexView>),
 }
 
 pub trait Screen {
@@ -91,11 +93,12 @@ impl Opened {
         } = document;
 
         match contents {
-            Contents::Page { blocks, is_alone } => {
-                Opened::Page(Box::new(View::of(input, blocks, is_alone)))
+            Contents::Page { blocks, shape } => {
+                Opened::Page(Box::new(View::of(input, blocks, shape)))
             }
             Contents::Json(tree) => Opened::Json(Box::new(JsonView::new(input, tree, at))),
             Contents::Pdf(pages) => Opened::Pdf(Box::new(PdfView::new(input, pages))),
+            Contents::Hex(bytes) => Opened::Hex(Box::new(HexView::new(input, bytes))),
         }
     }
 
@@ -104,9 +107,17 @@ impl Opened {
             Opened::Page(view) => view.is_first = is_first,
             Opened::Json(view) => view.is_first = is_first,
             Opened::Pdf(view) => view.is_first = is_first,
+            Opened::Hex(view) => view.is_first = is_first,
         }
 
         self.screen().resized(area.width, area.height);
+    }
+
+    pub fn again(mut self, is_first: bool, area: Rect) -> Go {
+        self.arrive(is_first, area);
+        self.screen().notices().say("reloaded".green());
+
+        Go::Again(self)
     }
 
     pub fn screen(&mut self) -> &mut dyn Screen {
@@ -114,6 +125,7 @@ impl Opened {
             Opened::Page(view) => view.as_mut(),
             Opened::Json(view) => view.as_mut(),
             Opened::Pdf(view) => view.as_mut(),
+            Opened::Hex(view) => view.as_mut(),
         }
     }
 }

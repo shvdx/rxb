@@ -12,6 +12,7 @@ use ratatui::{
     style::{Style, Stylize},
     text::Line,
 };
+use text::Drag;
 
 use crate::{
     Contents, Document,
@@ -22,7 +23,7 @@ use crate::{
         line::Painter,
         rows::{Listing, Part, Row},
         search::{Search, What},
-        select::Selection,
+        select::{Spot, selected_cols},
         tree::Tree,
     },
     link::cols_of,
@@ -36,7 +37,6 @@ mod find;
 mod mouse;
 
 use find::Before;
-use mouse::Press;
 
 const HINTS: &[&str] = &[
     "j/k",
@@ -70,11 +70,10 @@ pub struct View {
 
     pub is_first: bool,
     pending_g: bool,
-    press: Option<Press>,
+    drag: Drag<Spot>,
 
     search: Search,
     before: Option<Before>,
-    selection: Option<Selection>,
 
     help: Option<usize>,
     pub notices: Notices,
@@ -107,11 +106,10 @@ impl View {
 
             is_first: true,
             pending_g: false,
-            press: None,
+            drag: Drag::default(),
 
             search: Search::default(),
             before: None,
-            selection: None,
 
             help: None,
             notices: Notices::default(),
@@ -200,7 +198,7 @@ impl View {
         let text = self.painter().line(*row, is_current);
         let marked = Style::new().bg(theme::tints().select);
 
-        if is_current && self.selection.is_none() {
+        if is_current && self.drag.selection.is_none() {
             let around = Rect {
                 x: line.x - 1,
                 width: line.width + 2,
@@ -212,9 +210,9 @@ impl View {
 
         buffer.set_line(line.x, line.y, &text, line.width);
 
-        let selection = self.selection.as_ref();
+        let selection = self.drag.selection.as_ref();
 
-        if let Some(cols) = selection.and_then(|it| it.cols(index, text.width())) {
+        if let Some(cols) = selection.and_then(|it| selected_cols(it, index, text.width())) {
             buffer.set_style(cols_of(line, &cols), marked);
         }
     }
@@ -305,7 +303,7 @@ impl View {
             KeyCode::Char('N') => self.go_to_match(false),
             KeyCode::Char('y') => return self.value_to_copy(),
             KeyCode::Char('Y') => return self.path_to_copy(),
-            KeyCode::Esc if self.selection.is_some() => self.selection = None,
+            KeyCode::Esc if self.drag.selection.is_some() => self.drag.selection = None,
             KeyCode::Esc => self.search = Search::default(),
             _ => {}
         }
@@ -512,8 +510,7 @@ impl Screen for View {
 
     fn resized(&mut self, cols: u16, rows: u16) {
         self.area = Rect::new(0, 0, cols, rows);
-        self.press = None;
-        self.selection = None;
+        self.drag = Drag::default();
 
         self.lay_out();
     }
@@ -552,23 +549,16 @@ impl Screen for View {
     }
 
     fn reload(&mut self) -> Go {
-        let document = match Document::again(&self.input) {
-            Ok(document) => document,
-            Err(err) => {
-                self.notices.say(format!("can't reload: {err}").red());
-                return Go::Nowhere;
-            }
+        let Some(document) = Document::again(&self.input, &mut self.notices) else {
+            return Go::Nowhere;
         };
 
-        let mut opened = match document.contents {
+        let opened = match document.contents {
             Contents::Json(tree) => Opened::Json(Box::new(self.followed(tree))),
             _ => Opened::new(document),
         };
 
-        opened.arrive(self.is_first, self.area);
-        opened.screen().notices().say("reloaded".green());
-
-        Go::Again(opened)
+        opened.again(self.is_first, self.area)
     }
 
     fn wait(&self) -> Duration {
@@ -617,8 +607,10 @@ mod tests {
         crossterm::event::{MouseButton, MouseEvent, MouseEventKind},
     };
 
+    use text::DRAG_SCROLL;
+
     use super::*;
-    use crate::view::DRAG_SCROLL;
+    use crate::json::select::selected_text;
 
     const SOURCE: &str = r#"{"a": [1, [2, 3]], "b": {}, "c": {"d": 4}, "e": "one two three four"}"#;
 
@@ -805,8 +797,8 @@ mod tests {
             });
         };
         let selected = |view: &View| {
-            let selection = view.selection.as_ref();
-            selection.map(|it| it.text(&view.painter(), &view.listing.rows))
+            let selection = view.drag.selection.as_ref();
+            selection.map(|it| selected_text(it, &view.painter()))
         };
         let left = MouseButton::Left;
 
@@ -819,7 +811,7 @@ mod tests {
         assert!(view.drag_wait() <= DRAG_SCROLL);
 
         for _ in 0..100 {
-            view.press.as_mut().expect("a press").scrolled_at -= DRAG_SCROLL;
+            view.drag.scrolled_at -= DRAG_SCROLL;
             view.take_news();
             draw(&mut view, 30, 8);
         }

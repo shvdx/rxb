@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::{iter, mem, ops::Range, rc::Rc};
 
 use ratatui::{
     style::{Color, Style, Stylize},
@@ -8,13 +8,16 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::{
     db::{Activity, Entry, Task},
-    detail::about_line,
+    detail::about_row,
+    drawn::Drawn,
+    row::{Cell, Row},
     style::{UNREAD_COLOR, color_of, state_name},
-    text::{ago, shorten, wrap},
+    text::{ago, shorten},
     tree::{sub_cells, subs_heading},
 };
 
 const TEXT_WIDTH_MAX: usize = 100;
+const BAR: &str = "│ ";
 
 const AUTHOR_COLORS: [Color; 4] = [Color::Magenta, Color::Blue, Color::Green, Color::Yellow];
 
@@ -29,6 +32,7 @@ pub struct Page {
     pub top: usize,
     height: usize,
     items: Vec<Range<usize>>,
+    drawn: Vec<Rc<Drawn>>,
 }
 
 impl Page {
@@ -44,6 +48,7 @@ impl Page {
             top: 0,
             height: 0,
             items: Vec::new(),
+            drawn: Vec::new(),
         };
 
         page.set_activity(activity);
@@ -86,7 +91,11 @@ impl Page {
     }
 
     pub fn picked_sub(&self) -> Option<&Task> {
-        self.subs.get(self.picked.checked_sub(1)?)
+        self.sub_at(self.picked)
+    }
+
+    pub fn sub_at(&self, item: usize) -> Option<&Task> {
+        self.subs.get(item.checked_sub(1)?)
     }
 
     pub fn picked_activity(&self) -> Option<&Activity> {
@@ -171,34 +180,39 @@ impl Page {
         self.top = self.top.min(item.start);
     }
 
-    pub fn visible_lines(&mut self, width: usize, height: usize) -> Vec<Line<'static>> {
-        let lines = self.lines(width);
+    pub fn fit(&mut self, width: usize, height: usize) -> Vec<Row> {
+        let rows = self.rows(width);
 
         self.height = height;
         self.picked = self.picked.min(self.last_item());
-        self.top = self.top.min(lines.len().saturating_sub(height));
+        self.top = self.top.min(rows.len().saturating_sub(height));
 
-        lines.into_iter().skip(self.top).take(height).collect()
+        rows
     }
 
-    fn lines(&mut self, width: usize) -> Vec<Line<'static>> {
+    fn rows(&mut self, width: usize) -> Vec<Row> {
         let room = width.saturating_sub(2);
         let text_room = room.min(TEXT_WIDTH_MAX);
 
-        let mut lines = task_lines(&self.task, text_room);
+        self.draw_markdown(text_room);
+        let mut drawn = self.drawn.iter();
+
+        let mut rows = numbered(task_rows(&self.task, drawn.next(), text_room), 0);
         self.items.clear();
 
         if !self.subs.is_empty() {
-            lines.extend([Line::default(), heading(&subs_heading(&self.task), room)]);
+            rows.extend([Row::gap(), heading(subs_heading(&self.task), room)]);
         }
 
-        for line in sub_lines(&self.subs, self.picked, room) {
-            self.items.push(self.items_end()..lines.len());
-            lines.push(line);
+        let subs = sub_rows(&self.subs, self.picked, room);
+
+        for (index, row) in subs.into_iter().enumerate() {
+            self.items.push(self.items_end()..rows.len());
+            rows.extend(numbered(vec![row], index + 1));
         }
 
-        lines.extend([Line::default(), activity_heading(self.activity.len(), room)]);
-        self.items.push(self.items_end()..lines.len());
+        rows.extend([Row::gap(), activity_heading(self.activity.len(), room)]);
+        self.items.push(self.items_end()..rows.len());
 
         let others = self.others();
 
@@ -206,20 +220,38 @@ impl Page {
             let before = index.checked_sub(1).map(|index| &self.activity[index]);
 
             if before.is_some_and(|before| before.is_comment() || activity.is_comment()) {
-                lines.push(Line::default());
+                rows.push(Row::gap());
             }
 
-            let is_picked = self.picked == index + self.subs.len() + 1;
+            let item = index + self.subs.len() + 1;
+            let is_picked = self.picked == item;
             let mark = if is_picked { "▌" } else { " " };
             let is_new = self.fresh.contains(&activity.id);
             let color = author_color(&others, &activity.author);
 
-            let start = lines.len();
-            lines.extend(activity_lines(activity, color, mark, is_new, text_room));
-            self.items.push(start..lines.len());
+            let start = rows.len();
+            let entry = activity_rows(activity, color, mark, is_new, &mut drawn);
+            rows.extend(numbered(entry, item));
+            self.items.push(start..rows.len());
         }
 
-        lines
+        rows
+    }
+
+    fn draw_markdown(&mut self, room: usize) {
+        let comments = self.activity.iter().filter_map(|activity| {
+            let Entry::Comment(text) = &activity.entry else {
+                return None;
+            };
+
+            Some((text, room.saturating_sub(BAR.width())))
+        });
+        let texts = iter::once((&self.task.notes, room)).chain(comments);
+
+        let mut kept = mem::take(&mut self.drawn).into_iter();
+        let drawn = texts.map(|(text, cols)| Drawn::of(text, cols, kept.next()));
+
+        self.drawn = drawn.collect();
     }
 
     fn items_end(&self) -> usize {
@@ -239,6 +271,14 @@ impl Page {
     }
 }
 
+fn numbered(mut rows: Vec<Row>, item: usize) -> Vec<Row> {
+    for row in &mut rows {
+        row.item = Some(item);
+    }
+
+    rows
+}
+
 fn author_color(others: &[String], author: &str) -> Color {
     let index = others.iter().position(|name| name == author);
 
@@ -247,33 +287,37 @@ fn author_color(others: &[String], author: &str) -> Color {
     })
 }
 
-fn task_lines(task: &Task, room: usize) -> Vec<Line<'static>> {
-    let title = wrap(&task.title, room).into_iter();
-    let title = title.map(|row| Line::from(format!(" {row}")).bold());
-
-    let mut lines: Vec<Line> = title.collect();
-    lines.extend([about_line(task), Line::default()]);
+fn task_rows(task: &Task, notes: Option<&Rc<Drawn>>, room: usize) -> Vec<Row> {
+    let mut rows = Row::wrapped(&task.title, room, |text| Row::indented(text).bold());
+    rows.extend([about_row(task), Row::gap()]);
 
     if task.notes.is_empty() {
         let hint = " no notes yet, press e to write some";
-        lines.push(Line::styled(hint, theme::muted()));
+        rows.push(Row::bare(Line::styled(hint, theme::muted())));
     } else {
-        let rows = task.notes.lines().flat_map(|line| wrap(line, room));
-        lines.extend(rows.map(|row| Line::from(format!(" {row}"))));
+        rows.extend(text_rows(notes, &[Span::from(" ")]));
     }
 
-    lines
+    rows
 }
 
-fn activity_heading(count: usize, room: usize) -> Line<'static> {
+fn text_rows(drawn: Option<&Rc<Drawn>>, lead: &[Span<'static>]) -> Vec<Row> {
+    let drawn = drawn.expect("every text is drawn");
+
+    Row::markdown(drawn, lead)
+}
+
+fn activity_heading(count: usize, room: usize) -> Row {
     if count == 0 {
-        return Line::styled(" no activity yet, press m to comment", theme::muted());
+        let hint = " no activity yet, press m to comment";
+
+        return Row::bare(Line::styled(hint, theme::muted()));
     }
 
-    heading(&format!("Activity {count}"), room)
+    heading(format!("Activity {count}"), room)
 }
 
-fn sub_lines(subs: &[Task], picked: usize, room: usize) -> Vec<Line<'static>> {
+fn sub_rows(subs: &[Task], picked: usize, room: usize) -> Vec<Row> {
     let rows = subs.iter().zip(sub_cells(subs)).enumerate();
 
     rows.map(|(index, (sub, [id, state]))| {
@@ -282,35 +326,48 @@ fn sub_lines(subs: &[Task], picked: usize, room: usize) -> Vec<Line<'static>> {
 
         let title_room = room.saturating_sub(id.width() + state.width() + 8);
         let title = shorten(&sub.title, title_room);
+        let [id, state_cell] = [&id, &state].map(|cell| format!("{cell}   "));
 
-        Line::from(vec![
+        let cells = [
+            (&id, sub.id.as_str()),
+            (&state_cell, state_name(sub.state)),
+            (&title, &sub.title),
+        ];
+        let cells = cells.map(|(shown, source)| Cell { shown, source });
+
+        let line = Line::from(vec![
             Span::from(mark),
             Span::from(dot).fg(UNREAD_COLOR),
-            Span::from(format!("{id}   ")),
+            Span::from(id.clone()),
             Span::from(state).fg(color_of(sub.state)),
             Span::from(format!("   {title}")),
-        ])
+        ]);
+
+        Row::cells(line, 2, &cells)
     })
     .collect()
 }
 
-fn heading(name: &str, room: usize) -> Line<'static> {
-    let name = format!(" {name} ");
-    let rule = "─".repeat((room + 1).saturating_sub(name.width()));
+fn heading(name: String, room: usize) -> Row {
+    let rule = "─".repeat((room + 1).saturating_sub(name.width() + 2));
 
-    Line::from(vec![
+    let line = Line::from(vec![
+        Span::from(" ").bold(),
         Span::from(name).bold(),
+        Span::from(" ").bold(),
         Span::styled(rule, theme::rule()),
-    ])
+    ]);
+
+    Row::new(line, 1..2)
 }
 
-fn activity_lines(
+fn activity_rows<'a>(
     activity: &Activity,
     color: Color,
     mark: &str,
     is_new: bool,
-    room: usize,
-) -> Vec<Line<'static>> {
+    drawn: &mut impl Iterator<Item = &'a Rc<Drawn>>,
+) -> Vec<Row> {
     let author = Span::from(activity.author.clone()).fg(color);
     let age = Span::styled(format!(" · {}", ago(activity.at)), theme::muted());
     let mark = Span::from(mark.to_owned());
@@ -320,33 +377,29 @@ fn activity_lines(
         Entry::Added => {
             let added = Span::styled(" added it", theme::muted());
 
-            vec![Line::from(vec![mark, author, added, age, new])]
+            vec![Row::new(vec![mark, author, added, age, new].into(), 1..4)]
         }
         Entry::State(state) => {
             let moved = Span::styled(" moved it to ", theme::muted());
             let state = Span::styled(state_name(*state), Style::new().fg(color_of(*state)));
+            let spans = vec![mark, author, moved, state, age, new];
 
-            vec![Line::from(vec![mark, author, moved, state, age, new])]
+            vec![Row::new(spans.into(), 1..5)]
         }
-        Entry::Comment(text) => {
-            let bar = Span::from("│ ").fg(color);
-            let rows = text
-                .lines()
-                .flat_map(|line| wrap(line, room.saturating_sub(2)))
-                .map(|row| Line::from(vec![mark.clone(), bar.clone(), row.into()]));
+        Entry::Comment(_) => {
+            let bar = Span::from(BAR).fg(color);
+            let head = vec![mark.clone(), author.bold(), age, new];
 
-            let mut lines = vec![Line::from(vec![mark.clone(), author.bold(), age, new])];
-            lines.extend(rows);
+            let mut rows = vec![Row::new(head.into(), 1..3)];
+            rows.extend(text_rows(drawn.next(), &[mark, bar]));
 
-            lines
+            rows
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::mem;
-
     use super::*;
     use crate::db::{Project, State};
 
@@ -393,8 +446,8 @@ mod tests {
         });
         page.activity.extend(moves);
 
-        let lines = page.lines(40);
-        let rows: Vec<String> = lines[9..].iter().map(Line::to_string).collect();
+        let drawn = page.rows(40);
+        let rows: Vec<String> = drawn[9..].iter().map(|row| row.line.to_string()).collect();
         let starts = rows.iter().map(|row| row.split(" · ").next().unwrap());
         let expected = [
             " me",
@@ -408,7 +461,7 @@ mod tests {
         ];
         assert_eq!(starts.collect::<Vec<_>>(), expected);
 
-        let colors = [9, 12, 15].map(|row: usize| lines[row].spans[1].style.fg);
+        let colors = [9, 12, 15].map(|row: usize| drawn[row].line.spans[1].style.fg);
         let expected = [Color::Reset, Color::Magenta, Color::Blue].map(Some);
         assert_eq!(colors, expected);
     }
@@ -428,7 +481,7 @@ mod tests {
     #[test]
     fn moving_scrolls_through_long_items_first() {
         let mut page = page(&["a\nb\nc\nd\ne\nf", "g"]);
-        page.visible_lines(40, 4);
+        page.fit(40, 4);
 
         for _ in 0..5 {
             page.down();
@@ -449,7 +502,7 @@ mod tests {
         page.go_bottom();
         page.down();
         page.half_down();
-        page.visible_lines(40, 4);
+        page.fit(40, 4);
         assert_eq!((page.picked, page.top), (2, 15));
 
         for _ in 0..20 {
