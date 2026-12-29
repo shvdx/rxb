@@ -8,6 +8,10 @@ pub fn on_key(
 ) -> io::Result<Flow> {
     state.notice = None;
 
+    if key.code != KeyCode::Char('d') {
+        state.stashes.doomed = None;
+    }
+
     let was_dragged = keep_dragged(state, key.code);
 
     if state.prompt.is_some() {

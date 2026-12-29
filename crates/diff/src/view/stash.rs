@@ -8,6 +8,7 @@ const NAME_COLS_MAX: usize = 26;
 pub struct Stashes {
     pub list: Vec<Stash>,
     pub at: usize,
+    pub doomed: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,7 +40,7 @@ impl Stashes {
 
 pub fn load_stashes(state: &mut State) -> io::Result<()> {
     let list = stash::stashes(diff::root())?;
-    let Stashes { list: old, at } = &state.stashes;
+    let Stashes { list: old, at, .. } = &state.stashes;
     let picked = old.get(*at).map(|stash| &stash.sha);
 
     let at = list
@@ -48,7 +49,11 @@ pub fn load_stashes(state: &mut State) -> io::Result<()> {
         .unwrap_or(*at)
         .min(list.len().saturating_sub(1));
 
-    state.stashes = Stashes { list, at };
+    state.stashes = Stashes {
+        list,
+        at,
+        ..Stashes::default()
+    };
 
     Ok(())
 }
@@ -123,7 +128,7 @@ pub fn stash_key(state: &mut State, key: KeyEvent) {
 
     state.section = Section::Stash;
 
-    let Stashes { list, at } = &state.stashes;
+    let Stashes { list, at, .. } = &state.stashes;
     let (at, last) = (*at, list.len().saturating_sub(1));
 
     match key.code {
@@ -142,6 +147,9 @@ pub fn stash_key(state: &mut State, key: KeyEvent) {
             enter_section(state, &[Section::Branches, Section::Stash], Edge::Last);
         }
         KeyCode::Enter | KeyCode::Char('l') => open_picked(state),
+        KeyCode::Char(' ') => take_picked(state, false),
+        KeyCode::Char('a') => take_picked(state, true),
+        KeyCode::Char('d') => delete_picked(state),
         KeyCode::Esc => state.find.clear(),
         _ => {}
     }
@@ -156,6 +164,42 @@ fn open_picked(state: &mut State) {
         Ok(screen) => state.opened.stash = Some(screen),
         Err(err) => state.notice = Some(failure(&err)),
     }
+}
+
+fn take_picked(state: &mut State, keeps_it: bool) {
+    let Some(picked) = state.stashes.picked() else {
+        return;
+    };
+
+    if let Some(running) = &state.job {
+        state.notice = Some(format!("busy: {}…", running.doing));
+        return;
+    }
+
+    state.job = Some(stash::take_back(diff::root(), picked, keeps_it));
+}
+
+fn delete_picked(state: &mut State) {
+    let Some(picked) = state.stashes.picked().cloned() else {
+        return;
+    };
+
+    if state.stashes.doomed.as_ref() != Some(&picked.sha) {
+        state.notice = Some("d again deletes this stash".to_owned());
+        state.stashes.doomed = Some(picked.sha);
+        return;
+    }
+
+    let sha = &picked.sha[..picked.sha.len().min(10)];
+    let deleted = stash::delete(diff::root(), &picked);
+    let notice = match &deleted {
+        Ok(()) => format!("deleted · git stash store {sha} brings it back"),
+        Err(err) => failure(err),
+    };
+    let reloaded = load_stashes(state);
+
+    state.notice = Some(notice);
+    note_failed(state, reloaded);
 }
 
 fn stash_screen(picked: &Stash) -> io::Result<Screen> {
@@ -192,7 +236,7 @@ pub fn draw_stashes(
     below: Below,
     has_above: bool,
 ) -> Vec<(Rect, Spot)> {
-    let Stashes { list, at } = below.stashes;
+    let Stashes { list, at, .. } = below.stashes;
     let tints = palette::tints();
 
     let rows = draw_band(frame, area, " Stash", tints.tab_bands[1], has_above);

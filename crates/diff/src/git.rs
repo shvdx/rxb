@@ -131,6 +131,13 @@ pub fn stash_ids(root: &Path) -> io::Result<String> {
     git(root, &[0], |cmd| cmd.args(["stash", "list", "--format=%H"]))
 }
 
+pub fn drop_stash(root: &Path, number: usize) -> io::Result<String> {
+    git(root, &[0], |cmd| {
+        cmd.args(["stash", "drop", "--quiet"])
+            .arg(format!("stash@{{{number}}}"))
+    })
+}
+
 pub fn remotes(root: &Path) -> io::Result<String> {
     git(root, &[0], |cmd| cmd.arg("remote"))
 }

@@ -706,18 +706,33 @@ fn hunk_start(text: &str) -> Option<(u32, u32)> {
 }
 
 fn job(doing: &'static str, done: &'static str, args: Vec<String>, is_live: bool) -> Job {
-    let (sender, receiver) = mpsc::channel();
     let shown: Vec<&str> = args
         .iter()
         .map(String::as_str)
         .filter(|&arg| arg != "--progress")
         .collect();
-    let title = Some(format!("git {}", shown.join(" ")));
+    let title = format!("git {}", shown.join(" "));
+
+    let mut job = running(doing, done, title, move |on_text| {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+
+        git::sync(root(), &args, on_text)
+    });
+
+    job.is_live = is_live;
+
+    job
+}
+
+fn running<F>(doing: &'static str, done: &'static str, title: String, work: F) -> Job
+where
+    F: FnOnce(&mut dyn FnMut(&str)) -> io::Result<process::ExitStatus> + Send + 'static,
+{
+    let (sender, receiver) = mpsc::channel();
 
     thread::spawn(move || {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let text = |chunk: &str| _ = sender.send(Feed::Text(chunk.to_owned()));
-        let status = git::sync(root(), &args, text);
+        let mut on_text = |chunk: &str| _ = sender.send(Feed::Text(chunk.to_owned()));
+        let status = work(&mut on_text);
 
         _ = sender.send(Feed::Done(status));
     });
@@ -725,9 +740,9 @@ fn job(doing: &'static str, done: &'static str, args: Vec<String>, is_live: bool
     Job {
         doing,
         done,
-        title,
+        title: Some(title),
 
-        is_live,
+        is_live: false,
         text: String::new(),
         receiver,
     }
