@@ -827,22 +827,32 @@ fn tab_counts(detail: &PrDetail) -> [usize; 3] {
 fn title_line(detail: &PrDetail, width: usize) -> Line<'static> {
     let pr = &detail.pr;
     let tints = palette::tints();
-    let (state, (bg, fg)) = match (pr.state, pr.is_draft) {
+    let (state, band) = match (pr.state, pr.is_draft) {
         (PrState::Open, true) => (" draft ", (tints.muted, tints.background)),
         (PrState::Open, false) => (" open ", tints.staged_band),
         (PrState::Merged, _) => (" merged ", tints.branch_band),
         (PrState::Closed, _) => (" closed ", tints.conflict_band),
     };
 
+    title_row(state, band, &pr.title, pr.number, width)
+}
+
+pub fn title_row(
+    state: &'static str,
+    (bg, fg): (Color, Color),
+    title: &str,
+    number: u32,
+    width: usize,
+) -> Line<'static> {
     let bold = Style::new().add_modifier(Modifier::BOLD);
-    let number = format!("#{}", pr.number);
+    let number = format!("#{number}");
     let room = width.saturating_sub(state.width() + number.width() + 6);
 
     Line::from(vec![
         Span::raw(" "),
         Span::styled(state, bold.fg(fg).bg(bg)),
         Span::raw("  "),
-        Span::styled(cut_end(&pr.title, room), bold),
+        Span::styled(cut_end(title, room), bold),
         Span::raw("  "),
         Span::styled(number, Style::new().fg(Color::Yellow)),
     ])
@@ -874,7 +884,7 @@ fn meta_line(detail: &PrDetail, width: usize) -> Line<'static> {
     fitted(vec![vec![author], branches, vec![age]], width)
 }
 
-fn fitted(parts: Vec<Vec<Span<'static>>>, width: usize) -> Line<'static> {
+pub fn fitted(parts: Vec<Vec<Span<'static>>>, width: usize) -> Line<'static> {
     let mut spans = vec![Span::raw(" ")];
     let mut used = 1;
 
@@ -1417,25 +1427,8 @@ fn draft_span(draft: &Draft) -> LineSpan {
 }
 
 fn push_notes(page: &mut OverviewPage, detail: &PrDetail) {
-    let muted = palette::muted();
-
     for note in &detail.notes {
-        let start = page.lines.len();
-        let mut head = vec![Span::styled(
-            note.author.clone(),
-            Style::new().fg(Color::Blue),
-        )];
-
-        if let Some(verdict) = note.verdict {
-            head.push(Span::styled(" · ", muted));
-            head.push(verdict_span(verdict));
-        }
-
-        head.push(Span::styled(format!(" · {}", note.age), muted));
-        page.lines.push(Line::from(head));
-        page.push_markdown(&note.body, NOTE_INDENT);
-        page.items
-            .push((start..page.lines.len(), OverviewItem::Note));
+        push_note(page, note);
 
         if let Some(review) = &note.review {
             push_review_comments(page, detail, review);
@@ -1443,6 +1436,26 @@ fn push_notes(page: &mut OverviewPage, detail: &PrDetail) {
 
         page.lines.push(Line::raw(""));
     }
+}
+
+pub fn push_note(page: &mut OverviewPage, note: &gh::Note) {
+    let start = page.lines.len();
+    let muted = palette::muted();
+    let mut head = vec![Span::styled(
+        note.author.clone(),
+        Style::new().fg(Color::Blue),
+    )];
+
+    if let Some(verdict) = note.verdict {
+        head.push(Span::styled(" · ", muted));
+        head.push(verdict_span(verdict));
+    }
+
+    head.push(Span::styled(format!(" · {}", note.age), muted));
+    page.lines.push(Line::from(head));
+    page.push_markdown(&note.body, NOTE_INDENT);
+    page.items
+        .push((start..page.lines.len(), OverviewItem::Note));
 }
 
 fn push_review_comments(page: &mut OverviewPage, detail: &PrDetail, review: &str) {

@@ -88,6 +88,7 @@ pub fn shown_head(state: &State, layout: &Layout) -> Option<Head> {
 
     let (head, height) = match state.tab {
         Tab::Prs => state.pulls.head_texts(width, layout.head_rows)?,
+        Tab::Issues => state.issues.opened.as_ref()?.head_texts(width)?,
         Tab::Commits if !layout.in_log => {
             let lines = &current(state).head;
             let head = HeadTexts {

@@ -855,7 +855,7 @@ fn effect_without_text(opened: &mut Opened, flow: PullFlow) -> Synced {
     }
 }
 
-fn opened_in_browser(url: &str) -> String {
+pub fn opened_in_browser(url: &str) -> String {
     match diff::open_url(url) {
         Ok(()) => "opened in the browser".to_owned(),
         Err(err) => format!("could not open the browser: {err}"),

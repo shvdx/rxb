@@ -24,6 +24,7 @@ pub struct Issues {
     cursors: [Option<String>; 2],
     error: Option<String>,
 
+    pub opened: Option<OpenIssue>,
     clicks: Vec<(Rect, IssueSpot)>,
 }
 
@@ -31,6 +32,7 @@ pub struct Issues {
 enum IssueSpot {
     Filter(usize),
     Issue(usize),
+    Line(usize),
 }
 
 impl Issues {
@@ -51,11 +53,18 @@ impl Issues {
             cursors: [None, None],
             error: None,
 
+            opened: None,
             clicks: Vec::new(),
         }
     }
 
     pub fn is_loading(&self) -> bool {
+        let is_opening = self.opened.as_ref().is_some_and(OpenIssue::is_loading);
+
+        self.is_listing() || is_opening
+    }
+
+    fn is_listing(&self) -> bool {
         matches!(self.load, Load::Running(_))
     }
 
@@ -64,13 +73,33 @@ impl Issues {
     }
 
     pub fn reload(&mut self) {
-        if !self.is_loading() {
+        if let Some(open) = &mut self.opened {
+            open.reload();
+        } else if !self.is_listing() {
             self.load = Load::Idle;
         }
     }
 
+    pub fn is_text_held(&self) -> bool {
+        self.opened.as_ref().is_some_and(OpenIssue::is_text_held)
+    }
+
+    pub fn text_wait(&self) -> Duration {
+        let open = self.opened.as_ref();
+
+        open.map_or(Duration::MAX, OpenIssue::text_wait)
+    }
+
+    pub fn scroll_text(&mut self) -> bool {
+        self.opened.as_mut().is_some_and(OpenIssue::scroll_text)
+    }
+
+    pub fn clear_text(&mut self) -> bool {
+        self.opened.as_mut().is_some_and(OpenIssue::clear_text)
+    }
+
     fn load_more(&mut self) {
-        if self.is_loading() {
+        if self.is_listing() {
             return;
         }
 
@@ -150,6 +179,13 @@ fn status_index(state: IssueState) -> usize {
 }
 
 pub fn sync_issues(issues: &mut Issues, tab: Tab) -> Option<Synced> {
+    let listed = sync_list(issues, tab);
+    let read = issues.opened.as_mut().and_then(sync_issue);
+
+    read.or(listed)
+}
+
+fn sync_list(issues: &mut Issues, tab: Tab) -> Option<Synced> {
     match &issues.load {
         Load::Idle if tab == Tab::Issues => {
             let wanted = STATUSES.iter().map(|&(state, _)| (state, None)).collect();
@@ -219,6 +255,15 @@ fn land_page(issues: &mut Issues, page: IssuePage) {
 }
 
 pub fn draw_issues(frame: &mut Frame, area: Rect, issues: &mut Issues, find: &str) {
+    if let Some(open) = &mut issues.opened {
+        let lines = draw_issue(frame, area, open).into_iter();
+
+        issues.clicks = lines
+            .map(|(rect, line)| (rect, IssueSpot::Line(line)))
+            .collect();
+        return;
+    }
+
     let labels = issues.labels();
     let filters = FilterPane {
         rows: filter_rows(issues, &labels),
@@ -320,7 +365,7 @@ fn more_line(issues: &Issues) -> Line<'static> {
     let loaded = issues.count_of(issues.status);
     let total = issues.total_of(issues.status);
 
-    more_label(loaded, &total, issues.is_loading())
+    more_label(loaded, &total, issues.is_listing())
 }
 
 fn issue_line(
@@ -358,6 +403,11 @@ fn whole_labels(labels: &[String], cols: usize) -> String {
 
 pub fn issues_status(issues: &Issues, notice: Option<&str>) -> Line<'static> {
     let note = notice.map_or(String::new(), |notice| format!(" · {notice}"));
+
+    if let Some(open) = &issues.opened {
+        return issue_status(open, &note);
+    }
+
     let count = issues.shown().len();
 
     Line::from(if count == 0 {
@@ -370,12 +420,27 @@ pub fn issues_status(issues: &Issues, notice: Option<&str>) -> Line<'static> {
 }
 
 pub fn issues_key(state: &mut State, code: KeyCode, height: usize) {
+    if state.issues.opened.is_some() {
+        opened_key(state, code);
+        return;
+    }
+
     if code == KeyCode::Char('/') && state.issues.side == Side::List {
         open_prompt(state, Target::Issues, state.work.nav);
         return;
     }
 
     list_key(&mut state.issues, code, height, &mut state.find);
+}
+
+fn opened_key(state: &mut State, code: KeyCode) {
+    let open = state.issues.opened.as_mut().expect("an issue is open");
+
+    match issue_key(open, code) {
+        PullFlow::Close => state.issues.opened = None,
+        PullFlow::Open(url) => state.notice = Some(opened_in_browser(&url)),
+        _ => {}
+    }
 }
 
 fn list_key(issues: &mut Issues, code: KeyCode, height: usize, find: &mut String) {
@@ -389,11 +454,11 @@ fn list_key(issues: &mut Issues, code: KeyCode, height: usize, find: &mut String
         (Side::List, KeyCode::Char('h') | KeyCode::Left | KeyCode::Esc) => {
             issues.side = Side::Filters;
         }
-        (Side::List, KeyCode::Enter) => {
-            if issues.at == issues.shown().len() && issues.has_more() {
-                issues.load_more();
-            }
-        }
+        (Side::List, KeyCode::Enter) => match issues.shown().get(issues.at) {
+            Some(&k) => issues.opened = Some(OpenIssue::new(issues.list[k].number)),
+            None if issues.has_more() => issues.load_more(),
+            None => {}
+        },
         (Side::List, KeyCode::Char(key @ ('n' | 'N'))) => {
             let shown = issues.shown();
             let hit = |k: usize| issue_hit(&issues.list[shown[k]], find);
@@ -476,35 +541,49 @@ pub fn issues_mouse(state: &mut State, height: usize, event: MouseEvent) -> bool
     let issues = &mut state.issues;
     let at = Position::new(event.column, event.row);
 
-    let under = issues.clicks.iter().rev();
-    let Some(&(_, spot)) = under.clone().find(|(rect, _)| rect.contains(at)) else {
+    let mut under = issues.clicks.iter().rev();
+    let Some(&(rect, spot)) = under.find(|(rect, _)| rect.contains(at)) else {
         return false;
     };
+    let wheel = match event.kind {
+        MouseEventKind::ScrollDown => Some('j'),
+        MouseEventKind::ScrollUp => Some('k'),
+        MouseEventKind::Down(MouseButton::Left) => None,
+        _ => return true,
+    };
 
-    match event.kind {
-        MouseEventKind::ScrollDown => wheel_list(issues, spot, true, height, &mut state.find),
-        MouseEventKind::ScrollUp => wheel_list(issues, spot, false, height, &mut state.find),
-        MouseEventKind::Down(MouseButton::Left) => {
-            click_list(issues, spot, height, &mut state.find);
+    match (&mut issues.opened, spot, wheel) {
+        (Some(open), _, Some(step)) => _ = issue_key(open, KeyCode::Char(step)),
+        (Some(open), IssueSpot::Line(line), None) => {
+            if !open.press_text(line, rect.x + 1, at) {
+                pick_line(open, line);
+            }
         }
-        _ => {}
+        (None, _, Some(step)) => wheel_list(issues, spot, step, height, &mut state.find),
+        (_, _, None) => click_list(issues, spot, height, &mut state.find),
     }
 
     true
 }
 
-fn wheel_list(
-    issues: &mut Issues,
-    spot: IssueSpot,
-    is_down: bool,
-    height: usize,
-    find: &mut String,
-) {
-    let step = if is_down { 'j' } else { 'k' };
+pub fn drag_issue_text(state: &mut State, event: MouseEvent) -> io::Result<()> {
+    let open = state.issues.opened.as_mut().expect("its text is held");
 
+    open.drag_text(Position::new(event.column, event.row));
+
+    if event.kind == MouseEventKind::Up(MouseButton::Left)
+        && let Some(notice) = open.release_text()?
+    {
+        state.notice = Some(notice);
+    }
+
+    Ok(())
+}
+
+fn wheel_list(issues: &mut Issues, spot: IssueSpot, step: char, height: usize, find: &mut String) {
     issues.side = match spot {
         IssueSpot::Filter(_) => Side::Filters,
-        IssueSpot::Issue(_) => Side::List,
+        IssueSpot::Issue(_) | IssueSpot::Line(_) => Side::List,
     };
     list_key(issues, KeyCode::Char(step), height, find);
 }
@@ -523,6 +602,7 @@ fn click_list(issues: &mut Issues, spot: IssueSpot, height: usize, find: &mut St
             issues.side = Side::List;
             issues.at = row;
         }
+        IssueSpot::Line(_) => {}
     }
 }
 

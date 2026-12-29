@@ -3,6 +3,7 @@ mod commits;
 mod copy;
 mod diff_tab;
 mod header;
+mod issue;
 mod issues;
 mod keys;
 mod log;
@@ -73,6 +74,7 @@ use commits::*;
 use copy::*;
 use diff_tab::*;
 use header::*;
+use issue::*;
 use issues::*;
 use keys::*;
 use log::*;
@@ -250,6 +252,17 @@ const PULL_HINTS: &[&str] = &[
     "R review",
     "M merge",
     "o browser",
+    "? help",
+    "q quit",
+];
+
+const ISSUE_HINTS: &[&str] = &[
+    "j/k move",
+    "esc back",
+    "r reload",
+    "tab tabs",
+    "o browser",
+    ": cmd",
     "? help",
     "q quit",
 ];
@@ -457,6 +470,10 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("esc", "clear find; back to the filters"),
             ("/", "find in the list: number, title, author, label"),
             ("n / N", "next / previous match"),
+            ("enter", "open the issue (in the list)"),
+            ("j / k", "in an issue: move through the text and comments"),
+            ("o", "open the issue in the browser"),
+            ("esc", "close the issue"),
             ("r", "load issues again"),
         ],
     ),
@@ -978,6 +995,7 @@ fn tick_of(state: &State, layout: &Layout) -> Duration {
 
     tick.min(current(state).text_drag.wait(pane))
         .min(state.pulls.text_wait())
+        .min(state.issues.text_wait())
 }
 
 fn is_waiting(state: &State) -> bool {
@@ -995,8 +1013,8 @@ fn on_idle(
     input_at: Instant,
     checked_at: &mut Instant,
 ) -> io::Result<()> {
-    let is_held =
-        current(state).text_drag.is_held || state.pulls.is_text_held() || state.head_drag.is_held;
+    let is_text_held = state.pulls.is_text_held() || state.issues.is_text_held();
+    let is_held = current(state).text_drag.is_held || state.head_drag.is_held || is_text_held;
 
     if !is_waiting(state) && !is_held && state.pictures.wait().is_none() {
         state.events.ask_again()?;
@@ -1427,6 +1445,7 @@ fn hints_of(state: &State, layout: &Layout) -> &'static [&'static str] {
         (_, Focus::Diff) if in_pr_screen => PR_DIFF_HINTS,
         _ if in_prs && state.pulls.on_checks() => CHECK_HINTS,
         _ if in_prs && state.pulls.is_open() => PULL_HINTS,
+        _ if state.tab == Tab::Issues && state.issues.opened.is_some() => ISSUE_HINTS,
         _ if in_prs || state.tab == Tab::Issues => PR_HINTS,
         (true, _) => COMMIT_HINTS,
         (false, Focus::List) if layout.in_branches => BRANCH_HINTS,

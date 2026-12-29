@@ -71,6 +71,9 @@ const ISSUES_QUERY: &str = "query($owner: String!, $repo: String!, $states: [Iss
   }
 }";
 
+const ISSUE_DETAIL_FIELDS: &str =
+    "number,title,author,state,createdAt,labels,body,url,assignees,comments";
+
 const PR_DETAIL_FIELDS: &str = "number,title,author,state,isDraft,headRefName,updatedAt,\
     statusCheckRollup,body,baseRefName,headRefOid,url,additions,deletions,reviewDecision,labels,\
     commits,reviews,comments,changedFiles,mergeable";
@@ -189,6 +192,16 @@ pub struct IssuePage {
     pub total: u32,
     pub next: Option<String>,
     pub is_first: bool,
+}
+
+#[derive(Debug)]
+pub struct IssueDetail {
+    pub issue: Issue,
+    pub body: String,
+    pub url: String,
+
+    pub assignees: Vec<String>,
+    pub notes: Vec<Note>,
 }
 
 type Batch<T> = (Vec<T>, u32, Option<String>);
@@ -883,6 +896,37 @@ fn ago(count: u64, unit: &str) -> String {
     let plural = if count == 1 { "" } else { "s" };
 
     format!("{count} {unit}{plural} ago")
+}
+
+pub fn load_issue(root: &'static Path, number: u32) -> Receiver<io::Result<IssueDetail>> {
+    assert!(number > 0);
+
+    background(move || {
+        let number = number.to_string();
+        let json = gh(
+            root,
+            &["issue", "view", &number, "--json", ISSUE_DETAIL_FIELDS],
+        )?;
+
+        parse_issue_detail(&json, now_seconds())
+    })
+}
+
+fn parse_issue_detail(json: &str, now: u64) -> io::Result<IssueDetail> {
+    let item: Value = serde_json::from_str(json).map_err(io::Error::other)?;
+    let assignees = list(&item, "assignees")
+        .iter()
+        .map(|user| text(user, "login").map(str::to_owned))
+        .collect::<io::Result<Vec<String>>>()?;
+
+    Ok(IssueDetail {
+        issue: parse_issue(&item, now, list(&item, "labels"))?,
+        body: text(&item, "body")?.trim().to_owned(),
+        url: text(&item, "url")?.to_owned(),
+
+        assignees,
+        notes: notes_of(&item, now)?,
+    })
 }
 
 pub fn load_pr(root: &'static Path, number: u32) -> Receiver<io::Result<Loaded>> {
@@ -1675,6 +1719,31 @@ mod tests {
 
         assert!(parse_issue_page(&page.replace("CLOSED", "LOST"), NOW).is_err());
         assert!(parse_issue_page(&page.replace("issues", "pullRequests"), NOW).is_err());
+    }
+
+    #[test]
+    fn an_issue_comes_with_its_text_people_and_comments() {
+        let json = r#"{"number": 48, "title": "crash", "state": "CLOSED",
+            "createdAt": "2026-07-10T00:00:00Z", "author": {"login": "bo"},
+            "labels": [{"name": "bug"}], "assignees": [{"login": "al"}],
+            "body": "  text\n", "url": "https://github.com/o/r/issues/48",
+            "comments": [
+                {"author": {"login": "cy"}, "createdAt": "2026-07-12T00:00:00Z", "body": "two"},
+                {"author": null, "createdAt": "2026-07-11T00:00:00Z", "body": "one"}
+            ]}"#;
+        let detail = parse_issue_detail(json, NOW).unwrap();
+        let notes = detail.notes.iter();
+        let notes: Vec<_> = notes.map(|note| (&*note.author, &*note.body)).collect();
+
+        assert_eq!(detail.issue.state, IssueState::Closed);
+        assert_eq!(detail.issue.labels, ["bug"]);
+        assert_eq!(
+            (detail.body.as_str(), &detail.assignees[..]),
+            ("text", &["al".to_owned()][..])
+        );
+        assert_eq!(notes, [("ghost", "one"), ("cy", "two")]);
+
+        assert!(parse_issue_detail(&json.replace("body", "text"), NOW).is_err());
     }
 
     #[test]
