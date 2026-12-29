@@ -27,7 +27,7 @@ pub fn on_key(
         return Ok(Flow::Done);
     }
 
-    match global_key(terminal, state, layout, key)? {
+    match global_key(terminal, state, key)? {
         Flow::Pass => {}
         flow => return Ok(flow),
     }
@@ -107,7 +107,6 @@ fn keep_dragged(state: &mut State, code: KeyCode) -> bool {
 fn global_key(
     terminal: &mut DefaultTerminal,
     state: &mut State,
-    layout: &Layout,
     key: KeyEvent,
 ) -> io::Result<Flow> {
     let after_g = mem::take(&mut state.pending_g);
@@ -117,6 +116,7 @@ fn global_key(
     let in_diff_tab = on_work(state);
     let has_code = !state.work.patch.files.is_empty();
     let on_code = in_diff_tab && has_code && state.work.nav.focus == Focus::Diff;
+    let in_list = in_diff_tab && state.work.nav.focus == Focus::List;
 
     match key.code {
         KeyCode::Char('q') if after_quit || !is_sending(state) => return Ok(Flow::Quit),
@@ -132,11 +132,7 @@ fn global_key(
             });
         }
         KeyCode::Char('r') if !ctrl => state.reloading = true,
-        KeyCode::Char('b') if !ctrl && in_diff_tab => jump_to_branches(state),
-        KeyCode::Char('b') if !ctrl && layout.in_log => {
-            state.history.show_branches = true;
-            state.history.focus = Pane::Branches;
-        }
+        KeyCode::Char(side @ (']' | '[')) if in_list => jump_section(state, side == ']'),
         KeyCode::Char('c') if !ctrl && on_code => comment_on_lines(terminal, state)?,
         KeyCode::Char('c') if !ctrl && in_diff_tab => commit_staged(terminal, state)?,
         KeyCode::Char('R') if in_diff_tab => open_review(state),

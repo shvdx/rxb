@@ -136,6 +136,58 @@ pub fn enter_section(state: &mut State, wanted: &[Section], edge: Edge) -> bool 
     false
 }
 
+pub fn jump_section(state: &mut State, is_down: bool) {
+    let starts = section_starts(&state.work.patch, &state.stashes, &state.history);
+    let current = (shown_section(state), state.work.nav.entry);
+
+    let Some((section, entry)) = next_start(&starts, current, is_down) else {
+        return;
+    };
+
+    match section {
+        Section::Files => pick(&mut state.work.nav, &state.work.patch.tree, entry),
+        Section::Stash => state.stashes.at = entry,
+        Section::Branches => state.history.entry = entry,
+    }
+
+    state.section = section;
+}
+
+fn section_starts(patch: &Patch, stashes: &Stashes, history: &History) -> Vec<(Section, usize)> {
+    let (changes_at, staged_at) = (patch.changes_at, patch.staged_at);
+    let files = [
+        0..changes_at,
+        changes_at..staged_at,
+        staged_at..patch.tree.len(),
+    ];
+
+    let files = files.into_iter().filter(|part| !part.is_empty());
+    let stash = (!stashes.list.is_empty()).then_some(0);
+    let branch = history.rows().first().copied();
+
+    files
+        .map(|part| (Section::Files, part.start))
+        .chain(stash.map(|entry| (Section::Stash, entry)))
+        .chain(branch.map(|entry| (Section::Branches, entry)))
+        .collect()
+}
+
+fn next_start(
+    starts: &[(Section, usize)],
+    (section, file_entry): (Section, usize),
+    is_down: bool,
+) -> Option<(Section, usize)> {
+    let at = starts
+        .iter()
+        .rposition(|&(of, start)| of == section && (of != Section::Files || start <= file_entry))?;
+
+    if is_down {
+        starts.get(at + 1).copied()
+    } else {
+        starts[..at].last().copied()
+    }
+}
+
 pub fn stash_key(state: &mut State, key: KeyEvent) {
     if key.modifiers.contains(KeyModifiers::CONTROL) {
         return;
@@ -477,6 +529,50 @@ mod tests {
         };
 
         vec![diff::Line::File(path.into(), Change::Modified), line]
+    }
+
+    #[test]
+    fn brackets_go_to_the_first_entry_of_the_section_beside() {
+        let conflict = diff::conflict_lines("z.txt", "<<<<<<< a\no\n=======\nt\n>>>>>>> b");
+        let sections = vec![
+            (Stage::Unmerged, conflict),
+            (Stage::Staged, changed("src/s.rs")),
+            (Stage::Unstaged, changed("src/a.rs")),
+        ];
+        let branches = diff::parse_branches(" \0refs/heads/main\n \0refs/remotes/origin/main");
+        let mut history = History::new(Log::new(LogPage::default()), &branches);
+        let mut stashes = Stashes {
+            list: vec![stash::tests::named("wip", "1 day ago")],
+            ..Stashes::default()
+        };
+
+        history.local_only = true;
+
+        let starts = section_starts(&Patch::work(sections), &stashes, &history);
+        let [conflicts, changes, staged] = [0, 1, 3].map(|entry| (Section::Files, entry));
+        let (stash, branch) = ((Section::Stash, 0), (Section::Branches, 0));
+
+        assert_eq!(starts, [conflicts, changes, staged, stash, branch]);
+
+        for (from, up, down) in [
+            (conflicts, None, Some(changes)),
+            (changes, Some(conflicts), Some(staged)),
+            ((Section::Files, 2), Some(conflicts), Some(staged)),
+            ((Section::Files, 4), Some(changes), Some(stash)),
+            ((Section::Stash, 4), Some(staged), Some(branch)),
+            ((Section::Branches, 4), Some(stash), None),
+        ] {
+            assert_eq!(next_start(&starts, from, false), up, "{from:?}");
+            assert_eq!(next_start(&starts, from, true), down, "{from:?}");
+        }
+
+        stashes.list.clear();
+
+        let starts = section_starts(&Patch::work(Vec::new()), &stashes, &history);
+
+        assert_eq!(starts, [branch]);
+        assert_eq!(next_start(&starts, branch, true), None);
+        assert_eq!(next_start(&[], (Section::Files, 0), true), None);
     }
 
     #[test]

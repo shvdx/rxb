@@ -179,23 +179,6 @@ pub fn draw_branch_rows(
     rows
 }
 
-pub fn jump_to_branches(state: &mut State) {
-    let history = &mut state.history;
-    let rows = history.rows();
-    let head = rows.iter().copied().find(|&k| {
-        history.tree[k]
-            .file
-            .is_some_and(|branch| state.branches[branch].is_head)
-    });
-
-    if let Some(entry) = head.or(rows.first().copied()) {
-        history.entry = entry;
-        state.section = Section::Branches;
-        state.work.nav.show_tree = true;
-        state.work.nav.focus = Focus::List;
-    }
-}
-
 pub fn branches_key(state: &mut State, code: KeyCode) {
     let history = &mut state.history;
     let rows = history.rows();
