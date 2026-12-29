@@ -471,7 +471,7 @@ mod tests {
             line: "x".into(),
         };
 
-        vec![diff::Line::File(path.into()), line]
+        vec![diff::Line::File(path.into(), Change::Modified), line]
     }
 
     #[test]

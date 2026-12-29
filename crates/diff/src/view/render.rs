@@ -258,7 +258,7 @@ pub fn row<'a>(
     };
 
     match line {
-        diff::Line::File(path) => vec![
+        diff::Line::File(path, _) => vec![
             Line::styled(path.as_ref(), Style::new().fg(Color::Cyan)).add_modifier(Modifier::BOLD),
         ],
         diff::Line::Hunk(text) => vec![Line::styled(printable(text, 0), palette::muted())],

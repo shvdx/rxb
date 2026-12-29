@@ -63,7 +63,7 @@ use unicode_width::UnicodeWidthStr;
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
 
 use crate::{
-    self as diff, Branch, Commit, Detail, Job, LogPage, Stage, Work, binary::Version,
+    self as diff, Branch, Change, Commit, Detail, Job, LogPage, Stage, Work, binary::Version,
     comments::Comment, palette, tree::Entry,
 };
 
@@ -346,6 +346,8 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("\\", "hide / show tree"),
             ("s", "split / inline diff"),
             ("esc", "clear find"),
+            ("M A D R", "modified, added, deleted, renamed"),
+            ("U ?", "in conflict, new and unknown to git"),
         ],
     ),
     (

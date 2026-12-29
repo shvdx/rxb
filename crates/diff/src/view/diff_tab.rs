@@ -246,14 +246,9 @@ fn entry_label<'a>(
 
     if patch.stages.get(file) == Some(&Stage::Unmerged) {
         name_style = name_style.fg(Color::Red);
-        spans.push(Span::styled(
-            "! ",
-            Style::new().fg(Color::Red).add_modifier(Modifier::BOLD),
-        ));
-    } else {
-        spans.push(Span::raw("  "));
     }
 
+    spans.push(letter(stat.change, patch.stages.get(file)));
     spans.extend(lit(&entry.name, name_style, find));
 
     if stat.added > 0 {
@@ -271,6 +266,21 @@ fn entry_label<'a>(
     }
 
     Line::from(spans)
+}
+
+fn letter(change: Change, stage: Option<&Stage>) -> Span<'static> {
+    let color = |color: Color| Style::new().fg(color);
+
+    let (letter, style) = match (stage, change) {
+        (Some(Stage::Unmerged), _) => ("U ", color(Color::Red).add_modifier(Modifier::BOLD)),
+        (Some(Stage::Untracked), _) => ("? ", palette::muted()),
+        (_, Change::Modified) => ("M ", color(Color::Yellow)),
+        (_, Change::Added) => ("A ", color(Color::Green)),
+        (_, Change::Deleted) => ("D ", color(Color::Red)),
+        (_, Change::Renamed) => ("R ", color(Color::Blue)),
+    };
+
+    Span::styled(letter, style)
 }
 
 pub fn pane_width(widest: usize, width: usize) -> usize {
@@ -515,7 +525,7 @@ mod tests {
     use crate::stash::tests::named;
 
     fn file(path: &str) -> diff::Line {
-        diff::Line::File(path.into())
+        diff::Line::File(path.into(), Change::Modified)
     }
 
     fn add() -> diff::Line {
@@ -656,7 +666,7 @@ mod tests {
 
         assert_eq!(names, ["z.txt", "a.rs", "s.rs"]);
         assert_eq!((patch.changes_at, patch.staged_at), (1, 2));
-        assert_eq!(label.spans[2].content, "! ");
+        assert_eq!(label.spans[2].content, "U ");
     }
 
     #[test]
@@ -704,6 +714,22 @@ mod tests {
         assert!(row[6].starts_with("▌  wip text "), "{}", row[6]);
         assert!(row[6].contains(" 2h"), "{}", row[6]);
         assert!(row[8].starts_with(" Branches "));
+    }
+
+    #[test]
+    fn every_file_has_the_letter_of_its_change() {
+        let shown = |stage, change| letter(change, stage).content.trim().to_owned();
+
+        for (stage, change, wanted) in [
+            (Some(&Stage::Unstaged), Change::Modified, "M"),
+            (Some(&Stage::Staged), Change::Added, "A"),
+            (Some(&Stage::Staged), Change::Renamed, "R"),
+            (Some(&Stage::Untracked), Change::Added, "?"),
+            (Some(&Stage::Unmerged), Change::Modified, "U"),
+            (None, Change::Deleted, "D"),
+        ] {
+            assert_eq!(shown(stage, change), wanted);
+        }
     }
 
     #[test]

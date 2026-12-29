@@ -79,7 +79,7 @@ impl Patch {
         for (stage, part) in sections {
             let count = part
                 .iter()
-                .filter(|line| matches!(line, diff::Line::File(_)))
+                .filter(|line| matches!(line, diff::Line::File(..)))
                 .count();
 
             stages.extend(iter::repeat_n(stage, count));
@@ -181,6 +181,7 @@ impl Screen {
 #[derive(Debug, Clone, Copy)]
 pub struct FileStat {
     pub line: usize,
+    pub change: Change,
     pub added: u32,
     pub removed: u32,
 }
@@ -261,8 +262,9 @@ fn file_stats(lines: &[diff::Line]) -> Vec<FileStat> {
 
     for (i, line) in lines.iter().enumerate() {
         match (line, out.last_mut()) {
-            (diff::Line::File(_), _) => out.push(FileStat {
+            (diff::Line::File(_, change), _) => out.push(FileStat {
                 line: i,
+                change: *change,
                 added: 0,
                 removed: 0,
             }),
@@ -276,7 +278,7 @@ fn file_stats(lines: &[diff::Line]) -> Vec<FileStat> {
 }
 
 pub fn file_path(lines: &[diff::Line], stat: FileStat) -> &str {
-    let diff::Line::File(path) = &lines[stat.line] else {
+    let diff::Line::File(path, _) = &lines[stat.line] else {
         unreachable!("stat points at a file line");
     };
 
@@ -614,7 +616,7 @@ mod tests {
     fn brackets_jump_between_runs_of_changed_lines() {
         let t = |s: &str| s.into();
         let lines = [
-            diff::Line::File(t("x.rs")),
+            diff::Line::File(t("x.rs"), Change::Modified),
             diff::Line::Hunk(t("@@ -1,4 +1,4 @@")),
             diff::Line::Same {
                 old: 1,

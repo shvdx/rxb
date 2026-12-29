@@ -391,7 +391,7 @@ mod tests {
     fn seek_wraps_and_skips_headers() {
         let t = |s: &str| s.into();
         let lines = [
-            diff::Line::File(t("foo.rs")),
+            diff::Line::File(t("foo.rs"), Change::Modified),
             diff::Line::Hunk(t("@@ foo @@")),
             diff::Line::Same {
                 old: 1,

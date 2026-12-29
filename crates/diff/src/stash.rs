@@ -312,7 +312,7 @@ pub mod tests {
                 .expect("lines")
                 .iter()
                 .filter_map(|line| match line {
-                    Line::File(path) => Some(path.to_string()),
+                    Line::File(path, _) => Some(path.to_string()),
                     _ => None,
                 })
                 .collect()

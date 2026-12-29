@@ -18,7 +18,7 @@ struct Code {
 impl Code {
     fn new(comment: &Comment) -> Code {
         let head = [
-            diff::Line::File(comment.path.as_str().into()),
+            diff::Line::File(comment.path.as_str().into(), Change::Modified),
             diff::Line::Hunk("".into()),
         ];
         let lines: Vec<diff::Line> = head.into_iter().chain(comment.lines.clone()).collect();
