@@ -37,7 +37,7 @@ pub fn on_key(
     } else if layout.in_log {
         log_key(state, key.code);
     } else if state.tab == Tab::Issues {
-        issues_key(state, key.code, layout.height);
+        issues_key(terminal, state, key.code, layout.height)?;
     } else if state.tab != Tab::Prs || !prs_key(terminal, state, key, layout.height)? {
         screen_key(terminal, state, layout, key)?;
     }
@@ -158,7 +158,7 @@ fn global_key(
 fn is_sending(state: &State) -> bool {
     let is_job = state.job.as_ref().is_some_and(|job| job.title.is_some());
 
-    is_job || state.pulls.sending().is_some()
+    is_job || state.pulls.sending().is_some() || state.issues.sending().is_some()
 }
 
 fn commit_staged(terminal: &mut DefaultTerminal, state: &mut State) -> io::Result<()> {

@@ -2,13 +2,14 @@ use super::*;
 
 use std::sync::mpsc::Receiver;
 
-use crate::gh::{self, IssueDetail, IssueState};
+use crate::gh::{self, CommentOn, IssueDetail, IssueState};
 
 pub struct OpenIssue {
     number: u32,
     load: Option<Receiver<io::Result<IssueDetail>>>,
     detail: Option<IssueDetail>,
     error: Option<String>,
+    commenting: Option<Commenting>,
 
     page: Option<OverviewPage>,
     nav: OverviewNav,
@@ -23,6 +24,7 @@ impl OpenIssue {
             load: Some(gh::load_issue(diff::root(), number)),
             detail: None,
             error: None,
+            commenting: None,
 
             page: None,
             nav: OverviewNav::default(),
@@ -30,7 +32,18 @@ impl OpenIssue {
     }
 
     pub fn is_loading(&self) -> bool {
-        self.load.is_some()
+        self.load.is_some() || self.is_sending()
+    }
+
+    pub fn is_sending(&self) -> bool {
+        self.commenting.is_some()
+    }
+
+    pub fn comment(&mut self, body: String) {
+        assert!(!body.trim().is_empty());
+        assert!(self.commenting.is_none());
+
+        self.commenting = Some(Commenting::new(CommentOn::Issue, self.number, body));
     }
 
     pub fn reload(&mut self) {
@@ -95,6 +108,27 @@ impl OpenIssue {
 }
 
 pub fn sync_issue(open: &mut OpenIssue) -> Option<Synced> {
+    let sent = sync_comment(open);
+    let read = sync_detail(open);
+
+    sent.or(read)
+}
+
+fn sync_comment(open: &mut OpenIssue) -> Option<Synced> {
+    let notes = match land_comment(&mut open.commenting)? {
+        Ok(notes) => notes,
+        Err(why) => return Some(why),
+    };
+
+    if let Some(detail) = &mut open.detail {
+        detail.notes = notes;
+        open.page = None;
+    }
+
+    Some(Synced::Notice("comment sent".to_owned()))
+}
+
+fn sync_detail(open: &mut OpenIssue) -> Option<Synced> {
     let loaded = gh::answer(open.load.as_ref()?)?;
 
     open.load = None;
@@ -225,6 +259,14 @@ pub fn issue_key(open: &mut OpenIssue, code: KeyCode) -> PullFlow {
         return PullFlow::Open(detail.url.clone());
     }
 
+    if code == KeyCode::Char('c') {
+        return if open.is_sending() {
+            PullFlow::Notice("a comment is already on its way".to_owned())
+        } else {
+            PullFlow::Converse(converse_template(open.number))
+        };
+    }
+
     overview_key(&mut open.nav, &page.items, code)
 }
 
@@ -282,6 +324,7 @@ mod tests {
             load: None,
             detail: Some(detail),
             error: None,
+            commenting: None,
 
             page: None,
             nav: OverviewNav::default(),
@@ -334,6 +377,33 @@ mod tests {
             issue_key(&mut open, KeyCode::Char('o')),
             PullFlow::Open(url)
         );
+    }
+
+    #[test]
+    fn a_sent_comment_joins_the_page() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let mut open = opened(detail(48, 1));
+
+        drawn(&mut open, 60, 16);
+        assert!(matches!(
+            issue_key(&mut open, KeyCode::Char('c')),
+            PullFlow::Converse(template) if template.contains("#48")
+        ));
+
+        sender.send(Ok(Ok(detail(48, 3).notes))).expect("receiver");
+        open.commenting = Some(Commenting::sample(receiver, "text"));
+
+        assert!(open.is_loading());
+        assert!(matches!(
+            issue_key(&mut open, KeyCode::Char('c')),
+            PullFlow::Notice(_)
+        ));
+        assert_eq!(
+            sync_issue(&mut open),
+            Some(Synced::Notice("comment sent".to_owned()))
+        );
+        assert!(drawn(&mut open, 60, 20).contains(&"   comment 2".to_owned()));
+        assert!(!open.is_sending());
     }
 
     #[test]

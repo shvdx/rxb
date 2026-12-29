@@ -361,6 +361,12 @@ impl Thread {
 
 pub type Posted<T> = io::Result<io::Result<T>>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommentOn {
+    Pr,
+    Issue,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum ThreadAct {
     Reply(String),
@@ -1406,20 +1412,29 @@ pub fn submit_review(
     })
 }
 
-pub fn post_comment(root: &'static Path, number: u32, body: String) -> Receiver<Posted<Vec<Note>>> {
+pub fn post_comment(
+    root: &'static Path,
+    on: CommentOn,
+    number: u32,
+    body: String,
+) -> Receiver<Posted<Vec<Note>>> {
     assert!(number > 0);
     assert!(!body.trim().is_empty());
 
     background(move || {
         let number = number.to_string();
-        let args = ["pr", "comment", &number, "--body-file", "-"];
+        let (noun, fields) = match on {
+            CommentOn::Pr => ("pr", "reviews,comments"),
+            CommentOn::Issue => ("issue", "comments"),
+        };
+        let args = [noun, "comment", &number, "--body-file", "-"];
 
-        gh_with(root, &args, Some(&body)).map(|_| reload_notes(root, &number))
+        gh_with(root, &args, Some(&body)).map(|_| reload_notes(root, noun, &number, fields))
     })
 }
 
-fn reload_notes(root: &Path, number: &str) -> io::Result<Vec<Note>> {
-    let json = gh(root, &["pr", "view", number, "--json", "reviews,comments"])?;
+fn reload_notes(root: &Path, noun: &str, number: &str, fields: &str) -> io::Result<Vec<Note>> {
+    let json = gh(root, &[noun, "view", number, "--json", fields])?;
     let item: Value = serde_json::from_str(&json).map_err(io::Error::other)?;
 
     notes_of(&item, now_seconds())

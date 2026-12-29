@@ -258,6 +258,7 @@ const PULL_HINTS: &[&str] = &[
 
 const ISSUE_HINTS: &[&str] = &[
     "j/k move",
+    "c comment",
     "esc back",
     "r reload",
     "tab tabs",
@@ -472,6 +473,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("n / N", "next / previous match"),
             ("enter", "open the issue (in the list)"),
             ("j / k", "in an issue: move through the text and comments"),
+            ("c", "comment on the issue; it posts right away"),
             ("o", "open the issue in the browser"),
             ("esc", "close the issue"),
             ("r", "load issues again"),
@@ -1275,9 +1277,9 @@ fn status_bar(state: &State, layout: &Layout) -> Line<'static> {
         Some(format!("{}…", running.doing))
     } else {
         let busy = match state.tab {
-            Tab::Prs => state.pulls.busy(),
+            Tab::Prs => state.pulls.busy().or(state.issues.sending()),
             Tab::Issues => state.issues.busy().or(state.pulls.sending()),
-            Tab::Diff | Tab::Commits => state.pulls.sending(),
+            Tab::Diff | Tab::Commits => state.pulls.sending().or(state.issues.sending()),
         };
 
         busy.map(|busy| format!("{busy}…"))

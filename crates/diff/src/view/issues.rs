@@ -69,7 +69,14 @@ impl Issues {
     }
 
     pub fn busy(&self) -> Option<&'static str> {
-        self.is_loading().then_some("loading")
+        self.sending()
+            .or_else(|| self.is_loading().then_some("loading"))
+    }
+
+    pub fn sending(&self) -> Option<&'static str> {
+        let is_sending = self.opened.as_ref().is_some_and(OpenIssue::is_sending);
+
+        is_sending.then_some("sending the comment")
     }
 
     pub fn reload(&mut self) {
@@ -419,27 +426,57 @@ pub fn issues_status(issues: &Issues, notice: Option<&str>) -> Line<'static> {
     })
 }
 
-pub fn issues_key(state: &mut State, code: KeyCode, height: usize) {
+pub fn issues_key(
+    terminal: &mut DefaultTerminal,
+    state: &mut State,
+    code: KeyCode,
+    height: usize,
+) -> io::Result<()> {
     if state.issues.opened.is_some() {
-        opened_key(state, code);
-        return;
+        return opened_key(terminal, state, code);
     }
 
     if code == KeyCode::Char('/') && state.issues.side == Side::List {
         open_prompt(state, Target::Issues, state.work.nav);
-        return;
+        return Ok(());
     }
 
     list_key(&mut state.issues, code, height, &mut state.find);
+
+    Ok(())
 }
 
-fn opened_key(state: &mut State, code: KeyCode) {
+fn opened_key(terminal: &mut DefaultTerminal, state: &mut State, code: KeyCode) -> io::Result<()> {
     let open = state.issues.opened.as_mut().expect("an issue is open");
 
     match issue_key(open, code) {
+        PullFlow::Close if open.is_sending() => {
+            state.notice = Some("esc works once this is done".to_owned());
+        }
         PullFlow::Close => state.issues.opened = None,
         PullFlow::Open(url) => state.notice = Some(opened_in_browser(&url)),
+        PullFlow::Notice(text) => state.notice = Some(text),
+        PullFlow::Converse(template) => {
+            let written = write_text(terminal, &mut state.events, &template, "nothing sent")?;
+
+            let told = comment_written(open, written);
+
+            tell(state, told)?;
+        }
         _ => {}
+    }
+
+    Ok(())
+}
+
+fn comment_written(open: &mut OpenIssue, written: Written) -> Synced {
+    match written {
+        Written::Stopped(why) => why,
+        Written::Text(body) if body.is_empty() => Synced::Notice("comment discarded".to_owned()),
+        Written::Text(body) => {
+            open.comment(body);
+            Synced::Notice("posting the comment".to_owned())
+        }
     }
 }
 

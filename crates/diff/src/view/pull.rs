@@ -5,7 +5,10 @@ use std::sync::mpsc::Receiver;
 use ratatui::widgets::Clear;
 
 use crate::{
-    gh::{self, Checks, Loaded, Posted, PrCommit, PrDetail, PrState, ThreadAct, Threads, Verdict},
+    gh::{
+        self, Checks, CommentOn, Loaded, Posted, PrCommit, PrDetail, PrState, ThreadAct, Threads,
+        Verdict,
+    },
     review::{self, Draft, ReviewEvent, Side},
 };
 
@@ -59,9 +62,26 @@ struct Submitting {
     sent: Vec<Draft>,
 }
 
-struct Commenting {
+pub struct Commenting {
     receiver: Receiver<Posted<Vec<gh::Note>>>,
     body: String,
+}
+
+impl Commenting {
+    pub fn new(on: CommentOn, number: u32, body: String) -> Commenting {
+        Commenting {
+            receiver: gh::post_comment(diff::root(), on, number, body.clone()),
+            body,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn sample(receiver: Receiver<Posted<Vec<gh::Note>>>, body: &str) -> Commenting {
+        Commenting {
+            receiver,
+            body: body.to_owned(),
+        }
+    }
 }
 
 struct PullView {
@@ -161,10 +181,7 @@ impl Opened {
         assert!(!body.trim().is_empty());
         assert!(self.commenting.is_none());
 
-        self.commenting = Some(Commenting {
-            receiver: gh::post_comment(diff::root(), self.number, body.clone()),
-            body,
-        });
+        self.commenting = Some(Commenting::new(CommentOn::Pr, self.number, body));
 
         "posting the comment".to_owned()
     }
@@ -553,13 +570,9 @@ fn drop_sent(view: &mut PullView, sent: &[Draft]) -> io::Result<()> {
 }
 
 fn sync_comment(opened: &mut Opened) -> Option<Synced> {
-    let ended = gh::answer(&opened.commenting.as_ref()?.receiver)?;
-    let Commenting { body, .. } = opened.commenting.take().expect("a comment is sending");
-
-    let notes = match ended {
-        Ok(Ok(notes)) => notes,
-        Ok(Err(err)) => return Some(Synced::Notice(stale("comment sent", &err))),
-        Err(err) => return Some(not_sent("comment not sent", &err, &body)),
+    let notes = match land_comment(&mut opened.commenting)? {
+        Ok(notes) => notes,
+        Err(why) => return Some(why),
     };
 
     if let Some(view) = opened.view.as_mut() {
@@ -568,6 +581,17 @@ fn sync_comment(opened: &mut Opened) -> Option<Synced> {
     }
 
     Some(Synced::Notice("comment sent".to_owned()))
+}
+
+pub fn land_comment(commenting: &mut Option<Commenting>) -> Option<Result<Vec<gh::Note>, Synced>> {
+    let ended = gh::answer(&commenting.as_ref()?.receiver)?;
+    let Commenting { body, .. } = commenting.take().expect("a comment is sending");
+
+    Some(match ended {
+        Ok(Ok(notes)) => Ok(notes),
+        Ok(Err(err)) => Err(Synced::Notice(stale("comment sent", &err))),
+        Err(err) => Err(not_sent("comment not sent", &err, &body)),
+    })
 }
 
 pub fn stale(done: &str, err: &io::Error) -> String {
