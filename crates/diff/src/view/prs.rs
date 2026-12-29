@@ -22,6 +22,7 @@ pub struct Pulls {
     pub at: usize,
     top: usize,
     filter: usize,
+    author_top: usize,
     side: Side,
 
     load: Load,
@@ -73,6 +74,7 @@ impl Pulls {
             at: 0,
             top: 0,
             filter: 0,
+            author_top: 0,
             side: Side::Filters,
 
             load: Load::Idle,
@@ -369,9 +371,11 @@ pub fn draw_pulls(frame: &mut Frame, area: Rect, pulls: &mut Pulls, find: &str) 
         ..area
     };
 
-    let filters = draw_filters(frame, pane, pulls, &authors);
+    let mut author_top = pulls.author_top;
+    let filters = draw_filters(frame, pane, pulls, &authors, &mut author_top);
     let rows = draw_pull_rows(frame, list, pulls, find);
 
+    pulls.author_top = author_top;
     pulls.clicks = filters
         .into_iter()
         .map(|(rect, k)| (rect, PullSpot::Filter(k)))
@@ -399,6 +403,7 @@ fn draw_filters(
     area: Rect,
     pulls: &Pulls,
     authors: &[(&str, usize)],
+    author_top: &mut usize,
 ) -> Vec<(Rect, usize)> {
     if area.width == 0 {
         return Vec::new();
@@ -426,9 +431,11 @@ fn draw_filters(
 
     frame.render_widget(block, area);
 
-    let mut drawn = draw_filter_rows(frame, statuses, &rows[..STATUSES.len()], status_cursor);
+    let (status_rows, author_rows) = rows.split_at(STATUSES.len());
+    let mut drawn = draw_filter_rows(frame, statuses, status_rows, status_cursor, &mut 0);
+
     let list = draw_band(frame, below, " Authors", band, true);
-    let authors = draw_filter_rows(frame, list, &rows[STATUSES.len()..], author_cursor);
+    let authors = draw_filter_rows(frame, list, author_rows, author_cursor, author_top);
 
     drawn.extend(
         authors
@@ -465,11 +472,12 @@ fn draw_filter_rows(
     area: Rect,
     rows: &[FilterRow],
     cursor: Option<usize>,
+    top: &mut usize,
 ) -> Vec<(Rect, usize)> {
-    let at = cursor.unwrap_or(0);
-    let first = at.saturating_sub((area.height as usize).saturating_sub(1));
+    *top = settled_top(*top, cursor, rows.len(), area.height);
+
     let select = palette::tints().select;
-    let shown = rows.iter().enumerate().skip(first);
+    let shown = rows.iter().enumerate().skip(*top);
 
     let mut drawn = Vec::new();
 
@@ -873,6 +881,7 @@ fn pick_filter(pulls: &mut Pulls, filter: usize) {
 
     if let Some(&(state, _)) = STATUSES.get(filter) {
         pulls.status = state;
+        pulls.author_top = 0;
 
         let author = pulls.author.as_deref();
         let keeps =
@@ -1202,6 +1211,35 @@ mod tests {
 
         assert_eq!(land_pulls(&mut empty, Err(io::Error::other("no gh"))), None);
         assert_eq!(empty.error.as_deref(), Some("no gh"));
+    }
+
+    #[test]
+    fn the_authors_keep_their_place() {
+        let mut pulls = Pulls::new();
+
+        pulls.prs = (10..40)
+            .map(|k| pr(k, PrState::Open, &format!("al{k}")))
+            .collect();
+
+        let mut top = |filter: usize, side: Side| {
+            (pulls.filter, pulls.side) = (filter, side);
+            rendered(120, 15, |frame| {
+                draw_pulls(frame, frame.area(), &mut pulls, "")
+            });
+
+            pulls.author_top
+        };
+
+        assert_eq!(top(3, Side::Filters), 0);
+        assert_eq!(top(23, Side::Filters), 11);
+        assert_eq!(top(20, Side::Filters), 11);
+        assert_eq!(top(20, Side::List), 11);
+        assert_eq!(top(0, Side::Filters), 11);
+        assert_eq!(top(12, Side::Filters), 9);
+
+        pick_filter(&mut pulls, 1);
+
+        assert_eq!(pulls.author_top, 0);
     }
 
     #[test]
