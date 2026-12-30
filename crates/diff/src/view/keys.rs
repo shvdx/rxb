@@ -88,7 +88,7 @@ fn popup_key(
 }
 
 fn keep_dragged(state: &mut State, code: KeyCode) -> bool {
-    let had_text = state.pulls.clear_text() | state.issues.clear_text() | state.head_drag.clear();
+    let had_text = clear_texts(state) | state.head_drag.clear();
     let screen = screen_mut(
         state.tab,
         &mut state.opened,
@@ -104,6 +104,12 @@ fn keep_dragged(state: &mut State, code: KeyCode) -> bool {
     }
 
     had_selection || had_text
+}
+
+fn clear_texts(state: &mut State) -> bool {
+    open_texts(state).fold(false, |had_text, (page, _)| {
+        page.clear_selection() || had_text
+    })
 }
 
 fn global_key(
@@ -799,8 +805,7 @@ fn clear_dragged(state: &mut State) {
         &mut state.work,
     )
     .clear_dragged();
-    state.pulls.clear_text();
-    state.issues.clear_text();
+    clear_texts(state);
     state.head_drag.clear();
 }
 
@@ -814,11 +819,13 @@ fn drag_held(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Resul
         return Ok(false);
     }
 
+    let is_held = |(page, _): (&mut OverviewPage, &mut OverviewNav)| page.is_held();
+
     if state.head_drag.is_held {
         drag_head(state, layout, event)?;
-    } else if state.pulls.is_text_held() {
+    } else if state.pulls.text().is_some_and(is_held) {
         drag_pull_text(state, event)?;
-    } else if state.issues.is_text_held() {
+    } else if state.issues.text().is_some_and(is_held) {
         drag_issue_text(state, event)?;
     } else if current(state).text_drag.is_held {
         drag(state, layout, event)?;
@@ -1023,7 +1030,7 @@ fn drag(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Result<()>
 }
 
 pub fn scroll_dragged(state: &mut State, layout: &Layout) -> bool {
-    if state.pulls.scroll_text() || state.issues.scroll_text() {
+    if open_texts(state).any(|(page, nav)| page.scroll(nav)) {
         return true;
     }
 

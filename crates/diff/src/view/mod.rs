@@ -776,7 +776,9 @@ fn until_quit(
             continue;
         }
 
-        let Some(event) = state.events.next(tick_of(state, &layout))? else {
+        let tick = tick_of(state, &layout);
+
+        let Some(event) = state.events.next(tick)? else {
             on_idle(state, &mut stamp, input_at, &mut checked_at)?;
             continue;
         };
@@ -984,7 +986,7 @@ fn show_failure(state: &mut State, title: String, text: String) -> io::Result<()
     mouse(false)
 }
 
-fn tick_of(state: &State, layout: &Layout) -> Duration {
+fn tick_of(state: &mut State, layout: &Layout) -> Duration {
     let tick = if let Some(wait) = state.pictures.wait() {
         wait
     } else if is_waiting(state) {
@@ -995,9 +997,11 @@ fn tick_of(state: &State, layout: &Layout) -> Duration {
 
     let pane = drag_pane(&state.drawn, layout);
 
-    tick.min(current(state).text_drag.wait(pane))
-        .min(state.pulls.text_wait())
-        .min(state.issues.text_wait())
+    let tick = tick.min(current(state).text_drag.wait(pane));
+
+    open_texts(state)
+        .map(|(page, nav)| page.wait(nav))
+        .fold(tick, Duration::min)
 }
 
 fn is_waiting(state: &State) -> bool {
@@ -1015,7 +1019,7 @@ fn on_idle(
     input_at: Instant,
     checked_at: &mut Instant,
 ) -> io::Result<()> {
-    let is_text_held = state.pulls.is_text_held() || state.issues.is_text_held();
+    let is_text_held = open_texts(state).any(|(page, _)| page.is_held());
     let is_held = current(state).text_drag.is_held || state.head_drag.is_held || is_text_held;
 
     if !is_waiting(state) && !is_held && state.pictures.wait().is_none() {
@@ -1608,29 +1612,14 @@ fn is_quiet(state: &State) -> bool {
 }
 
 fn current(state: &State) -> &Screen {
-    if state.tab == Tab::Prs
-        && let Some(screen) = state.pulls.screen()
-    {
-        return screen;
-    }
+    let screen = match state.tab {
+        Tab::Diff => state.opened.stash.as_ref(),
+        Tab::Commits => state.opened.commit.as_ref(),
+        Tab::Prs => state.pulls.screen(),
+        Tab::Issues => None,
+    };
 
-    match (state.tab, &state.opened) {
-        (
-            Tab::Commits,
-            OpenedScreens {
-                commit: Some(screen),
-                ..
-            },
-        ) => screen,
-        (
-            Tab::Diff,
-            OpenedScreens {
-                stash: Some(screen),
-                ..
-            },
-        ) => screen,
-        _ => &state.work,
-    }
+    screen.unwrap_or(&state.work)
 }
 
 fn screen_mut<'a>(
@@ -1639,29 +1628,20 @@ fn screen_mut<'a>(
     pulls: &'a mut Pulls,
     work: &'a mut Screen,
 ) -> &'a mut Screen {
-    if tab == Tab::Prs
-        && let Some(screen) = pulls.screen_mut()
-    {
-        return screen;
-    }
+    let screen = match tab {
+        Tab::Diff => opened.stash.as_mut(),
+        Tab::Commits => opened.commit.as_mut(),
+        Tab::Prs => pulls.screen_mut(),
+        Tab::Issues => None,
+    };
 
-    match (tab, opened) {
-        (
-            Tab::Commits,
-            OpenedScreens {
-                commit: Some(screen),
-                ..
-            },
-        ) => screen,
-        (
-            Tab::Diff,
-            OpenedScreens {
-                stash: Some(screen),
-                ..
-            },
-        ) => screen,
-        _ => work,
-    }
+    screen.unwrap_or(work)
+}
+
+fn open_texts(state: &mut State) -> impl Iterator<Item = (&mut OverviewPage, &mut OverviewNav)> {
+    [state.pulls.text(), state.issues.text()]
+        .into_iter()
+        .flatten()
 }
 
 fn row_rect(area: Rect, y: u16) -> Rect {

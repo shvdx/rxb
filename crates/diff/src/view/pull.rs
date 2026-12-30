@@ -342,18 +342,14 @@ impl Opened {
         }
     }
 
-    pub fn drag_text(&mut self, pointer: Position) {
-        if let Some(page) = overview_of(&mut self.view) {
-            page.drag_to(&self.overview, pointer);
-        }
-    }
+    pub fn text(&mut self) -> Option<(&mut OverviewPage, &mut OverviewNav)> {
+        let page = self.view.as_mut()?.overview.as_mut()?;
 
-    pub fn scroll_text(&mut self) -> bool {
-        overview_of(&mut self.view).is_some_and(|page| page.scroll(&mut self.overview))
+        Some((page, &mut self.overview))
     }
 
     pub fn release_text(&mut self) -> io::Result<PullFlow> {
-        let Some(page) = overview_of(&mut self.view) else {
+        let Some((page, _)) = self.text() else {
             return Ok(PullFlow::Done);
         };
 
@@ -364,22 +360,6 @@ impl Opened {
         let copied = copy_text(&page.selected_text())?;
 
         Ok(copied.map_or(PullFlow::Done, PullFlow::Notice))
-    }
-
-    pub fn clear_text(&mut self) -> bool {
-        overview_of(&mut self.view).is_some_and(OverviewPage::clear_selection)
-    }
-
-    pub fn is_text_held(&self) -> bool {
-        let page = self.view.as_ref().and_then(|view| view.overview.as_ref());
-
-        page.is_some_and(OverviewPage::is_held)
-    }
-
-    pub fn text_wait(&self) -> Duration {
-        let page = self.view.as_ref().and_then(|view| view.overview.as_ref());
-
-        page.map_or(Duration::MAX, |page| page.wait(&self.overview))
     }
 
     pub fn in_commits(&self) -> bool {
@@ -451,20 +431,12 @@ impl Opened {
 }
 
 fn texts_above_tabs(lines: &[Line]) -> HeadTexts {
-    let is_text = |row: usize| row < TAB_ROW.into();
-    let texts = lines
-        .iter()
-        .enumerate()
-        .map(|(row, line)| is_text(row).then(|| HeadText::of(line)));
+    let mut head = HeadTexts::of(lines);
+    let from_tabs = head.texts.iter_mut().skip(TAB_ROW.into());
 
-    HeadTexts {
-        drawn: (0..lines.len()).map(Some).collect(),
-        texts: texts.collect(),
-    }
-}
+    from_tabs.for_each(|text| *text = None);
 
-fn overview_of(view: &mut Option<PullView>) -> Option<&mut OverviewPage> {
-    view.as_mut()?.overview.as_mut()
+    head
 }
 
 pub fn open_pull(number: u32) -> Opened {
@@ -862,10 +834,10 @@ fn title_line(detail: &PrDetail, width: usize) -> Line<'static> {
         (PrState::Closed, _) => (" closed ", tints.conflict_band),
     };
 
-    title_row(state, band, &pr.title, pr.number, width)
+    head_title(state, band, &pr.title, pr.number, width)
 }
 
-pub fn title_row(
+pub fn head_title(
     state: &'static str,
     (bg, fg): (Color, Color),
     title: &str,
@@ -2099,6 +2071,7 @@ mod tests {
             files: None,
             additions: 10,
             deletions: 2,
+
             review: Some(Verdict::Required),
             has_conflicts: false,
             labels: Vec::new(),

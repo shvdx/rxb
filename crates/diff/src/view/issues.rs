@@ -87,22 +87,8 @@ impl Issues {
         }
     }
 
-    pub fn is_text_held(&self) -> bool {
-        self.opened.as_ref().is_some_and(OpenIssue::is_text_held)
-    }
-
-    pub fn text_wait(&self) -> Duration {
-        let open = self.opened.as_ref();
-
-        open.map_or(Duration::MAX, OpenIssue::text_wait)
-    }
-
-    pub fn scroll_text(&mut self) -> bool {
-        self.opened.as_mut().is_some_and(OpenIssue::scroll_text)
-    }
-
-    pub fn clear_text(&mut self) -> bool {
-        self.opened.as_mut().is_some_and(OpenIssue::clear_text)
+    pub fn text(&mut self) -> Option<(&mut OverviewPage, &mut OverviewNav)> {
+        self.opened.as_mut()?.text()
     }
 
     fn load_more(&mut self) {
@@ -159,6 +145,14 @@ impl Issues {
 
     fn has_label(&self, wanted: &str) -> bool {
         self.labels().iter().any(|&(name, _)| name == wanted)
+    }
+
+    fn drop_lost_label(&mut self) {
+        if let Some(label) = &self.label
+            && !self.has_label(label)
+        {
+            self.label = None;
+        }
     }
 
     fn filter_count(&self) -> usize {
@@ -233,11 +227,7 @@ fn land_issues(issues: &mut Issues, loaded: io::Result<Vec<IssuePage>>) -> Optio
         }
     };
 
-    if let Some(label) = &issues.label
-        && !issues.has_label(label)
-    {
-        issues.label = None;
-    }
+    issues.drop_lost_label();
 
     if issues.label.is_none() && issues.filter > STATUSES.len() {
         issues.filter = STATUSES.len();
@@ -372,7 +362,7 @@ fn more_line(issues: &Issues) -> Line<'static> {
     let loaded = issues.count_of(issues.status);
     let total = issues.total_of(issues.status);
 
-    more_label(loaded, &total, issues.is_listing())
+    loaded_line(loaded, &total, issues.is_listing())
 }
 
 fn issue_line(
@@ -385,8 +375,8 @@ fn issue_line(
     let used: usize = spans.iter().map(Span::width).sum();
     let room = width.saturating_sub(used + 1);
 
-    let left = room.saturating_sub(issue.title.width() + 1);
-    let labels = whole_labels(&issue.labels, left.clamp(room / 3, room / 2));
+    let spare = room.saturating_sub(issue.title.width() + 1);
+    let labels = whole_labels(&issue.labels, spare.clamp(room / 3, room / 2));
 
     titled_row(spans, &issue.title, (&labels, Color::Cyan), width, find)
 }
@@ -458,7 +448,6 @@ fn opened_key(terminal: &mut DefaultTerminal, state: &mut State, code: KeyCode) 
         PullFlow::Notice(text) => state.notice = Some(text),
         PullFlow::Converse(template) => {
             let written = write_text(terminal, &mut state.events, &template, "nothing sent")?;
-
             let told = comment_written(open, written);
 
             tell(state, told)?;
@@ -529,12 +518,7 @@ fn pick_filter(issues: &mut Issues, filter: usize) {
     if let Some(&(state, _)) = STATUSES.get(filter) {
         issues.status = state;
         issues.label_top = 0;
-
-        if let Some(label) = &issues.label
-            && !issues.has_label(label)
-        {
-            issues.label = None;
-        }
+        issues.drop_lost_label();
 
         return;
     }
@@ -592,8 +576,10 @@ pub fn issues_mouse(state: &mut State, height: usize, event: MouseEvent) -> bool
     match (&mut issues.opened, spot, wheel) {
         (Some(open), _, Some(step)) => _ = issue_key(open, KeyCode::Char(step)),
         (Some(open), IssueSpot::Line(line), None) => {
-            if !open.press_text(line, rect.x + 1, at) {
-                pick_line(open, line);
+            if let Some((page, nav)) = open.text()
+                && !page.press(nav, line, rect.x + 1, at)
+            {
+                nav.pick_line(&page.items, line);
             }
         }
         (None, _, Some(step)) => wheel_list(issues, spot, step, height, &mut state.find),
@@ -632,7 +618,9 @@ fn click_list(issues: &mut Issues, spot: IssueSpot, height: usize, find: &mut St
 pub fn drag_issue_text(state: &mut State, event: MouseEvent) -> io::Result<()> {
     let open = state.issues.opened.as_mut().expect("its text is held");
 
-    open.drag_text(Position::new(event.column, event.row));
+    if let Some((page, nav)) = open.text() {
+        page.drag_to(nav, Position::new(event.column, event.row));
+    }
 
     if event.kind == MouseEventKind::Up(MouseButton::Left)
         && let Some(notice) = open.release_text()?
