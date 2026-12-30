@@ -236,6 +236,7 @@ pub struct PrDetail {
     pub files: Option<u32>,
     pub additions: u32,
     pub deletions: u32,
+
     pub review: Option<Verdict>,
     pub has_conflicts: bool,
     pub labels: Vec<String>,
@@ -943,10 +944,6 @@ fn parse_issue_detail(json: &str, number: u32, now: u64) -> io::Result<IssueDeta
     })
 }
 
-pub fn load_pr(root: &'static Path, number: u32) -> Receiver<io::Result<Loaded>> {
-    background(move || pr_with_diff(root, number))
-}
-
 fn check_number(item: &Value, wanted: u32) -> io::Result<()> {
     let number = number_of(item)?;
 
@@ -959,6 +956,10 @@ fn check_number(item: &Value, wanted: u32) -> io::Result<()> {
     Err(io::Error::other(format!(
         "GitHub answered with #{number} instead of #{wanted}, maybe it moved: {url}"
     )))
+}
+
+pub fn load_pr(root: &'static Path, number: u32) -> Receiver<io::Result<Loaded>> {
+    background(move || pr_with_diff(root, number))
 }
 
 fn pr_with_diff(root: &Path, number: u32) -> io::Result<Loaded> {
@@ -1074,6 +1075,7 @@ fn parse_pr_detail(json: &str, number: u32, now: u64) -> io::Result<PrDetail> {
         files: count(&item, "changedFiles").ok(),
         additions: count(&item, "additions")?,
         deletions: count(&item, "deletions")?,
+
         review,
         has_conflicts: text(&item, "mergeable").is_ok_and(|answer| answer == "CONFLICTING"),
         labels: label_names(list(&item, "labels"))?,
@@ -1298,13 +1300,7 @@ fn threads_in(nodes: &[Value], now: u64) -> io::Result<Vec<Thread>> {
 }
 
 fn thread_of(thread: &Value, now: u64) -> io::Result<Thread> {
-    let number = |key: &str| {
-        thread
-            .get(key)
-            .and_then(Value::as_u64)
-            .and_then(|line| u32::try_from(line).ok())
-            .filter(|&line| line > 0)
-    };
+    let number = |key: &str| count(thread, key).ok().filter(|&line| line > 0);
     let flag = |key: &str| thread.get(key).and_then(Value::as_bool) == Some(true);
 
     let side = review::side_of(text(thread, "diffSide")?)?;
@@ -1391,11 +1387,7 @@ fn parse_steps(json: &str) -> io::Result<RunSteps> {
         .iter()
         .map(|step| {
             let field = |key: &str| step.get(key).and_then(Value::as_str).unwrap_or_default();
-            let number = step
-                .get("number")
-                .and_then(Value::as_u64)
-                .and_then(|number| u32::try_from(number).ok())
-                .ok_or_else(|| missing("number"))?;
+            let number = count(step, "number")?;
             let checks = match (field("status"), field("conclusion")) {
                 ("completed", "success" | "skipped" | "neutral") => Checks::Passed,
                 ("completed", _) => Checks::Failed,
@@ -1831,7 +1823,8 @@ mod tests {
             "state": "OPEN", "author": null, "labels": null}"#;
         let nodes = vec![node; LIST_REQUEST as usize + 1].join(",");
         let page = format!(
-            r#"{{"data": {{"repository": {{"issues": {{"totalCount": 101, "nodes": [{nodes}]}}}}}}}}"#
+            r#"{{"data": {{"repository": {{"issues":
+                {{"totalCount": 101, "nodes": [{nodes}]}}}}}}}}"#
         );
 
         assert_eq!(parse_issue_page(&page, NOW).unwrap().0.len(), 101);

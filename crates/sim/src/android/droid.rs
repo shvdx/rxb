@@ -2,7 +2,7 @@ use std::{
     io, mem,
     ops::Range,
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex,
         mpsc::{self, Receiver},
     },
     thread,
@@ -21,6 +21,7 @@ use crate::{
         device::Device,
         finger::{Phase, Touch},
         keys::Stroke,
+        lock::lock,
         shape::Size,
         turn::Turn,
         typist::Clipboard,
@@ -120,6 +121,7 @@ impl Droid {
         }
 
         self.asked = size;
+
         self.connection.send(call, &request.done(), true)
     }
 
@@ -232,10 +234,6 @@ impl Droid {
 
         sent
     }
-}
-
-fn lock(picture: &Mutex<Picture>) -> MutexGuard<'_, Picture> {
-    picture.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn take_event(picture: &mut Picture, call: u32, event: Event) {

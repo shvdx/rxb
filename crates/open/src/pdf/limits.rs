@@ -18,6 +18,17 @@ pub enum Stop {
     Replaced,
 }
 
+#[derive(Default)]
+pub struct Watch {
+    shared: Arc<Shared>,
+}
+
+#[derive(Default)]
+struct Shared {
+    started_at: Mutex<Option<Instant>>,
+    has_work: Condvar,
+}
+
 impl Stop {
     const ALL: [Stop; 3] = [Stop::Slow, Stop::Large, Stop::Replaced];
     const USAGE_CODE: i32 = 2;
@@ -45,17 +56,6 @@ impl Stop {
             Stop::Replaced => "rxb was replaced while it was open, quit and open the file again",
         }
     }
-}
-
-#[derive(Default)]
-pub struct Watch {
-    shared: Arc<Shared>,
-}
-
-#[derive(Default)]
-struct Shared {
-    started_at: Mutex<Option<Instant>>,
-    has_work: Condvar,
 }
 
 impl Watch {

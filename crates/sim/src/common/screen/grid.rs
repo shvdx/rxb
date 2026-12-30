@@ -1,6 +1,9 @@
 use std::{fs::File, io};
 
-use crate::common::{screen::system::window_size, shape::Size};
+use crate::common::{
+    screen::system::window_size,
+    shape::{Size, pixels},
+};
 
 const CELLS_SHARE_MIN: f64 = 0.75;
 
@@ -13,10 +16,6 @@ pub struct Grid {
 }
 
 impl Grid {
-    pub fn cells(&self) -> (usize, usize) {
-        (self.columns.into(), self.rows.into())
-    }
-
     pub fn read(terminal: &File) -> io::Result<Grid> {
         let window = window_size(terminal)?;
 
@@ -26,6 +25,10 @@ impl Grid {
             width: window.width,
             height: window.height,
         })
+    }
+
+    pub fn cells(&self) -> (usize, usize) {
+        (self.columns.into(), self.rows.into())
     }
 
     pub fn cell(&self, told: Option<(f64, f64)>) -> (f64, f64) {
@@ -48,7 +51,7 @@ impl Grid {
         let width = f64::from(self.columns) * cell.0;
         let height = f64::from(self.rows) * cell.1;
 
-        (width.round() as usize, height.round() as usize)
+        pixels((width, height))
     }
 }
 

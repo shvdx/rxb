@@ -44,15 +44,13 @@ fn folders() -> io::Result<[PathBuf; 2]> {
 }
 
 fn install_one(folder: &Path, text: &str) -> io::Result<&'static str> {
-    let file = folder.join("SKILL.md");
-
     if folder.is_symlink() {
         return Err(io::Error::other(IS_LINK));
     }
 
     fs::create_dir_all(folder)?;
 
-    write_own(&file, text, MARK)
+    write_own(&folder.join("SKILL.md"), text, MARK)
 }
 
 pub fn write_own(file: &Path, text: &str, mark: &str) -> io::Result<&'static str> {

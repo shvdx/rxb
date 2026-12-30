@@ -98,12 +98,7 @@ impl Skin {
 
     pub fn button_at(&self, position: Position, x: f64, y: f64) -> Option<Usage> {
         let is_near = |button: &&Button| {
-            let place = position.place(Rect {
-                x: button.place.x - BUTTON_REACH,
-                y: button.place.y - BUTTON_REACH,
-                width: button.place.width + 2.0 * BUTTON_REACH,
-                height: button.place.height + 2.0 * BUTTON_REACH,
-            });
+            let place = position.place(button.place.grown(BUTTON_REACH));
 
             place.has(x, y)
         };

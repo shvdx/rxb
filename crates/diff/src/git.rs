@@ -132,21 +132,15 @@ pub fn stash_ids(root: &Path) -> io::Result<String> {
 }
 
 pub fn indexed(root: &Path, paths: &[&str]) -> io::Result<Vec<String>> {
-    let out = git(root, &[0], |cmd| {
-        cmd.args(["--literal-pathspecs", "ls-files", "--cached", "-z", "--"])
-            .args(paths)
-    })?;
+    let args = ["--literal-pathspecs", "ls-files", "--cached", "-z", "--"];
 
-    Ok(out.split_terminator('\0').map(str::to_owned).collect())
+    names(root, &[&args, paths].concat())
 }
 
 pub fn committed(root: &Path, paths: &[&str]) -> io::Result<Vec<String>> {
-    let out = git(root, &[0], |cmd| {
-        cmd.args(["ls-tree", "-r", "-z", "--name-only", "HEAD", "--"])
-            .args(paths)
-    })?;
+    let args = ["ls-tree", "-r", "-z", "--name-only", "HEAD", "--"];
 
-    Ok(out.split_terminator('\0').map(str::to_owned).collect())
+    names(root, &[&args, paths].concat())
 }
 
 pub fn drop_stash(root: &Path, number: usize) -> io::Result<String> {

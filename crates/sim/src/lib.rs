@@ -130,6 +130,25 @@ impl With {
     }
 }
 
+struct Place(Option<Split>);
+
+impl Place {
+    fn new(side: Option<Side>) -> io::Result<Place> {
+        side.map(Split::new).transpose().map(Place)
+    }
+
+    fn is_elsewhere(&self) -> bool {
+        self.0.is_some()
+    }
+
+    fn show(&self, device: &Device) -> io::Result<()> {
+        match &self.0 {
+            Some(split) => pane::show(split, device),
+            None => open::run(device),
+        }
+    }
+}
+
 pub fn run(cmd: Cmd) -> io::Result<()> {
     match cmd {
         Cmd::Setup { platform } => setup::run(platform),
@@ -180,12 +199,6 @@ fn create(platform: Platform, model: Option<String>, with: With) -> io::Result<(
     }
 }
 
-fn run_act(act: Act) -> io::Result<()> {
-    let devices = devices_or_hint()?;
-
-    platforms::act(running(&devices, act.device())?, act)
-}
-
 fn open(device: &Device, place: &Place) -> io::Result<()> {
     let is_in_terminal = io::stdout().is_terminal();
 
@@ -197,42 +210,6 @@ fn open(device: &Device, place: &Place) -> io::Result<()> {
         place.show(device)
     } else {
         place.show(&boot(device)?)
-    }
-}
-
-fn boot_and_show(device: &Device, place: &Place) -> io::Result<()> {
-    if io::stdout().is_terminal() {
-        match place.show(device) {
-            Err(err) if err.kind() == ErrorKind::Unsupported => eprintln!("rxb: {err}"),
-            shown => return shown,
-        }
-    }
-
-    let device = boot(device)?;
-
-    if place.is_elsewhere() {
-        place.show(&device)
-    } else {
-        Ok(())
-    }
-}
-
-struct Place(Option<Split>);
-
-impl Place {
-    fn new(side: Option<Side>) -> io::Result<Place> {
-        side.map(Split::new).transpose().map(Place)
-    }
-
-    fn is_elsewhere(&self) -> bool {
-        self.0.is_some()
-    }
-
-    fn show(&self, device: &Device) -> io::Result<()> {
-        match &self.0 {
-            Some(split) => pane::show(split, device),
-            None => open::run(device),
-        }
     }
 }
 
@@ -254,6 +231,23 @@ fn boot(device: &Device) -> io::Result<Device> {
     print(&format!("{} is booted, id {}\n", device.name, device.udid))?;
 
     Ok(device)
+}
+
+fn boot_and_show(device: &Device, place: &Place) -> io::Result<()> {
+    if io::stdout().is_terminal() {
+        match place.show(device) {
+            Err(err) if err.kind() == ErrorKind::Unsupported => eprintln!("rxb: {err}"),
+            shown => return shown,
+        }
+    }
+
+    let device = boot(device)?;
+
+    if place.is_elsewhere() {
+        place.show(&device)
+    } else {
+        Ok(())
+    }
 }
 
 fn shut_down(device: &Device) -> io::Result<()> {
@@ -311,6 +305,12 @@ fn delete(device: &Device, is_agreed: bool) -> io::Result<()> {
     platforms::delete(device)?;
 
     print(&format!("{name} is deleted\n"))
+}
+
+fn run_act(act: Act) -> io::Result<()> {
+    let devices = devices_or_hint()?;
+
+    platforms::act(running(&devices, act.device())?, act)
 }
 
 #[cfg(test)]

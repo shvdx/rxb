@@ -16,6 +16,7 @@ use objc2_foundation::{NSPoint, NSRect, NSString, NSUUID};
 
 use crate::{
     common::{
+        lock::lock,
         shape::{Point, Rect},
         turn::Turn,
     },
@@ -96,7 +97,7 @@ enum Text {
 
 impl Courier {
     fn deadline(&self) -> MutexGuard<'_, Instant> {
-        self.deadline.lock().unwrap_or_else(|err| err.into_inner())
+        lock(&self.deadline)
     }
 
     fn answer(&self, request: *mut AnyObject) -> Object {
@@ -279,6 +280,19 @@ impl Reader {
     }
 }
 
+fn empty_answer() -> Object {
+    let response = AnyClass::get(c"AXPTranslatorResponse");
+
+    unsafe { msg_send![response.expect("loaded in connect"), emptyResponse] }
+}
+
+fn class(name: &CStr) -> io::Result<&'static AnyClass> {
+    AnyClass::get(name).ok_or_else(|| {
+        let name = name.to_string_lossy();
+        io::Error::other(format!("this macOS has no {name}"))
+    })
+}
+
 fn elements_of(app: &Object, token: &NSString) -> Vec<Element> {
     let mut waiting = vec![(app.clone(), 0)];
     let mut elements = Vec::new();
@@ -364,17 +378,4 @@ fn role_name(role: &str, subrole: &str) -> String {
         ("AXTextField" | "AXTextArea" | "AXSecureTextField", _) => "field".to_owned(),
         _ => role.trim_start_matches("AX").to_lowercase(),
     }
-}
-
-fn empty_answer() -> Object {
-    let response = AnyClass::get(c"AXPTranslatorResponse");
-
-    unsafe { msg_send![response.expect("loaded in connect"), emptyResponse] }
-}
-
-fn class(name: &CStr) -> io::Result<&'static AnyClass> {
-    AnyClass::get(name).ok_or_else(|| {
-        let name = name.to_string_lossy();
-        io::Error::other(format!("this macOS has no {name}"))
-    })
 }

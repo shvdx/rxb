@@ -5,6 +5,7 @@ pub mod create;
 pub mod device;
 pub mod finger;
 pub mod keys;
+pub mod lock;
 pub mod machine;
 pub mod memory;
 pub mod pane;

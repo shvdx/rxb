@@ -41,20 +41,6 @@ pub struct Block {
     pub is_centered: bool,
 }
 
-impl Block {
-    pub fn alone(content: Content) -> Block {
-        Block {
-            line: 1,
-            anchors: Vec::new(),
-
-            lead: Vec::new(),
-            content,
-            gap: None,
-            is_centered: false,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub enum Lead {
     Bar,
@@ -86,49 +72,11 @@ pub enum Content {
     Source(String),
 }
 
-impl Content {
-    pub fn pictures(&self) -> Vec<&Picture> {
-        match self {
-            Content::Heading { text, .. }
-            | Content::Paragraph(text)
-            | Content::Summary { text, .. } => pictures_in(text).collect(),
-            Content::Table(table) => table.rows.iter().flatten().flat_map(pictures_in).collect(),
-            Content::Pictures(pictures) | Content::Strip(pictures) => pictures.iter().collect(),
-            _ => Vec::new(),
-        }
-    }
-}
-
-fn pictures_in(text: &Text) -> impl Iterator<Item = &Picture> {
-    text.pictures.iter().map(|(_, picture)| picture)
-}
-
 #[derive(Debug)]
 pub struct Code {
     pub language: String,
     pub source: String,
     pub colored: OnceLock<Vec<Vec<Span<'static>>>>,
-}
-
-impl Code {
-    pub fn plain(language: &str, source: &str) -> Code {
-        Code {
-            language: language.to_owned(),
-            source: source.to_owned(),
-            colored: OnceLock::new(),
-        }
-    }
-
-    pub fn color(&self) {
-        self.colored
-            .get_or_init(|| code::painted(&self.language, &self.source));
-    }
-}
-
-impl PartialEq for Code {
-    fn eq(&self, other: &Code) -> bool {
-        self.language == other.language && self.source == other.source
-    }
 }
 
 #[derive(Default)]
@@ -173,6 +121,58 @@ struct Open {
 struct List {
     number: Option<u64>,
     is_loose: bool,
+}
+
+impl Block {
+    pub fn alone(content: Content) -> Block {
+        Block {
+            line: 1,
+            anchors: Vec::new(),
+
+            lead: Vec::new(),
+            content,
+            gap: None,
+            is_centered: false,
+        }
+    }
+}
+
+impl Content {
+    pub fn pictures(&self) -> Vec<&Picture> {
+        match self {
+            Content::Heading { text, .. }
+            | Content::Paragraph(text)
+            | Content::Summary { text, .. } => pictures_in(text).collect(),
+            Content::Table(table) => table.rows.iter().flatten().flat_map(pictures_in).collect(),
+            Content::Pictures(pictures) | Content::Strip(pictures) => pictures.iter().collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+fn pictures_in(text: &Text) -> impl Iterator<Item = &Picture> {
+    text.pictures.iter().map(|(_, picture)| picture)
+}
+
+impl Code {
+    pub fn plain(language: &str, source: &str) -> Code {
+        Code {
+            language: language.to_owned(),
+            source: source.to_owned(),
+            colored: OnceLock::new(),
+        }
+    }
+
+    pub fn color(&self) {
+        self.colored
+            .get_or_init(|| code::painted(&self.language, &self.source));
+    }
+}
+
+impl PartialEq for Code {
+    fn eq(&self, other: &Code) -> bool {
+        self.language == other.language && self.source == other.source
+    }
 }
 
 impl Page {
@@ -392,19 +392,6 @@ impl Page {
         }
     }
 
-    fn end_details(&mut self) {
-        let blocks_end = self.blocks.len();
-        let summary = self.details.pop().map(|summary| &mut self.blocks[summary]);
-
-        if let Some(Block {
-            content: Content::Summary { end, .. },
-            ..
-        }) = summary
-        {
-            *end = blocks_end;
-        }
-    }
-
     pub fn end(&mut self, element: Element, origin: Origin) {
         let ended = self
             .open
@@ -460,6 +447,19 @@ impl Page {
         }
     }
 
+    fn end_list(&mut self) {
+        self.lists.pop();
+
+        let depth = self.depth();
+        let is_apart = self.lists.last().is_none_or(|list| list.is_loose);
+
+        if let Some(block) = self.blocks.last_mut()
+            && is_apart
+        {
+            block.gap.get_or_insert(depth);
+        }
+    }
+
     fn leave(&mut self) {
         if matches!(self.lead.last(), Some(Lead::Mark(_))) {
             self.add_tight(Vec::new());
@@ -474,16 +474,16 @@ impl Page {
         }
     }
 
-    fn end_list(&mut self) {
-        self.lists.pop();
+    fn end_details(&mut self) {
+        let blocks_end = self.blocks.len();
+        let summary = self.details.pop().map(|summary| &mut self.blocks[summary]);
 
-        let depth = self.depth();
-        let is_apart = self.lists.last().is_none_or(|list| list.is_loose);
-
-        if let Some(block) = self.blocks.last_mut()
-            && is_apart
+        if let Some(Block {
+            content: Content::Summary { end, .. },
+            ..
+        }) = summary
         {
-            block.gap.get_or_insert(depth);
+            *end = blocks_end;
         }
     }
 }

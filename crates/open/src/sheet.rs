@@ -457,6 +457,12 @@ impl Sheet {
         self.scroll_to(self.top.saturating_sub(count));
     }
 
+    pub fn scroll_to(&mut self, top: usize) {
+        self.top = top.min(self.last_top());
+        self.place = Place::at(self.top, &self.rows);
+        self.picked = None;
+    }
+
     pub fn place(&self) -> Place {
         Place::at(self.top, &self.rows)
     }
@@ -474,12 +480,6 @@ impl Sheet {
         let is_summary = matches!(self.blocks[row.block].content, Content::Summary { .. });
 
         is_summary.then_some(row.block)
-    }
-
-    pub fn scroll_to(&mut self, top: usize) {
-        self.top = top.min(self.last_top());
-        self.place = Place::at(self.top, &self.rows);
-        self.picked = None;
     }
 
     pub fn toggle(&mut self, summary: usize) {

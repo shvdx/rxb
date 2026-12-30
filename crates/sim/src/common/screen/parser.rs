@@ -28,8 +28,10 @@ const WHEEL: u32 = 64;
 #[derive(Default)]
 pub struct Parser {
     pub bytes: Vec<u8>,
+
     is_in_pixels: bool,
     has_releases: bool,
+
     pub cell: Option<(f64, f64)>,
     pub colors: String,
     pub answered: Vec<u32>,
@@ -109,14 +111,6 @@ impl Parser {
     }
 }
 
-pub fn answered_id(answer: &[u8]) -> Option<u32> {
-    let answer = answer.strip_prefix(b"_G")?;
-    let fields = str::from_utf8(answer).ok()?.split_once(';')?.0;
-    let mut fields = fields.split(',');
-
-    fields.find_map(|field| field.strip_prefix("i=")?.parse().ok())
-}
-
 fn paste_length(bytes: &[u8]) -> Option<usize> {
     let mut ends = bytes.windows(PASTE_END.len());
 
@@ -125,16 +119,6 @@ fn paste_length(bytes: &[u8]) -> Option<usize> {
         None if bytes.len() > PASTE_MAX => Some(bytes.len()),
         None => None,
     }
-}
-
-fn pasted(sequence: &[u8]) -> Option<Input> {
-    let text = sequence.strip_prefix(PASTE_START)?;
-    let text = text.strip_suffix(PASTE_END)?;
-    let text = String::from_utf8_lossy(text);
-
-    let text = text.replace("\r\n", "\n").replace('\r', "\n");
-
-    (!text.is_empty()).then_some(Input::Text(text))
 }
 
 fn sequence_length(bytes: &[u8]) -> Option<usize> {
@@ -180,25 +164,57 @@ fn color_length(bytes: &[u8]) -> Option<usize> {
     (bytes.len() >= length).then_some(length)
 }
 
+fn pasted(sequence: &[u8]) -> Option<Input> {
+    let text = sequence.strip_prefix(PASTE_START)?;
+    let text = text.strip_suffix(PASTE_END)?;
+    let text = String::from_utf8_lossy(text);
+
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+
+    (!text.is_empty()).then_some(Input::Text(text))
+}
+
 fn number(digits: &[u8]) -> Option<u32> {
     str::from_utf8(digits).ok()?.parse().ok()
 }
 
-fn typed(sequence: &[u8]) -> Option<Input> {
-    let text = str::from_utf8(sequence).ok()?.chars().next()?;
-    let (code, modifiers) = match text {
-        '\t' => (keys::TAB, 0),
-        '\r' | '\n' => (keys::ENTER, 0),
-        '\x08' | '\x7f' => (keys::BACKSPACE, 0),
-        '\x01'..='\x1a' => (u32::from(text) + 0x60, keys::CONTROL),
-        ' '..='~' => (u32::from(text), 0),
-        '\0'..='\x1f' => return None,
-        _ => return Some(Input::Text(text.to_string())),
+fn cell_size(fields: &[u8]) -> Option<(f64, f64)> {
+    let (height, width) = str::from_utf8(fields).ok()?.split_once(';')?;
+    let (width, height): (u16, u16) = (width.parse().ok()?, height.parse().ok()?);
+
+    (width > 0 && height > 0).then_some((width.into(), height.into()))
+}
+
+fn mouse(sequence: &[u8], is_in_pixels: bool, cell: (f64, f64)) -> Option<Event> {
+    let (last, fields) = sequence[3..].split_last()?;
+    let mut fields = str::from_utf8(fields).ok()?.split(';');
+
+    let code: u32 = fields.next()?.parse().ok()?;
+    let x: f64 = fields.next()?.parse().ok()?;
+    let y: f64 = fields.next()?.parse().ok()?;
+
+    let (x, y) = if is_in_pixels {
+        (x, y)
+    } else {
+        ((x - 0.5) * cell.0, (y - 0.5) * cell.1)
     };
 
-    let printed = (' '..='~').contains(&text).then_some(text);
+    let action = match (code & WHEEL != 0, code & 3) {
+        (true, 0) => wheel(0.0, -1.0),
+        (true, 1) => wheel(0.0, 1.0),
+        (true, 2) => wheel(-1.0, 0.0),
+        (true, _) => wheel(1.0, 0.0),
+        (false, 0) if *last == b'm' => Action::Release,
+        (false, 0) if code & MOTION != 0 => Action::Drag,
+        (false, 0) => Action::Press,
+        _ => return None,
+    };
 
-    Some(Input::Key(tapped(code, modifiers, printed)))
+    Some(Event { action, x, y })
+}
+
+fn wheel(right: f64, down: f64) -> Action {
+    Action::Wheel { right, down }
 }
 
 fn key(fields: &[u8], last: u8, has_releases: bool) -> Option<Input> {
@@ -244,14 +260,6 @@ fn key(fields: &[u8], last: u8, has_releases: bool) -> Option<Input> {
     (phase != KeyPhase::Repeat).then_some(Input::Text(text))
 }
 
-fn ending(code: u32) -> Option<Input> {
-    match char::from_u32(code)? {
-        'c' | 'x' => Some(Input::Leave),
-        'q' => Some(Input::ShutDown),
-        _ => None,
-    }
-}
-
 fn key_code(number: Option<u32>, last: u8) -> Option<u32> {
     match (last, number) {
         (b'u', Some(code)) => Some(code),
@@ -268,43 +276,37 @@ fn key_code(number: Option<u32>, last: u8) -> Option<u32> {
     }
 }
 
-fn cell_size(fields: &[u8]) -> Option<(f64, f64)> {
-    let (height, width) = str::from_utf8(fields).ok()?.split_once(';')?;
-    let (width, height): (u16, u16) = (width.parse().ok()?, height.parse().ok()?);
-
-    (width > 0 && height > 0).then_some((width.into(), height.into()))
+fn ending(code: u32) -> Option<Input> {
+    match char::from_u32(code)? {
+        'c' | 'x' => Some(Input::Leave),
+        'q' => Some(Input::ShutDown),
+        _ => None,
+    }
 }
 
-fn mouse(sequence: &[u8], is_in_pixels: bool, cell: (f64, f64)) -> Option<Event> {
-    let (last, fields) = sequence[3..].split_last()?;
-    let mut fields = str::from_utf8(fields).ok()?.split(';');
+pub fn answered_id(answer: &[u8]) -> Option<u32> {
+    let answer = answer.strip_prefix(b"_G")?;
+    let fields = str::from_utf8(answer).ok()?.split_once(';')?.0;
+    let mut fields = fields.split(',');
 
-    let code: u32 = fields.next()?.parse().ok()?;
-    let x: f64 = fields.next()?.parse().ok()?;
-    let y: f64 = fields.next()?.parse().ok()?;
-
-    let (x, y) = if is_in_pixels {
-        (x, y)
-    } else {
-        ((x - 0.5) * cell.0, (y - 0.5) * cell.1)
-    };
-
-    let action = match (code & WHEEL != 0, code & 3) {
-        (true, 0) => wheel(0.0, -1.0),
-        (true, 1) => wheel(0.0, 1.0),
-        (true, 2) => wheel(-1.0, 0.0),
-        (true, _) => wheel(1.0, 0.0),
-        (false, 0) if *last == b'm' => Action::Release,
-        (false, 0) if code & MOTION != 0 => Action::Drag,
-        (false, 0) => Action::Press,
-        _ => return None,
-    };
-
-    Some(Event { action, x, y })
+    fields.find_map(|field| field.strip_prefix("i=")?.parse().ok())
 }
 
-fn wheel(right: f64, down: f64) -> Action {
-    Action::Wheel { right, down }
+fn typed(sequence: &[u8]) -> Option<Input> {
+    let text = str::from_utf8(sequence).ok()?.chars().next()?;
+    let (code, modifiers) = match text {
+        '\t' => (keys::TAB, 0),
+        '\r' | '\n' => (keys::ENTER, 0),
+        '\x08' | '\x7f' => (keys::BACKSPACE, 0),
+        '\x01'..='\x1a' => (u32::from(text) + 0x60, keys::CONTROL),
+        ' '..='~' => (u32::from(text), 0),
+        '\0'..='\x1f' => return None,
+        _ => return Some(Input::Text(text.to_string())),
+    };
+
+    let printed = (' '..='~').contains(&text).then_some(text);
+
+    Some(Input::Key(tapped(code, modifiers, printed)))
 }
 
 #[cfg(test)]

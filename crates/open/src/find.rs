@@ -4,7 +4,6 @@ use ratatui::{
     style::{Color, Style},
     text::{Line, Span},
 };
-
 use unicode_segmentation::GraphemeCursor;
 
 use crate::rows::{Joint, Row};

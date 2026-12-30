@@ -170,6 +170,15 @@ fn save_screenshot(serial: &str, path: &Path) -> io::Result<()> {
     }
 }
 
+fn rotate_right(serial: &str) -> io::Result<()> {
+    let answer = adb(&sdk()?, serial, &["emu", "rotate"])?;
+
+    match answer.trim() {
+        "OK" => Ok(()),
+        other => Err(io::Error::other(format!("the emulator says {other}"))),
+    }
+}
+
 fn switch_appearance(serial: &str) -> io::Result<()> {
     let sdk = sdk()?;
     let mode = adb(&sdk, serial, &["shell", "cmd", "uimode", "night"])?;
@@ -181,15 +190,6 @@ fn switch_appearance(serial: &str) -> io::Result<()> {
     };
 
     adb(&sdk, serial, &["shell", "cmd", "uimode", "night", next]).map(drop)
-}
-
-fn rotate_right(serial: &str) -> io::Result<()> {
-    let answer = adb(&sdk()?, serial, &["emu", "rotate"])?;
-
-    match answer.trim() {
-        "OK" => Ok(()),
-        other => Err(io::Error::other(format!("the emulator says {other}"))),
-    }
 }
 
 pub fn act_hint(device: &Device) -> io::Error {

@@ -10,6 +10,11 @@ pub struct TextDrag {
     pub is_held: bool,
 }
 
+struct Code<'a> {
+    text: &'a str,
+    lead: usize,
+}
+
 impl Default for TextDrag {
     fn default() -> TextDrag {
         TextDrag {
@@ -196,11 +201,6 @@ fn edge_of(patch: &Patch, nav: Nav, side: Side, at: usize, is_end: bool) -> Spot
     let text = code_on(patch, nav, side, at).map_or("", |code| code.text);
 
     Spot::at(at, text, is_end.then_some(usize::MAX))
-}
-
-struct Code<'a> {
-    text: &'a str,
-    lead: usize,
 }
 
 fn code_on(patch: &Patch, nav: Nav, side: Side, at: usize) -> Option<Code<'_>> {

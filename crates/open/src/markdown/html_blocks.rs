@@ -6,7 +6,7 @@ use crate::{
     markdown::{
         html::{Tag, Token, decoded, tokens},
         inline::{Inline, Text, is_known},
-        table::{Table, pictures_in, text_of},
+        table::{Table, pictures_in, spans_text, text_of},
     },
     page::{Content, Element, Origin, Page},
 };
@@ -24,6 +24,13 @@ struct Reader<'a> {
     is_centered: Option<bool>,
     code: Option<String>,
     is_in_summary: bool,
+}
+
+#[derive(Default)]
+struct Rows {
+    rows: Vec<Vec<Inline>>,
+    cell: Option<Inline>,
+    has_head: bool,
 }
 
 pub fn add_html(page: &mut Page, html: &str) {
@@ -230,13 +237,6 @@ fn heading_level(name: &str) -> Option<HeadingLevel> {
     HeadingLevel::try_from(level).ok()
 }
 
-#[derive(Default)]
-struct Rows {
-    rows: Vec<Vec<Inline>>,
-    cell: Option<Inline>,
-    has_head: bool,
-}
-
 fn table_in<'a, 'b>(tokens: &'a [Token<'b>]) -> Option<(Rows, &'a [Token<'b>])> {
     let mut rows = Rows::default();
 
@@ -310,29 +310,14 @@ impl Rows {
 }
 
 fn line_of(row: &[Text]) -> String {
-    let cells: Vec<String> = row
-        .iter()
-        .map(|cell| {
-            cell.spans
-                .iter()
-                .map(|span| span.content.as_ref())
-                .collect()
-        })
-        .collect();
+    let cells: Vec<String> = row.iter().map(|cell| spans_text(&cell.spans)).collect();
 
     cells.join(" | ").replace('\n', " ")
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::{markdown::blocks, rows::text_rows};
-
-    fn shown(source: &str, cols: usize) -> Vec<String> {
-        text_rows(&blocks(source), cols)
-            .iter()
-            .map(|row| row.line.to_string())
-            .collect()
-    }
+    use crate::rows::shown;
 
     #[test]
     fn blocks_look_like_their_markdown() {

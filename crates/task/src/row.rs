@@ -58,6 +58,10 @@ impl Row {
         }
     }
 
+    pub fn hint(text: &'static str) -> Row {
+        Row::bare(Line::styled(text, theme::muted()))
+    }
+
     pub fn gap() -> Row {
         Row::new(Line::default(), 0..0)
     }
@@ -65,8 +69,8 @@ impl Row {
     pub fn new(line: Line<'static>, spans: Range<usize>) -> Row {
         let lead = line.spans[..spans.start].iter().map(Span::width).sum();
         let shown = line.spans[spans].iter().map(|span| span.content.as_ref());
-
         let shown: String = shown.collect();
+
         let written = Written {
             source: shown.as_str().into(),
             start: 0,

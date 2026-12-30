@@ -1,7 +1,7 @@
 use ratatui::text::{Line, Span};
 
 use crate::{
-    img::{album::Album, kitty::Cells, picture::Room},
+    img::{album::Album, picture::Room},
     markdown::{
         inline::{Inline, MUTED, Text, clean},
         laid::laid,
@@ -106,18 +106,12 @@ fn side_by_side(name: Part, value: Part, value_start: usize) -> Part {
     spans.push(Span::raw(" ".repeat(free)));
     spans.extend(value.line.spans);
 
-    let moved = |cells: &Cells| Cells {
-        at: cells.at + value_start,
-        ..cells.clone()
-    };
+    let pictures = value.pictures.iter();
+    let links = value.links.iter();
 
     Part {
-        pictures: value.pictures.iter().map(moved).collect(),
-        links: value
-            .links
-            .iter()
-            .map(|link| link.moved(value_start))
-            .collect(),
+        pictures: pictures.map(|cells| cells.moved(value_start)).collect(),
+        links: links.map(|link| link.moved(value_start)).collect(),
         ..Part::new_line(Line::from(spans))
     }
 }

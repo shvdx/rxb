@@ -92,58 +92,28 @@ pub fn shown_section(state: &State) -> Section {
 }
 
 pub fn enter_section(state: &mut State, wanted: &[Section], edge: Edge) -> bool {
-    let Screen {
-        patch,
-        nav,
-        collapsed,
-        ..
-    } = &mut state.work;
+    let entered = wanted
+        .iter()
+        .find_map(|&section| Some((section, edge_entry(state, section, edge)?)));
 
-    for &section in wanted {
-        match section {
-            Section::Files => {
-                let shown = visible(&patch.tree, collapsed);
-
-                if shown.is_empty() {
-                    continue;
-                }
-
-                pick(nav, &patch.tree, shown[edge.of(shown.len())]);
-            }
-            Section::Stash => {
-                if state.stashes.list.is_empty() {
-                    continue;
-                }
-
-                state.stashes.at = edge.of(state.stashes.list.len());
-            }
-            Section::Branches => {
-                let rows = state.history.rows();
-
-                if rows.is_empty() {
-                    continue;
-                }
-
-                state.history.entry = rows[edge.of(rows.len())];
-            }
-        }
-
-        state.section = section;
-
-        return true;
+    if let Some((section, entry)) = entered {
+        go_to(state, section, entry);
     }
 
-    false
+    entered.is_some()
 }
 
-pub fn jump_section(state: &mut State, is_down: bool) {
-    let starts = section_starts(&state.work.patch, &state.stashes, &state.history);
-    let current = (shown_section(state), state.work.nav.entry);
-
-    let Some((section, entry)) = next_start(&starts, current, is_down) else {
-        return;
+fn edge_entry(state: &State, section: Section, edge: Edge) -> Option<usize> {
+    let rows = match section {
+        Section::Files => visible(&state.work.patch.tree, &state.work.collapsed),
+        Section::Stash => (0..state.stashes.list.len()).collect(),
+        Section::Branches => state.history.rows(),
     };
 
+    (!rows.is_empty()).then(|| rows[edge.of(rows.len())])
+}
+
+fn go_to(state: &mut State, section: Section, entry: usize) {
     match section {
         Section::Files => pick(&mut state.work.nav, &state.work.patch.tree, entry),
         Section::Stash => state.stashes.at = entry,
@@ -151,6 +121,15 @@ pub fn jump_section(state: &mut State, is_down: bool) {
     }
 
     state.section = section;
+}
+
+pub fn jump_section(state: &mut State, is_down: bool) {
+    let starts = section_starts(&state.work.patch, &state.stashes, &state.history);
+    let current = (shown_section(state), state.work.nav.entry);
+
+    if let Some((section, entry)) = next_start(&starts, current, is_down) {
+        go_to(state, section, entry);
+    }
 }
 
 fn section_starts(patch: &Patch, stashes: &Stashes, history: &History) -> Vec<(Section, usize)> {
@@ -239,7 +218,7 @@ fn take_picked(state: &mut State, keeps_it: bool) {
     };
 
     if let Some(running) = &state.job {
-        state.notice = Some(format!("busy: {}…", running.doing));
+        state.notice = Some(running.busy());
         return;
     }
 
@@ -350,7 +329,7 @@ pub fn ask_stash(state: &mut State) {
     let stages = &state.work.patch.stages;
 
     if let Some(running) = &state.job {
-        state.notice = Some(format!("busy: {}…", running.doing));
+        state.notice = Some(running.busy());
     } else if stages.is_empty() {
         state.notice = Some("nothing to stash".to_owned());
     } else if stages.contains(&Stage::Unmerged) {

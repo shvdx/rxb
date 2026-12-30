@@ -132,6 +132,12 @@ pub struct PrTarget {
     repo: Option<String>,
 }
 
+#[derive(Default)]
+struct Head<'a> {
+    ids: Option<(&'a str, &'a str)>,
+    modes: (Option<&'a str>, Option<&'a str>),
+}
+
 impl PrTarget {
     pub fn with_repo(self, repo: Option<String>) -> io::Result<PrTarget> {
         if self.repo.is_some() && repo.is_some() {
@@ -154,6 +160,22 @@ impl FromStr for PrTarget {
         }
 
         linked_pr(text).ok_or("expected a number or a link to a pull request")
+    }
+}
+
+impl Job {
+    fn busy(&self) -> String {
+        format!("busy: {}…", self.doing)
+    }
+}
+
+impl Head<'_> {
+    fn mode_note(self) -> Option<Line> {
+        let (Some(old), Some(new), None) = (self.modes.0, self.modes.1, self.ids) else {
+            return None;
+        };
+
+        Some(Line::Note(format!("file mode {old} → {new}").into()))
     }
 }
 
@@ -659,22 +681,6 @@ fn parse(patch: &str) -> Vec<Line> {
     out
 }
 
-#[derive(Default)]
-struct Head<'a> {
-    ids: Option<(&'a str, &'a str)>,
-    modes: (Option<&'a str>, Option<&'a str>),
-}
-
-impl Head<'_> {
-    fn mode_note(self) -> Option<Line> {
-        let (Some(old), Some(new), None) = (self.modes.0, self.modes.1, self.ids) else {
-            return None;
-        };
-
-        Some(Line::Note(format!("file mode {old} → {new}").into()))
-    }
-}
-
 fn parse_head<'a>(text: &'a str, head: &mut Head<'a>, out: &mut Vec<Line>) {
     if let Some(mode) = text.strip_prefix("old mode ") {
         head.modes.0 = Some(mode);
@@ -883,32 +889,25 @@ fn switch_args(branch: &Branch, branches: &[Branch]) -> Vec<String> {
 }
 
 fn fetch_all() -> Job {
-    job(
+    live_job(
         "fetching",
         "fetched",
-        ["fetch", "--all", "--prune", "--progress"]
-            .map(String::from)
-            .to_vec(),
-        true,
+        &["fetch", "--all", "--prune", "--progress"],
     )
+}
+
+fn live_job(doing: &'static str, done: &'static str, args: &[&str]) -> Job {
+    let args = args.iter().map(|&arg| arg.to_owned()).collect();
+
+    job(doing, done, args, true)
 }
 
 fn pull() -> Job {
-    job(
-        "pulling",
-        "pulled",
-        ["pull", "--progress"].map(String::from).to_vec(),
-        true,
-    )
+    live_job("pulling", "pulled", &["pull", "--progress"])
 }
 
 fn push() -> Job {
-    job(
-        "pushing",
-        "pushed",
-        ["push", "--progress"].map(String::from).to_vec(),
-        true,
-    )
+    live_job("pushing", "pushed", &["push", "--progress"])
 }
 
 fn shell(line: &str) -> io::Result<process::ExitStatus> {
@@ -1018,16 +1017,20 @@ fn save_command(line: &str) -> io::Result<Vec<String>> {
         return Ok(list);
     };
 
+    replace_file(&path, &(list.join("\n") + "\n"))?;
+
+    Ok(list)
+}
+
+fn replace_file(path: &Path, text: &str) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
 
     let temp = path.with_extension("tmp");
 
-    fs::write(&temp, list.join("\n") + "\n")?;
-    fs::rename(&temp, &path)?;
-
-    Ok(list)
+    fs::write(&temp, text)?;
+    fs::rename(&temp, path)
 }
 
 fn remember(list: &mut Vec<String>, line: &str) {

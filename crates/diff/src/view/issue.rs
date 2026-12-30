@@ -54,30 +54,12 @@ impl OpenIssue {
 
     pub fn head_texts(&self, width: usize) -> Option<(HeadTexts, usize)> {
         let lines = head_lines(self.detail.as_ref()?, width);
-        let texts = HeadTexts {
-            drawn: (0..lines.len()).map(Some).collect(),
-            texts: lines.iter().map(HeadText::of).map(Some).collect(),
-        };
 
-        Some((texts, lines.len() + 1))
+        Some((HeadTexts::of(&lines), lines.len() + 1))
     }
 
-    pub fn press_text(&mut self, line: usize, left: u16, pointer: Position) -> bool {
-        let page = self.page.as_mut();
-
-        page.is_some_and(|page| page.press(&mut self.nav, line, left, pointer))
-    }
-
-    pub fn drag_text(&mut self, pointer: Position) {
-        if let Some(page) = &mut self.page {
-            page.drag_to(&self.nav, pointer);
-        }
-    }
-
-    pub fn scroll_text(&mut self) -> bool {
-        let page = self.page.as_mut();
-
-        page.is_some_and(|page| page.scroll(&mut self.nav))
+    pub fn text(&mut self) -> Option<(&mut OverviewPage, &mut OverviewNav)> {
+        Some((self.page.as_mut()?, &mut self.nav))
     }
 
     pub fn release_text(&mut self) -> io::Result<Option<String>> {
@@ -88,22 +70,6 @@ impl OpenIssue {
         page.release();
 
         copy_text(&page.selected_text())
-    }
-
-    pub fn clear_text(&mut self) -> bool {
-        let page = self.page.as_mut();
-
-        page.is_some_and(OverviewPage::clear_selection)
-    }
-
-    pub fn is_text_held(&self) -> bool {
-        self.page.as_ref().is_some_and(OverviewPage::is_held)
-    }
-
-    pub fn text_wait(&self) -> Duration {
-        let page = self.page.as_ref();
-
-        page.map_or(Duration::MAX, |page| page.wait(&self.nav))
     }
 }
 
@@ -199,13 +165,13 @@ fn head_lines(detail: &IssueDetail, width: usize) -> Vec<Line<'static>> {
     };
 
     vec![
-        title_row(state, band, &issue.title, issue.number, width),
+        head_title(state, band, &issue.title, issue.number, width),
         Line::raw(""),
-        meta_row(detail, width),
+        meta_line(detail, width),
     ]
 }
 
-fn meta_row(detail: &IssueDetail, width: usize) -> Line<'static> {
+fn meta_line(detail: &IssueDetail, width: usize) -> Line<'static> {
     let issue = &detail.issue;
     let author = Span::styled(issue.author.clone(), Style::new().fg(Color::Blue));
     let age = Span::styled(issue.age.clone(), palette::muted());
@@ -268,12 +234,6 @@ pub fn issue_key(open: &mut OpenIssue, code: KeyCode) -> PullFlow {
     }
 
     overview_key(&mut open.nav, &page.items, code)
-}
-
-pub fn pick_line(open: &mut OpenIssue, line: usize) {
-    if let Some(page) = &open.page {
-        open.nav.pick_line(&page.items, line);
-    }
 }
 
 pub fn issue_status(open: &OpenIssue, note: &str) -> Line<'static> {

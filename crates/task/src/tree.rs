@@ -98,6 +98,41 @@ impl Columns {
     }
 }
 
+pub fn branches(tasks: &[Task]) -> Vec<Branch> {
+    let mut branches = Vec::new();
+    let mut root = None;
+
+    for (index, task) in tasks.iter().enumerate() {
+        let is_under = |task: &Task| root.is_some() && task.parent.as_deref() == root;
+
+        branches.push(if !is_under(task) {
+            root = Some(task.id.as_str());
+            Branch::Root
+        } else if tasks.get(index + 1).is_some_and(is_under) {
+            Branch::Middle
+        } else {
+            Branch::Last
+        });
+    }
+
+    branches
+}
+
+pub fn title_note(task: &Task, branch: Branch) -> String {
+    match &task.parent {
+        _ if task.subs_total > 0 => format!("  {}/{}", task.subs_closed, task.subs_total),
+        Some(parent) if branch == Branch::Root => format!("  ‹ {parent}"),
+        _ => String::new(),
+    }
+}
+
+fn last_cell(task: &Task, branch: Branch) -> &str {
+    match branch {
+        Branch::Root => &task.project.name,
+        Branch::Middle | Branch::Last => state_name(task.state),
+    }
+}
+
 pub fn task_list(tasks: Vec<Task>) -> String {
     let tasks = tree_order(tasks);
     let branches = branches(&tasks);
@@ -158,24 +193,10 @@ pub fn tree_order(mut tasks: Vec<Task>) -> Vec<Task> {
     ordered
 }
 
-pub fn branches(tasks: &[Task]) -> Vec<Branch> {
-    let mut branches = Vec::new();
-    let mut root = None;
+fn group_of(state: State) -> usize {
+    let index = GROUPS.iter().position(|(_, group)| *group == state);
 
-    for (index, task) in tasks.iter().enumerate() {
-        let is_under = |task: &Task| root.is_some() && task.parent.as_deref() == root;
-
-        branches.push(if !is_under(task) {
-            root = Some(task.id.as_str());
-            Branch::Root
-        } else if tasks.get(index + 1).is_some_and(is_under) {
-            Branch::Middle
-        } else {
-            Branch::Last
-        });
-    }
-
-    branches
+    index.expect("every state has a group")
 }
 
 pub fn root_count(tasks: &[Task], branches: &[Branch], state: State) -> usize {
@@ -187,27 +208,6 @@ pub fn root_count(tasks: &[Task], branches: &[Branch], state: State) -> usize {
 
 pub fn group_name(state: State) -> &'static str {
     GROUPS[group_of(state)].0
-}
-
-fn group_of(state: State) -> usize {
-    let index = GROUPS.iter().position(|(_, group)| *group == state);
-
-    index.expect("every state has a group")
-}
-
-pub fn title_note(task: &Task, branch: Branch) -> String {
-    match &task.parent {
-        _ if task.subs_total > 0 => format!("  {}/{}", task.subs_closed, task.subs_total),
-        Some(parent) if branch == Branch::Root => format!("  ‹ {parent}"),
-        _ => String::new(),
-    }
-}
-
-fn last_cell(task: &Task, branch: Branch) -> &str {
-    match branch {
-        Branch::Root => &task.project.name,
-        Branch::Middle | Branch::Last => state_name(task.state),
-    }
 }
 
 pub fn subs_of(tasks: &[Task], id: &str) -> Vec<Task> {

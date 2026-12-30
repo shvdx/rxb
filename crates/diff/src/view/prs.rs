@@ -188,22 +188,8 @@ impl Pulls {
         self.opened.as_ref()?.head_texts(width, head_rows)
     }
 
-    pub fn is_text_held(&self) -> bool {
-        self.opened.as_ref().is_some_and(Opened::is_text_held)
-    }
-
-    pub fn text_wait(&self) -> Duration {
-        self.opened
-            .as_ref()
-            .map_or(Duration::MAX, Opened::text_wait)
-    }
-
-    pub fn scroll_text(&mut self) -> bool {
-        self.opened.as_mut().is_some_and(Opened::scroll_text)
-    }
-
-    pub fn clear_text(&mut self) -> bool {
-        self.opened.as_mut().is_some_and(Opened::clear_text)
+    pub fn text(&mut self) -> Option<(&mut OverviewPage, &mut OverviewNav)> {
+        self.opened.as_mut()?.text()
     }
 
     pub fn leave_commits(&mut self) {
@@ -602,10 +588,10 @@ fn more_line(pulls: &Pulls) -> Line<'static> {
     let loaded = count_of(&pulls.prs, pulls.status);
     let total = status_count(pulls, pulls.status);
 
-    more_label(loaded, &total, pulls.is_loading())
+    loaded_line(loaded, &total, pulls.is_loading())
 }
 
-pub fn more_label(loaded: usize, total: &str, is_loading: bool) -> Line<'static> {
+pub fn loaded_line(loaded: usize, total: &str, is_loading: bool) -> Line<'static> {
     let text = if is_loading {
         format!(" ── {loaded} of {total} loaded · loading {LIST_PAGE} more… ──")
     } else {
@@ -639,13 +625,9 @@ fn pulls_message(pulls: &Pulls, is_empty: bool) -> Option<String> {
         return Some("loading pull requests…".to_owned());
     }
 
-    let name = STATUSES
-        .iter()
-        .find(|&&(state, _)| state == pulls.status)
-        .expect("status listed")
-        .1;
+    let name = STATUSES[status_index(pulls.status)].1.to_lowercase();
 
-    Some(format!("no {} pull requests", name.to_lowercase()))
+    Some(format!("no {name} pull requests"))
 }
 
 fn pull_line(pr: &Pr, cols: RowCols, width: usize, find: &str) -> (Line<'static>, Line<'static>) {
@@ -726,7 +708,7 @@ pub fn pulls_status(pulls: &Pulls, notice: Option<&str>) -> Line<'static> {
         return pull_status(opened, notice);
     }
 
-    let note = notice.map_or(String::new(), |notice| format!(" · {notice}"));
+    let note = note_text(notice);
     let count = pulls.shown().len();
 
     if count == 0 {
@@ -1011,7 +993,9 @@ fn tell_clicked(state: &mut State, flow: PullFlow) {
 pub fn drag_pull_text(state: &mut State, event: MouseEvent) -> io::Result<()> {
     let opened = state.pulls.opened.as_mut().expect("its text is held");
 
-    opened.drag_text(Position::new(event.column, event.row));
+    if let Some((page, nav)) = opened.text() {
+        page.drag_to(nav, Position::new(event.column, event.row));
+    }
 
     if event.kind == MouseEventKind::Up(MouseButton::Left) {
         let flow = opened.release_text()?;

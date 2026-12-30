@@ -452,7 +452,11 @@ pub fn history_key(
             KeyCode::Esc | KeyCode::Char('h') if history.show_branches => {
                 history.focus = Pane::Branches
             }
-            _ => history.at = commit_key(history.at, code, history.log.commits.len()),
+            _ => {
+                if let Some(at) = moved(history.at, history.log.commits.len(), code) {
+                    history.at = at;
+                }
+            }
         },
         Pane::Branches => {
             if let Some(branch) = branch_key(history, code, branches, find)? {
@@ -464,18 +468,6 @@ pub fn history_key(
     }
 
     Ok(Act::Stay)
-}
-
-fn commit_key(at: usize, code: KeyCode, count: usize) -> usize {
-    let last = count.saturating_sub(1);
-
-    match code {
-        KeyCode::Char('j') | KeyCode::Down => (at + 1).min(last),
-        KeyCode::Char('k') | KeyCode::Up => at.saturating_sub(1),
-        KeyCode::Char('g') | KeyCode::Home => 0,
-        KeyCode::Char('G') | KeyCode::End => last,
-        _ => at,
-    }
 }
 
 pub fn follow_branch(history: &mut History, branches: &[Branch]) -> io::Result<()> {

@@ -55,7 +55,7 @@ pub fn skin_of(device: &Device) -> io::Result<Skin> {
     skin(&screen::model(&device.udid)?)
 }
 
-pub fn skin(model: &Model) -> io::Result<Skin> {
+fn skin(model: &Model) -> io::Result<Skin> {
     assert!(model.scale > 0.0);
 
     let name = model.frame_id.rsplit('.').next().unwrap_or_default();

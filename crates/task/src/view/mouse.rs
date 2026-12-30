@@ -380,7 +380,7 @@ mod tests {
         view::{
             draw::{draw, summary},
             keys::ONE_TASK,
-            tests::{press, screen},
+            tests::{press, screen, view_of},
         },
     };
 
@@ -403,7 +403,11 @@ mod tests {
     fn drag(view: &mut View, conn: &Connection, from: (u16, u16), to: (u16, u16)) -> String {
         hold(view, conn, from, to);
 
-        match mouse(view, conn, MouseEventKind::Up(MouseButton::Left), to) {
+        release(view, conn, to)
+    }
+
+    fn release(view: &mut View, conn: &Connection, at: (u16, u16)) -> String {
+        match mouse(view, conn, MouseEventKind::Up(MouseButton::Left), at) {
             After::Copy(text) => text,
             _ => String::new(),
         }
@@ -413,8 +417,7 @@ mod tests {
         save_text(conn, "APP-1", &format!("Login\n\n{notes}")).unwrap();
         add_comment(conn, "APP-1", "claude", "one\n  two").unwrap();
 
-        let mut view = View::new("me".to_owned());
-        view.load(conn).unwrap();
+        let mut view = view_of(conn);
         view.on_key(conn, KeyCode::Enter.into());
 
         view
@@ -499,7 +502,7 @@ mod tests {
         let conn = conn_with(&["Login"]);
         let mut view = page_with(&conn, "");
         let rows = screen(&mut view, 40, 16);
-        let row = rows.iter().position(|row| row == " │ one").unwrap() as u16 + 1;
+        let row = line_of(&rows, "│ one");
 
         drag(&mut view, &conn, (4, row), (6, row));
         press(&mut view, &conn, "dd");
@@ -545,9 +548,7 @@ mod tests {
         view.reload(&conn);
         assert_eq!(screen(&mut view, 40, 16)[3], " new");
 
-        let up = MouseEventKind::Up(MouseButton::Left);
-        let after = mouse(&mut view, &conn, up, (5, 4));
-        assert!(matches!(after, After::Copy(text) if text == "new"));
+        assert_eq!(release(&mut view, &conn, (5, 4)), "new");
     }
 
     #[test]
@@ -565,9 +566,7 @@ mod tests {
             screen(&mut view, 40, 5);
         }
 
-        let up = MouseEventKind::Up(MouseButton::Left);
-        let after = mouse(&mut view, &conn, up, (2, 6));
-        assert!(matches!(after, After::Copy(text) if text == "1\n2\n3\n4\n5"));
+        assert_eq!(release(&mut view, &conn, (2, 6)), "1\n2\n3\n4\n5");
         assert_eq!(view.drag_wait(), Duration::MAX);
     }
 
@@ -575,8 +574,7 @@ mod tests {
     fn list_rows_are_copied_as_id_and_title() {
         let conn = conn_with(&["Login", "A title that is too long", "Upload"]);
         add_sub(&conn, "APP-1", "Form", "", "me").unwrap();
-        let mut view = View::new("me".to_owned());
-        view.load(&conn).unwrap();
+        let mut view = view_of(&conn);
         let rows = screen(&mut view, 34, 10);
         assert!(rows[4].contains("A title th…"), "{rows:#?}");
 
@@ -594,8 +592,7 @@ mod tests {
     fn the_pane_below_the_list_is_its_own() {
         let conn = conn_with(&["Login", "Upload"]);
         save_text(&conn, "APP-1", "Login\n\n1\n2\n3\nfour\n5").unwrap();
-        let mut view = View::new("me".to_owned());
-        view.load(&conn).unwrap();
+        let mut view = view_of(&conn);
         let rows = screen(&mut view, 60, 16);
         assert_eq!(rows[15], " four …");
 
@@ -609,8 +606,7 @@ mod tests {
         let titles: Vec<String> = (1..=30).map(|n| format!("task {n}")).collect();
         let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
         let conn = conn_with(&titles);
-        let mut view = View::new("me".to_owned());
-        view.load(&conn).unwrap();
+        let mut view = view_of(&conn);
         screen(&mut view, 40, 10);
 
         hold(&mut view, &conn, (4, 4), (30, 11));
@@ -621,10 +617,7 @@ mod tests {
             screen(&mut view, 40, 10);
         }
 
-        let up = MouseEventKind::Up(MouseButton::Left);
-        let After::Copy(text) = mouse(&mut view, &conn, up, (30, 11)) else {
-            panic!("nothing was copied");
-        };
+        let text = release(&mut view, &conn, (30, 11));
         assert!(text.starts_with("APP-2 task 2\n"));
         assert!(text.ends_with("APP-20 task 20"), "{text}");
 
@@ -642,8 +635,7 @@ mod tests {
     #[test]
     fn keys_move_every_marked_task() {
         let conn = conn_with(&["a", "b", "c", "d"]);
-        let mut view = View::new("me".to_owned());
-        view.load(&conn).unwrap();
+        let mut view = view_of(&conn);
         screen(&mut view, 60, 14);
 
         drag(&mut view, &conn, (4, 3), (12, 5));
@@ -685,8 +677,7 @@ mod tests {
     #[test]
     fn a_failed_move_leaves_the_others_moved() {
         let conn = conn_with(&["a", "b", "c"]);
-        let mut view = View::new("me".to_owned());
-        view.load(&conn).unwrap();
+        let mut view = view_of(&conn);
         screen(&mut view, 60, 14);
 
         drag(&mut view, &conn, (4, 3), (12, 5));
@@ -710,8 +701,7 @@ mod tests {
         }
         let mut view = page_with(&conn, "note");
         let rows = screen(&mut view, 60, 20);
-        let head = rows.iter().position(|row| row.starts_with(" Sub-issues"));
-        let head = head.unwrap() as u16 + 1;
+        let head = line_of(&rows, "Sub-issues");
 
         let text = drag(&mut view, &conn, (2, head), (40, head + 2));
         assert_eq!(
@@ -743,7 +733,7 @@ mod tests {
         add_comment(&conn, "APP-1", "claude", "three").unwrap();
         view.reload(&conn);
         let rows = screen(&mut view, 40, 20);
-        let row = rows.iter().position(|row| row == " │ one").unwrap() as u16 + 1;
+        let row = line_of(&rows, "│ one");
 
         drag(&mut view, &conn, (4, row), (6, row + 4));
         press(&mut view, &conn, "dd");

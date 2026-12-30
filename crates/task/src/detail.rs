@@ -17,8 +17,7 @@ pub fn rows(task: &Task, width: usize) -> Vec<Row> {
     let mut rows = vec![Row::bare(rule), title_row(task, room), about_row(task)];
 
     if task.notes.is_empty() {
-        let hint = " no notes yet, enter opens the task";
-        rows.push(Row::bare(Line::styled(hint, theme::muted())));
+        rows.push(Row::hint(" no notes yet, enter opens the task"));
     } else {
         rows.extend(note_rows(&task.notes, room));
     }

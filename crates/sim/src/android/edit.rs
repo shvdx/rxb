@@ -47,6 +47,7 @@ fn change_storage(device: &Device, before: &str, after: &str) -> io::Result<()> 
     }
 
     let old = property(before, STORAGE);
+
     fs::write(avd::config_path(&device.udid)?, with_storage(after, old))
 }
 
@@ -62,6 +63,7 @@ fn with_storage(config: &str, storage: Option<&str>) -> String {
     }
 
     text.extend(storage);
+
     text
 }
 

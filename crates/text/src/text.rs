@@ -143,6 +143,7 @@ pub fn word_wrap(text: &str, cols: usize) -> Vec<String> {
                 let Some(cut) = cut_at(&row, cols) else {
                     break;
                 };
+
                 let rest = row.split_off(cut);
 
                 rows.push(mem::replace(&mut row, rest));

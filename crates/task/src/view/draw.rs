@@ -113,291 +113,6 @@ pub fn draw(frame: &mut Frame, view: &mut View) {
     }
 }
 
-fn hints(view: &View) -> &'static [&'static str] {
-    let page_state = view.page.as_ref().map(|page| page.task.state);
-    let sub = view.page.as_ref().and_then(Page::picked_sub);
-
-    match view.mode {
-        Mode::List if sub.is_some() => SUB_HINTS,
-        Mode::List if page_state.is_some_and(State::is_closed) => CLOSED_PAGE_HINTS,
-        Mode::List if page_state.is_some() => PAGE_HINTS,
-        Mode::List if view.tab == Tab::Closed => CLOSED_HINTS,
-        Mode::List => LIST_HINTS,
-        Mode::Choose { .. } => CHOOSE_HINTS,
-        Mode::Write { .. } => WRITE_HINTS,
-        Mode::Search(_) => SEARCH_HINTS,
-        Mode::Delete { .. } => DELETE_HINTS,
-        Mode::Help { .. } => HELP_HINTS,
-    }
-}
-
-fn draw_inside(frame: &mut Frame, view: &mut View, area: Rect) {
-    let (foot_lines, cursor) = foot_lines(view, area.width.into());
-    let foot_height = u16::try_from(foot_lines.len()).unwrap_or(u16::MAX);
-
-    let foot_rows = Constraint::Length(foot_height);
-    let [above, foot] = Layout::vertical([Constraint::Min(0), foot_rows]).areas(area);
-
-    match &mut view.page {
-        Some(page) => {
-            let rows = page.fit(above.width.into(), above.height.into());
-
-            view.sheet = Sheet::new(above, page.top, rows);
-            view.detail = Sheet::default();
-        }
-        None => draw_list(frame, view, above),
-    }
-
-    view.draw_sheets(frame);
-
-    frame.render_widget(Paragraph::new(foot_lines), foot);
-
-    if let Some(column) = cursor
-        && foot.height > 1
-    {
-        frame.set_cursor_position((foot.x + column, foot.y + 1));
-    }
-}
-
-fn draw_list(frame: &mut Frame, view: &mut View, area: Rect) {
-    let detail_rows = match view.tasks.get(view.picked) {
-        Some(task) => detail::rows(task, area.width.into()),
-        None => Vec::new(),
-    };
-
-    let rows_needed = 1 + LIST_ROWS_MIN + detail::HEIGHT;
-    let has_detail = !detail_rows.is_empty() && area.height >= rows_needed;
-    let detail_height = if has_detail { detail::HEIGHT } else { 0 };
-
-    let [labels, body, detail] = Layout::vertical([
-        Constraint::Length(1),
-        Constraint::Min(0),
-        Constraint::Length(detail_height),
-    ])
-    .areas(area);
-
-    let columns = fitted_columns(&view.tasks, body.width.into());
-    let (rows, picked_row) = body_rows(view, &columns);
-
-    view.list_rows = body.height.into();
-    view.top = if view.marking.is_held {
-        view.top.min(rows.len().saturating_sub(view.list_rows))
-    } else {
-        scroll_top(view.top, picked_row, rows.len(), view.list_rows)
-    };
-
-    view.sheet = Sheet::new(body, view.top, rows);
-    view.detail = Sheet::new(detail, 0, detail_rows);
-
-    frame.render_widget(date_labels(&columns), labels);
-}
-
-fn body_rows(view: &View, columns: &Columns) -> (Vec<Row>, usize) {
-    if view.tasks.is_empty() {
-        let hint = match (view.find.is_empty(), view.tab) {
-            (false, _) => " nothing matches",
-            (true, Tab::Open) => " no open tasks, press a to add one",
-            (true, Tab::Closed) => " nothing closed yet",
-        };
-
-        return (vec![Row::bare(hint)], 0);
-    }
-
-    let branches = branches(&view.tasks);
-
-    let mut rows = Vec::new();
-    let mut picked_at = 0;
-    let mut heading = None;
-
-    for (index, (task, branch)) in view.tasks.iter().zip(&branches).enumerate() {
-        if *branch == Branch::Root && heading != Some(task.state) {
-            if heading.is_some() {
-                rows.push(Row::bare(""));
-            }
-
-            let count = root_count(&view.tasks, &branches, task.state);
-            rows.push(Row::bare(heading_line(task.state, count)));
-            heading = Some(task.state);
-        }
-
-        let is_picked = index == view.picked;
-
-        if is_picked {
-            picked_at = rows.len();
-        }
-
-        rows.push(Row {
-            item: Some(index),
-            ..task_row(task, *branch, columns, is_picked)
-        });
-    }
-
-    (rows, picked_at)
-}
-
-fn task_row(task: &Task, branch: Branch, columns: &Columns, is_picked: bool) -> Row {
-    let color = color_of(task.state);
-
-    let note_width = title_note(task, branch).width();
-    let title = shorten(&task.title, columns.title.saturating_sub(note_width));
-    let [text, note, last] = columns.cells(task, branch, &title);
-    let dates = columns.dates(&task.created, &ago(task.updated));
-
-    let last = Span::from(last);
-    let last = match branch {
-        Branch::Root if is_picked => last.bold(),
-        Branch::Root => last,
-        Branch::Middle | Branch::Last => last.fg(color),
-    };
-
-    let id = &text[branch.mark().len()..text.len() - title.len()];
-    let cells = [(id, task.id.as_str()), (&title, &task.title)];
-    let cells = cells.map(|(shown, source)| Cell { shown, source });
-
-    let lead = MARK_COLS + branch.mark().width();
-    let copied = Row::cells(Line::default(), lead, &cells);
-
-    let mut line = picked_line(text.clone().into(), color, is_picked);
-
-    if task.is_unread {
-        let mark = if is_picked { " ▌" } else { "  " };
-
-        line.spans[0] = Span::from(mark).fg(color);
-        line.spans.insert(1, Span::from("●").fg(UNREAD_COLOR));
-    }
-
-    line.push_span(Span::styled(note, theme::muted()));
-    line.push_span(last);
-    line.push_span(Span::styled(dates, theme::muted()));
-
-    Row { line, ..copied }
-}
-
-fn heading_line(state: State, count: usize) -> Line<'static> {
-    let name = group_name(state);
-
-    Line::from(vec![
-        Span::styled(format!(" {name}"), Style::new().fg(color_of(state)).bold()),
-        Span::from(format!(" {count}")),
-    ])
-}
-
-fn picked_line(text: Span<'static>, color: Color, is_picked: bool) -> Line<'static> {
-    if is_picked {
-        Line::from(vec![Span::from(" ▌ ").fg(color), text.bold()])
-    } else {
-        Line::from(vec![Span::from("   "), text])
-    }
-}
-
-fn fitted_columns(tasks: &[Task], width: usize) -> Columns {
-    let mut columns = Columns::of(tasks);
-    let room = |columns: &Columns| width.saturating_sub(3 + columns.width_beside_title());
-    let title_min = columns.title.min(TITLE_WIDTH_MIN);
-
-    if columns.updated > 0 {
-        columns.updated = columns.updated.max("updated".width());
-    }
-
-    if room(&columns) < title_min {
-        columns.created = 0;
-    }
-
-    if room(&columns) < title_min {
-        columns.updated = 0;
-    }
-
-    columns.title = columns.title.min(room(&columns));
-
-    columns
-}
-
-fn date_labels(columns: &Columns) -> Line<'static> {
-    let before = 3 + columns.id + columns.title + columns.project + 6;
-    let labels = columns.dates("created", "updated");
-
-    Line::styled(format!("{}{labels}", " ".repeat(before)), theme::muted())
-}
-
-fn scroll_top(top: usize, picked_line: usize, count: usize, height: usize) -> usize {
-    let lowest = (picked_line + 1).saturating_sub(height);
-    let highest = picked_line.saturating_sub(1).max(lowest);
-
-    top.min(count.saturating_sub(height)).clamp(lowest, highest)
-}
-
-fn foot_lines(view: &View, width: usize) -> (Vec<Line<'static>>, Option<u16>) {
-    let mut lines = Vec::new();
-    let mut cursor = None;
-
-    match &view.mode {
-        Mode::List | Mode::Help { .. } => {}
-        Mode::Choose {
-            question,
-            choices,
-            picked,
-        } => {
-            lines.push(Line::from(question.clone()).bold());
-            lines.extend(choice_lines(choices, *picked));
-        }
-        Mode::Write { target, input } => {
-            let (line, column) = input_line(&target.label(), input, width);
-
-            cursor = column;
-            lines.push(line);
-        }
-        Mode::Search(input) => {
-            let (line, column) = input_line(" / ", input, width);
-
-            cursor = column;
-            lines.push(line);
-        }
-        Mode::Delete { name, .. } => {
-            let name = shorten(name, width.saturating_sub(" delete ? ".width()));
-
-            lines.push(Line::from(format!(" delete {name}?")).bold());
-        }
-    }
-
-    if let Some(error) = view.read_error.as_ref().or(view.action_error.as_ref()) {
-        let rows = wrap(error, width.saturating_sub(2)).into_iter();
-        lines.extend(rows.map(|row| Line::from(format!(" {row}")).fg(Color::Red)));
-    }
-
-    if !lines.is_empty() {
-        lines.insert(0, Line::default());
-    }
-
-    (lines, cursor)
-}
-
-fn input_line(label: &str, input: &Input, width: usize) -> (Line<'static>, Option<u16>) {
-    let room = width.saturating_sub(label.width() + 1);
-    let (text, column) = input.visible(room);
-    let column = (label.width() + column).min(width.saturating_sub(1));
-
-    (
-        Line::from(format!("{label}{text}")),
-        u16::try_from(column).ok(),
-    )
-}
-
-fn choice_lines(choices: &[Choice], picked: usize) -> Vec<Line<'static>> {
-    let key_width = choices.iter().map(|choice| choice.label().0.width()).max();
-    let top = (picked + 1).saturating_sub(CHOICE_ROWS_MAX);
-    let visible = choices.iter().enumerate().skip(top).take(CHOICE_ROWS_MAX);
-
-    visible
-        .map(|(index, choice)| {
-            let (key, name) = choice.label();
-            let key = pad(key, key_width.unwrap_or(0));
-            let text = Span::from(format!("{key}   {name}"));
-
-            picked_line(text, Color::Magenta, index == picked)
-        })
-        .collect()
-}
-
 pub fn tab_line(view: &View) -> Line<'static> {
     let [green, yellow, ..] = theme::tints().tab_bands;
     let mut spans = vec![Span::raw(" ")];
@@ -469,4 +184,289 @@ pub fn named_state(task: &Task, state: State) -> String {
     let note = open_subs_note(task, state).map_or(String::new(), |note| format!(", {note}"));
 
     format!("{}{note}", state_name(state))
+}
+
+fn hints(view: &View) -> &'static [&'static str] {
+    let page_state = view.page.as_ref().map(|page| page.task.state);
+    let sub = view.page.as_ref().and_then(Page::picked_sub);
+
+    match view.mode {
+        Mode::List if sub.is_some() => SUB_HINTS,
+        Mode::List if page_state.is_some_and(State::is_closed) => CLOSED_PAGE_HINTS,
+        Mode::List if page_state.is_some() => PAGE_HINTS,
+        Mode::List if view.tab == Tab::Closed => CLOSED_HINTS,
+        Mode::List => LIST_HINTS,
+        Mode::Choose { .. } => CHOOSE_HINTS,
+        Mode::Write { .. } => WRITE_HINTS,
+        Mode::Search(_) => SEARCH_HINTS,
+        Mode::Delete { .. } => DELETE_HINTS,
+        Mode::Help { .. } => HELP_HINTS,
+    }
+}
+
+fn draw_inside(frame: &mut Frame, view: &mut View, area: Rect) {
+    let (foot_lines, cursor) = foot_lines(view, area.width.into());
+    let foot_height = u16::try_from(foot_lines.len()).unwrap_or(u16::MAX);
+
+    let foot_rows = Constraint::Length(foot_height);
+    let [above, foot] = Layout::vertical([Constraint::Min(0), foot_rows]).areas(area);
+
+    match &mut view.page {
+        Some(page) => {
+            let rows = page.fit(above.width.into(), above.height.into());
+
+            view.sheet = Sheet::new(above, page.top, rows);
+            view.detail = Sheet::default();
+        }
+        None => draw_list(frame, view, above),
+    }
+
+    view.draw_sheets(frame);
+
+    frame.render_widget(Paragraph::new(foot_lines), foot);
+
+    if let Some(column) = cursor
+        && foot.height > 1
+    {
+        frame.set_cursor_position((foot.x + column, foot.y + 1));
+    }
+}
+
+fn foot_lines(view: &View, width: usize) -> (Vec<Line<'static>>, Option<u16>) {
+    let mut lines = Vec::new();
+    let mut cursor = None;
+
+    match &view.mode {
+        Mode::List | Mode::Help { .. } => {}
+        Mode::Choose {
+            question,
+            choices,
+            picked,
+        } => {
+            lines.push(Line::from(question.clone()).bold());
+            lines.extend(choice_lines(choices, *picked));
+        }
+        Mode::Write { target, input } => {
+            let (line, column) = input_line(&target.label(), input, width);
+
+            cursor = column;
+            lines.push(line);
+        }
+        Mode::Search(input) => {
+            let (line, column) = input_line(" / ", input, width);
+
+            cursor = column;
+            lines.push(line);
+        }
+        Mode::Delete { name, .. } => {
+            let name = shorten(name, width.saturating_sub(" delete ? ".width()));
+
+            lines.push(Line::from(format!(" delete {name}?")).bold());
+        }
+    }
+
+    if let Some(error) = view.read_error.as_ref().or(view.action_error.as_ref()) {
+        let rows = wrap(error, width.saturating_sub(2)).into_iter();
+        lines.extend(rows.map(|row| Line::from(format!(" {row}")).fg(Color::Red)));
+    }
+
+    if !lines.is_empty() {
+        lines.insert(0, Line::default());
+    }
+
+    (lines, cursor)
+}
+
+fn choice_lines(choices: &[Choice], picked: usize) -> Vec<Line<'static>> {
+    let key_width = choices.iter().map(|choice| choice.label().0.width()).max();
+    let top = (picked + 1).saturating_sub(CHOICE_ROWS_MAX);
+    let visible = choices.iter().enumerate().skip(top).take(CHOICE_ROWS_MAX);
+
+    visible
+        .map(|(index, choice)| {
+            let (key, name) = choice.label();
+            let key = pad(key, key_width.unwrap_or(0));
+            let text = Span::from(format!("{key}   {name}"));
+
+            picked_line(text, Color::Magenta, index == picked)
+        })
+        .collect()
+}
+
+fn picked_line(text: Span<'static>, color: Color, is_picked: bool) -> Line<'static> {
+    if is_picked {
+        Line::from(vec![Span::from(" ▌ ").fg(color), text.bold()])
+    } else {
+        Line::from(vec![Span::from("   "), text])
+    }
+}
+
+fn input_line(label: &str, input: &Input, width: usize) -> (Line<'static>, Option<u16>) {
+    let room = width.saturating_sub(label.width() + 1);
+    let (text, column) = input.visible(room);
+    let column = (label.width() + column).min(width.saturating_sub(1));
+
+    (
+        Line::from(format!("{label}{text}")),
+        u16::try_from(column).ok(),
+    )
+}
+
+fn draw_list(frame: &mut Frame, view: &mut View, area: Rect) {
+    let detail_rows = match view.tasks.get(view.picked) {
+        Some(task) => detail::rows(task, area.width.into()),
+        None => Vec::new(),
+    };
+
+    let rows_needed = 1 + LIST_ROWS_MIN + detail::HEIGHT;
+    let has_detail = !detail_rows.is_empty() && area.height >= rows_needed;
+    let detail_height = if has_detail { detail::HEIGHT } else { 0 };
+
+    let [labels, body, detail] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Min(0),
+        Constraint::Length(detail_height),
+    ])
+    .areas(area);
+
+    let columns = fitted_columns(&view.tasks, body.width.into());
+    let (rows, picked_row) = body_rows(view, &columns);
+
+    view.list_rows = body.height.into();
+    view.top = if view.marking.is_held {
+        view.top.min(rows.len().saturating_sub(view.list_rows))
+    } else {
+        scroll_top(view.top, picked_row, rows.len(), view.list_rows)
+    };
+
+    view.sheet = Sheet::new(body, view.top, rows);
+    view.detail = Sheet::new(detail, 0, detail_rows);
+
+    frame.render_widget(date_labels(&columns), labels);
+}
+
+fn fitted_columns(tasks: &[Task], width: usize) -> Columns {
+    let mut columns = Columns::of(tasks);
+    let room = |columns: &Columns| width.saturating_sub(MARK_COLS + columns.width_beside_title());
+    let title_min = columns.title.min(TITLE_WIDTH_MIN);
+
+    if columns.updated > 0 {
+        columns.updated = columns.updated.max("updated".width());
+    }
+
+    if room(&columns) < title_min {
+        columns.created = 0;
+    }
+
+    if room(&columns) < title_min {
+        columns.updated = 0;
+    }
+
+    columns.title = columns.title.min(room(&columns));
+
+    columns
+}
+
+fn body_rows(view: &View, columns: &Columns) -> (Vec<Row>, usize) {
+    if view.tasks.is_empty() {
+        let hint = match (view.find.is_empty(), view.tab) {
+            (false, _) => " nothing matches",
+            (true, Tab::Open) => " no open tasks, press a to add one",
+            (true, Tab::Closed) => " nothing closed yet",
+        };
+
+        return (vec![Row::bare(hint)], 0);
+    }
+
+    let branches = branches(&view.tasks);
+
+    let mut rows = Vec::new();
+    let mut picked_at = 0;
+    let mut heading = None;
+
+    for (index, (task, branch)) in view.tasks.iter().zip(&branches).enumerate() {
+        if *branch == Branch::Root && heading != Some(task.state) {
+            if heading.is_some() {
+                rows.push(Row::bare(""));
+            }
+
+            let count = root_count(&view.tasks, &branches, task.state);
+            rows.push(Row::bare(heading_line(task.state, count)));
+            heading = Some(task.state);
+        }
+
+        let is_picked = index == view.picked;
+
+        if is_picked {
+            picked_at = rows.len();
+        }
+
+        rows.push(Row {
+            item: Some(index),
+            ..task_row(task, *branch, columns, is_picked)
+        });
+    }
+
+    (rows, picked_at)
+}
+
+fn heading_line(state: State, count: usize) -> Line<'static> {
+    let name = group_name(state);
+
+    Line::from(vec![
+        Span::styled(format!(" {name}"), Style::new().fg(color_of(state)).bold()),
+        Span::from(format!(" {count}")),
+    ])
+}
+
+fn task_row(task: &Task, branch: Branch, columns: &Columns, is_picked: bool) -> Row {
+    let color = color_of(task.state);
+
+    let note_width = title_note(task, branch).width();
+    let title = shorten(&task.title, columns.title.saturating_sub(note_width));
+    let [text, note, last] = columns.cells(task, branch, &title);
+    let dates = columns.dates(&task.created, &ago(task.updated));
+
+    let last = Span::from(last);
+    let last = match branch {
+        Branch::Root if is_picked => last.bold(),
+        Branch::Root => last,
+        Branch::Middle | Branch::Last => last.fg(color),
+    };
+
+    let id = &text[branch.mark().len()..text.len() - title.len()];
+    let cells = [(id, task.id.as_str()), (&title, &task.title)];
+    let cells = cells.map(|(shown, source)| Cell { shown, source });
+
+    let lead = MARK_COLS + branch.mark().width();
+    let copied = Row::cells(Line::default(), lead, &cells);
+
+    let mut line = picked_line(text.clone().into(), color, is_picked);
+
+    if task.is_unread {
+        let mark = if is_picked { " ▌" } else { "  " };
+
+        line.spans[0] = Span::from(mark).fg(color);
+        line.spans.insert(1, Span::from("●").fg(UNREAD_COLOR));
+    }
+
+    line.push_span(Span::styled(note, theme::muted()));
+    line.push_span(last);
+    line.push_span(Span::styled(dates, theme::muted()));
+
+    Row { line, ..copied }
+}
+
+fn scroll_top(top: usize, picked_line: usize, count: usize, height: usize) -> usize {
+    let lowest = (picked_line + 1).saturating_sub(height);
+    let highest = picked_line.saturating_sub(1).max(lowest);
+
+    top.min(count.saturating_sub(height)).clamp(lowest, highest)
+}
+
+fn date_labels(columns: &Columns) -> Line<'static> {
+    let before = MARK_COLS + columns.id + columns.title + columns.project + 6;
+    let labels = columns.dates("created", "updated");
+
+    Line::styled(format!("{}{labels}", " ".repeat(before)), theme::muted())
 }

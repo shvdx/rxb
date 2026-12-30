@@ -16,12 +16,13 @@ use crate::img::kitty::Upload;
 
 pub const BANDS_MAX: u32 = 32;
 const BAND_PIXELS: u32 = 512 * 1024;
+
 pub const RGB_BYTES: usize = 3;
 const SIDE_BYTES: usize = size_of::<u32>();
 const HEAD_BYTES: usize = 2 * SIDE_BYTES;
 pub const PICTURE_SIZE_MAX: u64 = HEAD_BYTES as u64 + ROUNDED_PIXELS_MAX as u64 * RGB_BYTES as u64;
-const FASTEST: i32 = 1;
 
+const FASTEST: i32 = 1;
 const FILE_START: &str = "tty-graphics-protocol-";
 
 #[derive(Debug, PartialEq, Eq)]

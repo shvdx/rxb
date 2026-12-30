@@ -29,12 +29,6 @@ pub struct Source {
     pub found: OnceLock<Found>,
 }
 
-impl PartialEq for Source {
-    fn eq(&self, other: &Source) -> bool {
-        self.address == other.address
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Address {
     File(String),
@@ -67,6 +61,12 @@ pub struct Room {
     pub rows: usize,
     pub cell_ratio: f64,
     pub wraps_code: bool,
+}
+
+impl PartialEq for Source {
+    fn eq(&self, other: &Source) -> bool {
+        self.address == other.address
+    }
 }
 
 impl Picture {

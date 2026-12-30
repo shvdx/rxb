@@ -513,13 +513,6 @@ fn moved_text(
     Ok(format!("{} => {}{note}", task.id, state.as_str()))
 }
 
-fn move_task(conn: &Connection, id: &str, state: State, author: &str) -> io::Result<String> {
-    let task = find_task(conn, id)?;
-    db::set_state(conn, task.row_id, state, author, |_| true).map_err(io::Error::other)?;
-
-    Ok(task.id)
-}
-
 fn open_subs_note(task: &Task, state: State) -> Option<String> {
     let count = task.subs_total - task.subs_closed;
 
@@ -534,6 +527,13 @@ fn open_subs_note(task: &Task, state: State) -> Option<String> {
     };
 
     Some(format!("{count} {noun} still open"))
+}
+
+fn move_task(conn: &Connection, id: &str, state: State, author: &str) -> io::Result<String> {
+    let task = find_task(conn, id)?;
+    db::set_state(conn, task.row_id, state, author, |_| true).map_err(io::Error::other)?;
+
+    Ok(task.id)
 }
 
 fn rename_task(conn: &Connection, id: &str, title: &str) -> io::Result<String> {
@@ -586,6 +586,8 @@ mod tests {
             row_id: 0,
             id: id.to_owned(),
             title: title.to_owned(),
+            notes: String::new(),
+
             project: Project {
                 id: 1,
                 key: "APP".to_owned(),
@@ -594,8 +596,8 @@ mod tests {
             state,
             created: "2026-12-20".to_owned(),
             updated: i64::MAX,
-            notes: String::new(),
             is_unread: false,
+
             parent: None,
             subs_closed: 0,
             subs_total: 0,

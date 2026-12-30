@@ -279,21 +279,12 @@ fn numbered(mut rows: Vec<Row>, item: usize) -> Vec<Row> {
     rows
 }
 
-fn author_color(others: &[String], author: &str) -> Color {
-    let index = others.iter().position(|name| name == author);
-
-    index.map_or(Color::Reset, |index| {
-        AUTHOR_COLORS[index % AUTHOR_COLORS.len()]
-    })
-}
-
 fn task_rows(task: &Task, notes: Option<&Rc<Drawn>>, room: usize) -> Vec<Row> {
     let mut rows = Row::wrapped(&task.title, room, |text| Row::indented(text).bold());
     rows.extend([about_row(task), Row::gap()]);
 
     if task.notes.is_empty() {
-        let hint = " no notes yet, press e to write some";
-        rows.push(Row::bare(Line::styled(hint, theme::muted())));
+        rows.push(Row::hint(" no notes yet, press e to write some"));
     } else {
         rows.extend(text_rows(notes, &[Span::from(" ")]));
     }
@@ -307,14 +298,17 @@ fn text_rows(drawn: Option<&Rc<Drawn>>, lead: &[Span<'static>]) -> Vec<Row> {
     Row::markdown(drawn, lead)
 }
 
-fn activity_heading(count: usize, room: usize) -> Row {
-    if count == 0 {
-        let hint = " no activity yet, press m to comment";
+fn heading(name: String, room: usize) -> Row {
+    let rule = "─".repeat((room + 1).saturating_sub(name.width() + 2));
 
-        return Row::bare(Line::styled(hint, theme::muted()));
-    }
+    let line = Line::from(vec![
+        Span::from(" ").bold(),
+        Span::from(name).bold(),
+        Span::from(" ").bold(),
+        Span::styled(rule, theme::rule()),
+    ]);
 
-    heading(format!("Activity {count}"), room)
+    Row::new(line, 1..2)
 }
 
 fn sub_rows(subs: &[Task], picked: usize, room: usize) -> Vec<Row> {
@@ -348,17 +342,20 @@ fn sub_rows(subs: &[Task], picked: usize, room: usize) -> Vec<Row> {
     .collect()
 }
 
-fn heading(name: String, room: usize) -> Row {
-    let rule = "─".repeat((room + 1).saturating_sub(name.width() + 2));
+fn activity_heading(count: usize, room: usize) -> Row {
+    if count == 0 {
+        return Row::hint(" no activity yet, press m to comment");
+    }
 
-    let line = Line::from(vec![
-        Span::from(" ").bold(),
-        Span::from(name).bold(),
-        Span::from(" ").bold(),
-        Span::styled(rule, theme::rule()),
-    ]);
+    heading(format!("Activity {count}"), room)
+}
 
-    Row::new(line, 1..2)
+fn author_color(others: &[String], author: &str) -> Color {
+    let index = others.iter().position(|name| name == author);
+
+    index.map_or(Color::Reset, |index| {
+        AUTHOR_COLORS[index % AUTHOR_COLORS.len()]
+    })
 }
 
 fn activity_rows<'a>(
@@ -401,26 +398,12 @@ fn activity_rows<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::db::{Project, State};
+    use crate::{db::State, tests::task};
 
     fn page(comments: &[&str]) -> Page {
         let task = Task {
-            row_id: 1,
-            id: "APP-1".to_owned(),
-            title: "Title".to_owned(),
-            project: Project {
-                id: 1,
-                key: "APP".to_owned(),
-                name: "app".to_owned(),
-            },
-            state: State::Progress,
-            created: String::new(),
-            updated: 0,
             notes: "1\n2\n3\n4".to_owned(),
-            is_unread: false,
-            parent: None,
-            subs_closed: 0,
-            subs_total: 0,
+            ..task("APP-1", "Title", State::Progress)
         };
         let comments = comments.iter().map(|text| Activity {
             id: 1,

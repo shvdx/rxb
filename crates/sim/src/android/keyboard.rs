@@ -2,13 +2,16 @@ use std::{
     io::{self, BufRead, BufReader, PipeReader, Write},
     process::{Child, Command, Stdio},
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex,
         mpsc::{self, Receiver, SyncSender, TrySendError},
     },
     thread::{self, JoinHandle},
 };
 
-use crate::{android::live, common::keys::Stroke};
+use crate::{
+    android::live,
+    common::{keys::Stroke, lock::lock},
+};
 
 const WAITING_MAX: usize = 256;
 
@@ -132,6 +135,27 @@ impl Keyboard {
     }
 }
 
+fn modifier_of(usage: u32) -> Option<u32> {
+    match usage {
+        0xe0 | 0xe3 => Some(CONTROL),
+        0xe1 => Some(SHIFT),
+        0xe2 => Some(ALT),
+        _ => None,
+    }
+}
+
+fn code_of(usage: u32) -> Option<u32> {
+    match usage {
+        USAGE_A..=USAGE_Z => Some(usage - USAGE_A + A),
+        USAGE_1..=USAGE_9 => Some(usage - USAGE_1 + ONE),
+        _ => {
+            let mut others = OTHERS.iter();
+
+            others.find(|other| other.0 == usage).map(|other| other.1)
+        }
+    }
+}
+
 fn connect(serial: &str, complaint: &Complaint) -> io::Result<Shell> {
     let (answers, output) = io::pipe()?;
     let mut command = live::shell(serial)?;
@@ -174,31 +198,6 @@ fn listen(answers: PipeReader, complaint: &Mutex<Option<String>>) {
     for line in BufReader::new(answers).lines().map_while(Result::ok) {
         if !line.trim().is_empty() {
             lock(complaint).get_or_insert_with(|| line.trim().to_owned());
-        }
-    }
-}
-
-fn lock(complaint: &Mutex<Option<String>>) -> MutexGuard<'_, Option<String>> {
-    complaint.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-fn modifier_of(usage: u32) -> Option<u32> {
-    match usage {
-        0xe0 | 0xe3 => Some(CONTROL),
-        0xe1 => Some(SHIFT),
-        0xe2 => Some(ALT),
-        _ => None,
-    }
-}
-
-fn code_of(usage: u32) -> Option<u32> {
-    match usage {
-        USAGE_A..=USAGE_Z => Some(usage - USAGE_A + A),
-        USAGE_1..=USAGE_9 => Some(usage - USAGE_1 + ONE),
-        _ => {
-            let mut others = OTHERS.iter();
-
-            others.find(|other| other.0 == usage).map(|other| other.1)
         }
     }
 }

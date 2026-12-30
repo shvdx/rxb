@@ -26,6 +26,7 @@ use ratatui::{
     },
 };
 use rusqlite::Connection;
+use theme::Events;
 
 use crate::{
     add_comment, add_sub, add_task,
@@ -42,7 +43,6 @@ use crate::{
 
 use draw::{draw, named_state};
 use mouse::{Marking, Sheet, line_count};
-use theme::Events;
 
 const REFRESH: Duration = Duration::from_secs(1);
 const MOUSE_EVENTS: &str = "\x1b[?1002h\x1b[?1006h";
@@ -209,6 +209,10 @@ fn let_go_on_panic() {
     }));
 }
 
+fn let_go() -> io::Result<()> {
+    execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste)
+}
+
 fn take_input() -> io::Result<()> {
     execute!(io::stdout(), Clear(ClearType::All), EnableBracketedPaste)?;
 
@@ -217,10 +221,6 @@ fn take_input() -> io::Result<()> {
     } else {
         execute!(io::stdout(), Print(MOUSE_EVENTS))
     }
-}
-
-fn let_go() -> io::Result<()> {
-    execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste)
 }
 
 fn event_loop(
@@ -650,6 +650,13 @@ mod tests {
     };
     use crate::{db::Entry, tests::conn_with};
 
+    pub fn view_of(conn: &Connection) -> View {
+        let mut view = View::new("me".to_owned());
+        view.load(conn).unwrap();
+
+        view
+    }
+
     pub fn press(view: &mut View, conn: &Connection, keys: &str) {
         for key in keys.chars() {
             let after = view.on_key(conn, KeyCode::Char(key).into());
@@ -679,8 +686,7 @@ mod tests {
     #[test]
     fn the_cursor_follows_a_moved_task() {
         let conn = conn_with(&["Login", "A title that is too long"]);
-        let mut view = View::new("me".to_owned());
-        view.load(&conn).unwrap();
+        let mut view = view_of(&conn);
 
         press(&mut view, &conn, "js");
 
@@ -701,8 +707,7 @@ mod tests {
         db::register(&conn, "ARC", "arc", "/arc").unwrap();
         let arc = db::project_at(&conn, "/arc").unwrap().unwrap();
         db::add(&conn, arc.id, None, "Upload", "", "me").unwrap();
-        let mut view = View::new("me".to_owned());
-        view.load(&conn).unwrap();
+        let mut view = view_of(&conn);
 
         press(&mut view, &conn, "a");
         let rows = screen(&mut view, 50, 14);
@@ -728,8 +733,7 @@ mod tests {
     fn one_project_can_be_shown_and_added_to() {
         let conn = conn_with(&["Login"]);
         db::register(&conn, "ARC", "arc", "/arc").unwrap();
-        let mut view = View::new("me".to_owned());
-        view.load(&conn).unwrap();
+        let mut view = view_of(&conn);
 
         press(&mut view, &conn, "pj");
         view.on_key(&conn, KeyCode::Enter.into());
@@ -749,8 +753,7 @@ mod tests {
     #[test]
     fn a_title_can_be_edited() {
         let conn = conn_with(&["Fx login"]);
-        let mut view = View::new("me".to_owned());
-        view.load(&conn).unwrap();
+        let mut view = view_of(&conn);
 
         press(&mut view, &conn, "e");
         view.on_key(&conn, KeyCode::Home.into());
@@ -765,8 +768,7 @@ mod tests {
     #[test]
     fn a_title_can_be_typed_on_any_keyboard() {
         let conn = conn_with(&["a"]);
-        let mut view = View::new("me".to_owned());
-        view.load(&conn).unwrap();
+        let mut view = view_of(&conn);
 
         let alt_gr = KeyModifiers::CONTROL | KeyModifiers::ALT;
         let keys = [
@@ -788,8 +790,7 @@ mod tests {
     #[test]
     fn closing_asks_how() {
         let conn = conn_with(&["Login", "Upload"]);
-        let mut view = View::new("me".to_owned());
-        view.load(&conn).unwrap();
+        let mut view = view_of(&conn);
 
         press(&mut view, &conn, "dd");
         assert!(matches!(view.mode, Mode::List));
@@ -817,8 +818,7 @@ mod tests {
     #[test]
     fn space_finishes_a_task_and_reopens_it() {
         let conn = conn_with(&["Login"]);
-        let mut view = View::new("me".to_owned());
-        view.load(&conn).unwrap();
+        let mut view = view_of(&conn);
 
         press(&mut view, &conn, " ");
         assert!(view.tasks.is_empty());
@@ -838,8 +838,7 @@ mod tests {
     fn a_page_keeps_its_task_while_it_changes() {
         let conn = conn_with(&["Login", "Upload"]);
         save_text(&conn, "APP-2", "Upload\n\none\ntwo").unwrap();
-        let mut view = View::new("me".to_owned());
-        view.load(&conn).unwrap();
+        let mut view = view_of(&conn);
 
         press(&mut view, &conn, "j");
         view.on_key(&conn, KeyCode::Enter.into());
@@ -882,8 +881,7 @@ mod tests {
         let conn = conn_with(&["Login", "Upload"]);
         move_task(&conn, "APP-2", State::Done, "claude").unwrap();
         add_comment(&conn, "APP-1", "claude", "look here").unwrap();
-        let mut view = View::new("me".to_owned());
-        view.load(&conn).unwrap();
+        let mut view = view_of(&conn);
 
         assert_eq!(tab_line(&view).to_string(), "  Open ●1   Closed ●1  ");
         assert!(screen(&mut view, 60, 14)[2].starts_with(" ▌●APP-1"));
@@ -904,8 +902,7 @@ mod tests {
     #[test]
     fn sub_issues_can_be_added_moved_and_closed() {
         let conn = conn_with(&["Login", "Upload"]);
-        let mut view = View::new("me".to_owned());
-        view.load(&conn).unwrap();
+        let mut view = view_of(&conn);
 
         for title in ["AForm", "AToken"] {
             press(&mut view, &conn, title);
@@ -973,8 +970,7 @@ mod tests {
         move_task(&conn, "APP-1", State::Duplicate, "me").unwrap();
         move_task(&conn, "APP-2", State::Canceled, "me").unwrap();
         move_task(&conn, "APP-3", State::Done, "me").unwrap();
-        let mut view = View::new("me".to_owned());
-        view.load(&conn).unwrap();
+        let mut view = view_of(&conn);
 
         press(&mut view, &conn, "r");
         assert_eq!(view.tasks[0].state, State::Review);
@@ -991,8 +987,7 @@ mod tests {
     #[test]
     fn the_wheel_moves_but_never_types() {
         let conn = conn_with(&["a", "b", "c"]);
-        let mut view = View::new("me".to_owned());
-        view.load(&conn).unwrap();
+        let mut view = view_of(&conn);
         let wheel = |view: &mut View, kind| {
             let mouse = MouseEvent {
                 kind,
@@ -1023,8 +1018,7 @@ mod tests {
     #[test]
     fn half_pages_follow_the_window() {
         let conn = conn_with(&["a"; 30]);
-        let mut view = View::new("me".to_owned());
-        view.load(&conn).unwrap();
+        let mut view = view_of(&conn);
         screen(&mut view, 40, 11);
 
         for (key, picked) in [('d', 5), ('d', 10), ('u', 5), ('u', 0), ('u', 0)] {
@@ -1039,8 +1033,7 @@ mod tests {
     #[test]
     fn tasks_can_be_reordered_within_their_group() {
         let conn = conn_with(&["a", "b", "c"]);
-        let mut view = View::new("me".to_owned());
-        view.load(&conn).unwrap();
+        let mut view = view_of(&conn);
 
         press(&mut view, &conn, "KJ");
         assert_eq!(titles(&view), ["b", "a", "c"]);
@@ -1067,8 +1060,7 @@ mod tests {
     fn the_detail_pane_needs_a_tall_window() {
         let conn = conn_with(&["Login"]);
         save_text(&conn, "APP-1", "Login\n\nCheck the token first.").unwrap();
-        let mut view = View::new("me".to_owned());
-        view.load(&conn).unwrap();
+        let mut view = view_of(&conn);
 
         let rows = screen(&mut view, 80, 16);
         assert_eq!(rows[10], " Login");
@@ -1086,8 +1078,7 @@ mod tests {
         save_text(&conn, "APP-2", "Upload\nsame page as the login").unwrap();
         conn.execute_batch("UPDATE task SET done_at = 1 WHERE num = 3;")
             .unwrap();
-        let mut view = View::new("me".to_owned());
-        view.load(&conn).unwrap();
+        let mut view = view_of(&conn);
 
         press(&mut view, &conn, "/LOGIN page");
         assert_eq!(titles(&view), ["Login page", "Upload"]);
@@ -1115,8 +1106,7 @@ mod tests {
         let titles: Vec<String> = (1..=30).map(|n| format!("task {n}")).collect();
         let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
         let conn = conn_with(&titles);
-        let mut view = View::new("me".to_owned());
-        view.load(&conn).unwrap();
+        let mut view = view_of(&conn);
 
         for key in [
             "jjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjjj",

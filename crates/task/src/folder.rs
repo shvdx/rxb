@@ -1,18 +1,4 @@
-use std::{
-    env, fs, io,
-    path::{Path, PathBuf},
-};
-
-#[cfg(unix)]
-use std::{fs::Permissions, os::unix::fs::PermissionsExt};
-
-#[cfg(unix)]
-const OTHERS: u32 = 0o077;
-#[cfg(unix)]
-const NOT_OURS: [io::ErrorKind; 2] = [
-    io::ErrorKind::PermissionDenied,
-    io::ErrorKind::ReadOnlyFilesystem,
-];
+use std::{env, fs, io, path::PathBuf};
 
 pub fn db_path() -> io::Result<PathBuf> {
     let data = data_dir().ok_or_else(|| io::Error::other("no data directory for tasks.db"))?;
@@ -21,7 +7,7 @@ pub fn db_path() -> io::Result<PathBuf> {
     fs::create_dir_all(&dir)
         .map_err(|err| io::Error::other(format!("could not create {}: {err}", dir.display())))?;
 
-    make_private(&dir).map_err(|err| {
+    access::make_private(&dir).map_err(|err| {
         io::Error::other(format!("could not make {} private: {err}", dir.display()))
     })?;
 
@@ -47,38 +33,54 @@ fn env_dir(name: &str) -> Option<PathBuf> {
 }
 
 #[cfg(unix)]
-fn make_private(dir: &Path) -> io::Result<()> {
-    let mode = fs::metadata(dir)?.permissions().mode();
+mod access {
+    use std::{
+        fs::{self, Permissions},
+        io::{self, ErrorKind},
+        os::unix::fs::PermissionsExt,
+        path::Path,
+    };
 
-    if mode & OTHERS == 0 {
-        return Ok(());
+    const OTHERS: u32 = 0o077;
+    const NOT_OURS: [ErrorKind; 2] = [ErrorKind::PermissionDenied, ErrorKind::ReadOnlyFilesystem];
+
+    pub fn make_private(dir: &Path) -> io::Result<()> {
+        let mode = fs::metadata(dir)?.permissions().mode();
+
+        if mode & OTHERS == 0 {
+            return Ok(());
+        }
+
+        match fs::set_permissions(dir, Permissions::from_mode(mode & !OTHERS)) {
+            Err(err) if NOT_OURS.contains(&err.kind()) => Ok(()),
+            result => result,
+        }
     }
 
-    match fs::set_permissions(dir, Permissions::from_mode(mode & !OTHERS)) {
-        Err(err) if NOT_OURS.contains(&err.kind()) => Ok(()),
-        result => result,
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_folder_is_closed_to_other_users() {
+            let folder = tempfile::tempdir().unwrap();
+            let mode = || folder.path().metadata().unwrap().permissions().mode() & 0o777;
+
+            for (before, after) in [(0o755, 0o700), (0o500, 0o500)] {
+                fs::set_permissions(folder.path(), Permissions::from_mode(before)).unwrap();
+                make_private(folder.path()).unwrap();
+
+                assert_eq!(mode(), after);
+            }
+        }
     }
 }
 
 #[cfg(not(unix))]
-fn make_private(_: &Path) -> io::Result<()> {
-    Ok(())
-}
+mod access {
+    use std::{io, path::Path};
 
-#[cfg(all(test, unix))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_folder_is_closed_to_other_users() {
-        let folder = tempfile::tempdir().unwrap();
-        let mode = || folder.path().metadata().unwrap().permissions().mode() & 0o777;
-
-        for (before, after) in [(0o755, 0o700), (0o500, 0o500)] {
-            fs::set_permissions(folder.path(), Permissions::from_mode(before)).unwrap();
-            make_private(folder.path()).unwrap();
-
-            assert_eq!(mode(), after);
-        }
+    pub fn make_private(_: &Path) -> io::Result<()> {
+        Ok(())
     }
 }

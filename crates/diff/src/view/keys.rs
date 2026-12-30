@@ -88,13 +88,8 @@ fn popup_key(
 }
 
 fn keep_dragged(state: &mut State, code: KeyCode) -> bool {
-    let had_text = state.pulls.clear_text() | state.issues.clear_text() | state.head_drag.clear();
-    let screen = screen_mut(
-        state.tab,
-        &mut state.opened,
-        &mut state.pulls,
-        &mut state.work,
-    );
+    let had_text = clear_texts(state) | state.head_drag.clear();
+    let screen = current_mut(state);
     let had_selection = screen.text_drag.has_selection();
 
     if had_selection && matches!(code, KeyCode::Char(' ' | 'c' | 'y' | 'Y')) {
@@ -104,6 +99,12 @@ fn keep_dragged(state: &mut State, code: KeyCode) -> bool {
     }
 
     had_selection || had_text
+}
+
+fn clear_texts(state: &mut State) -> bool {
+    open_texts(state).fold(false, |had_text, (page, _)| {
+        page.clear_selection() || had_text
+    })
 }
 
 fn global_key(
@@ -186,7 +187,7 @@ fn commit_staged(terminal: &mut DefaultTerminal, state: &mut State) -> io::Resul
 
 fn start_sync(state: &mut State, key: char) -> io::Result<()> {
     if let Some(running) = &state.job {
-        state.notice = Some(format!("busy: {}…", running.doing));
+        state.notice = Some(running.busy());
         return Ok(());
     }
 
@@ -227,7 +228,6 @@ fn screen_key(
     layout: &Layout,
     key: KeyEvent,
 ) -> io::Result<()> {
-    let tab = state.tab;
     let code = key.code;
     let nav = current(state).nav;
 
@@ -238,7 +238,7 @@ fn screen_key(
     }
 
     if code == KeyCode::Char('\\') {
-        toggle_tree(&mut screen_mut(tab, &mut state.opened, &mut state.pulls, &mut state.work).nav);
+        toggle_tree(&mut current_mut(state).nav);
         return Ok(());
     }
 
@@ -315,14 +315,8 @@ fn toggle_tree(nav: &mut Nav) {
 }
 
 fn copy_lines(state: &mut State) -> io::Result<()> {
-    let screen = screen_mut(
-        state.tab,
-        &mut state.opened,
-        &mut state.pulls,
-        &mut state.work,
-    );
-
-    state.notice = if screen.text_drag.has_selection() {
+    let screen = current_mut(state);
+    let copied = if screen.text_drag.has_selection() {
         copy_dragged(screen)?
     } else {
         copy_picked(&screen.patch.lines, &screen.patch.rows, screen.nav)?
@@ -330,6 +324,7 @@ fn copy_lines(state: &mut State) -> io::Result<()> {
 
     screen.clear_dragged();
     screen.nav.anchor = None;
+    state.notice = copied;
 
     Ok(())
 }
@@ -792,15 +787,8 @@ pub fn on_mouse(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Re
 }
 
 fn clear_dragged(state: &mut State) {
-    screen_mut(
-        state.tab,
-        &mut state.opened,
-        &mut state.pulls,
-        &mut state.work,
-    )
-    .clear_dragged();
-    state.pulls.clear_text();
-    state.issues.clear_text();
+    current_mut(state).clear_dragged();
+    clear_texts(state);
     state.head_drag.clear();
 }
 
@@ -814,11 +802,13 @@ fn drag_held(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Resul
         return Ok(false);
     }
 
+    let is_held = |(page, _): (&mut OverviewPage, &mut OverviewNav)| page.is_held();
+
     if state.head_drag.is_held {
         drag_head(state, layout, event)?;
-    } else if state.pulls.is_text_held() {
+    } else if state.pulls.text().is_some_and(is_held) {
         drag_pull_text(state, event)?;
-    } else if state.issues.is_text_held() {
+    } else if state.issues.text().is_some_and(is_held) {
         drag_issue_text(state, event)?;
     } else if current(state).text_drag.is_held {
         drag(state, layout, event)?;
@@ -863,16 +853,7 @@ fn wheel(state: &mut State, layout: &Layout, spot: Option<Spot>, down: bool) -> 
     };
 
     match spot {
-        Some(Spot::View) => scroll_view(
-            &mut screen_mut(
-                state.tab,
-                &mut state.opened,
-                &mut state.pulls,
-                &mut state.work,
-            )
-            .nav,
-            down,
-        ),
+        Some(Spot::View) => scroll_view(&mut current_mut(state).nav, down),
         Some(Spot::Log | Spot::Commit(_)) => scroll_log(&mut state.history, layout.height, down),
         Some(Spot::Files | Spot::File(_)) => {
             let Screen {
@@ -1023,7 +1004,7 @@ fn drag(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Result<()>
 }
 
 pub fn scroll_dragged(state: &mut State, layout: &Layout) -> bool {
-    if state.pulls.scroll_text() || state.issues.scroll_text() {
+    if open_texts(state).any(|(page, nav)| page.scroll(nav)) {
         return true;
     }
 

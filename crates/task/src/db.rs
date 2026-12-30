@@ -127,10 +127,6 @@ fn init(conn: &Connection) -> io::Result<()> {
     migrations::run(conn)
 }
 
-fn begin(conn: &Connection) -> Result<Transaction<'_>> {
-    Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
-}
-
 mod migrations {
     use std::io;
 
@@ -253,6 +249,10 @@ mod migrations {
     }
 }
 
+fn begin(conn: &Connection) -> Result<Transaction<'_>> {
+    Transaction::new_unchecked(conn, TransactionBehavior::Immediate)
+}
+
 pub fn key_owner(conn: &Connection, key: &str) -> Result<Option<String>> {
     conn.query_row("SELECT root FROM project WHERE key = ?1", [key], |row| {
         row.get(0)
@@ -292,6 +292,10 @@ fn project_from(row: &Row<'_>, first: usize) -> Result<Project> {
         key: row.get(first + 1)?,
         name: one_line(row.get(first + 2)?),
     })
+}
+
+fn one_line(text: String) -> String {
+    text.replace(char::is_control, " ")
 }
 
 pub fn add(
@@ -403,10 +407,6 @@ fn short_date(date: String) -> String {
     let year = year.get(2..).unwrap_or(year);
 
     format!("{day} {month}'{year} {clock} {half}")
-}
-
-fn one_line(text: String) -> String {
-    text.replace(char::is_control, " ")
 }
 
 pub fn set_state(

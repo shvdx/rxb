@@ -6,7 +6,7 @@ use std::{
 
 use serde_json::{Value, json};
 
-use crate::state_dir;
+use crate::{replace_file, state_dir};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
@@ -110,34 +110,9 @@ pub fn save_drafts(key: &str, drafts: &[Draft]) -> io::Result<()> {
         return remove_file(&path);
     }
 
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-
-    let temp = path.with_extension("tmp");
     let json = Value::Array(drafts.iter().map(draft_json).collect());
 
-    fs::write(&temp, json.to_string())?;
-    fs::rename(&temp, &path)
-}
-
-pub fn keep_unsent(text: &[u8]) -> io::Result<PathBuf> {
-    let dir = state_dir()
-        .ok_or_else(|| io::Error::other("no state directory"))?
-        .join("unsent");
-
-    fs::create_dir_all(&dir)?;
-
-    let mut file = tempfile::Builder::new()
-        .prefix("comment-")
-        .suffix(".md")
-        .tempfile_in(&dir)?;
-
-    file.write_all(text)?;
-
-    let (_, path) = file.keep()?;
-
-    Ok(path)
+    replace_file(&path, &json.to_string())
 }
 
 fn remove_file(path: &Path) -> io::Result<()> {
@@ -163,6 +138,25 @@ fn side_name(side: Side) -> &'static str {
         Side::Left => "LEFT",
         Side::Right => "RIGHT",
     }
+}
+
+pub fn keep_unsent(text: &[u8]) -> io::Result<PathBuf> {
+    let dir = state_dir()
+        .ok_or_else(|| io::Error::other("no state directory"))?
+        .join("unsent");
+
+    fs::create_dir_all(&dir)?;
+
+    let mut file = tempfile::Builder::new()
+        .prefix("comment-")
+        .suffix(".md")
+        .tempfile_in(&dir)?;
+
+    file.write_all(text)?;
+
+    let (_, path) = file.keep()?;
+
+    Ok(path)
 }
 
 pub fn review_payload(head: &str, event: ReviewEvent, body: &str, drafts: &[Draft]) -> String {

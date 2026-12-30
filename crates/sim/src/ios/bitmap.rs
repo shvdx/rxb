@@ -35,6 +35,7 @@ pub fn draw_bitmap(size: Size, draw: impl FnOnce(*mut c_void)) -> Picture {
         let context = CGBitmapContextCreate(data, width, height, 8, row, space, RGBA_PREMULTIPLIED);
 
         CGColorSpaceRelease(space);
+
         context
     };
     assert!(!context.is_null());

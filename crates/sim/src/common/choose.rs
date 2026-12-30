@@ -148,10 +148,6 @@ pub fn is_shut_down(device: &Device) -> bool {
     device.state == State::Shutdown
 }
 
-fn is_booted(device: &Device) -> bool {
-    device.state == State::Booted
-}
-
 pub fn is_started(device: &Device) -> bool {
     matches!(device.state, State::Booting | State::Booted)
 }
@@ -181,11 +177,72 @@ pub fn find_or_ask<'a>(
     }
 }
 
+fn menu(devices: &[&Device], detail: impl Fn(&Device) -> String) -> String {
+    let name_width = name_width(devices);
+    let mut number = 0;
+
+    grouped(devices, |device| {
+        number += 1;
+
+        let detail = detail(device);
+        let line = format!("  {number:>2}  {:<name_width$}   {detail}", device.name);
+
+        line.trim_end().to_owned()
+    })
+}
+
 fn state_text(device: &Device) -> String {
     match &device.state {
         State::Shutdown => String::new(),
         state => state.label().to_owned(),
     }
+}
+
+fn find<'a>(devices: &'a [Device], name: &str) -> io::Result<&'a Device> {
+    let called = only(devices, |device| is_called(device, name));
+    let (usable, unusable): (Vec<&Device>, Vec<&Device>) =
+        called.into_iter().partition(|device| device.is_available);
+
+    match (usable.as_slice(), unusable.first()) {
+        ([device], _) => Ok(device),
+        ([], Some(device)) => Err(io::Error::other(format!(
+            "{} can't run, its {} is not installed",
+            device.name, device.runtime
+        ))),
+        ([], None) => Err(unknown_error(name)),
+        (several, _) => Err(several_error(several)),
+    }
+}
+
+fn is_called(device: &Device, name: &str) -> bool {
+    let names = [
+        Some(&device.name),
+        Some(&device.udid),
+        device.alias.as_ref(),
+    ];
+
+    names
+        .into_iter()
+        .flatten()
+        .any(|known| known.eq_ignore_ascii_case(name))
+}
+
+fn unknown_error(name: &str) -> io::Error {
+    io::Error::other(format!(
+        "no simulator is called {name}, `rxb sim list` shows them"
+    ))
+}
+
+fn several_error(devices: &[&Device]) -> io::Error {
+    assert!(devices.len() > 1);
+
+    let mut text = String::from("several simulators have that name, use an id:");
+
+    for device in devices {
+        text.push_str(&format!("\n  {}   {}", device.udid, device.runtime));
+    }
+
+    io::Error::other(text)
 }
 
 pub fn find_to_delete(devices: &[Device], name: Option<String>) -> io::Result<&Device> {
@@ -232,19 +289,6 @@ fn find_any<'a>(devices: &'a [Device], name: &str) -> io::Result<&'a Device> {
     }
 }
 
-fn is_called(device: &Device, name: &str) -> bool {
-    let names = [
-        Some(&device.name),
-        Some(&device.udid),
-        device.alias.as_ref(),
-    ];
-
-    names
-        .into_iter()
-        .flatten()
-        .any(|known| known.eq_ignore_ascii_case(name))
-}
-
 pub fn running(devices: &[Device], name: Option<String>) -> io::Result<&Device> {
     if let Some(name) = name {
         let device = find(devices, &name)?;
@@ -255,7 +299,7 @@ pub fn running(devices: &[Device], name: Option<String>) -> io::Result<&Device> 
         };
     }
 
-    match only(devices, is_booted).as_slice() {
+    match only(devices, Device::is_ready).as_slice() {
         [device] => Ok(device),
         [] => Err(io::Error::other(BOOT_FIRST)),
         several => {
@@ -271,58 +315,9 @@ pub fn running(devices: &[Device], name: Option<String>) -> io::Result<&Device> 
     }
 }
 
-fn menu(devices: &[&Device], detail: impl Fn(&Device) -> String) -> String {
-    let name_width = name_width(devices);
-    let mut number = 0;
-
-    grouped(devices, |device| {
-        number += 1;
-
-        let detail = detail(device);
-        let line = format!("  {number:>2}  {:<name_width$}   {detail}", device.name);
-
-        line.trim_end().to_owned()
-    })
-}
-
-fn find<'a>(devices: &'a [Device], name: &str) -> io::Result<&'a Device> {
-    let called = only(devices, |device| is_called(device, name));
-    let (usable, unusable): (Vec<&Device>, Vec<&Device>) =
-        called.into_iter().partition(|device| device.is_available);
-
-    match (usable.as_slice(), unusable.first()) {
-        ([device], _) => Ok(device),
-        ([], Some(device)) => Err(io::Error::other(format!(
-            "{} can't run, its {} is not installed",
-            device.name, device.runtime
-        ))),
-        ([], None) => Err(unknown_error(name)),
-        (several, _) => Err(several_error(several)),
-    }
-}
-
-fn unknown_error(name: &str) -> io::Error {
-    io::Error::other(format!(
-        "no simulator is called {name}, `rxb sim list` shows them"
-    ))
-}
-
-fn several_error(devices: &[&Device]) -> io::Error {
-    assert!(devices.len() > 1);
-
-    let mut text = String::from("several simulators have that name, use an id:");
-
-    for device in devices {
-        text.push_str(&format!("\n  {}   {}", device.udid, device.runtime));
-    }
-
-    io::Error::other(text)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::common::device::Platform;
 
     fn device(udid: &str, name: &str, runtime: &str, state: State) -> Device {
         Device {

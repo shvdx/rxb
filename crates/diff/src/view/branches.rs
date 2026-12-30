@@ -1,5 +1,11 @@
 use super::*;
 
+#[derive(Clone, Copy)]
+pub enum BranchMark {
+    Cursor(Color),
+    Shown(Option<usize>),
+}
+
 pub fn branch_entries(branches: &[Branch]) -> Vec<Entry> {
     let mut out = Vec::new();
     let mut remotes: Vec<&str> = Vec::new();
@@ -106,12 +112,6 @@ fn branch_label<'a>(
     spans.extend(lit(&entry.name, style, find));
 
     Line::from(spans)
-}
-
-#[derive(Clone, Copy)]
-pub enum BranchMark {
-    Cursor(Color),
-    Shown(Option<usize>),
 }
 
 pub fn draw_branches(
@@ -289,7 +289,7 @@ pub fn start_switch(
     }
 
     if let Some(running) = job {
-        return Some(format!("busy: {}…", running.doing));
+        return Some(running.busy());
     }
 
     *job = Some(diff::switch(&branches[branch], branches));
