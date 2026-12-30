@@ -298,7 +298,7 @@ fn widest(output: &Output) -> usize {
         .max()
         .unwrap_or(0);
 
-    longest.max(output.title.len())
+    longest.max(text_cols(&output.title))
 }
 
 fn latest(line: &str) -> &str {
@@ -346,6 +346,19 @@ mod tests {
         assert_eq!(latest("plain"), "plain");
         assert_eq!(wrap_text("a 1\ra 2\nb", 10), ["a 2", "b"]);
         assert_eq!(wrap_text("\tnew file", 20), ["    new file"]);
+    }
+
+    #[test]
+    fn a_popup_is_as_wide_as_its_title_is_drawn() {
+        let output = Output {
+            title: "echo 漢字".to_owned(),
+            text: "漢字".to_owned(),
+            top: 0,
+            follow: false,
+            is_live: false,
+        };
+
+        assert_eq!(widest(&output), 9);
     }
 
     #[test]

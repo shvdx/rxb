@@ -191,7 +191,7 @@ fn log_cols(log: &Log, shown: Range<usize>) -> LogCols {
         age: commits.iter().map(|c| c.age.len()).max().unwrap_or(0),
         author: commits
             .iter()
-            .map(|c| c.author.len())
+            .map(|c| text_cols(&c.author))
             .max()
             .unwrap_or(0)
             .min(AUTHOR_COLS_MAX),
@@ -207,7 +207,7 @@ fn commit_line(
 ) -> (Line<'static>, Line<'static>) {
     let sha = commit.sha.get(..7).unwrap_or(&commit.sha);
     let age = format!("{:<cols$}", commit.age, cols = cols.age);
-    let author = format!("{:<cols$.cols$}", commit.author, cols = cols.author);
+    let author = padded(&commit.author, cols.author);
 
     let mut spans = vec![Span::raw(" ")];
 
@@ -240,6 +240,13 @@ fn commit_line(
     let refs = Line::from(lit(&refs, Style::new().fg(Color::Magenta), find));
 
     (Line::from(spans), refs)
+}
+
+pub fn padded(text: &str, cols: usize) -> String {
+    let kept = clip(text, cols);
+    let gap = cols - text_cols(kept);
+
+    format!("{kept}{}", " ".repeat(gap))
 }
 
 pub fn graph_rows(commits: &[Commit]) -> Vec<Vec<Cell>> {
@@ -541,7 +548,7 @@ fn commit_head(commit: &Commit, detail: &Detail, files: &[FileStat]) -> Vec<Line
     ]));
     out.push(Line::raw(""));
     out.push(Line::from(vec![
-        Span::raw(format!(" {} files changed  ", files.len())),
+        Span::raw(format!(" {} changed  ", plural(files.len(), "file"))),
         Span::styled(format!("+{added}"), Style::new().fg(Color::Green)),
         Span::raw("  "),
         Span::styled(format!("-{removed}"), Style::new().fg(Color::Red)),
@@ -664,6 +671,78 @@ mod tests {
         let rows: Vec<String> = graph_rows(&commits).iter().map(|r| text(r)).collect();
 
         assert_eq!(rows, ["●─╮", "│ ●", "│ │ ●", "●─╯─╯"]);
+    }
+
+    fn commit_by(author: &str) -> Commit {
+        Commit {
+            sha: "0123456789".to_owned(),
+            parents: Vec::new(),
+
+            author: author.to_owned(),
+            age: "2 days ago".to_owned(),
+            refs: String::new(),
+            subject: "why".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_commit_head_says_file_or_files() {
+        let detail = Detail {
+            date: "Mon Dec 28".to_owned(),
+            body: String::new(),
+            pr: None,
+        };
+        let stat = FileStat {
+            line: 0,
+            change: Change::Modified,
+            added: 2,
+            removed: 1,
+        };
+        let last = |files: &[FileStat]| {
+            let head = commit_head(&commit_by("al"), &detail, files);
+
+            head.last().map(Line::to_string).expect("a line")
+        };
+
+        assert_eq!(last(&[]), " 0 files changed  +0  -0");
+        assert_eq!(last(&[stat]), " 1 file changed  +2  -1");
+        assert_eq!(last(&[stat; 2]), " 2 files changed  +4  -2");
+    }
+
+    #[test]
+    fn author_names_of_any_script_keep_the_columns() {
+        let names = [
+            "al",
+            "Zoë Müller",
+            "山田太郎",
+            "a name of thirty plain letters",
+        ];
+        let log = |names: &[&str]| {
+            let commits = names.iter().map(|name| commit_by(name)).collect();
+
+            Log::new(LogPage {
+                commits,
+                is_cut: false,
+            })
+        };
+
+        assert_eq!(log_cols(&log(&["Zoë"]), 0..1).author, 3);
+        assert_eq!(padded("Zoë", 5), "Zoë  ");
+        assert_eq!(padded("山田太郎", 7), "山田太 ");
+
+        let log = log(&names);
+        let cols = log_cols(&log, 0..names.len());
+        let place = |commit: &Commit| {
+            let (line, _) = commit_line(commit, &[], cols, 80, "");
+            let row = line.to_string();
+
+            text_cols(row.split("why").next().expect("a start"))
+        };
+
+        let places: Vec<usize> = log.commits.iter().map(place).collect();
+
+        assert_eq!(places, [places[0]; 4]);
+        assert_eq!(cols.author, AUTHOR_COLS_MAX);
     }
 
     #[test]

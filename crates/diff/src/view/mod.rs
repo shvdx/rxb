@@ -1472,7 +1472,7 @@ fn hint_line(hints: &[&str], room: usize) -> Option<Line<'static>> {
     let mut text = String::from(" ");
 
     for hint in rest {
-        if text.len() + hint.len() + 2 + last.len() + 1 > room {
+        if text.width() + hint.width() + 2 + last.width() + 1 > room {
             break;
         }
 
@@ -1483,7 +1483,7 @@ fn hint_line(hints: &[&str], room: usize) -> Option<Line<'static>> {
     text.push_str(last);
     text.push(' ');
 
-    if text.len() > room {
+    if text.width() > room {
         return None;
     }
 
@@ -1855,5 +1855,12 @@ mod tests {
         assert_eq!(text(13).as_deref(), Some(" j/k  q quit "));
         assert_eq!(text(8).as_deref(), Some(" q quit "));
         assert_eq!(text(7), None);
+
+        let arrows = hint_line(&["↑ older", "esc"], 14);
+
+        assert_eq!(
+            arrows.map(|line| line.to_string()).as_deref(),
+            Some(" ↑ older  esc ")
+        );
     }
 }

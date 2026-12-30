@@ -461,31 +461,40 @@ pub fn open_pull(number: u32) -> Opened {
 }
 
 pub fn sync_pull(opened: &mut Opened) -> Option<Synced> {
-    let mut acted = None;
-
     if let Some(view) = opened.view.as_mut() {
         sync_commit(view);
         sync_checklist(&mut view.checks);
-        acted = sync_acting(
-            &mut view.acting,
-            &mut view.detail.threads,
-            &mut view.thread_pick,
-        );
-
-        if acted.is_some() {
-            place_notes(view);
-        }
     }
 
+    let was_loading = opened.load.is_some();
+    let acted = sync_act(opened);
     let note = sync_submit(opened)
         .or_else(|| sync_comment(opened))
         .or_else(|| sync_finish(opened))
         .or(acted);
 
+    if was_loading && opened.load.is_none() {
+        opened.reload();
+    }
+
     let loaded = opened.load.as_ref().and_then(gh::answer);
     let landed = loaded.and_then(|loaded| land_pull(opened, loaded));
 
     note.or(landed)
+}
+
+fn sync_act(opened: &mut Opened) -> Option<Synced> {
+    let view = opened.view.as_mut()?;
+    let acted = sync_acting(
+        &mut view.acting,
+        &mut view.detail.threads,
+        &mut view.thread_pick,
+    )?;
+
+    place_notes(view);
+    opened.load = None;
+
+    Some(acted)
 }
 
 fn sync_submit(opened: &mut Opened) -> Option<Synced> {
@@ -507,6 +516,7 @@ fn sync_submit(opened: &mut Opened) -> Option<Synced> {
         .as_mut()
         .map_or(Ok(()), |view| drop_sent(view, &sent));
 
+    opened.load = None;
     opened.reload();
 
     Some(Synced::Notice(match cleared {
@@ -543,7 +553,11 @@ fn drop_sent(view: &mut PullView, sent: &[Draft]) -> io::Result<()> {
 }
 
 fn sync_comment(opened: &mut Opened) -> Option<Synced> {
-    let notes = match land_comment(&mut opened.commenting)? {
+    let landed = land_comment(&mut opened.commenting)?;
+
+    opened.load = None;
+
+    let notes = match landed {
         Ok(notes) => notes,
         Err(why) => return Some(why),
     };
@@ -575,6 +589,7 @@ fn sync_finish(opened: &mut Opened) -> Option<Synced> {
     match sync_finishing(&mut opened.finishing)? {
         Ok(done) => {
             opened.finished = true;
+            opened.load = None;
             opened.reload();
             Some(Synced::Notice(done))
         }
@@ -607,6 +622,7 @@ fn land_pull(opened: &mut Opened, loaded: io::Result<Loaded>) -> Option<Synced> 
 
     let mut view = pull_view(detail, diff);
 
+    view.acting = opened.view.take().and_then(|old| old.acting);
     place_notes(&mut view);
     opened.view = Some(view);
     opened.error = None;
@@ -1072,12 +1088,12 @@ fn commit_rows(view: &PullView, rows: usize) -> Vec<Line<'static>> {
         .unwrap_or(0);
     let author_cols = commits
         .iter()
-        .map(|commit| commit.author.width())
+        .map(|commit| text_cols(&commit.author))
         .max()
         .unwrap_or(0)
         .min(AUTHOR_COLS_MAX);
 
-    let files = file_count(view);
+    let files = plural(file_count(view), "file");
     let shown = (0..view.screens.len()).skip(view.pick_top).take(rows);
     let mut lines = Vec::new();
 
@@ -1090,12 +1106,11 @@ fn commit_rows(view: &PullView, rows: usize) -> Vec<Line<'static>> {
 
         if k == 0 {
             spans.push(Span::raw("all changes"));
-            spans.push(Span::styled(format!("  {files} files"), muted));
+            spans.push(Span::styled(format!("  {files}"), muted));
         } else {
             let commit = &commits[k - 1];
             let age = format!("{:<cols$}", commit.age, cols = age_cols);
-            let author = clip(&commit.author, author_cols);
-            let author = format!("{author}{}", " ".repeat(author_cols - author.width()));
+            let author = padded(&commit.author, author_cols);
 
             spans.extend([
                 Span::styled(commit.sha.clone(), Style::new().fg(Color::Yellow)),
@@ -2111,6 +2126,19 @@ mod tests {
     }
 
     #[test]
+    fn all_changes_say_file_or_files() {
+        let row = |patch: &str| {
+            let opened = landed(detail(12), patch);
+            let view = opened.view.as_ref().expect("view");
+
+            commit_rows(view, 1)[0].to_string()
+        };
+
+        assert_eq!(row(PATCH_A_B), "▌ all changes  1 file");
+        assert_eq!(row(""), "▌ all changes  0 files");
+    }
+
+    #[test]
     fn a_part_that_fails_leaves_the_rest_open() {
         let mut opened = landed(detail(12), PATCH_A_B);
         let failed = |text: &str| io::Error::other(text.to_owned());
@@ -2433,6 +2461,46 @@ mod tests {
             );
         }
         assert!(!opened.is_asking());
+    }
+
+    #[test]
+    fn an_older_answer_never_hides_a_sent_comment() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let (older, load) = std::sync::mpsc::channel();
+        let mut opened = landed(detail(12), "");
+
+        opened.commenting = Some(Commenting::sample(receiver, "text"));
+        opened.load = Some(load);
+
+        older
+            .send(loaded(detail(12), String::new()))
+            .expect("receiver");
+        sender.send(Ok(Ok(Vec::new()))).expect("receiver");
+
+        assert!(sync_comment(&mut opened).is_some());
+        assert!(opened.load.is_none());
+    }
+
+    #[test]
+    fn a_reload_keeps_a_reply_that_is_on_its_way() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let (_older, load) = std::sync::mpsc::channel();
+        let mut opened = landed(detail(12), "");
+
+        opened.view.as_mut().expect("view").acting = Some(Acting::sample(receiver));
+        land_pull(&mut opened, loaded(detail(12), String::new()));
+
+        assert_eq!(opened.sending(), Some("replying"));
+
+        opened.load = Some(load);
+        sender.send(Ok(Ok(Threads::default()))).expect("receiver");
+
+        assert_eq!(
+            sync_act(&mut opened),
+            Some(Synced::Notice("reply sent".to_owned()))
+        );
+        assert!(opened.load.is_none());
+        assert_eq!(opened.sending(), None);
     }
 
     #[test]

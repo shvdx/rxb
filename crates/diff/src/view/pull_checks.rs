@@ -77,12 +77,16 @@ pub fn sync_checklist(list: &mut Checklist) {
 pub fn checklist_lines(list: &Checklist, runs: &[Run]) -> (Vec<Line<'static>>, usize) {
     let rows = check_rows(list, runs);
     let select = Style::new().bg(palette::tints().select);
-    let run_cols = runs.iter().map(|run| run.name.width()).max().unwrap_or(0);
+    let run_cols = runs
+        .iter()
+        .map(|run| text_cols(&run.name))
+        .max()
+        .unwrap_or(0);
     let step_cols = list
         .steps
         .iter()
         .filter_map(|steps| match steps {
-            Some(StepsLoad::Ready(job)) => job.steps.iter().map(|step| step.name.width()).max(),
+            Some(StepsLoad::Ready(job)) => job.steps.iter().map(|step| text_cols(&step.name)).max(),
             _ => None,
         })
         .max()
@@ -173,7 +177,7 @@ fn row_line(list: &Checklist, runs: &[Run], row: CheckRow, cols: (usize, usize))
                 (Some(_), false) => "▸",
                 (Some(_), true) => "▾",
             };
-            let name = format!("{:<cols$}", run.name, cols = cols.0);
+            let name = padded(&run.name, cols.0);
 
             Line::from(vec![
                 Span::raw("  "),
@@ -189,7 +193,7 @@ fn row_line(list: &Checklist, runs: &[Run], row: CheckRow, cols: (usize, usize))
                 unreachable!("step rows come from loaded steps");
             };
             let step = &job.steps[k];
-            let name = format!("{:<cols$}", step.name, cols = cols.1);
+            let name = padded(&step.name, cols.1);
 
             Line::from(vec![
                 Span::raw(STEP_INDENT),
@@ -351,6 +355,19 @@ mod tests {
                 "    ✗ deploy          ",
                 "",
             ]
+        );
+    }
+
+    #[test]
+    fn wide_job_names_keep_the_times_in_one_column() {
+        let runs = [
+            run("ci", "テスト", Checks::Passed, Some(7)),
+            run("ci", "check", Checks::Passed, Some(8)),
+        ];
+
+        assert_eq!(
+            text(&Checklist::new(runs.len()), &runs)[1..3],
+            ["  ▸ ✓ テスト  33s", "  ▸ ✓ check   33s"]
         );
     }
 

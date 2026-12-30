@@ -84,7 +84,7 @@ impl RowCols {
         for (number, age, author) in rows {
             cols.number = cols.number.max(number.to_string().len() + 1);
             cols.age = cols.age.max(age.len());
-            cols.author = cols.author.max(author.width()).min(AUTHOR_COLS_MAX);
+            cols.author = cols.author.max(text_cols(author)).min(AUTHOR_COLS_MAX);
         }
 
         cols
@@ -281,7 +281,7 @@ pub fn sync_pulls(pulls: &mut Pulls, tab: Tab) -> Option<Synced> {
     let synced = pulls.opened.as_mut().and_then(sync_pull).or(listed);
     let finished = pulls.opened.as_mut().is_some_and(Opened::take_finished);
 
-    if finished && matches!(pulls.load, Load::Done) {
+    if finished {
         pulls.load = Load::Idle;
     }
 
@@ -651,8 +651,7 @@ pub fn lead_spans(
 ) -> Vec<Span<'static>> {
     let number = format!("{:<cols$}", format!("#{number}"), cols = cols.number);
     let age = format!("{age:<cols$}", cols = cols.age);
-    let author = clip(author, cols.author);
-    let author = format!("{author}{}", " ".repeat(cols.author - author.width()));
+    let author = padded(author, cols.author);
 
     let mut spans = vec![Span::raw(" ")];
 
@@ -719,7 +718,9 @@ pub fn pulls_status(pulls: &Pulls, notice: Option<&str>) -> Line<'static> {
         return Line::from(format!(" pr {}/{count}{note} ", pulls.at + 1));
     }
 
-    Line::from(format!(" {count} pull requests · load more{note} "))
+    let loaded = plural(count, "pull request");
+
+    Line::from(format!(" {loaded} · load more{note} "))
 }
 
 pub fn prs_key(

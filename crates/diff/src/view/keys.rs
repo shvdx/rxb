@@ -413,11 +413,11 @@ fn take_conflict_side(state: &mut State, side: char) -> String {
     }
 
     let name = if side == 'o' { "ours" } else { "theirs" };
-    let count = paths.len();
+    let files = plural(paths.len(), "file");
     let taken = diff::take_side(&paths, side == 'o');
 
     match taken.and(reload_work(state, false)) {
-        Ok(()) => format!("took {name}: {count} file(s)"),
+        Ok(()) => format!("took {name}: {files}"),
         Err(err) => failure(&err),
     }
 }
