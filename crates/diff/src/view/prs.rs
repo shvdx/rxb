@@ -84,7 +84,7 @@ impl RowCols {
         for (number, age, author) in rows {
             cols.number = cols.number.max(number.to_string().len() + 1);
             cols.age = cols.age.max(age.len());
-            cols.author = cols.author.max(author.width()).min(AUTHOR_COLS_MAX);
+            cols.author = cols.author.max(text_cols(author)).min(AUTHOR_COLS_MAX);
         }
 
         cols
@@ -651,8 +651,7 @@ pub fn lead_spans(
 ) -> Vec<Span<'static>> {
     let number = format!("{:<cols$}", format!("#{number}"), cols = cols.number);
     let age = format!("{age:<cols$}", cols = cols.age);
-    let author = clip(author, cols.author);
-    let author = format!("{author}{}", " ".repeat(cols.author - author.width()));
+    let author = padded(author, cols.author);
 
     let mut spans = vec![Span::raw(" ")];
 

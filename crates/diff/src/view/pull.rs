@@ -1088,7 +1088,7 @@ fn commit_rows(view: &PullView, rows: usize) -> Vec<Line<'static>> {
         .unwrap_or(0);
     let author_cols = commits
         .iter()
-        .map(|commit| commit.author.width())
+        .map(|commit| text_cols(&commit.author))
         .max()
         .unwrap_or(0)
         .min(AUTHOR_COLS_MAX);
@@ -1110,8 +1110,7 @@ fn commit_rows(view: &PullView, rows: usize) -> Vec<Line<'static>> {
         } else {
             let commit = &commits[k - 1];
             let age = format!("{:<cols$}", commit.age, cols = age_cols);
-            let author = clip(&commit.author, author_cols);
-            let author = format!("{author}{}", " ".repeat(author_cols - author.width()));
+            let author = padded(&commit.author, author_cols);
 
             spans.extend([
                 Span::styled(commit.sha.clone(), Style::new().fg(Color::Yellow)),
