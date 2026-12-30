@@ -121,25 +121,6 @@ pub fn save_drafts(key: &str, drafts: &[Draft]) -> io::Result<()> {
     fs::rename(&temp, &path)
 }
 
-pub fn keep_unsent(text: &[u8]) -> io::Result<PathBuf> {
-    let dir = state_dir()
-        .ok_or_else(|| io::Error::other("no state directory"))?
-        .join("unsent");
-
-    fs::create_dir_all(&dir)?;
-
-    let mut file = tempfile::Builder::new()
-        .prefix("comment-")
-        .suffix(".md")
-        .tempfile_in(&dir)?;
-
-    file.write_all(text)?;
-
-    let (_, path) = file.keep()?;
-
-    Ok(path)
-}
-
 fn remove_file(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -163,6 +144,25 @@ fn side_name(side: Side) -> &'static str {
         Side::Left => "LEFT",
         Side::Right => "RIGHT",
     }
+}
+
+pub fn keep_unsent(text: &[u8]) -> io::Result<PathBuf> {
+    let dir = state_dir()
+        .ok_or_else(|| io::Error::other("no state directory"))?
+        .join("unsent");
+
+    fs::create_dir_all(&dir)?;
+
+    let mut file = tempfile::Builder::new()
+        .prefix("comment-")
+        .suffix(".md")
+        .tempfile_in(&dir)?;
+
+    file.write_all(text)?;
+
+    let (_, path) = file.keep()?;
+
+    Ok(path)
 }
 
 pub fn review_payload(head: &str, event: ReviewEvent, body: &str, drafts: &[Draft]) -> String {

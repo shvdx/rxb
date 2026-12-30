@@ -360,10 +360,6 @@ fn gutter(old: Option<u32>, new: Option<u32>) -> String {
     format!("{} {} ", num(old), num(new))
 }
 
-fn side_gutter(number: u32) -> String {
-    format!("{number:>4} ")
-}
-
 pub fn lead_cols(line: &diff::Line, is_split: bool, is_old: bool) -> usize {
     let (old, new) = match line {
         diff::Line::Same { old, new, .. } => (Some(*old), Some(*new)),
@@ -379,6 +375,10 @@ pub fn lead_cols(line: &diff::Line, is_split: bool, is_old: bool) -> usize {
     };
 
     gutter.len() + MARK_COLS
+}
+
+fn side_gutter(number: u32) -> String {
+    format!("{number:>4} ")
 }
 
 fn wrapped<'a>(

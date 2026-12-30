@@ -938,14 +938,6 @@ fn cut_middle(text: &str, cols: usize) -> String {
     format!("{start}…{}", &text[text.len() - end..])
 }
 
-fn file_count(view: &PullView) -> usize {
-    let listed = view.detail.files.map_or(0, |files| files as usize);
-
-    view.screens[0]
-        .as_ref()
-        .map_or(listed, |screen| screen.patch.files.len())
-}
-
 fn status_line(view: &PullView, width: usize) -> Line<'static> {
     let detail = &view.detail;
     let muted = palette::muted();
@@ -993,6 +985,14 @@ fn status_line(view: &PullView, width: usize) -> Line<'static> {
     parts.push(vec![Span::styled(commits, muted)]);
 
     fitted(parts, width)
+}
+
+fn file_count(view: &PullView) -> usize {
+    let listed = view.detail.files.map_or(0, |files| files as usize);
+
+    view.screens[0]
+        .as_ref()
+        .map_or(listed, |screen| screen.patch.files.len())
 }
 
 fn verdict_span(verdict: Verdict) -> Span<'static> {

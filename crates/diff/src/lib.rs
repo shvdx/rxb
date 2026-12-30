@@ -132,6 +132,12 @@ pub struct PrTarget {
     repo: Option<String>,
 }
 
+#[derive(Default)]
+struct Head<'a> {
+    ids: Option<(&'a str, &'a str)>,
+    modes: (Option<&'a str>, Option<&'a str>),
+}
+
 impl PrTarget {
     pub fn with_repo(self, repo: Option<String>) -> io::Result<PrTarget> {
         if self.repo.is_some() && repo.is_some() {
@@ -154,6 +160,16 @@ impl FromStr for PrTarget {
         }
 
         linked_pr(text).ok_or("expected a number or a link to a pull request")
+    }
+}
+
+impl Head<'_> {
+    fn mode_note(self) -> Option<Line> {
+        let (Some(old), Some(new), None) = (self.modes.0, self.modes.1, self.ids) else {
+            return None;
+        };
+
+        Some(Line::Note(format!("file mode {old} → {new}").into()))
     }
 }
 
@@ -657,22 +673,6 @@ fn parse(patch: &str) -> Vec<Line> {
     out.extend(head.mode_note());
 
     out
-}
-
-#[derive(Default)]
-struct Head<'a> {
-    ids: Option<(&'a str, &'a str)>,
-    modes: (Option<&'a str>, Option<&'a str>),
-}
-
-impl Head<'_> {
-    fn mode_note(self) -> Option<Line> {
-        let (Some(old), Some(new), None) = (self.modes.0, self.modes.1, self.ids) else {
-            return None;
-        };
-
-        Some(Line::Note(format!("file mode {old} → {new}").into()))
-    }
 }
 
 fn parse_head<'a>(text: &'a str, head: &mut Head<'a>, out: &mut Vec<Line>) {
