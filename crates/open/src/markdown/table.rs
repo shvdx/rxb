@@ -7,7 +7,6 @@ use ratatui::{
 use crate::{
     img::{
         album::Album,
-        kitty::Cells,
         picture::{Picture, Room},
     },
     markdown::{
@@ -114,12 +113,8 @@ impl Table {
 
                     if let Some(part) = part {
                         let text_start = column_start + left + 1;
-                        let moved = |cells: &Cells| Cells {
-                            at: cells.at + text_start,
-                            ..cells.clone()
-                        };
 
-                        pictures.extend(part.pictures.iter().map(moved));
+                        pictures.extend(part.pictures.iter().map(|it| it.moved(text_start)));
                         links.extend(part.links.iter().map(|link| link.moved(text_start)));
                     }
 
@@ -199,9 +194,13 @@ fn picture_in(cell: &Inline, title: Option<&Inline>) -> Option<Option<Picture>> 
 }
 
 fn cell_cols(spans: &[Span]) -> usize {
-    let text: String = spans.iter().map(|span| span.content.as_ref()).collect();
+    let text = spans_text(spans);
 
     text.split('\n').map(text::text_cols).max().unwrap_or(0)
+}
+
+pub fn spans_text(spans: &[Span]) -> String {
+    spans.iter().map(|span| span.content.as_ref()).collect()
 }
 
 pub fn spans_cols(spans: &[Span]) -> usize {
@@ -220,14 +219,7 @@ pub fn border(widths: &[usize], [left, cross, right]: [&str; 3]) -> Line<'static
 
 #[cfg(test)]
 mod tests {
-    use crate::{markdown::blocks, rows::text_rows};
-
-    fn shown(source: &str, cols: usize) -> Vec<String> {
-        text_rows(&blocks(source), cols)
-            .iter()
-            .map(|row| row.line.to_string())
-            .collect()
-    }
+    use crate::rows::shown;
 
     #[test]
     fn columns_line_up_and_follow_their_alignment() {

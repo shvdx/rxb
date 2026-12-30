@@ -2,6 +2,8 @@ use std::{borrow::Cow, collections::HashMap, iter, ops::Range, sync::Arc};
 
 use ratatui::text::{Line, Span};
 
+#[cfg(test)]
+use crate::markdown::blocks;
 use crate::{
     diagram::layout::shown_diagram,
     folds::Folds,
@@ -12,7 +14,7 @@ use crate::{
         inline::MUTED,
         laid::Laid,
         parts::{code_parts, content_parts, text_lines},
-        table::spans_cols,
+        table::{spans_cols, spans_text},
     },
     moves::Moves,
     page::{Block, CODE_INDENT, Code, Content, DIAGRAM_LANGUAGE, Lead},
@@ -252,11 +254,7 @@ fn row(block: usize, lead: &[Lead], is_first: bool, shift: usize, part: Part) ->
     let lead = line.spans.len();
     line.spans.extend(part.line.spans);
 
-    let moved = |cells: Cells| Cells {
-        at: cells.at + lead_cols,
-        ..cells
-    };
-
+    let pictures = part.pictures.iter();
     let links = part.links.iter();
 
     Row {
@@ -266,7 +264,7 @@ fn row(block: usize, lead: &[Lead], is_first: bool, shift: usize, part: Part) ->
         lead,
         line,
 
-        pictures: part.pictures.into_iter().map(moved).collect(),
+        pictures: pictures.map(|cells| cells.moved(lead_cols)).collect(),
         links: links.map(|link| link.moved(lead_cols)).collect(),
 
         strip: part.strip,
@@ -333,9 +331,7 @@ impl Row {
     }
 
     pub fn text(&self) -> String {
-        let spans = self.content().iter();
-
-        spans.map(|span| span.content.as_ref()).collect()
+        spans_text(self.content())
     }
 
     pub fn seen_of(&self, line: Line<'static>) -> Line<'static> {
@@ -383,8 +379,7 @@ pub fn wrap(spans: &[Span<'static>], cols: usize) -> Vec<Part> {
 }
 
 pub fn wrap_laid(laid: &Laid, cols: usize) -> Vec<Part> {
-    let spans = laid.spans.iter();
-    let text: String = spans.map(|span| span.content.as_ref()).collect();
+    let text = spans_text(&laid.spans);
 
     cut(laid, &text, &word_rows(&text, cols))
 }
@@ -567,6 +562,14 @@ pub fn text_rows(blocks: &[Block], cols: usize) -> Vec<Row> {
 }
 
 #[cfg(test)]
+pub fn shown(source: &str, cols: usize) -> Vec<String> {
+    text_rows(&blocks(source), cols)
+        .iter()
+        .map(|row| row.line.to_string())
+        .collect()
+}
+
+#[cfg(test)]
 pub fn all_rows(blocks: &[Block], room: Room, album: &mut Album) -> Vec<Row> {
     let folds = Folds::new(blocks);
 
@@ -585,14 +588,7 @@ mod tests {
     use ratatui::style::Stylize;
 
     use super::*;
-    use crate::{img::decode::measure, markdown::blocks};
-
-    fn shown(source: &str, cols: usize) -> Vec<String> {
-        text_rows(&blocks(source), cols)
-            .iter()
-            .map(|row| row.line.to_string())
-            .collect()
-    }
+    use crate::img::decode::measure;
 
     #[test]
     fn words_wrap_and_long_ones_are_split() {

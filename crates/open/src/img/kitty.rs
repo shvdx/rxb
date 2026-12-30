@@ -147,6 +147,13 @@ impl Cells {
         self.at + self.cols.len()
     }
 
+    pub fn moved(&self, cols: usize) -> Cells {
+        Cells {
+            at: self.at + cols,
+            ..self.clone()
+        }
+    }
+
     pub fn cut(&self, seen: &Range<usize>) -> Option<Cells> {
         let start = self.at.max(seen.start);
         let end = self.end().min(seen.end);

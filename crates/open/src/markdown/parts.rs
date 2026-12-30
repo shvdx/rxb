@@ -17,7 +17,7 @@ use crate::{
         frame::{Edge, Frame},
         inline::Text,
         laid::laid,
-        table::spans_cols,
+        table::{spans_cols, spans_text},
     },
     page::{CODE_INDENT, Code, Content},
     rows::{Part, Strip, cut, word_rows, wrap_laid},
@@ -144,7 +144,7 @@ pub fn text_lines(code: &Code, cols: usize) -> Vec<Part> {
     let lines = lines_of(code);
 
     let parts = lines.iter().flat_map(|line| {
-        let source = words(line);
+        let source = spans_text(line);
 
         cut(&line[..].into(), &source, &word_rows(&source, cols))
     });
@@ -162,7 +162,7 @@ fn bare_code(language: &str, lines: &[Vec<Span<'static>>], cols: usize) -> Vec<P
     let label = (!language.is_empty()).then(|| Part::new_line(label(language, cols)));
 
     let code = lines.iter().flat_map(|line| {
-        let source = words(line);
+        let source = spans_text(line);
 
         cut(&line[..].into(), &source, &text::breaks(&source, cols))
     });
@@ -203,7 +203,7 @@ fn framed_code(
     let mut parts = vec![framed(Edge::Top, top)];
 
     parts.extend(lines.iter().flat_map(|line| {
-        let source = words(line);
+        let source = spans_text(line);
         let breaks = if room.wraps_code {
             text::breaks(&source, cols)
         } else {
@@ -228,10 +228,6 @@ fn label(language: &str, cols: usize) -> Line<'static> {
     }
 
     Span::styled(text::clip(language, cols).to_owned(), theme::muted()).into()
-}
-
-fn words(line: &[Span]) -> String {
-    line.iter().map(|span| span.content.as_ref()).collect()
 }
 
 #[cfg(test)]

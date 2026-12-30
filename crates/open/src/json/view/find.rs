@@ -106,6 +106,7 @@ impl View {
         else {
             return;
         };
+
         let (row, above) = (*row, *above);
 
         self.listing.opened.clone_from(opened);

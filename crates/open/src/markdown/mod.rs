@@ -115,6 +115,7 @@ fn add_events<'a>(page: &mut Page, source: &str, events: &mut Events<'a>, notes:
         let Some((event, range)) = events.next() else {
             break;
         };
+
         page.go_to(range.start);
 
         match event {

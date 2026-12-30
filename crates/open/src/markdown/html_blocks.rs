@@ -6,7 +6,7 @@ use crate::{
     markdown::{
         html::{Tag, Token, decoded, tokens},
         inline::{Inline, Text, is_known},
-        table::{Table, pictures_in, text_of},
+        table::{Table, pictures_in, spans_text, text_of},
     },
     page::{Content, Element, Origin, Page},
 };
@@ -310,29 +310,14 @@ impl Rows {
 }
 
 fn line_of(row: &[Text]) -> String {
-    let cells: Vec<String> = row
-        .iter()
-        .map(|cell| {
-            cell.spans
-                .iter()
-                .map(|span| span.content.as_ref())
-                .collect()
-        })
-        .collect();
+    let cells: Vec<String> = row.iter().map(|cell| spans_text(&cell.spans)).collect();
 
     cells.join(" | ").replace('\n', " ")
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::{markdown::blocks, rows::text_rows};
-
-    fn shown(source: &str, cols: usize) -> Vec<String> {
-        text_rows(&blocks(source), cols)
-            .iter()
-            .map(|row| row.line.to_string())
-            .collect()
-    }
+    use crate::rows::shown;
 
     #[test]
     fn blocks_look_like_their_markdown() {

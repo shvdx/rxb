@@ -67,6 +67,7 @@ fn start(mut opener: Command) -> io::Result<()> {
     let Ok(ended) = receiver.recv_timeout(OPENER_WAIT_MAX) else {
         return Ok(());
     };
+
     let status = ended?;
 
     if status.success() || cfg!(windows) {

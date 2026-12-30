@@ -312,12 +312,13 @@ impl Inline {
 
     fn add_scheme(&mut self, tag: &Tag) {
         let media = tag.attribute("media").unwrap_or_default();
-        let sources = tag.attribute("srcset").unwrap_or_default();
-        let first = sources.split([' ', ',']).find(|source| !source.is_empty());
 
         if !media.contains("prefers-color-scheme") {
             return;
         }
+
+        let sources = tag.attribute("srcset").unwrap_or_default();
+        let first = sources.split([' ', ',']).find(|source| !source.is_empty());
 
         if media.contains("dark") {
             self.by_scheme.dark = first.map(str::to_owned);
@@ -327,16 +328,16 @@ impl Inline {
     }
 
     fn close_html(&mut self, tag: &Tag) {
+        if tag.name == "video" {
+            self.is_in_video = false;
+        }
+
         let mut html_styles = self
             .styles
             .iter()
             .rev()
             .take_while(|open| open.tag.is_some());
         let above = html_styles.position(|open| open.tag.as_deref() == Some(&tag.name));
-
-        if tag.name == "video" {
-            self.is_in_video = false;
-        }
 
         if let Some(above) = above {
             if tag.name == "kbd" {

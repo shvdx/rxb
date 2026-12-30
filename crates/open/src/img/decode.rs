@@ -121,6 +121,7 @@ impl Decoder {
         let Address::File(name) = &source.address else {
             return Err(io::Error::other("this picture was not fetched"));
         };
+
         let file = file_in(&self.folder, name);
         check_file(&file)?;
 

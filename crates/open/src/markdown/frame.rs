@@ -5,7 +5,7 @@ use ratatui::{
     text::{Line, Span},
 };
 
-use crate::{markdown::table::spans_cols, page::CODE_INDENT, rows::Row};
+use crate::{link::cols_of, markdown::table::spans_cols, page::CODE_INDENT, rows::Row};
 
 pub const COPY: &str = " copy ";
 pub const COPIED: &str = " copied ";
@@ -38,15 +38,7 @@ impl Edge {
 
 impl Frame {
     fn area(self, line: Rect) -> Rect {
-        let at = u16::try_from(self.at).unwrap_or(u16::MAX);
-        let cols = u16::try_from(self.cols).unwrap_or(u16::MAX);
-
-        Rect {
-            x: line.x.saturating_add(at),
-            width: cols,
-            ..line
-        }
-        .intersection(line)
+        cols_of(line, &(self.at..self.at + self.cols))
     }
 }
 
