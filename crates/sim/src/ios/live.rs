@@ -119,6 +119,16 @@ fn switch_appearance(udid: &str) -> io::Result<()> {
     simctl(&["ui", udid, "appearance", next]).map(drop)
 }
 
+fn rotate_right(udid: &str) -> io::Result<()> {
+    let mut command = Command::new("xcrun");
+    command
+        .args(["devicectl", "device", "orientation", "rotate", "right"])
+        .args(["--quiet", "--timeout", "5", "--device", udid])
+        .stdin(Stdio::null());
+
+    output_of("devicectl", &mut command).map(drop)
+}
+
 fn turn(udid: &str) -> io::Result<Turn> {
     let output = simctl(&["spawn", udid, "notifyutil", "-g", ORIENTATION])?;
 
@@ -135,16 +145,6 @@ fn parse_turn(text: &str) -> io::Result<Turn> {
         Some(Ok(_)) => Ok(Turn::Upright),
         _ => Err(io::Error::other(format!("iOS says {}", text.trim()))),
     }
-}
-
-fn rotate_right(udid: &str) -> io::Result<()> {
-    let mut command = Command::new("xcrun");
-    command
-        .args(["devicectl", "device", "orientation", "rotate", "right"])
-        .args(["--quiet", "--timeout", "5", "--device", udid])
-        .stdin(Stdio::null());
-
-    output_of("devicectl", &mut command).map(drop)
 }
 
 #[cfg(test)]

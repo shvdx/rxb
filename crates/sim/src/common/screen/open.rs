@@ -166,16 +166,6 @@ impl Hand {
         has_input
     }
 
-    fn finish(&mut self, phone: &mut dyn Phone, pane: &mut Pane) -> io::Result<()> {
-        self.let_go(pane);
-
-        if self.act(phone, pane) {
-            thread::sleep(LAST_SEND);
-        }
-
-        self.errands.finish()
-    }
-
     fn show_errands(&mut self, now: Instant, pane: &mut Pane) {
         match self.errands.finished(now) {
             Some(Ok(Done::Saved(path))) => pane.show_done(&saved_note(&path)),
@@ -185,6 +175,16 @@ impl Hand {
         }
 
         pane.show_errand(self.errands.current());
+    }
+
+    fn finish(&mut self, phone: &mut dyn Phone, pane: &mut Pane) -> io::Result<()> {
+        self.let_go(pane);
+
+        if self.act(phone, pane) {
+            thread::sleep(LAST_SEND);
+        }
+
+        self.errands.finish()
     }
 }
 

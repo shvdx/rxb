@@ -13,10 +13,6 @@ pub struct Grid {
 }
 
 impl Grid {
-    pub fn cells(&self) -> (usize, usize) {
-        (self.columns.into(), self.rows.into())
-    }
-
     pub fn read(terminal: &File) -> io::Result<Grid> {
         let window = window_size(terminal)?;
 
@@ -26,6 +22,10 @@ impl Grid {
             width: window.width,
             height: window.height,
         })
+    }
+
+    pub fn cells(&self) -> (usize, usize) {
+        (self.columns.into(), self.rows.into())
     }
 
     pub fn cell(&self, told: Option<(f64, f64)>) -> (f64, f64) {

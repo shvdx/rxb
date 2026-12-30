@@ -65,6 +65,79 @@ pub fn devices() -> io::Result<Vec<Device>> {
     }
 }
 
+fn parse_devices(json: &[u8]) -> io::Result<Vec<Device>> {
+    let list = parse_list(json)?;
+
+    let Some(runtimes) = list["devices"].as_object() else {
+        return Err(list_error("it has no devices"));
+    };
+
+    let mut devices = Vec::new();
+
+    for (runtime, entries) in runtimes {
+        let Some(entries) = entries.as_array() else {
+            return Err(list_error(&format!("{runtime} is not a list")));
+        };
+
+        for entry in entries {
+            devices.push(Device {
+                platform: Platform::Ios,
+                udid: text_field(entry, "udid")?.to_owned(),
+                alias: None,
+                name: text_field(entry, "name")?.to_owned(),
+                runtime: runtime_name(runtime),
+
+                state: state_of(text_field(entry, "state")?),
+                is_available: bool_field(entry, "isAvailable")?,
+
+                size: entry["dataPathSize"].as_u64(),
+                storage: None,
+                ram: None,
+            });
+        }
+    }
+
+    Ok(devices)
+}
+
+fn parse_list(json: &[u8]) -> io::Result<Value> {
+    serde_json::from_slice(json).map_err(|err| list_error(&err.to_string()))
+}
+
+fn list_error(reason: &str) -> io::Error {
+    io::Error::other(format!("could not read simctl's list: {reason}"))
+}
+
+fn text_field<'a>(entry: &'a Value, name: &str) -> io::Result<&'a str> {
+    entry[name]
+        .as_str()
+        .ok_or_else(|| list_error(&format!("an entry has no {name}")))
+}
+
+fn state_of(name: &str) -> State {
+    match name {
+        "Shutdown" => State::Shutdown,
+        "Booting" => State::Booting,
+        "Booted" => State::Booted,
+        _ => State::Other(name.to_lowercase()),
+    }
+}
+
+fn bool_field(entry: &Value, name: &str) -> io::Result<bool> {
+    entry[name]
+        .as_bool()
+        .ok_or_else(|| list_error(&format!("an entry has no {name}")))
+}
+
+pub fn runtime_name(id: &str) -> String {
+    let name = id.rsplit('.').next().unwrap_or(id);
+
+    match name.split_once('-') {
+        Some((system, version)) => format!("{system} {}", version.replace('-', ".")),
+        None => name.to_owned(),
+    }
+}
+
 pub fn check_installed() -> io::Result<()> {
     let mut command = Command::new("xcrun");
 
@@ -87,8 +160,67 @@ pub fn models() -> io::Result<Vec<Model>> {
     parse_models(&simctl(&["list", "devicetypes", "--json"])?)
 }
 
+fn parse_models(json: &[u8]) -> io::Result<Vec<Model>> {
+    let list = parse_list(json)?;
+    let mut models = Vec::new();
+
+    for model in array_field(&list, "devicetypes")? {
+        if !IOS_FAMILIES.contains(&text_field(model, "productFamily")?) {
+            continue;
+        }
+
+        models.push(Model {
+            id: text_field(model, "identifier")?.to_owned(),
+            name: text_field(model, "name")?.to_owned(),
+
+            version_min: version_of(text_field(model, "minRuntimeVersionString")?)?,
+            version_max: version_of(text_field(model, "maxRuntimeVersionString")?)?,
+        });
+    }
+
+    Ok(models)
+}
+
+fn array_field<'a>(entry: &'a Value, name: &str) -> io::Result<&'a Vec<Value>> {
+    entry[name]
+        .as_array()
+        .ok_or_else(|| list_error(&format!("it has no {name}")))
+}
+
+pub fn version_of(text: &str) -> io::Result<Vec<u32>> {
+    let numbers: Result<Vec<u32>, _> = text.split('.').map(str::parse).collect();
+
+    numbers.map_err(|_| list_error(&format!("{text} is not a version")))
+}
+
 pub fn ios_runtimes() -> io::Result<Vec<Runtime>> {
     parse_ios_runtimes(&simctl(&["list", "runtimes", "available", "--json"])?)
+}
+
+fn parse_ios_runtimes(json: &[u8]) -> io::Result<Vec<Runtime>> {
+    let list = parse_list(json)?;
+    let mut runtimes = Vec::new();
+
+    for runtime in array_field(&list, "runtimes")? {
+        let id = text_field(runtime, "identifier")?;
+
+        if !runtime_name(id).starts_with("iOS ") {
+            continue;
+        }
+
+        let models = array_field(runtime, "supportedDeviceTypes")?.iter();
+        let model_ids = models.map(|model| Ok(text_field(model, "identifier")?.to_owned()));
+
+        runtimes.push(Runtime {
+            id: id.to_owned(),
+            version: version_of(text_field(runtime, "version")?)?,
+            model_ids: model_ids.collect::<io::Result<_>>()?,
+        });
+    }
+
+    runtimes.sort_by(|a, b| b.version.cmp(&a.version));
+
+    Ok(runtimes)
 }
 
 pub fn boot(device: &Device) -> io::Result<()> {
@@ -206,138 +338,6 @@ fn reason(text: &str) -> &str {
     let line = line.unwrap_or(text).trim();
 
     line.strip_prefix("ERROR: ").unwrap_or(line)
-}
-
-fn parse_devices(json: &[u8]) -> io::Result<Vec<Device>> {
-    let list = parse_list(json)?;
-
-    let Some(runtimes) = list["devices"].as_object() else {
-        return Err(list_error("it has no devices"));
-    };
-
-    let mut devices = Vec::new();
-
-    for (runtime, entries) in runtimes {
-        let Some(entries) = entries.as_array() else {
-            return Err(list_error(&format!("{runtime} is not a list")));
-        };
-
-        for entry in entries {
-            devices.push(Device {
-                platform: Platform::Ios,
-                udid: text_field(entry, "udid")?.to_owned(),
-                alias: None,
-                name: text_field(entry, "name")?.to_owned(),
-                runtime: runtime_name(runtime),
-
-                state: state_of(text_field(entry, "state")?),
-                is_available: bool_field(entry, "isAvailable")?,
-
-                size: entry["dataPathSize"].as_u64(),
-                storage: None,
-                ram: None,
-            });
-        }
-    }
-
-    Ok(devices)
-}
-
-fn state_of(name: &str) -> State {
-    match name {
-        "Shutdown" => State::Shutdown,
-        "Booting" => State::Booting,
-        "Booted" => State::Booted,
-        _ => State::Other(name.to_lowercase()),
-    }
-}
-
-fn parse_models(json: &[u8]) -> io::Result<Vec<Model>> {
-    let list = parse_list(json)?;
-    let mut models = Vec::new();
-
-    for model in array_field(&list, "devicetypes")? {
-        if !IOS_FAMILIES.contains(&text_field(model, "productFamily")?) {
-            continue;
-        }
-
-        models.push(Model {
-            id: text_field(model, "identifier")?.to_owned(),
-            name: text_field(model, "name")?.to_owned(),
-
-            version_min: version_of(text_field(model, "minRuntimeVersionString")?)?,
-            version_max: version_of(text_field(model, "maxRuntimeVersionString")?)?,
-        });
-    }
-
-    Ok(models)
-}
-
-fn parse_ios_runtimes(json: &[u8]) -> io::Result<Vec<Runtime>> {
-    let list = parse_list(json)?;
-    let mut runtimes = Vec::new();
-
-    for runtime in array_field(&list, "runtimes")? {
-        let id = text_field(runtime, "identifier")?;
-
-        if !runtime_name(id).starts_with("iOS ") {
-            continue;
-        }
-
-        let models = array_field(runtime, "supportedDeviceTypes")?.iter();
-        let model_ids = models.map(|model| Ok(text_field(model, "identifier")?.to_owned()));
-
-        runtimes.push(Runtime {
-            id: id.to_owned(),
-            version: version_of(text_field(runtime, "version")?)?,
-            model_ids: model_ids.collect::<io::Result<_>>()?,
-        });
-    }
-
-    runtimes.sort_by(|a, b| b.version.cmp(&a.version));
-
-    Ok(runtimes)
-}
-
-pub fn version_of(text: &str) -> io::Result<Vec<u32>> {
-    let numbers: Result<Vec<u32>, _> = text.split('.').map(str::parse).collect();
-
-    numbers.map_err(|_| list_error(&format!("{text} is not a version")))
-}
-
-fn parse_list(json: &[u8]) -> io::Result<Value> {
-    serde_json::from_slice(json).map_err(|err| list_error(&err.to_string()))
-}
-
-fn list_error(reason: &str) -> io::Error {
-    io::Error::other(format!("could not read simctl's list: {reason}"))
-}
-
-fn text_field<'a>(entry: &'a Value, name: &str) -> io::Result<&'a str> {
-    entry[name]
-        .as_str()
-        .ok_or_else(|| list_error(&format!("an entry has no {name}")))
-}
-
-fn array_field<'a>(entry: &'a Value, name: &str) -> io::Result<&'a Vec<Value>> {
-    entry[name]
-        .as_array()
-        .ok_or_else(|| list_error(&format!("it has no {name}")))
-}
-
-fn bool_field(entry: &Value, name: &str) -> io::Result<bool> {
-    entry[name]
-        .as_bool()
-        .ok_or_else(|| list_error(&format!("an entry has no {name}")))
-}
-
-pub fn runtime_name(id: &str) -> String {
-    let name = id.rsplit('.').next().unwrap_or(id);
-
-    match name.split_once('-') {
-        Some((system, version)) => format!("{system} {}", version.replace('-', ".")),
-        None => name.to_owned(),
-    }
 }
 
 #[cfg(test)]

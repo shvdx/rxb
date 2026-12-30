@@ -177,12 +177,6 @@ fn start(sdk: &Sdk, avd: &str, more: &[&str]) -> io::Result<Started> {
     })
 }
 
-fn gpu() -> &'static str {
-    let has_none = cfg!(target_os = "linux") && !Path::new(LINUX_GPUS).exists();
-
-    if has_none { "auto" } else { "host" }
-}
-
 fn claim_port() -> io::Result<(u16, fs::File)> {
     let is_free = |port: u16| TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok();
 
@@ -202,13 +196,19 @@ fn claim_port() -> io::Result<(u16, fs::File)> {
     Err(io::Error::other("too many emulators are running"))
 }
 
+fn create_file(path: &Path) -> io::Result<fs::File> {
+    fs::File::create(path)
+        .map_err(|err| io::Error::other(format!("could not write {}: {err}", path.display())))
+}
+
 fn log_path(avd: &str) -> PathBuf {
     env::temp_dir().join(format!("rxb-emulator-{avd}.log"))
 }
 
-fn create_file(path: &Path) -> io::Result<fs::File> {
-    fs::File::create(path)
-        .map_err(|err| io::Error::other(format!("could not write {}: {err}", path.display())))
+fn gpu() -> &'static str {
+    let has_none = cfg!(target_os = "linux") && !Path::new(LINUX_GPUS).exists();
+
+    if has_none { "auto" } else { "host" }
 }
 
 fn wakes_up(

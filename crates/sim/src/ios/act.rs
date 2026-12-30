@@ -207,6 +207,22 @@ impl Phone {
     }
 }
 
+fn between(from: Point, to: Point, done: f64) -> Point {
+    Point {
+        x: from.x + (to.x - from.x) * done,
+        y: from.y + (to.y - from.y) * done,
+    }
+}
+
+fn sent(hid: &Hid) -> io::Result<()> {
+    thread::sleep(LAST_SEND);
+
+    match hid.error() {
+        Some(error) => Err(io::Error::other(error)),
+        None => Ok(()),
+    }
+}
+
 pub fn run(device: &Device, act: Act) -> io::Result<()> {
     match act {
         Act::Ui { wait, .. } => show(device, wait.as_deref()),
@@ -262,6 +278,61 @@ fn tap(device: &Device, target: &[String], hold: Option<f64>) -> io::Result<()> 
     writeln!(io::stdout(), "tapped {what}")
 }
 
+fn numbers(texts: &[String]) -> Option<Vec<f64>> {
+    let texts = texts.iter().flat_map(|text| text.split(','));
+    let numbers: Option<Vec<f64>> = texts.map(|text| text.trim().parse().ok()).collect();
+
+    numbers.filter(|numbers| numbers.iter().all(|number| number.is_finite()))
+}
+
+fn type_text(device: &Device, text: &str) -> io::Result<()> {
+    let mut typist = Typist::new(live::clipboard(&device.udid));
+    let mut keys = Keys::default();
+    let has_keys = text
+        .chars()
+        .all(|letter| named_keys::typed(letter).is_some());
+
+    let typed = if has_keys && live::has_us_keys(&device.udid) {
+        text
+    } else {
+        let words = text.trim_end_matches('\n');
+
+        if !words.is_empty() {
+            typist.paste(words.to_owned());
+        }
+
+        &text[words.len()..]
+    };
+
+    for key in typed.chars().filter_map(named_keys::typed) {
+        typist.strokes(keys.take(key));
+    }
+
+    send_keys(device, typist)
+}
+
+fn send_keys(device: &Device, mut typist: Typist) -> io::Result<()> {
+    let screen = Screen::connect(&device.udid)?;
+    let hid = screen.input()?;
+    let started = Instant::now();
+
+    screen.keep_keyboard()?;
+
+    while !typist.is_done() {
+        for stroke in typist.ready(Instant::now())? {
+            hid.key(stroke)?;
+        }
+
+        if started.elapsed() >= TYPE_WAIT_MAX {
+            return Err(io::Error::other("typing took too long"));
+        }
+
+        thread::sleep(TICK);
+    }
+
+    sent(&hid)
+}
+
 fn swipe(device: &Device, path: &[String]) -> io::Result<()> {
     let phone = Phone::connect(device)?;
     let (width, height) = phone.size();
@@ -290,30 +361,8 @@ fn swipe(device: &Device, path: &[String]) -> io::Result<()> {
     })
 }
 
-fn type_text(device: &Device, text: &str) -> io::Result<()> {
-    let mut typist = Typist::new(live::clipboard(&device.udid));
-    let mut keys = Keys::default();
-    let has_keys = text
-        .chars()
-        .all(|letter| named_keys::typed(letter).is_some());
-
-    let typed = if has_keys && live::has_us_keys(&device.udid) {
-        text
-    } else {
-        let words = text.trim_end_matches('\n');
-
-        if !words.is_empty() {
-            typist.paste(words.to_owned());
-        }
-
-        &text[words.len()..]
-    };
-
-    for key in typed.chars().filter_map(named_keys::typed) {
-        typist.strokes(keys.take(key));
-    }
-
-    send_keys(device, typist)
+fn swipe_error() -> io::Error {
+    io::Error::other("swipe up, down, left or right, or from one point to another: 200 600 200 200")
 }
 
 fn press(device: &Device, name: &str) -> io::Result<()> {
@@ -344,55 +393,6 @@ fn press(device: &Device, name: &str) -> io::Result<()> {
     typist.strokes(Keys::default().take(key));
 
     send_keys(device, typist)
-}
-
-fn send_keys(device: &Device, mut typist: Typist) -> io::Result<()> {
-    let screen = Screen::connect(&device.udid)?;
-    let hid = screen.input()?;
-    let started = Instant::now();
-
-    screen.keep_keyboard()?;
-
-    while !typist.is_done() {
-        for stroke in typist.ready(Instant::now())? {
-            hid.key(stroke)?;
-        }
-
-        if started.elapsed() >= TYPE_WAIT_MAX {
-            return Err(io::Error::other("typing took too long"));
-        }
-
-        thread::sleep(TICK);
-    }
-
-    sent(&hid)
-}
-
-fn sent(hid: &Hid) -> io::Result<()> {
-    thread::sleep(LAST_SEND);
-
-    match hid.error() {
-        Some(error) => Err(io::Error::other(error)),
-        None => Ok(()),
-    }
-}
-
-fn numbers(texts: &[String]) -> Option<Vec<f64>> {
-    let texts = texts.iter().flat_map(|text| text.split(','));
-    let numbers: Option<Vec<f64>> = texts.map(|text| text.trim().parse().ok()).collect();
-
-    numbers.filter(|numbers| numbers.iter().all(|number| number.is_finite()))
-}
-
-fn between(from: Point, to: Point, done: f64) -> Point {
-    Point {
-        x: from.x + (to.x - from.x) * done,
-        y: from.y + (to.y - from.y) * done,
-    }
-}
-
-fn swipe_error() -> io::Error {
-    io::Error::other("swipe up, down, left or right, or from one point to another: 200 600 200 200")
 }
 
 #[cfg(test)]

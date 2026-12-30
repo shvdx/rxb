@@ -284,6 +284,30 @@ impl Sdk {
     }
 }
 
+fn unpack_skin(id: &str, folder: &Path) -> io::Result<()> {
+    let archive = folder.join("skin.tar.gz");
+
+    run(Command::new("curl")
+        .args(["--fail", "--silent", "--show-error", "--location"])
+        .args(["--max-time", SKIN_SECONDS_MAX, "--output"])
+        .arg(&archive)
+        .arg(format!("{SKINS_URL}/{id}.tar.gz")))?;
+
+    run(Command::new("tar")
+        .arg("-xzf")
+        .arg(&archive)
+        .arg("-C")
+        .arg(folder))?;
+
+    fs::remove_file(archive)?;
+
+    if folder.join("layout").is_file() {
+        Ok(())
+    } else {
+        Err(io::Error::other("Google sent something else"))
+    }
+}
+
 pub fn property<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     let pairs = text.lines().filter_map(|line| line.split_once('='));
     let mut values = pairs.filter(|(key, _)| key.trim() == name);
@@ -336,30 +360,6 @@ fn fetch_tools(unpacking: &Path, target: &Path) -> io::Result<()> {
     tools::fetch(unpacking)?;
 
     fs::rename(unpacking.join("cmdline-tools"), target)
-}
-
-fn unpack_skin(id: &str, folder: &Path) -> io::Result<()> {
-    let archive = folder.join("skin.tar.gz");
-
-    run(Command::new("curl")
-        .args(["--fail", "--silent", "--show-error", "--location"])
-        .args(["--max-time", SKIN_SECONDS_MAX, "--output"])
-        .arg(&archive)
-        .arg(format!("{SKINS_URL}/{id}.tar.gz")))?;
-
-    run(Command::new("tar")
-        .arg("-xzf")
-        .arg(&archive)
-        .arg("-C")
-        .arg(folder))?;
-
-    fs::remove_file(archive)?;
-
-    if folder.join("layout").is_file() {
-        Ok(())
-    } else {
-        Err(io::Error::other("Google sent something else"))
-    }
 }
 
 #[cfg(test)]

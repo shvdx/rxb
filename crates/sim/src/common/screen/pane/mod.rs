@@ -175,30 +175,6 @@ impl Pane {
         Ok(true)
     }
 
-    fn ask_cell(&mut self) -> io::Result<()> {
-        self.reader.forget_cell();
-        self.asked_at = Instant::now();
-
-        print(ASK_CELL)
-    }
-
-    fn follow_theme(&mut self) -> io::Result<()> {
-        if let Some(reply) = self.reader.colors()
-            && theme::update(&reply)
-        {
-            self.is_body_old = true;
-        }
-
-        if self.colors_asked_at.elapsed() < THEME_CHECK {
-            return Ok(());
-        }
-
-        self.colors_asked_at = Instant::now();
-        self.reader.forget_colors();
-
-        print(theme::ASK_COLORS)
-    }
-
     fn send(&mut self, id: u32, pixels: &[u8]) -> io::Result<SentImage> {
         self.sent_count += 1;
         self.reader.forget_answer(id);
@@ -206,10 +182,11 @@ impl Pane {
         SentImage::new(self.way, id, self.sent_count, pixels)
     }
 
-    fn forget_read(&mut self) {
-        let answered = self.reader.answered();
+    fn ask_cell(&mut self) -> io::Result<()> {
+        self.reader.forget_cell();
+        self.asked_at = Instant::now();
 
-        self.sent.retain(|image| !image.is_read(answered));
+        print(ASK_CELL)
     }
 
     pub fn inputs(&mut self) -> io::Result<Vec<Input>> {
@@ -248,6 +225,43 @@ impl Pane {
         }
 
         Ok(is_resized || is_late)
+    }
+
+    fn forget_read(&mut self) {
+        let answered = self.reader.answered();
+
+        self.sent.retain(|image| !image.is_read(answered));
+    }
+
+    fn end_note(&mut self, now: Instant) {
+        let ends_at = self.note.as_ref().and_then(|note| note.ends_at);
+
+        if ends_at.is_some_and(|at| now >= at) {
+            self.clear_note();
+        }
+    }
+
+    fn follow_theme(&mut self) -> io::Result<()> {
+        if let Some(reply) = self.reader.colors()
+            && theme::update(&reply)
+        {
+            self.is_body_old = true;
+        }
+
+        if self.colors_asked_at.elapsed() < THEME_CHECK {
+            return Ok(());
+        }
+
+        self.colors_asked_at = Instant::now();
+        self.reader.forget_colors();
+
+        print(theme::ASK_COLORS)
+    }
+
+    fn remove_sent(&mut self) {
+        for image in self.sent.drain(..) {
+            image.remove();
+        }
     }
 
     pub fn tool_at(&self, event: Event) -> Option<Tool> {
@@ -381,20 +395,6 @@ impl Pane {
         if self.note != note {
             self.note = note;
             self.is_body_old = true;
-        }
-    }
-
-    fn end_note(&mut self, now: Instant) {
-        let ends_at = self.note.as_ref().and_then(|note| note.ends_at);
-
-        if ends_at.is_some_and(|at| now >= at) {
-            self.clear_note();
-        }
-    }
-
-    fn remove_sent(&mut self) {
-        for image in self.sent.drain(..) {
-            image.remove();
         }
     }
 

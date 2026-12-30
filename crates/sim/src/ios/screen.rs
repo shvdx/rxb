@@ -267,49 +267,6 @@ impl Screen {
     }
 }
 
-fn home_edge(turn: Turn, at: Point, (width, height): (f64, f64)) -> Option<Turn> {
-    assert!(width > 0.0);
-    assert!(height > 0.0);
-
-    let (distance, length) = match turn {
-        Turn::Upright => (1.0 - at.y, height),
-        Turn::Left => (at.x, width),
-        Turn::Down => (at.y, height),
-        Turn::Right => (1.0 - at.x, width),
-    };
-    let reach = HOME_EDGE * width.max(height);
-
-    (distance * length <= reach).then_some(turn)
-}
-
-pub fn model(udid: &str) -> io::Result<Model> {
-    load(CORE_SIMULATOR)?;
-
-    caught(|| {
-        let device = find_device(udid)?;
-        let kind = value_of(&device, "deviceType")?;
-        let size: NSSize = unsafe { msg_send![&*kind, mainScreenSize] };
-        let scale = value_of(&kind, "mainScreenScale")?;
-        let scale: f64 = unsafe { msg_send![&*scale, doubleValue] };
-
-        if size.width < 1.0 || size.height < 1.0 || scale <= 0.0 {
-            return Err(missing("screen size"));
-        }
-
-        let mask: Option<Object> = unsafe { msg_send![&*kind, framebufferMaskURL] };
-        let mask = mask.map(|url| text_of(&url, "path")).transpose()?;
-
-        Ok(Model {
-            frame_id: text_of(&kind, "chromeIdentifier")?,
-            mask: mask.map(PathBuf::from),
-
-            width: size.width,
-            height: size.height,
-            scale,
-        })
-    })
-}
-
 fn find_device(udid: &str) -> io::Result<Object> {
     let Some(contexts) = AnyClass::get(c"SimServiceContext") else {
         return Err(missing("SimServiceContext"));
@@ -386,6 +343,10 @@ fn displays_of(device: &AnyObject) -> io::Result<Vec<Object>> {
     }
 }
 
+fn callback(run: impl Fn() + 'static) -> Callback {
+    RcBlock::with_encoding::<_, _, _, NoArguments>(run)
+}
+
 fn largest_surface(displays: &[Object]) -> Option<Object> {
     let surfaces = displays.iter().filter_map(|display| {
         let surface: Option<Object> = unsafe { msg_send![&**display, framebufferSurface] };
@@ -406,6 +367,21 @@ fn area_of(surface: &AnyObject) -> usize {
 
 fn size_of(surface: &AnyObject) -> Size {
     unsafe { (IOSurfaceGetWidth(surface), IOSurfaceGetHeight(surface)) }
+}
+
+fn home_edge(turn: Turn, at: Point, (width, height): (f64, f64)) -> Option<Turn> {
+    assert!(width > 0.0);
+    assert!(height > 0.0);
+
+    let (distance, length) = match turn {
+        Turn::Upright => (1.0 - at.y, height),
+        Turn::Left => (at.x, width),
+        Turn::Down => (at.y, height),
+        Turn::Right => (1.0 - at.x, width),
+    };
+    let reach = HOME_EDGE * width.max(height);
+
+    (distance * length <= reach).then_some(turn)
 }
 
 fn turn_of(display: &AnyObject) -> Option<(usize, Turn)> {
@@ -462,8 +438,32 @@ fn scale(surface: &AnyObject, pixels: &mut [u8], size: Size) -> io::Result<()> {
     check(status, "scale")
 }
 
-fn callback(run: impl Fn() + 'static) -> Callback {
-    RcBlock::with_encoding::<_, _, _, NoArguments>(run)
+pub fn model(udid: &str) -> io::Result<Model> {
+    load(CORE_SIMULATOR)?;
+
+    caught(|| {
+        let device = find_device(udid)?;
+        let kind = value_of(&device, "deviceType")?;
+        let size: NSSize = unsafe { msg_send![&*kind, mainScreenSize] };
+        let scale = value_of(&kind, "mainScreenScale")?;
+        let scale: f64 = unsafe { msg_send![&*scale, doubleValue] };
+
+        if size.width < 1.0 || size.height < 1.0 || scale <= 0.0 {
+            return Err(missing("screen size"));
+        }
+
+        let mask: Option<Object> = unsafe { msg_send![&*kind, framebufferMaskURL] };
+        let mask = mask.map(|url| text_of(&url, "path")).transpose()?;
+
+        Ok(Model {
+            frame_id: text_of(&kind, "chromeIdentifier")?,
+            mask: mask.map(PathBuf::from),
+
+            width: size.width,
+            height: size.height,
+            scale,
+        })
+    })
 }
 
 #[cfg(test)]

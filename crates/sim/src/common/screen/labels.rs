@@ -104,58 +104,6 @@ pub fn header(columns: usize, title: &str, system: &str, status: Status) -> Vec<
     labels
 }
 
-pub fn footer(
-    columns: usize,
-    note: Option<Note>,
-    toolbar: Option<usize>,
-) -> [Option<Label>; FOOTER_ROWS] {
-    let colors = theme::tints();
-
-    if let Some(note) = note {
-        let color = match note.is_error {
-            true => colors.conflict_band.0,
-            false => Color::Reset,
-        };
-
-        return [None, Some(centered(columns, note.text, color)), None];
-    }
-
-    let label = |line: &str| match toolbar {
-        Some(_) => Label::new(EDGE, line, colors.muted),
-        None => centered(columns, line, colors.muted),
-    };
-
-    match hints(columns, toolbar) {
-        Some([line]) => [None, Some(label(line)), None],
-        Some([first, second]) => [None, Some(label(first)), Some(label(second))],
-        _ => [None, None, None],
-    }
-}
-
-pub fn hints(columns: usize, toolbar: Option<usize>) -> Option<&'static [&'static str]> {
-    let room = toolbar.map_or(room(columns), |left| left.saturating_sub(EDGE + 1));
-    let mut hints = HINTS.into_iter();
-
-    hints.find(|lines| lines.iter().all(|line| width(line) <= room))
-}
-
-pub fn command(row: usize, labels: impl IntoIterator<Item = Label>) -> String {
-    let start = format!("\x1b[{};1H\x1b[0m\x1b[K", row + 1);
-    let texts = labels.into_iter().map(|label| label.command());
-
-    iter::once(start)
-        .chain(texts)
-        .chain(iter::once("\x1b[0m".to_owned()))
-        .collect()
-}
-
-fn centered(columns: usize, text: &str, color: Color) -> Label {
-    let text = fitted(text, room(columns));
-    let column = columns.saturating_sub(width(&text)) / 2;
-
-    Label::new(column, text, color)
-}
-
 fn room(columns: usize) -> usize {
     columns.saturating_sub(2 * EDGE)
 }
@@ -187,6 +135,58 @@ fn fitted(text: &str, room: usize) -> String {
 
 fn width(text: &str) -> usize {
     Span::raw(text).width()
+}
+
+pub fn footer(
+    columns: usize,
+    note: Option<Note>,
+    toolbar: Option<usize>,
+) -> [Option<Label>; FOOTER_ROWS] {
+    let colors = theme::tints();
+
+    if let Some(note) = note {
+        let color = match note.is_error {
+            true => colors.conflict_band.0,
+            false => Color::Reset,
+        };
+
+        return [None, Some(centered(columns, note.text, color)), None];
+    }
+
+    let label = |line: &str| match toolbar {
+        Some(_) => Label::new(EDGE, line, colors.muted),
+        None => centered(columns, line, colors.muted),
+    };
+
+    match hints(columns, toolbar) {
+        Some([line]) => [None, Some(label(line)), None],
+        Some([first, second]) => [None, Some(label(first)), Some(label(second))],
+        _ => [None, None, None],
+    }
+}
+
+fn centered(columns: usize, text: &str, color: Color) -> Label {
+    let text = fitted(text, room(columns));
+    let column = columns.saturating_sub(width(&text)) / 2;
+
+    Label::new(column, text, color)
+}
+
+pub fn hints(columns: usize, toolbar: Option<usize>) -> Option<&'static [&'static str]> {
+    let room = toolbar.map_or(room(columns), |left| left.saturating_sub(EDGE + 1));
+    let mut hints = HINTS.into_iter();
+
+    hints.find(|lines| lines.iter().all(|line| width(line) <= room))
+}
+
+pub fn command(row: usize, labels: impl IntoIterator<Item = Label>) -> String {
+    let start = format!("\x1b[{};1H\x1b[0m\x1b[K", row + 1);
+    let texts = labels.into_iter().map(|label| label.command());
+
+    iter::once(start)
+        .chain(texts)
+        .chain(iter::once("\x1b[0m".to_owned()))
+        .collect()
 }
 
 #[cfg(test)]
