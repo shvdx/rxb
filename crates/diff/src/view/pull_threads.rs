@@ -44,6 +44,21 @@ impl ThreadPick {
     }
 }
 
+#[cfg(test)]
+impl Acting {
+    pub fn sample(receiver: Receiver<Posted<Threads>>) -> Acting {
+        Acting {
+            doing: "replying",
+            started: "sending the reply",
+            done: "reply sent",
+            failed: "reply not sent",
+
+            body: String::new(),
+            receiver,
+        }
+    }
+}
+
 pub fn acting(number: u32, thread: &Thread, act: ThreadAct) -> Acting {
     let (doing, started, done, failed) = match act {
         ThreadAct::Reply(_) => (
@@ -450,14 +465,7 @@ mod tests {
 
         let (sender, receiver) = std::sync::mpsc::channel();
 
-        acting = Some(Acting {
-            doing: "replying",
-            started: "sending the reply",
-            done: "reply sent",
-            failed: "reply not sent",
-            body: String::new(),
-            receiver,
-        });
+        acting = Some(Acting::sample(receiver));
         sender
             .send(Err(io::Error::other("GraphQL: no")))
             .expect("send");

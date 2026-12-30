@@ -281,7 +281,7 @@ pub fn sync_pulls(pulls: &mut Pulls, tab: Tab) -> Option<Synced> {
     let synced = pulls.opened.as_mut().and_then(sync_pull).or(listed);
     let finished = pulls.opened.as_mut().is_some_and(Opened::take_finished);
 
-    if finished && matches!(pulls.load, Load::Done) {
+    if finished {
         pulls.load = Load::Idle;
     }
 

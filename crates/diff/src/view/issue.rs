@@ -74,14 +74,24 @@ impl OpenIssue {
 }
 
 pub fn sync_issue(open: &mut OpenIssue) -> Option<Synced> {
+    let was_loading = open.load.is_some();
     let sent = sync_comment(open);
+
+    if was_loading && open.load.is_none() {
+        open.reload();
+    }
+
     let read = sync_detail(open);
 
     sent.or(read)
 }
 
 fn sync_comment(open: &mut OpenIssue) -> Option<Synced> {
-    let notes = match land_comment(&mut open.commenting)? {
+    let landed = land_comment(&mut open.commenting)?;
+
+    open.load = None;
+
+    let notes = match landed {
         Ok(notes) => notes,
         Err(why) => return Some(why),
     };
@@ -364,6 +374,23 @@ mod tests {
         );
         assert!(drawn(&mut open, 60, 20).contains(&"   comment 2".to_owned()));
         assert!(!open.is_sending());
+    }
+
+    #[test]
+    fn an_older_answer_never_hides_a_sent_comment() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let (older, load) = std::sync::mpsc::channel();
+        let mut open = opened(detail(48, 1));
+
+        open.commenting = Some(Commenting::sample(receiver, "text"));
+        open.load = Some(load);
+
+        older.send(Ok(detail(48, 1))).expect("receiver");
+        sender.send(Ok(Ok(detail(48, 2).notes))).expect("receiver");
+
+        assert!(sync_comment(&mut open).is_some());
+        assert!(open.load.is_none());
+        assert_eq!(open.detail.map(|detail| detail.notes.len()), Some(2));
     }
 
     #[test]
