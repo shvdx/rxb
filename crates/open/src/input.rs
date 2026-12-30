@@ -171,6 +171,10 @@ fn kind_in(bytes: &[u8]) -> Kind {
     }
 }
 
+pub fn is_pdf(bytes: &[u8]) -> bool {
+    bytes.starts_with(PDF_START)
+}
+
 fn is_text(start: &[u8]) -> bool {
     if let Some(mut units) = utf16_units(start) {
         return units.all(|unit| unit != 0);
@@ -310,10 +314,6 @@ fn guessed_kind(bytes: &[u8]) -> Option<Kind> {
     }
 
     Some(kind_in(bytes)).filter(|kind| *kind != Kind::Text)
-}
-
-pub fn is_pdf(bytes: &[u8]) -> bool {
-    bytes.starts_with(PDF_START)
 }
 
 fn is_picture(bytes: &[u8]) -> bool {

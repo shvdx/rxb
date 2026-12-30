@@ -141,6 +141,31 @@ pub fn block_rows(
     out
 }
 
+fn leads(block: &Block, is_open: bool) -> Cow<'_, [Lead]> {
+    if !matches!(block.content, Content::Summary { .. }) {
+        return Cow::Borrowed(&block.lead);
+    }
+
+    let mut leads = block.lead.clone();
+    leads.push(Lead::Fold(is_open));
+
+    Cow::Owned(leads)
+}
+
+fn hidden_leads(leads: &[Lead], cols: usize) -> usize {
+    let mut used = 0;
+
+    for (index, lead) in leads.iter().enumerate().rev() {
+        used += cols_of(lead);
+
+        if used > cols / 2 {
+            return index + 1;
+        }
+    }
+
+    0
+}
+
 fn room_beside(lead: &[Lead], room: Room) -> Room {
     let lead_cols: usize = lead.iter().map(cols_of).sum();
     let has_marks = lead.iter().any(|lead| !matches!(lead, Lead::Space(_)));
@@ -151,6 +176,15 @@ fn room_beside(lead: &[Lead], room: Room) -> Room {
         cols,
         wide_cols: if has_marks { cols } else { room.wide_cols },
         ..room
+    }
+}
+
+fn cols_of(lead: &Lead) -> usize {
+    match lead {
+        Lead::Bar => text::text_cols(BAR),
+        Lead::Mark(mark) => text::text_cols(mark),
+        Lead::Fold(_) => FOLD_COLS,
+        Lead::Space(count) => *count,
     }
 }
 
@@ -189,15 +223,6 @@ fn block_parts<'a>(
     }
 }
 
-fn gap_row(block: usize, lead: &[Lead]) -> Row {
-    Row {
-        block,
-        lead: lead.len(),
-        line: with_lead(lead, false, Line::default()),
-        ..Row::default()
-    }
-}
-
 fn centering(content: &Content, parts: &[Part], cols: usize) -> Vec<usize> {
     let is_shelf = matches!(content, Content::Pictures(_));
     let are_together = |a: &Part, b: &Part| is_shelf && a.cols() > 0 && b.cols() > 0;
@@ -212,17 +237,6 @@ fn centering(content: &Content, parts: &[Part], cols: usize) -> Vec<usize> {
             iter::repeat_n(if is_free { shift } else { 0 }, chunk.len())
         })
         .collect()
-}
-
-fn leads(block: &Block, is_open: bool) -> Cow<'_, [Lead]> {
-    if !matches!(block.content, Content::Summary { .. }) {
-        return Cow::Borrowed(&block.lead);
-    }
-
-    let mut leads = block.lead.clone();
-    leads.push(Lead::Fold(is_open));
-
-    Cow::Owned(leads)
 }
 
 fn row(block: usize, lead: &[Lead], is_first: bool, shift: usize, part: Part) -> Row {
@@ -265,10 +279,29 @@ fn row(block: usize, lead: &[Lead], is_first: bool, shift: usize, part: Part) ->
     }
 }
 
-fn cols_used(line: &Line, pictures: &[Cells]) -> usize {
-    let end = pictures.iter().map(Cells::end).max().unwrap_or(0);
+fn gap_row(block: usize, lead: &[Lead]) -> Row {
+    Row {
+        block,
+        lead: lead.len(),
+        line: with_lead(lead, false, Line::default()),
+        ..Row::default()
+    }
+}
 
-    line.width().max(end)
+fn with_lead(leads: &[Lead], is_first: bool, line: Line<'static>) -> Line<'static> {
+    let mut spans: Vec<Span> = leads
+        .iter()
+        .map(|lead| match lead {
+            Lead::Bar => Span::styled(BAR, theme::rule()),
+            Lead::Mark(mark) if is_first => Span::styled(mark.clone(), theme::muted()),
+            Lead::Fold(is_open) if is_first => Span::raw(if *is_open { OPEN } else { CLOSED }),
+            Lead::Mark(_) | Lead::Fold(_) | Lead::Space(_) => Span::raw(" ".repeat(cols_of(lead))),
+        })
+        .collect();
+
+    spans.extend(line.spans);
+
+    Line::from(spans)
 }
 
 impl Strip {
@@ -339,43 +372,10 @@ impl Part {
     }
 }
 
-fn hidden_leads(leads: &[Lead], cols: usize) -> usize {
-    let mut used = 0;
+fn cols_used(line: &Line, pictures: &[Cells]) -> usize {
+    let end = pictures.iter().map(Cells::end).max().unwrap_or(0);
 
-    for (index, lead) in leads.iter().enumerate().rev() {
-        used += cols_of(lead);
-
-        if used > cols / 2 {
-            return index + 1;
-        }
-    }
-
-    0
-}
-
-fn cols_of(lead: &Lead) -> usize {
-    match lead {
-        Lead::Bar => text::text_cols(BAR),
-        Lead::Mark(mark) => text::text_cols(mark),
-        Lead::Fold(_) => FOLD_COLS,
-        Lead::Space(count) => *count,
-    }
-}
-
-fn with_lead(leads: &[Lead], is_first: bool, line: Line<'static>) -> Line<'static> {
-    let mut spans: Vec<Span> = leads
-        .iter()
-        .map(|lead| match lead {
-            Lead::Bar => Span::styled(BAR, theme::rule()),
-            Lead::Mark(mark) if is_first => Span::styled(mark.clone(), theme::muted()),
-            Lead::Fold(is_open) if is_first => Span::raw(if *is_open { OPEN } else { CLOSED }),
-            Lead::Mark(_) | Lead::Fold(_) | Lead::Space(_) => Span::raw(" ".repeat(cols_of(lead))),
-        })
-        .collect();
-
-    spans.extend(line.spans);
-
-    Line::from(spans)
+    line.width().max(end)
 }
 
 pub fn wrap(spans: &[Span<'static>], cols: usize) -> Vec<Part> {

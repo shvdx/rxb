@@ -63,6 +63,12 @@ pub struct Decoder {
     large_turn: Mutex<()>,
 }
 
+struct Opened<D> {
+    decoder: D,
+    format: Option<ImageFormat>,
+    orientation: Orientation,
+}
+
 impl Decoder {
     pub fn new(folder: &Path) -> Decoder {
         Decoder {
@@ -139,6 +145,22 @@ impl Decoder {
     }
 }
 
+fn too_large() -> io::Error {
+    io::Error::other("this picture is too large to send")
+}
+
+fn pixels_of(png: &[u8]) -> u64 {
+    let side = |at: usize| {
+        let bytes = png[at..at + PNG_NUMBER_SIZE]
+            .try_into()
+            .expect("four bytes");
+
+        u64::from(u32::from_be_bytes(bytes))
+    };
+
+    side(PNG_WIDTH_AT) * side(PNG_HEIGHT_AT)
+}
+
 pub fn fetched(source: &Source) -> Found {
     let Address::Web(address) = &source.address else {
         return Found::Nothing;
@@ -206,12 +228,6 @@ fn check_file(file: &Path) -> io::Result<()> {
     }
 
     Ok(())
-}
-
-struct Opened<D> {
-    decoder: D,
-    format: Option<ImageFormat>,
-    orientation: Orientation,
 }
 
 fn opened<'a, R>(reader: ImageReader<R>) -> io::Result<Opened<impl ImageDecoder + 'a>>
@@ -300,22 +316,6 @@ impl<D: ImageDecoder> Opened<D> {
 
         Err(too_large())
     }
-}
-
-fn too_large() -> io::Error {
-    io::Error::other("this picture is too large to send")
-}
-
-fn pixels_of(png: &[u8]) -> u64 {
-    let side = |at: usize| {
-        let bytes = png[at..at + PNG_NUMBER_SIZE]
-            .try_into()
-            .expect("four bytes");
-
-        u64::from(u32::from_be_bytes(bytes))
-    };
-
-    side(PNG_WIDTH_AT) * side(PNG_HEIGHT_AT)
 }
 
 fn png_of(picture: &DynamicImage) -> io::Result<Vec<u8>> {

@@ -114,6 +114,20 @@ pub struct Shown {
     pub rows: u16,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cells {
+    pub shown: Shown,
+    pub row: usize,
+    pub cols: Range<usize>,
+    pub at: usize,
+}
+
+pub struct Upload {
+    id: u32,
+    data: String,
+    at: usize,
+}
+
 impl Shown {
     pub fn place_command(self) -> String {
         let Shown { id, cols, rows } = self;
@@ -126,14 +140,6 @@ impl Shown {
 
         Color::Rgb(red, green, blue)
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Cells {
-    pub shown: Shown,
-    pub row: usize,
-    pub cols: Range<usize>,
-    pub at: usize,
 }
 
 impl Cells {
@@ -204,12 +210,6 @@ fn position_letters() -> &'static [char] {
             .filter_map(char::from_u32)
             .collect()
     })
-}
-
-pub struct Upload {
-    id: u32,
-    data: String,
-    at: usize,
 }
 
 impl Upload {

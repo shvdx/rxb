@@ -50,17 +50,6 @@ fn index_of(rows: &[Row], spot: Spot) -> usize {
     index.min(rows.len().saturating_sub(1))
 }
 
-fn bytes_in(rows: &[Row], selection: &Selection, index: usize) -> Option<Range<usize>> {
-    let text = rows.get(index)?.text();
-    let on_row = |spot: Spot| spot.on(index_of(rows, spot));
-    let selection = text::Selection {
-        anchor: on_row(selection.anchor),
-        head: on_row(selection.head),
-    };
-
-    selection.bytes(index, &text)
-}
-
 pub fn selected_cols(rows: &[Row], selection: &Selection, index: usize) -> Option<Range<usize>> {
     let bytes = bytes_in(rows, selection, index)?;
     let row = &rows[index];
@@ -78,6 +67,17 @@ pub fn selected_cols(rows: &[Row], selection: &Selection, index: usize) -> Optio
     };
 
     Some(col(bytes.start)..col(bytes.end))
+}
+
+fn bytes_in(rows: &[Row], selection: &Selection, index: usize) -> Option<Range<usize>> {
+    let text = rows.get(index)?.text();
+    let on_row = |spot: Spot| spot.on(index_of(rows, spot));
+    let selection = text::Selection {
+        anchor: on_row(selection.anchor),
+        head: on_row(selection.head),
+    };
+
+    selection.bytes(index, &text)
 }
 
 pub fn selected_text(rows: &[Row], selection: &Selection) -> String {

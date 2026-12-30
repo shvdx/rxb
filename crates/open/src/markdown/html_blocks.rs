@@ -26,6 +26,13 @@ struct Reader<'a> {
     is_in_summary: bool,
 }
 
+#[derive(Default)]
+struct Rows {
+    rows: Vec<Vec<Inline>>,
+    cell: Option<Inline>,
+    has_head: bool,
+}
+
 pub fn add_html(page: &mut Page, html: &str) {
     let tokens = tokens(html);
     let mut rest = tokens.as_slice();
@@ -228,13 +235,6 @@ fn heading_level(name: &str) -> Option<HeadingLevel> {
     let level = name.strip_prefix('h')?.parse::<usize>().ok()?;
 
     HeadingLevel::try_from(level).ok()
-}
-
-#[derive(Default)]
-struct Rows {
-    rows: Vec<Vec<Inline>>,
-    cell: Option<Inline>,
-    has_head: bool,
 }
 
 fn table_in<'a, 'b>(tokens: &'a [Token<'b>]) -> Option<(Rows, &'a [Token<'b>])> {

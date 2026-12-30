@@ -22,6 +22,13 @@ use crate::{
 
 const PICTURE_GAP: usize = 2;
 
+pub struct Framed {
+    pub lines: Vec<Line<'static>>,
+    pub shown: Option<Shown>,
+    pub cols: usize,
+    pub link: Option<Arc<Target>>,
+}
+
 pub fn shelf_parts(pictures: &[Picture], room: Room, album: &mut Album) -> Vec<Part> {
     let mut out = Vec::new();
     let mut shelf: Vec<Framed> = Vec::new();
@@ -48,257 +55,6 @@ pub fn shelf_parts(pictures: &[Picture], room: Room, album: &mut Album) -> Vec<P
     out.extend(side_by_side(&shelf));
 
     out
-}
-
-pub fn in_frame(room: Room) -> Room {
-    Room {
-        cols: room.cols.saturating_sub(COLUMN_FRAME + 1).max(1),
-        wide_cols: room.wide_cols.saturating_sub(COLUMN_FRAME + 1).max(1),
-        ..room
-    }
-}
-
-pub fn strip_parts(pictures: &[Picture], start: usize, room: Room, album: &mut Album) -> Vec<Part> {
-    let inner = in_frame(room);
-    let shelf: Vec<Framed> = pictures
-        .iter()
-        .map(|picture| framed(picture, inner, album))
-        .collect();
-
-    let spots = spots_of(&shelf);
-    let cols = spots.last().map_or(0, |spot| spot.end);
-
-    if cols <= room.cols {
-        return in_borders(&shelf, 0..shelf.len());
-    }
-
-    let has_picture = shelf.iter().any(|framed| framed.shown.is_some());
-
-    if !has_picture || room.cols <= COLUMN_FRAME + 1 {
-        return shelf_parts(pictures, room, album);
-    }
-
-    let start_max = cols - room.cols;
-    let start = start.min(start_max);
-
-    let before = spots.partition_point(|spot| spot.start < start);
-    let after = spots.partition_point(|spot| spot.start <= start);
-    let strip = Strip {
-        start,
-        start_max,
-
-        previous: spots[before.saturating_sub(1)].start.min(start),
-        next: spots
-            .get(after)
-            .map_or(start_max, |spot| spot.start.min(start_max)),
-    };
-
-    let place = shown_place(&spots, &(start..start + room.cols));
-
-    moved_parts(&shelf, &spots, strip, &place, room.cols)
-}
-
-pub fn moved_parts(
-    shelf: &[Framed],
-    spots: &[Range<usize>],
-    strip: Strip,
-    place: &str,
-    cols: usize,
-) -> Vec<Part> {
-    let start = strip.start;
-
-    let seen = spots.partition_point(|spot| spot.end <= start + 1);
-    let seen_end = spots.partition_point(|spot| spot.start < start + cols);
-
-    let mut parts = in_borders(shelf, seen..seen_end);
-
-    let seen_start = start - spots[seen].start;
-    let seen_cols = seen_start..seen_start + cols;
-
-    for part in &mut parts {
-        part.line = Line::from(cut_cols(&part.line.spans, &seen_cols));
-        part.pictures = part
-            .pictures
-            .iter()
-            .filter_map(|cells| cells.cut(&seen_cols))
-            .collect();
-        part.links = part
-            .links
-            .iter()
-            .filter_map(|link| link.cut(&seen_cols))
-            .collect();
-    }
-
-    parts.push(Part::new_line(place_of(strip, place).into()));
-
-    for part in &mut parts {
-        part.strip = Some(strip);
-    }
-
-    parts
-}
-
-pub fn place_of(strip: Strip, place: &str) -> Span<'static> {
-    let left = if strip.start > 0 { "‹" } else { " " };
-    let right = if strip.start < strip.start_max {
-        "›"
-    } else {
-        " "
-    };
-
-    Span::styled(format!("{left} {place} {right}"), theme::muted())
-}
-
-pub fn spots_of(shelf: &[Framed]) -> Vec<Range<usize>> {
-    let mut start = 0;
-
-    shelf
-        .iter()
-        .map(|framed| {
-            let spot = start..start + framed.cols + COLUMN_FRAME + 1;
-            start = spot.end - 1;
-
-            spot
-        })
-        .collect()
-}
-
-pub fn in_borders(shelf: &[Framed], seen: Range<usize>) -> Vec<Part> {
-    let height = shelf
-        .iter()
-        .map(|framed| framed.lines.len())
-        .max()
-        .unwrap_or(0);
-    let is_whole = (seen.start == 0, seen.end == shelf.len());
-
-    let cells = &shelf[seen];
-    let widths: Vec<usize> = cells.iter().map(|framed| framed.cols).collect();
-
-    let edge = |left, cross, right| {
-        let left = if is_whole.0 { left } else { cross };
-        let right = if is_whole.1 { right } else { cross };
-
-        Part::new_line(border(&widths, [left, cross, right]))
-    };
-
-    let mut parts = vec![edge("╭", "┬", "╮")];
-
-    parts.extend((0..height).map(|nth| {
-        let mut spans = vec![Span::styled("│", theme::rule())];
-        let mut pictures = Vec::new();
-        let mut links = Vec::new();
-        let mut at = COLUMN_FRAME - 1;
-
-        for framed in cells {
-            let line = framed.lines.get(nth).map_or(&[][..], |line| &line.spans);
-            let free = framed.cols.saturating_sub(spans_cols(line));
-
-            spans.push(Span::raw(" "));
-            spans.extend_from_slice(line);
-            spans.push(Span::raw(" ".repeat(free + 1)));
-            spans.push(Span::styled("│", theme::rule()));
-
-            pictures.extend(framed.cells(nth, at));
-            links.extend(framed.link(nth, at));
-            at += framed.cols + COLUMN_FRAME;
-        }
-
-        Part {
-            pictures,
-            links,
-            ..Part::new_line(Line::from(spans))
-        }
-    }));
-
-    parts.push(edge("╰", "┴", "╯"));
-
-    parts
-}
-
-fn shown_place(spots: &[Range<usize>], shown: &Range<usize>) -> String {
-    let first = spots.partition_point(|spot| spot.start < shown.start);
-    let last = spots.partition_point(|spot| spot.end <= shown.end);
-    let count = spots.len();
-
-    if first + 1 < last {
-        format!("{}-{last}/{count}", first + 1)
-    } else {
-        format!("{last}/{count}")
-    }
-}
-
-pub fn cut_cols(spans: &[Span], shown: &Range<usize>) -> Vec<Span<'static>> {
-    let mut start = 0;
-    let mut out = Vec::new();
-
-    for span in spans {
-        let end = start + text::text_cols(&span.content);
-        let seen = shown.start.max(start)..shown.end.min(end);
-
-        if !seen.is_empty() {
-            let part = cut_text(&span.content, &(seen.start - start..seen.end - start));
-            out.push(Span::styled(part, span.style));
-        }
-
-        start = end;
-    }
-
-    out
-}
-
-fn cut_text(text: &str, shown: &Range<usize>) -> String {
-    if text::text_cols(text) == text.len() && text.is_ascii() {
-        return text[shown.clone()].to_owned();
-    }
-
-    let mut at = 0;
-    let mut out = String::new();
-
-    for symbol in text.graphemes(true) {
-        let symbol_end = at + text::symbol_cols(symbol);
-
-        if at >= shown.start && symbol_end <= shown.end {
-            out.push_str(symbol);
-        } else {
-            let cut = symbol_end
-                .min(shown.end)
-                .saturating_sub(at.max(shown.start));
-            out.push_str(&" ".repeat(cut));
-        }
-
-        at = symbol_end;
-    }
-
-    out
-}
-
-pub struct Framed {
-    pub lines: Vec<Line<'static>>,
-    pub shown: Option<Shown>,
-    pub cols: usize,
-    pub link: Option<Arc<Target>>,
-}
-
-impl Framed {
-    fn cells(&self, row: usize, at: usize) -> Option<Cells> {
-        let shown = self.shown.filter(|shown| row < shown.rows.into())?;
-
-        Some(Cells {
-            shown,
-            row,
-            cols: 0..shown.cols.into(),
-            at,
-        })
-    }
-
-    fn link(&self, row: usize, at: usize) -> Option<LinkCells> {
-        let target = self.link.as_ref().filter(|_| row < self.lines.len())?;
-
-        Some(LinkCells {
-            cols: at..at + self.cols,
-            target: Arc::clone(target),
-        })
-    }
 }
 
 fn framed(picture: &Picture, room: Room, album: &mut Album) -> Framed {
@@ -387,6 +143,250 @@ fn side_by_side(shelf: &[Framed]) -> Vec<Part> {
             }
         })
         .collect()
+}
+
+pub fn strip_parts(pictures: &[Picture], start: usize, room: Room, album: &mut Album) -> Vec<Part> {
+    let inner = in_frame(room);
+    let shelf: Vec<Framed> = pictures
+        .iter()
+        .map(|picture| framed(picture, inner, album))
+        .collect();
+
+    let spots = spots_of(&shelf);
+    let cols = spots.last().map_or(0, |spot| spot.end);
+
+    if cols <= room.cols {
+        return in_borders(&shelf, 0..shelf.len());
+    }
+
+    let has_picture = shelf.iter().any(|framed| framed.shown.is_some());
+
+    if !has_picture || room.cols <= COLUMN_FRAME + 1 {
+        return shelf_parts(pictures, room, album);
+    }
+
+    let start_max = cols - room.cols;
+    let start = start.min(start_max);
+
+    let before = spots.partition_point(|spot| spot.start < start);
+    let after = spots.partition_point(|spot| spot.start <= start);
+    let strip = Strip {
+        start,
+        start_max,
+
+        previous: spots[before.saturating_sub(1)].start.min(start),
+        next: spots
+            .get(after)
+            .map_or(start_max, |spot| spot.start.min(start_max)),
+    };
+
+    let place = shown_place(&spots, &(start..start + room.cols));
+
+    moved_parts(&shelf, &spots, strip, &place, room.cols)
+}
+
+pub fn in_frame(room: Room) -> Room {
+    Room {
+        cols: room.cols.saturating_sub(COLUMN_FRAME + 1).max(1),
+        wide_cols: room.wide_cols.saturating_sub(COLUMN_FRAME + 1).max(1),
+        ..room
+    }
+}
+
+pub fn spots_of(shelf: &[Framed]) -> Vec<Range<usize>> {
+    let mut start = 0;
+
+    shelf
+        .iter()
+        .map(|framed| {
+            let spot = start..start + framed.cols + COLUMN_FRAME + 1;
+            start = spot.end - 1;
+
+            spot
+        })
+        .collect()
+}
+
+pub fn in_borders(shelf: &[Framed], seen: Range<usize>) -> Vec<Part> {
+    let height = shelf
+        .iter()
+        .map(|framed| framed.lines.len())
+        .max()
+        .unwrap_or(0);
+    let is_whole = (seen.start == 0, seen.end == shelf.len());
+
+    let cells = &shelf[seen];
+    let widths: Vec<usize> = cells.iter().map(|framed| framed.cols).collect();
+
+    let edge = |left, cross, right| {
+        let left = if is_whole.0 { left } else { cross };
+        let right = if is_whole.1 { right } else { cross };
+
+        Part::new_line(border(&widths, [left, cross, right]))
+    };
+
+    let mut parts = vec![edge("╭", "┬", "╮")];
+
+    parts.extend((0..height).map(|nth| {
+        let mut spans = vec![Span::styled("│", theme::rule())];
+        let mut pictures = Vec::new();
+        let mut links = Vec::new();
+        let mut at = COLUMN_FRAME - 1;
+
+        for framed in cells {
+            let line = framed.lines.get(nth).map_or(&[][..], |line| &line.spans);
+            let free = framed.cols.saturating_sub(spans_cols(line));
+
+            spans.push(Span::raw(" "));
+            spans.extend_from_slice(line);
+            spans.push(Span::raw(" ".repeat(free + 1)));
+            spans.push(Span::styled("│", theme::rule()));
+
+            pictures.extend(framed.cells(nth, at));
+            links.extend(framed.link(nth, at));
+            at += framed.cols + COLUMN_FRAME;
+        }
+
+        Part {
+            pictures,
+            links,
+            ..Part::new_line(Line::from(spans))
+        }
+    }));
+
+    parts.push(edge("╰", "┴", "╯"));
+
+    parts
+}
+
+fn shown_place(spots: &[Range<usize>], shown: &Range<usize>) -> String {
+    let first = spots.partition_point(|spot| spot.start < shown.start);
+    let last = spots.partition_point(|spot| spot.end <= shown.end);
+    let count = spots.len();
+
+    if first + 1 < last {
+        format!("{}-{last}/{count}", first + 1)
+    } else {
+        format!("{last}/{count}")
+    }
+}
+
+pub fn moved_parts(
+    shelf: &[Framed],
+    spots: &[Range<usize>],
+    strip: Strip,
+    place: &str,
+    cols: usize,
+) -> Vec<Part> {
+    let start = strip.start;
+
+    let seen = spots.partition_point(|spot| spot.end <= start + 1);
+    let seen_end = spots.partition_point(|spot| spot.start < start + cols);
+
+    let mut parts = in_borders(shelf, seen..seen_end);
+
+    let seen_start = start - spots[seen].start;
+    let seen_cols = seen_start..seen_start + cols;
+
+    for part in &mut parts {
+        part.line = Line::from(cut_cols(&part.line.spans, &seen_cols));
+        part.pictures = part
+            .pictures
+            .iter()
+            .filter_map(|cells| cells.cut(&seen_cols))
+            .collect();
+        part.links = part
+            .links
+            .iter()
+            .filter_map(|link| link.cut(&seen_cols))
+            .collect();
+    }
+
+    parts.push(Part::new_line(place_of(strip, place).into()));
+
+    for part in &mut parts {
+        part.strip = Some(strip);
+    }
+
+    parts
+}
+
+pub fn cut_cols(spans: &[Span], shown: &Range<usize>) -> Vec<Span<'static>> {
+    let mut start = 0;
+    let mut out = Vec::new();
+
+    for span in spans {
+        let end = start + text::text_cols(&span.content);
+        let seen = shown.start.max(start)..shown.end.min(end);
+
+        if !seen.is_empty() {
+            let part = cut_text(&span.content, &(seen.start - start..seen.end - start));
+            out.push(Span::styled(part, span.style));
+        }
+
+        start = end;
+    }
+
+    out
+}
+
+fn cut_text(text: &str, shown: &Range<usize>) -> String {
+    if text::text_cols(text) == text.len() && text.is_ascii() {
+        return text[shown.clone()].to_owned();
+    }
+
+    let mut at = 0;
+    let mut out = String::new();
+
+    for symbol in text.graphemes(true) {
+        let symbol_end = at + text::symbol_cols(symbol);
+
+        if at >= shown.start && symbol_end <= shown.end {
+            out.push_str(symbol);
+        } else {
+            let cut = symbol_end
+                .min(shown.end)
+                .saturating_sub(at.max(shown.start));
+            out.push_str(&" ".repeat(cut));
+        }
+
+        at = symbol_end;
+    }
+
+    out
+}
+
+pub fn place_of(strip: Strip, place: &str) -> Span<'static> {
+    let left = if strip.start > 0 { "‹" } else { " " };
+    let right = if strip.start < strip.start_max {
+        "›"
+    } else {
+        " "
+    };
+
+    Span::styled(format!("{left} {place} {right}"), theme::muted())
+}
+
+impl Framed {
+    fn cells(&self, row: usize, at: usize) -> Option<Cells> {
+        let shown = self.shown.filter(|shown| row < shown.rows.into())?;
+
+        Some(Cells {
+            shown,
+            row,
+            cols: 0..shown.cols.into(),
+            at,
+        })
+    }
+
+    fn link(&self, row: usize, at: usize) -> Option<LinkCells> {
+        let target = self.link.as_ref().filter(|_| row < self.lines.len())?;
+
+        Some(LinkCells {
+            cols: at..at + self.cols,
+            target: Arc::clone(target),
+        })
+    }
 }
 
 #[cfg(test)]

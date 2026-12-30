@@ -37,6 +37,12 @@ pub struct Tag<'a> {
     pub source: &'a str,
 }
 
+enum Found<'a> {
+    Tag(Token<'a>, usize),
+    Text,
+    Unfinished,
+}
+
 pub fn tokens(html: &str) -> Vec<Token<'_>> {
     let mut out = Vec::new();
     let mut text_start = 0;
@@ -105,12 +111,6 @@ fn closing_end(html: &str, name: &str) -> Option<usize> {
         .find(|&start| starts_tag(&html[start..], name))?;
 
     html[start..].find('>').map(|end| start + end + 1)
-}
-
-enum Found<'a> {
-    Tag(Token<'a>, usize),
-    Text,
-    Unfinished,
 }
 
 fn tag_at(html: &str, start: usize) -> Found<'_> {

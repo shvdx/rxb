@@ -25,6 +25,17 @@ const RULES_PER_WORK: u64 = 100;
 
 const SIDE_MAX: f32 = 2400.0;
 
+struct Weights<'a, 'input> {
+    by_id: HashMap<&'a str, Node<'a, 'input>>,
+    known: HashMap<NodeId, Weight>,
+}
+
+#[derive(Clone, Copy)]
+struct Weight {
+    work: u64,
+    nesting: usize,
+}
+
 pub fn is_svg(bytes: &[u8]) -> bool {
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
 
@@ -141,17 +152,6 @@ pub fn png(pixels: Pixmap) -> io::Result<Vec<u8>> {
         .map_err(io::Error::other)?;
 
     Ok(out)
-}
-
-struct Weights<'a, 'input> {
-    by_id: HashMap<&'a str, Node<'a, 'input>>,
-    known: HashMap<NodeId, Weight>,
-}
-
-#[derive(Clone, Copy)]
-struct Weight {
-    work: u64,
-    nesting: usize,
 }
 
 fn work_of(document: &Document) -> Option<u64> {

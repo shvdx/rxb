@@ -51,6 +51,15 @@ fn events_of(source: &str) -> impl Iterator<Item = (Event<'_>, Range<usize>)> {
     TextMergeWithOffset::new(parser.into_offset_iter())
 }
 
+fn options() -> Options {
+    Options::ENABLE_TABLES
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_FOOTNOTES
+        | Options::ENABLE_GFM
+        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
+}
+
 fn blocks_of<'a>(
     source: &str,
     events: impl Iterator<Item = (Event<'a>, Range<usize>)> + 'a,
@@ -174,15 +183,6 @@ fn unread(tag: &Tag, source: &str) -> Content {
     };
 
     facts.map_or_else(|| Content::Source(source.to_owned()), Content::Facts)
-}
-
-fn options() -> Options {
-    Options::ENABLE_TABLES
-        | Options::ENABLE_TASKLISTS
-        | Options::ENABLE_STRIKETHROUGH
-        | Options::ENABLE_FOOTNOTES
-        | Options::ENABLE_GFM
-        | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
 }
 
 fn task_marker(events: &mut Events) -> Option<bool> {
