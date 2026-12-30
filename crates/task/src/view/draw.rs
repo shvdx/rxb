@@ -347,7 +347,7 @@ fn draw_list(frame: &mut Frame, view: &mut View, area: Rect) {
 
 fn fitted_columns(tasks: &[Task], width: usize) -> Columns {
     let mut columns = Columns::of(tasks);
-    let room = |columns: &Columns| width.saturating_sub(3 + columns.width_beside_title());
+    let room = |columns: &Columns| width.saturating_sub(MARK_COLS + columns.width_beside_title());
     let title_min = columns.title.min(TITLE_WIDTH_MIN);
 
     if columns.updated > 0 {
@@ -465,7 +465,7 @@ fn scroll_top(top: usize, picked_line: usize, count: usize, height: usize) -> us
 }
 
 fn date_labels(columns: &Columns) -> Line<'static> {
-    let before = 3 + columns.id + columns.title + columns.project + 6;
+    let before = MARK_COLS + columns.id + columns.title + columns.project + 6;
     let labels = columns.dates("created", "updated");
 
     Line::styled(format!("{}{labels}", " ".repeat(before)), theme::muted())

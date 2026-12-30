@@ -586,6 +586,8 @@ mod tests {
             row_id: 0,
             id: id.to_owned(),
             title: title.to_owned(),
+            notes: String::new(),
+
             project: Project {
                 id: 1,
                 key: "APP".to_owned(),
@@ -594,8 +596,8 @@ mod tests {
             state,
             created: "2026-12-20".to_owned(),
             updated: i64::MAX,
-            notes: String::new(),
             is_unread: false,
+
             parent: None,
             subs_closed: 0,
             subs_total: 0,

@@ -25,6 +25,7 @@ pub struct Tints {
     pub is_light: bool,
     pub background: Color,
     pub text: Color,
+
     pub muted: Color,
     pub rule: Color,
     pub found: Color,
@@ -64,6 +65,7 @@ const FALLBACK: Tints = Tints {
     is_light: false,
     background: Color::Reset,
     text: Color::Reset,
+
     muted: Color::DarkGray,
     rule: Color::DarkGray,
     found: Color::Rgb(0x4a, 0x40, 0x12),
@@ -144,6 +146,7 @@ fn read(reply: &str) -> Option<Tints> {
         is_light,
         background: Color::Rgb(bg.0, bg.1, bg.2),
         text: Color::Rgb(fg.0, fg.1, fg.2),
+
         muted: mix(bg, fg, 3, 5),
         rule: mix(bg, fg, 2, 5),
         found: mix(bg, yellow, 2, 5),
@@ -348,9 +351,9 @@ mod tests {
 
     #[test]
     fn mark_follows_the_row_tint() {
-        let t = FALLBACK;
-        assert_eq!(t.mark(Some(t.add)), Some(t.add_mark));
-        assert_eq!(t.mark(Some(t.del)), Some(t.del_mark));
-        assert_eq!(t.mark(None), None);
+        let tints = FALLBACK;
+        assert_eq!(tints.mark(Some(tints.add)), Some(tints.add_mark));
+        assert_eq!(tints.mark(Some(tints.del)), Some(tints.del_mark));
+        assert_eq!(tints.mark(None), None);
     }
 }

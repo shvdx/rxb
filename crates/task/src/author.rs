@@ -42,7 +42,6 @@ pub fn login_name() -> String {
 
 pub fn valid_name(name: &str) -> Result<String, String> {
     let name = name.trim();
-    let length = name.chars().count();
 
     if name.is_empty() {
         return Err("the name is empty".to_owned());
@@ -51,6 +50,8 @@ pub fn valid_name(name: &str) -> Result<String, String> {
     if name.contains(char::is_control) {
         return Err("the name can't have line breaks or control characters".to_owned());
     }
+
+    let length = name.chars().count();
 
     if length > AUTHOR_LENGTH_MAX {
         return Err(format!(
