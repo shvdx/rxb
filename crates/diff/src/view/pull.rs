@@ -1093,7 +1093,7 @@ fn commit_rows(view: &PullView, rows: usize) -> Vec<Line<'static>> {
         .unwrap_or(0)
         .min(AUTHOR_COLS_MAX);
 
-    let files = file_count(view);
+    let files = plural(file_count(view), "file");
     let shown = (0..view.screens.len()).skip(view.pick_top).take(rows);
     let mut lines = Vec::new();
 
@@ -1106,7 +1106,7 @@ fn commit_rows(view: &PullView, rows: usize) -> Vec<Line<'static>> {
 
         if k == 0 {
             spans.push(Span::raw("all changes"));
-            spans.push(Span::styled(format!("  {files} files"), muted));
+            spans.push(Span::styled(format!("  {files}"), muted));
         } else {
             let commit = &commits[k - 1];
             let age = format!("{:<cols$}", commit.age, cols = age_cols);
@@ -2124,6 +2124,19 @@ mod tests {
             commits_error: None,
             threads_error: None,
         })
+    }
+
+    #[test]
+    fn all_changes_say_file_or_files() {
+        let row = |patch: &str| {
+            let opened = landed(detail(12), patch);
+            let view = opened.view.as_ref().expect("view");
+
+            commit_rows(view, 1)[0].to_string()
+        };
+
+        assert_eq!(row(PATCH_A_B), "▌ all changes  1 file");
+        assert_eq!(row(""), "▌ all changes  0 files");
     }
 
     #[test]

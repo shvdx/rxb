@@ -412,7 +412,7 @@ pub fn issues_status(issues: &Issues, notice: Option<&str>) -> Line<'static> {
     } else if issues.at < count {
         format!(" issue {}/{count}{note} ", issues.at + 1)
     } else {
-        format!(" {count} issues · load more{note} ")
+        format!(" {} · load more{note} ", plural(count, "issue"))
     })
 }
 
@@ -716,6 +716,23 @@ mod tests {
 
         assert_eq!((issues.label.as_deref(), issues.filter), (None, 2));
         assert_eq!(numbers(&issues), [9, 7, 5, 4, 3]);
+    }
+
+    #[test]
+    fn one_loaded_issue_is_no_plural() {
+        let mut issues = Issues::new();
+        let open = vec![issue(9, IssueState::Open, &[])];
+
+        land_issues(
+            &mut issues,
+            Ok(vec![page(IssueState::Open, open, Some("CUR"))]),
+        );
+        issues.at = 1;
+
+        assert_eq!(
+            issues_status(&issues, None).to_string(),
+            " 1 issue · load more "
+        );
     }
 
     #[test]

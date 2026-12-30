@@ -719,7 +719,9 @@ pub fn pulls_status(pulls: &Pulls, notice: Option<&str>) -> Line<'static> {
         return Line::from(format!(" pr {}/{count}{note} ", pulls.at + 1));
     }
 
-    Line::from(format!(" {count} pull requests · load more{note} "))
+    let loaded = plural(count, "pull request");
+
+    Line::from(format!(" {loaded} · load more{note} "))
 }
 
 pub fn prs_key(

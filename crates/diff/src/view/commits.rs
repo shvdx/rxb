@@ -541,7 +541,7 @@ fn commit_head(commit: &Commit, detail: &Detail, files: &[FileStat]) -> Vec<Line
     ]));
     out.push(Line::raw(""));
     out.push(Line::from(vec![
-        Span::raw(format!(" {} files changed  ", files.len())),
+        Span::raw(format!(" {} changed  ", plural(files.len(), "file"))),
         Span::styled(format!("+{added}"), Style::new().fg(Color::Green)),
         Span::raw("  "),
         Span::styled(format!("-{removed}"), Style::new().fg(Color::Red)),
@@ -664,6 +664,42 @@ mod tests {
         let rows: Vec<String> = graph_rows(&commits).iter().map(|r| text(r)).collect();
 
         assert_eq!(rows, ["●─╮", "│ ●", "│ │ ●", "●─╯─╯"]);
+    }
+
+    fn commit_by(author: &str) -> Commit {
+        Commit {
+            sha: "0123456789".to_owned(),
+            parents: Vec::new(),
+
+            author: author.to_owned(),
+            age: "2 days ago".to_owned(),
+            refs: String::new(),
+            subject: "why".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_commit_head_says_file_or_files() {
+        let detail = Detail {
+            date: "Mon Dec 28".to_owned(),
+            body: String::new(),
+            pr: None,
+        };
+        let stat = FileStat {
+            line: 0,
+            change: Change::Modified,
+            added: 2,
+            removed: 1,
+        };
+        let last = |files: &[FileStat]| {
+            let head = commit_head(&commit_by("al"), &detail, files);
+
+            head.last().map(Line::to_string).expect("a line")
+        };
+
+        assert_eq!(last(&[]), " 0 files changed  +0  -0");
+        assert_eq!(last(&[stat]), " 1 file changed  +2  -1");
+        assert_eq!(last(&[stat; 2]), " 2 files changed  +4  -2");
     }
 
     #[test]
