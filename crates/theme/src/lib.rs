@@ -87,6 +87,12 @@ pub fn load() {
     }
 }
 
+fn query() -> Option<Tints> {
+    let reply = tty::ask(format!("{ASK_COLORS}{ASK_END}").as_bytes())?;
+
+    read(&reply)
+}
+
 pub fn update(reply: &str) -> bool {
     read(reply).is_some_and(replace)
 }
@@ -110,12 +116,6 @@ pub fn muted() -> Style {
 
 pub fn rule() -> Style {
     Style::new().fg(tints().rule)
-}
-
-fn query() -> Option<Tints> {
-    let reply = tty::ask(format!("{ASK_COLORS}{ASK_END}").as_bytes())?;
-
-    read(&reply)
 }
 
 fn read(reply: &str) -> Option<Tints> {

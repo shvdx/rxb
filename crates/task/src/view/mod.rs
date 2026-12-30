@@ -209,6 +209,10 @@ fn let_go_on_panic() {
     }));
 }
 
+fn let_go() -> io::Result<()> {
+    execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste)
+}
+
 fn take_input() -> io::Result<()> {
     execute!(io::stdout(), Clear(ClearType::All), EnableBracketedPaste)?;
 
@@ -217,10 +221,6 @@ fn take_input() -> io::Result<()> {
     } else {
         execute!(io::stdout(), Print(MOUSE_EVENTS))
     }
-}
-
-fn let_go() -> io::Result<()> {
-    execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste)
 }
 
 fn event_loop(

@@ -279,14 +279,6 @@ fn numbered(mut rows: Vec<Row>, item: usize) -> Vec<Row> {
     rows
 }
 
-fn author_color(others: &[String], author: &str) -> Color {
-    let index = others.iter().position(|name| name == author);
-
-    index.map_or(Color::Reset, |index| {
-        AUTHOR_COLORS[index % AUTHOR_COLORS.len()]
-    })
-}
-
 fn task_rows(task: &Task, notes: Option<&Rc<Drawn>>, room: usize) -> Vec<Row> {
     let mut rows = Row::wrapped(&task.title, room, |text| Row::indented(text).bold());
     rows.extend([about_row(task), Row::gap()]);
@@ -307,14 +299,17 @@ fn text_rows(drawn: Option<&Rc<Drawn>>, lead: &[Span<'static>]) -> Vec<Row> {
     Row::markdown(drawn, lead)
 }
 
-fn activity_heading(count: usize, room: usize) -> Row {
-    if count == 0 {
-        let hint = " no activity yet, press m to comment";
+fn heading(name: String, room: usize) -> Row {
+    let rule = "─".repeat((room + 1).saturating_sub(name.width() + 2));
 
-        return Row::bare(Line::styled(hint, theme::muted()));
-    }
+    let line = Line::from(vec![
+        Span::from(" ").bold(),
+        Span::from(name).bold(),
+        Span::from(" ").bold(),
+        Span::styled(rule, theme::rule()),
+    ]);
 
-    heading(format!("Activity {count}"), room)
+    Row::new(line, 1..2)
 }
 
 fn sub_rows(subs: &[Task], picked: usize, room: usize) -> Vec<Row> {
@@ -348,17 +343,22 @@ fn sub_rows(subs: &[Task], picked: usize, room: usize) -> Vec<Row> {
     .collect()
 }
 
-fn heading(name: String, room: usize) -> Row {
-    let rule = "─".repeat((room + 1).saturating_sub(name.width() + 2));
+fn activity_heading(count: usize, room: usize) -> Row {
+    if count == 0 {
+        let hint = " no activity yet, press m to comment";
 
-    let line = Line::from(vec![
-        Span::from(" ").bold(),
-        Span::from(name).bold(),
-        Span::from(" ").bold(),
-        Span::styled(rule, theme::rule()),
-    ]);
+        return Row::bare(Line::styled(hint, theme::muted()));
+    }
 
-    Row::new(line, 1..2)
+    heading(format!("Activity {count}"), room)
+}
+
+fn author_color(others: &[String], author: &str) -> Color {
+    let index = others.iter().position(|name| name == author);
+
+    index.map_or(Color::Reset, |index| {
+        AUTHOR_COLORS[index % AUTHOR_COLORS.len()]
+    })
 }
 
 fn activity_rows<'a>(
