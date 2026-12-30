@@ -399,7 +399,7 @@ fn whole_labels(labels: &[String], cols: usize) -> String {
 }
 
 pub fn issues_status(issues: &Issues, notice: Option<&str>) -> Line<'static> {
-    let note = notice.map_or(String::new(), |notice| format!(" · {notice}"));
+    let note = note_text(notice);
 
     if let Some(open) = &issues.opened {
         return issue_status(open, &note);

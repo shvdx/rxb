@@ -1329,7 +1329,7 @@ fn status_bar(state: &State, layout: &Layout) -> Line<'static> {
 }
 
 fn log_status(history: &History, notice: Option<&str>) -> Line<'static> {
-    let note = notice.map_or(String::new(), |notice| format!(" · {notice}"));
+    let note = note_text(notice);
 
     if history.log.commits.is_empty() {
         return Line::from(format!(" no commits yet{note} "));
@@ -1342,6 +1342,10 @@ fn log_status(history: &History, notice: Option<&str>) -> Line<'static> {
     ))
 }
 
+fn note_text(notice: Option<&str>) -> String {
+    notice.map_or(String::new(), |notice| format!(" · {notice}"))
+}
+
 fn status(
     lines: &[diff::Line],
     rows: &[Row],
@@ -1349,7 +1353,7 @@ fn status(
     nav: Nav,
     notice: Option<&str>,
 ) -> Line<'static> {
-    let note = notice.map_or(String::new(), |notice| format!(" · {notice}"));
+    let note = note_text(notice);
 
     let Some(&stat) = files.get(nav.selected) else {
         return Line::from(format!(" no changes{note} "));
@@ -1636,6 +1640,15 @@ fn screen_mut<'a>(
     };
 
     screen.unwrap_or(work)
+}
+
+fn current_mut(state: &mut State) -> &mut Screen {
+    screen_mut(
+        state.tab,
+        &mut state.opened,
+        &mut state.pulls,
+        &mut state.work,
+    )
 }
 
 fn open_texts(state: &mut State) -> impl Iterator<Item = (&mut OverviewPage, &mut OverviewNav)> {

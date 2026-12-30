@@ -73,14 +73,7 @@ pub fn draw_screen(
 
     mark_notes(frame, view, patch, nav.is_split, &drawn);
 
-    let screen = screen_mut(
-        state.tab,
-        &mut state.opened,
-        &mut state.pulls,
-        &mut state.work,
-    );
-
-    screen.nav.list_tops = list_tops;
+    current_mut(state).nav.list_tops = list_tops;
 
     drawn
 }

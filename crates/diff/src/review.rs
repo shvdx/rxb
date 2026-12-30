@@ -6,7 +6,7 @@ use std::{
 
 use serde_json::{Value, json};
 
-use crate::state_dir;
+use crate::{replace_file, state_dir};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
@@ -110,15 +110,9 @@ pub fn save_drafts(key: &str, drafts: &[Draft]) -> io::Result<()> {
         return remove_file(&path);
     }
 
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-
-    let temp = path.with_extension("tmp");
     let json = Value::Array(drafts.iter().map(draft_json).collect());
 
-    fs::write(&temp, json.to_string())?;
-    fs::rename(&temp, &path)
+    replace_file(&path, &json.to_string())
 }
 
 fn remove_file(path: &Path) -> io::Result<()> {

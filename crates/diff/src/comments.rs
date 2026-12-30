@@ -3,7 +3,7 @@ use std::{env, fs, io, path::PathBuf, sync::Arc};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::{Line, state_dir};
+use crate::{Line, replace_file, state_dir};
 
 const FENCE_MIN: usize = 3;
 
@@ -61,15 +61,9 @@ pub fn change(apply: impl FnOnce(&mut Vec<Comment>)) -> io::Result<Vec<Comment>>
     let path =
         comments_path()?.ok_or_else(|| io::Error::other("no state directory for comments"))?;
 
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-
-    let temp = path.with_extension("tmp");
     let json = Value::Array(comments.iter().map(comment_json).collect());
 
-    fs::write(&temp, json.to_string())?;
-    fs::rename(&temp, &path)?;
+    replace_file(&path, &json.to_string())?;
 
     Ok(comments)
 }

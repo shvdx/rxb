@@ -218,7 +218,7 @@ fn take_picked(state: &mut State, keeps_it: bool) {
     };
 
     if let Some(running) = &state.job {
-        state.notice = Some(format!("busy: {}…", running.doing));
+        state.notice = Some(running.busy());
         return;
     }
 
@@ -329,7 +329,7 @@ pub fn ask_stash(state: &mut State) {
     let stages = &state.work.patch.stages;
 
     if let Some(running) = &state.job {
-        state.notice = Some(format!("busy: {}…", running.doing));
+        state.notice = Some(running.busy());
     } else if stages.is_empty() {
         state.notice = Some("nothing to stash".to_owned());
     } else if stages.contains(&Stage::Unmerged) {

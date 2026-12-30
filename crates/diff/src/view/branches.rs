@@ -289,7 +289,7 @@ pub fn start_switch(
     }
 
     if let Some(running) = job {
-        return Some(format!("busy: {}…", running.doing));
+        return Some(running.busy());
     }
 
     *job = Some(diff::switch(&branches[branch], branches));

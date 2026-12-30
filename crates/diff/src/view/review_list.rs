@@ -227,7 +227,7 @@ fn review_page<'a>(
 pub fn review_status(state: &State, notice: Option<&str>) -> Line<'static> {
     let review = state.review.as_ref().expect("the review is open");
     let count = state.comments.len();
-    let note = notice.map_or(String::new(), |notice| format!(" · {notice}"));
+    let note = note_text(notice);
 
     Line::from(format!(
         " comment {}/{count}{note} ",

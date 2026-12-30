@@ -291,10 +291,7 @@ impl Opened {
 
         let view = self.view.as_mut()?;
 
-        Some(match &mut view.screens[view.pick] {
-            Some(screen) => screen,
-            None => &mut view.blank,
-        })
+        Some(view.screens[view.pick].as_mut().unwrap_or(&mut view.blank))
     }
 
     pub fn leave_commits(&mut self) {
@@ -799,10 +796,7 @@ pub fn prepare_pull(opened: &mut Opened, width: usize, cap: usize) {
         lines.extend(message_lines(&rows, &view.message_picks));
     }
 
-    let screen = match &mut view.screens[view.pick] {
-        Some(screen) => screen,
-        None => &mut view.blank,
-    };
+    let screen = view.screens[view.pick].as_mut().unwrap_or(&mut view.blank);
 
     screen.head = lines;
 }
@@ -2018,7 +2012,7 @@ pub fn pull_mouse(opened: &mut Opened, spot: PullSpot, wheel: Option<bool>) -> P
 }
 
 pub fn pull_status(opened: &Opened, notice: Option<&str>) -> Line<'static> {
-    let note = notice.map_or(String::new(), |notice| format!(" · {notice}"));
+    let note = note_text(notice);
     let tab = PULL_TABS[opened.tab].1.to_lowercase();
 
     Line::from(format!(" #{} · {tab}{note} ", opened.number))

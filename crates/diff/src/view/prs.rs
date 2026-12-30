@@ -708,7 +708,7 @@ pub fn pulls_status(pulls: &Pulls, notice: Option<&str>) -> Line<'static> {
         return pull_status(opened, notice);
     }
 
-    let note = notice.map_or(String::new(), |notice| format!(" · {notice}"));
+    let note = note_text(notice);
     let count = pulls.shown().len();
 
     if count == 0 {
