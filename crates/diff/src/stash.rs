@@ -18,6 +18,19 @@ pub struct Stash {
     pub age: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum What {
+    Everything,
+    Tracked,
+    Paths(Vec<String>),
+}
+
+#[derive(Default)]
+struct Stashable<'a> {
+    all: Vec<&'a str>,
+    staged_deletions: Vec<&'a str>,
+}
+
 impl Stash {
     pub fn short_age(&self) -> String {
         let mut words = self.age.split([' ', ',']);
@@ -83,13 +96,6 @@ pub fn stash_lines(root: &Path, stash: &Stash) -> io::Result<Vec<Line>> {
     }
 
     Ok(lines)
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum What {
-    Everything,
-    Tracked,
-    Paths(Vec<String>),
 }
 
 pub fn push(root: &'static Path, what: What, name: String) -> Job {
@@ -163,36 +169,6 @@ fn pushed(
     ended
 }
 
-fn path_list(paths: &[&str]) -> io::Result<NamedTempFile> {
-    let mut list = NamedTempFile::new()?;
-
-    for path in paths {
-        write!(list, "{path}\0")?;
-    }
-
-    Ok(list)
-}
-
-fn stage_deletions(root: &Path, paths: &[&str]) -> io::Result<()> {
-    let still_gone: Vec<&str> = paths
-        .iter()
-        .copied()
-        .filter(|path| !is_on_disk(root, path))
-        .collect();
-
-    for part in still_gone.chunks(PATHS_PER_CALL) {
-        git::uncache(root, part)?;
-    }
-
-    Ok(())
-}
-
-#[derive(Default)]
-struct Stashable<'a> {
-    all: Vec<&'a str>,
-    staged_deletions: Vec<&'a str>,
-}
-
 fn stashable<'a>(root: &Path, paths: &'a [String]) -> io::Result<Stashable<'a>> {
     let (mut all, missing): (Vec<&str>, Vec<&str>) = paths
         .iter()
@@ -241,11 +217,28 @@ fn is_on_disk(root: &Path, path: &str) -> bool {
     fs::symlink_metadata(root.join(path)).is_ok()
 }
 
-fn number_of(root: &Path, sha: &str) -> io::Result<usize> {
-    git::stash_ids(root)?
-        .lines()
-        .position(|id| id == sha)
-        .ok_or_else(|| io::Error::other("this stash is gone, r reloads"))
+fn path_list(paths: &[&str]) -> io::Result<NamedTempFile> {
+    let mut list = NamedTempFile::new()?;
+
+    for path in paths {
+        write!(list, "{path}\0")?;
+    }
+
+    Ok(list)
+}
+
+fn stage_deletions(root: &Path, paths: &[&str]) -> io::Result<()> {
+    let still_gone: Vec<&str> = paths
+        .iter()
+        .copied()
+        .filter(|path| !is_on_disk(root, path))
+        .collect();
+
+    for part in still_gone.chunks(PATHS_PER_CALL) {
+        git::uncache(root, part)?;
+    }
+
+    Ok(())
 }
 
 pub fn take_back(root: &'static Path, stash: &Stash, keeps_it: bool) -> Job {
@@ -300,6 +293,13 @@ fn taken(
     on_text(&text);
 
     Ok(status)
+}
+
+fn number_of(root: &Path, sha: &str) -> io::Result<usize> {
+    git::stash_ids(root)?
+        .lines()
+        .position(|id| id == sha)
+        .ok_or_else(|| io::Error::other("this stash is gone, r reloads"))
 }
 
 pub fn delete(root: &Path, stash: &Stash) -> io::Result<()> {

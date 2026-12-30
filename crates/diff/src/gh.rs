@@ -943,10 +943,6 @@ fn parse_issue_detail(json: &str, number: u32, now: u64) -> io::Result<IssueDeta
     })
 }
 
-pub fn load_pr(root: &'static Path, number: u32) -> Receiver<io::Result<Loaded>> {
-    background(move || pr_with_diff(root, number))
-}
-
 fn check_number(item: &Value, wanted: u32) -> io::Result<()> {
     let number = number_of(item)?;
 
@@ -959,6 +955,10 @@ fn check_number(item: &Value, wanted: u32) -> io::Result<()> {
     Err(io::Error::other(format!(
         "GitHub answered with #{number} instead of #{wanted}, maybe it moved: {url}"
     )))
+}
+
+pub fn load_pr(root: &'static Path, number: u32) -> Receiver<io::Result<Loaded>> {
+    background(move || pr_with_diff(root, number))
 }
 
 fn pr_with_diff(root: &Path, number: u32) -> io::Result<Loaded> {

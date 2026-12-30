@@ -603,20 +603,6 @@ pub fn issues_mouse(state: &mut State, height: usize, event: MouseEvent) -> bool
     true
 }
 
-pub fn drag_issue_text(state: &mut State, event: MouseEvent) -> io::Result<()> {
-    let open = state.issues.opened.as_mut().expect("its text is held");
-
-    open.drag_text(Position::new(event.column, event.row));
-
-    if event.kind == MouseEventKind::Up(MouseButton::Left)
-        && let Some(notice) = open.release_text()?
-    {
-        state.notice = Some(notice);
-    }
-
-    Ok(())
-}
-
 fn wheel_list(issues: &mut Issues, spot: IssueSpot, step: char, height: usize, find: &mut String) {
     issues.side = match spot {
         IssueSpot::Filter(_) => Side::Filters,
@@ -641,6 +627,20 @@ fn click_list(issues: &mut Issues, spot: IssueSpot, height: usize, find: &mut St
         }
         IssueSpot::Line(_) => {}
     }
+}
+
+pub fn drag_issue_text(state: &mut State, event: MouseEvent) -> io::Result<()> {
+    let open = state.issues.opened.as_mut().expect("its text is held");
+
+    open.drag_text(Position::new(event.column, event.row));
+
+    if event.kind == MouseEventKind::Up(MouseButton::Left)
+        && let Some(notice) = open.release_text()?
+    {
+        state.notice = Some(notice);
+    }
+
+    Ok(())
 }
 
 #[cfg(test)]
