@@ -727,8 +727,6 @@ fn parse_page<T>(
         .map(parse)
         .collect::<io::Result<Vec<T>>>()?;
 
-    assert!(items.len() <= LIST_REQUEST as usize);
-
     Ok((items, total, next_of(page)))
 }
 
@@ -822,6 +820,13 @@ fn text<'a>(item: &'a Value, key: &str) -> io::Result<&'a str> {
         .ok_or_else(|| missing(key))
 }
 
+fn id_of<'a>(item: &'a Value, key: &str) -> io::Result<&'a str> {
+    match text(item, key)? {
+        "" => Err(missing(key)),
+        id => Ok(id),
+    }
+}
+
 fn missing(key: &str) -> io::Error {
     io::Error::other(format!("gh: missing {key}"))
 }
@@ -908,18 +913,21 @@ pub fn load_issue(root: &'static Path, number: u32) -> Receiver<io::Result<Issue
     assert!(number > 0);
 
     background(move || {
-        let number = number.to_string();
+        let name = number.to_string();
         let json = gh(
             root,
-            &["issue", "view", &number, "--json", ISSUE_DETAIL_FIELDS],
+            &["issue", "view", &name, "--json", ISSUE_DETAIL_FIELDS],
         )?;
 
-        parse_issue_detail(&json, now_seconds())
+        parse_issue_detail(&json, number, now_seconds())
     })
 }
 
-fn parse_issue_detail(json: &str, now: u64) -> io::Result<IssueDetail> {
+fn parse_issue_detail(json: &str, number: u32, now: u64) -> io::Result<IssueDetail> {
     let item: Value = serde_json::from_str(json).map_err(io::Error::other)?;
+
+    check_number(&item, number)?;
+
     let assignees = list(&item, "assignees")
         .iter()
         .map(|user| text(user, "login").map(str::to_owned))
@@ -939,19 +947,33 @@ pub fn load_pr(root: &'static Path, number: u32) -> Receiver<io::Result<Loaded>>
     background(move || pr_with_diff(root, number))
 }
 
+fn check_number(item: &Value, wanted: u32) -> io::Result<()> {
+    let number = number_of(item)?;
+
+    if number == wanted {
+        return Ok(());
+    }
+
+    let url = text(item, "url").unwrap_or_default();
+
+    Err(io::Error::other(format!(
+        "GitHub answered with #{number} instead of #{wanted}, maybe it moved: {url}"
+    )))
+}
+
 fn pr_with_diff(root: &Path, number: u32) -> io::Result<Loaded> {
-    let number = number.to_string();
+    let name = number.to_string();
     let (json, diff, threads) = thread::scope(|scope| {
-        let diff = scope.spawn(|| gh(root, &["pr", "diff", &number, "--color", "never"]));
-        let threads = scope.spawn(|| threads_of(root, &number));
-        let json = gh(root, &["pr", "view", &number, "--json", PR_DETAIL_FIELDS]);
+        let diff = scope.spawn(|| gh(root, &["pr", "diff", &name, "--color", "never"]));
+        let threads = scope.spawn(|| threads_of(root, &name));
+        let json = gh(root, &["pr", "view", &name, "--json", PR_DETAIL_FIELDS]);
 
         (json, joined(diff), joined(threads))
     });
-    let mut detail = parse_pr_detail(&json?, now_seconds())?;
+    let mut detail = parse_pr_detail(&json?, number, now_seconds())?;
 
     let threads_error = threads.map(|threads| detail.threads = threads).err();
-    let commits_error = add_commits(root, &number, &mut detail).err();
+    let commits_error = add_commits(root, &name, &mut detail).err();
 
     Ok(Loaded {
         detail,
@@ -1026,8 +1048,11 @@ fn joined<T>(handle: thread::ScopedJoinHandle<'_, io::Result<T>>) -> io::Result<
         .unwrap_or_else(|_| Err(io::Error::other("a gh reader panicked")))
 }
 
-fn parse_pr_detail(json: &str, now: u64) -> io::Result<PrDetail> {
+fn parse_pr_detail(json: &str, number: u32, now: u64) -> io::Result<PrDetail> {
     let item: Value = serde_json::from_str(json).map_err(io::Error::other)?;
+
+    check_number(&item, number)?;
+
     let review = match text(&item, "reviewDecision").unwrap_or_default() {
         "" => None,
         decision => Some(verdict_of(decision)?),
@@ -1043,7 +1068,7 @@ fn parse_pr_detail(json: &str, now: u64) -> io::Result<PrDetail> {
         body: text(&item, "body")?.trim().to_owned(),
 
         base: text(&item, "baseRefName")?.to_owned(),
-        head: text(&item, "headRefOid")?.to_owned(),
+        head: id_of(&item, "headRefOid")?.to_owned(),
         url: text(&item, "url")?.to_owned(),
 
         files: count(&item, "changedFiles").ok(),
@@ -1161,7 +1186,7 @@ fn paged_commits(nodes: &[Value], now: u64) -> io::Result<Vec<PrCommit>> {
 }
 
 fn commit_of(commit: &Value, author: [&str; 2], now: u64) -> io::Result<PrCommit> {
-    let sha = text(commit, "oid")?;
+    let sha = id_of(commit, "oid")?;
     let committed = stamp_of(commit, "committedDate")?;
     let author = author
         .iter()
@@ -1229,7 +1254,7 @@ fn notes_of(item: &Value, now: u64) -> io::Result<Vec<Note>> {
 
         let mut note = note_of(review, at, Some(verdict), now)?;
 
-        note.review = Some(text(review, "id")?.to_owned());
+        note.review = Some(id_of(review, "id")?.to_owned());
 
         Ok(note)
     });
@@ -1278,6 +1303,7 @@ fn thread_of(thread: &Value, now: u64) -> io::Result<Thread> {
             .get(key)
             .and_then(Value::as_u64)
             .and_then(|line| u32::try_from(line).ok())
+            .filter(|&line| line > 0)
     };
     let flag = |key: &str| thread.get(key).and_then(Value::as_bool) == Some(true);
 
@@ -1304,11 +1330,8 @@ fn thread_of(thread: &Value, now: u64) -> io::Result<Thread> {
         .map(|comment| thread_comment_of(comment, now))
         .collect::<io::Result<Vec<ThreadComment>>>()?;
 
-    assert!(line > 0);
-    assert!(start_line > 0);
-
     Ok(Thread {
-        id: text(thread, "id")?.to_owned(),
+        id: id_of(thread, "id")?.to_owned(),
         path: text(thread, "path")?.to_owned(),
         start: (start_side, start_line),
         end: (side, line),
@@ -1621,7 +1644,7 @@ mod tests {
 
     #[test]
     fn a_pull_request_detail_parses_from_gh_json() {
-        let detail = parse_pr_detail(DETAIL, NOW).unwrap();
+        let detail = parse_pr_detail(DETAIL, 12, NOW).unwrap();
 
         assert_eq!(detail.pr.number, 12);
         assert_eq!(detail.pr.checks, Checks::Failed);
@@ -1638,7 +1661,7 @@ mod tests {
         let has_conflicts = |answer: &str| {
             let json = DETAIL.replacen('{', &format!("{{{answer}"), 1);
 
-            parse_pr_detail(&json, NOW).unwrap().has_conflicts
+            parse_pr_detail(&json, 12, NOW).unwrap().has_conflicts
         };
 
         assert!(has_conflicts(r#""mergeable": "CONFLICTING","#));
@@ -1650,7 +1673,7 @@ mod tests {
 
     #[test]
     fn commits_keep_a_short_sha_and_fall_back_to_the_author_name() {
-        let detail = parse_pr_detail(DETAIL, NOW).unwrap();
+        let detail = parse_pr_detail(DETAIL, 12, NOW).unwrap();
         let commits = &detail.commits;
 
         assert_eq!(commits[0].sha, "45187ea");
@@ -1664,7 +1687,7 @@ mod tests {
 
     #[test]
     fn reviews_and_comments_read_in_time_order() {
-        let detail = parse_pr_detail(DETAIL, NOW).unwrap();
+        let detail = parse_pr_detail(DETAIL, 12, NOW).unwrap();
         let notes: Vec<(&str, Option<Verdict>)> = detail
             .notes
             .iter()
@@ -1682,7 +1705,7 @@ mod tests {
         let unsent = r#""reviews": [
             {"id": "PRR_2", "author": null, "state": "PENDING", "body": "", "submittedAt": null},"#;
         let json = DETAIL.replace(r#""reviews": ["#, unsent);
-        let detail = parse_pr_detail(&json, NOW).unwrap();
+        let detail = parse_pr_detail(&json, 12, NOW).unwrap();
         let last = detail.notes.last().expect("a note");
 
         assert_eq!(last.verdict, Some(Verdict::Pending));
@@ -1746,7 +1769,7 @@ mod tests {
                 {"author": {"login": "cy"}, "createdAt": "2026-07-12T00:00:00Z", "body": "two"},
                 {"author": null, "createdAt": "2026-07-11T00:00:00Z", "body": "one"}
             ]}"#;
-        let detail = parse_issue_detail(json, NOW).unwrap();
+        let detail = parse_issue_detail(json, 48, NOW).unwrap();
         let notes = detail.notes.iter();
         let notes: Vec<_> = notes.map(|note| (&*note.author, &*note.body)).collect();
 
@@ -1758,7 +1781,60 @@ mod tests {
         );
         assert_eq!(notes, [("ghost", "one"), ("cy", "two")]);
 
-        assert!(parse_issue_detail(&json.replace("body", "text"), NOW).is_err());
+        assert!(parse_issue_detail(&json.replace("body", "text"), 48, NOW).is_err());
+    }
+
+    #[test]
+    fn an_answer_about_another_number_is_an_error() {
+        let issue = r#"{"number": 900, "title": "crash", "state": "OPEN",
+            "createdAt": "2026-07-10T00:00:00Z", "author": null, "labels": [],
+            "body": "", "url": "https://github.com/o/other/issues/900",
+            "assignees": [], "comments": []}"#;
+        let why = |err: io::Error| err.to_string();
+
+        assert_eq!(
+            why(parse_issue_detail(issue, 48, NOW).unwrap_err()),
+            "GitHub answered with #900 instead of #48, maybe it moved: \
+             https://github.com/o/other/issues/900"
+        );
+        assert_eq!(
+            why(parse_pr_detail(DETAIL, 7, NOW).unwrap_err()),
+            "GitHub answered with #12 instead of #7, maybe it moved: \
+             https://github.com/o/r/pull/12"
+        );
+        assert!(parse_issue_detail(issue, 900, NOW).is_ok());
+    }
+
+    #[test]
+    fn odd_answers_are_errors_and_never_end_the_program() {
+        let head = "0660061f31b59f8de39c8108f6e0fd990167f52f";
+
+        for id in [head, "f5b8f38"] {
+            let json = DETAIL.replace(id, "");
+
+            assert!(parse_pr_detail(&json, 12, NOW).is_err(), "{id}");
+        }
+
+        let thread = |id: &str, line: u32| {
+            serde_json::json!({
+                "id": id, "path": "a.rs", "diffSide": "RIGHT",
+                "line": line, "startLine": 0, "originalLine": 0,
+                "comments": {"nodes": []}
+            })
+        };
+
+        assert!(thread_of(&thread("T1", 0), NOW).is_err());
+        assert!(thread_of(&thread("", 3), NOW).is_err());
+        assert_eq!(thread_of(&thread("T1", 3), NOW).unwrap().start.1, 3);
+
+        let node = r#"{"number": 1, "title": "t", "createdAt": "2026-07-10T00:00:00Z",
+            "state": "OPEN", "author": null, "labels": null}"#;
+        let nodes = vec![node; LIST_REQUEST as usize + 1].join(",");
+        let page = format!(
+            r#"{{"data": {{"repository": {{"issues": {{"totalCount": 101, "nodes": [{nodes}]}}}}}}}}"#
+        );
+
+        assert_eq!(parse_issue_page(&page, NOW).unwrap().0.len(), 101);
     }
 
     #[test]
@@ -1852,7 +1928,7 @@ mod tests {
 
     #[test]
     fn runs_carry_workflow_result_and_duration() {
-        let detail = parse_pr_detail(DETAIL, NOW).unwrap();
+        let detail = parse_pr_detail(DETAIL, 12, NOW).unwrap();
         let runs = &detail.runs;
 
         assert_eq!(
@@ -1911,10 +1987,10 @@ mod tests {
     #[test]
     fn a_detail_without_a_review_rule_has_no_decision() {
         let json = DETAIL.replace("\"REVIEW_REQUIRED\"", "\"\"");
-        let detail = parse_pr_detail(&json, NOW).unwrap();
+        let detail = parse_pr_detail(&json, 12, NOW).unwrap();
 
         assert_eq!(detail.review, None);
-        assert!(parse_pr_detail(&DETAIL.replace("APPROVED", "MAYBE"), NOW).is_err());
+        assert!(parse_pr_detail(&DETAIL.replace("APPROVED", "MAYBE"), 12, NOW).is_err());
     }
 
     #[test]

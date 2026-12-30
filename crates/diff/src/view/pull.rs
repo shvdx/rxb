@@ -497,7 +497,11 @@ pub fn sync_pull(opened: &mut Opened) -> Option<Synced> {
     if let Some(view) = opened.view.as_mut() {
         sync_commit(view);
         sync_checklist(&mut view.checks);
-        acted = sync_acting(&mut view.acting, &mut view.detail.threads);
+        acted = sync_acting(
+            &mut view.acting,
+            &mut view.detail.threads,
+            &mut view.thread_pick,
+        );
 
         if acted.is_some() {
             place_notes(view);
