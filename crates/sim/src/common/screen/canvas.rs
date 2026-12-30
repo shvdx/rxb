@@ -8,7 +8,7 @@ use crate::common::{
         blur::blur,
         picture::{Picture, turned},
     },
-    shape::{Rect, Size},
+    shape::{Rect, Size, pixels},
     turn::Turn,
 };
 
@@ -123,6 +123,7 @@ impl Canvas {
         let Some(fitted) = fitted(picture, rect) else {
             return;
         };
+
         let mut fitted = fitted.into_owned();
 
         for pixel in fitted.colors.as_chunks_mut::<4>().0 {
@@ -298,7 +299,7 @@ fn paint((red, green, blue): Color, alpha: f64) -> Paint<'static> {
 }
 
 fn fitted(picture: &Picture, rect: Rect) -> Option<Cow<'_, Picture>> {
-    let size = (rect.width.round() as usize, rect.height.round() as usize);
+    let size = pixels((rect.width, rect.height));
 
     (size.0 > 0 && size.1 > 0).then(|| picture.scaled(size))
 }
@@ -308,6 +309,7 @@ fn inside(at: f64) -> (usize, usize) {
 
     (at.max(0.0) as usize, (-at).max(0.0) as usize)
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -16,6 +16,7 @@ use objc2_foundation::{NSPoint, NSRect, NSString, NSUUID};
 
 use crate::{
     common::{
+        lock::lock,
         shape::{Point, Rect},
         turn::Turn,
     },
@@ -96,7 +97,7 @@ enum Text {
 
 impl Courier {
     fn deadline(&self) -> MutexGuard<'_, Instant> {
-        self.deadline.lock().unwrap_or_else(|err| err.into_inner())
+        lock(&self.deadline)
     }
 
     fn answer(&self, request: *mut AnyObject) -> Object {

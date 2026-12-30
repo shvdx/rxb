@@ -220,8 +220,10 @@ impl Pane {
             0 => SCREEN_IDS,
             _ => [SCREEN_IDS[1], SCREEN_IDS[0]],
         };
+
         self.reader.forget_answer(id);
         let image = SentImage::new(self.way, id, self.sent_count, colors)?;
+
         let show = match soft {
             Some(reduced) => reduced_command(&reduced, &image, self.sent_count),
             None => layout.command(&image, place, Format::Rgb, self.sent_count),

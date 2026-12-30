@@ -28,8 +28,10 @@ const WHEEL: u32 = 64;
 #[derive(Default)]
 pub struct Parser {
     pub bytes: Vec<u8>,
+
     is_in_pixels: bool,
     has_releases: bool,
+
     pub cell: Option<(f64, f64)>,
     pub colors: String,
     pub answered: Vec<u32>,

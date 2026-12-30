@@ -1,6 +1,9 @@
 use std::{fs::File, io};
 
-use crate::common::{screen::system::window_size, shape::Size};
+use crate::common::{
+    screen::system::window_size,
+    shape::{Size, pixels},
+};
 
 const CELLS_SHARE_MIN: f64 = 0.75;
 
@@ -48,7 +51,7 @@ impl Grid {
         let width = f64::from(self.columns) * cell.0;
         let height = f64::from(self.rows) * cell.1;
 
-        (width.round() as usize, height.round() as usize)
+        pixels((width, height))
     }
 }
 

@@ -148,10 +148,6 @@ pub fn is_shut_down(device: &Device) -> bool {
     device.state == State::Shutdown
 }
 
-fn is_booted(device: &Device) -> bool {
-    device.state == State::Booted
-}
-
 pub fn is_started(device: &Device) -> bool {
     matches!(device.state, State::Booting | State::Booted)
 }
@@ -303,7 +299,7 @@ pub fn running(devices: &[Device], name: Option<String>) -> io::Result<&Device> 
         };
     }
 
-    match only(devices, is_booted).as_slice() {
+    match only(devices, Device::is_ready).as_slice() {
         [device] => Ok(device),
         [] => Err(io::Error::other(BOOT_FIRST)),
         several => {
@@ -322,7 +318,6 @@ pub fn running(devices: &[Device], name: Option<String>) -> io::Result<&Device> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::common::device::Platform;
 
     fn device(udid: &str, name: &str, runtime: &str, state: State) -> Device {
         Device {

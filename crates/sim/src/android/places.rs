@@ -22,6 +22,7 @@ pub fn sdks() -> Vec<PathBuf> {
     let brewed = BREW_SDKS.map(PathBuf::from);
 
     let sdks = named.into_iter().chain([own]).flatten();
+
     sdks.chain(brewed).collect()
 }
 

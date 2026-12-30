@@ -10,7 +10,7 @@ pub enum Turn {
 }
 
 impl Turn {
-    pub fn is_sideways(self) -> bool {
+    fn is_sideways(self) -> bool {
         matches!(self, Turn::Left | Turn::Right)
     }
 

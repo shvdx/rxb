@@ -261,8 +261,8 @@ fn tap(device: &Device, target: &[String], hold: Option<f64>) -> io::Result<()> 
         Some(seconds) if HOLD_SECONDS.contains(&seconds) => Duration::from_secs_f64(seconds),
         Some(_) => return Err(io::Error::other("hold for 0.1 to 10 seconds")),
     };
-    let mut phone = Phone::connect(device)?;
 
+    let mut phone = Phone::connect(device)?;
     let (what, at) = match numbers(target).as_deref() {
         Some([x, y]) => (format!("{x},{y}"), Point { x: *x, y: *y }),
         _ => phone.find(&target.join(" "))?,

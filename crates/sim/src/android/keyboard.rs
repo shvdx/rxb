@@ -2,13 +2,16 @@ use std::{
     io::{self, BufRead, BufReader, PipeReader, Write},
     process::{Child, Command, Stdio},
     sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
+        Arc, Mutex,
         mpsc::{self, Receiver, SyncSender, TrySendError},
     },
     thread::{self, JoinHandle},
 };
 
-use crate::{android::live, common::keys::Stroke};
+use crate::{
+    android::live,
+    common::{keys::Stroke, lock::lock},
+};
 
 const WAITING_MAX: usize = 256;
 
@@ -197,10 +200,6 @@ fn listen(answers: PipeReader, complaint: &Mutex<Option<String>>) {
             lock(complaint).get_or_insert_with(|| line.trim().to_owned());
         }
     }
-}
-
-fn lock(complaint: &Mutex<Option<String>>) -> MutexGuard<'_, Option<String>> {
-    complaint.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]

@@ -42,6 +42,7 @@ type MouseMessage = unsafe extern "C" fn(
     height: f64,
     edge: u32,
 ) -> *mut c_void;
+
 type UsageMessage =
     unsafe extern "C" fn(target: u32, page: u32, usage: u32, phase: u32) -> *mut c_void;
 

@@ -2,10 +2,12 @@ use std::{
     collections::HashMap,
     io::{self, BufReader, Read, Write},
     net::{Ipv4Addr, Shutdown, SocketAddr, TcpStream},
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{Arc, Mutex},
     thread,
     time::Duration,
 };
+
+use crate::common::lock::lock;
 
 const HELLO: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 const SERVICE: &str = "/android.emulation.control.EmulatorController";
@@ -153,10 +155,6 @@ impl Drop for Connection {
     fn drop(&mut self) {
         let _ = lock(&self.writer).socket.shutdown(Shutdown::Both);
     }
-}
-
-fn lock(writer: &Mutex<Writer>) -> MutexGuard<'_, Writer> {
-    writer.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn frame(kind: u8, flags: u8, id: u32, payload: &[u8]) -> Vec<u8> {
