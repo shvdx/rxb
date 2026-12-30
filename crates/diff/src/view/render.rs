@@ -17,7 +17,7 @@ struct Code<'a, 'b> {
 pub fn draw_screen(
     frame: &mut Frame,
     area: Rect,
-    state: &State,
+    state: &mut State,
     layout: &Layout,
     spots: &mut Vec<(Rect, Spot)>,
 ) -> Vec<(usize, Rect)> {
@@ -45,16 +45,20 @@ pub fn draw_screen(
         width: layout.view_width as u16,
         ..body
     };
-    let branch_part = (state.tab == Tab::Diff).then_some((
-        &state.history,
-        &state.branches[..],
-        layout.in_branches,
-    ));
+    let below = (state.tab == Tab::Diff && state.opened.stash.is_none()).then_some(Below {
+        history: &state.history,
+        branches: &state.branches,
+        in_branches: layout.in_branches,
+
+        stashes: &state.stashes,
+        in_stashes: layout.in_stashes,
+    });
 
     draw_head(frame, head_area, head);
     spots.push((list, Spot::Files));
     spots.push((view, Spot::View));
-    draw_files(frame, list, screen, branch_part, &state.find, spots);
+
+    let list_tops = draw_files(frame, list, screen, below, &state.find, spots);
 
     let visible = nav.top..layout.range.end;
     let drawn = draw_rows(frame, view, screen, visible, &state.find);
@@ -68,6 +72,15 @@ pub fn draw_screen(
     }
 
     mark_notes(frame, view, patch, nav.is_split, &drawn);
+
+    let screen = screen_mut(
+        state.tab,
+        &mut state.opened,
+        &mut state.pulls,
+        &mut state.work,
+    );
+
+    screen.nav.list_tops = list_tops;
 
     drawn
 }
@@ -255,7 +268,7 @@ pub fn row<'a>(
     };
 
     match line {
-        diff::Line::File(path) => vec![
+        diff::Line::File(path, _) => vec![
             Line::styled(path.as_ref(), Style::new().fg(Color::Cyan)).add_modifier(Modifier::BOLD),
         ],
         diff::Line::Hunk(text) => vec![Line::styled(printable(text, 0), palette::muted())],
@@ -805,6 +818,7 @@ mod tests {
             let layout = Layout {
                 in_log: false,
                 in_branches: false,
+                in_stashes: false,
 
                 head_rows: 5,
                 height: 35,

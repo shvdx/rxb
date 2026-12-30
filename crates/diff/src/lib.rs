@@ -20,6 +20,7 @@ mod gh;
 mod git;
 mod names;
 mod review;
+mod stash;
 mod syntax;
 mod tree;
 mod view;
@@ -47,7 +48,7 @@ static START: OnceLock<PathBuf> = OnceLock::new();
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Line {
-    File(Arc<str>),
+    File(Arc<str>, Change),
     Rename(Arc<str>),
     Hunk(Arc<str>),
     Same { old: u32, new: u32, line: Arc<str> },
@@ -55,6 +56,14 @@ enum Line {
     Del { old: u32, line: Arc<str> },
     Binary(Arc<Binary>),
     Note(Arc<str>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Change {
+    Modified,
+    Added,
+    Deleted,
+    Renamed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -485,7 +494,7 @@ fn untracked_lines(path: &str) -> Vec<Line> {
 
 fn link_lines(path: &str, target: &str) -> Vec<Line> {
     vec![
-        Line::File(path.into()),
+        Line::File(path.into(), Change::Added),
         Line::Hunk("@@ -0,0 +1 @@".into()),
         Line::Add {
             new: 1,
@@ -500,7 +509,10 @@ fn unreadable(path: &str, err: &io::Error) -> Vec<Line> {
 }
 
 fn noted(path: &str, note: &str) -> Vec<Line> {
-    vec![Line::File(path.into()), Line::Note(note.into())]
+    vec![
+        Line::File(path.into(), Change::Modified),
+        Line::Note(note.into()),
+    ]
 }
 
 fn conflict_text(path: &str) -> io::Result<String> {
@@ -524,7 +536,7 @@ fn conflict_lines(path: &str, text: &str) -> Vec<Line> {
         line: rows[k].into(),
     };
 
-    let mut out = vec![Line::File(path.into())];
+    let mut out = vec![Line::File(path.into(), Change::Modified)];
     let mut shown = 0;
     let mut k = 0;
 
@@ -587,7 +599,10 @@ fn parse(patch: &str) -> Vec<Line> {
             out.extend(mem::take(&mut head).mode_note());
             in_hunk = false;
 
-            out.push(Line::File(names::header_path(names).into()));
+            out.push(Line::File(
+                names::header_path(names).into(),
+                Change::Modified,
+            ));
             continue;
         }
 
@@ -665,6 +680,10 @@ fn parse_head<'a>(text: &'a str, head: &mut Head<'a>, out: &mut Vec<Line>) {
         head.modes.0 = Some(mode);
     } else if let Some(mode) = text.strip_prefix("new mode ") {
         head.modes.1 = Some(mode);
+    } else if text.starts_with("new file mode ") {
+        mark_change(out, Change::Added);
+    } else if text.starts_with("deleted file mode ") {
+        mark_change(out, Change::Deleted);
     } else if let Some(ids) = text.strip_prefix("index ") {
         head.ids = ids.split(' ').next().and_then(|ids| ids.split_once(".."));
 
@@ -689,9 +708,23 @@ fn parse_rename(text: &str, out: &mut Vec<Line>) {
         return;
     };
 
-    if let Some(Line::File(path)) = out.iter_mut().rfind(|line| matches!(line, Line::File(_))) {
+    if let Some((path, change)) = last_file(out) {
         *path = names::unquote(to).into();
+        *change = Change::Renamed;
     }
+}
+
+fn mark_change(out: &mut [Line], is: Change) {
+    if let Some((_, change)) = last_file(out) {
+        *change = is;
+    }
+}
+
+fn last_file(out: &mut [Line]) -> Option<(&mut Arc<str>, &mut Change)> {
+    out.iter_mut().rev().find_map(|line| match line {
+        Line::File(path, change) => Some((path, change)),
+        _ => None,
+    })
 }
 
 /// parses: `@@ -9,7 +9,7 @@ description.workspace = true`
@@ -705,18 +738,33 @@ fn hunk_start(text: &str) -> Option<(u32, u32)> {
 }
 
 fn job(doing: &'static str, done: &'static str, args: Vec<String>, is_live: bool) -> Job {
-    let (sender, receiver) = mpsc::channel();
     let shown: Vec<&str> = args
         .iter()
         .map(String::as_str)
         .filter(|&arg| arg != "--progress")
         .collect();
-    let title = Some(format!("git {}", shown.join(" ")));
+    let title = format!("git {}", shown.join(" "));
+
+    let mut job = running(doing, done, title, move |on_text| {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+
+        git::sync(root(), &args, on_text)
+    });
+
+    job.is_live = is_live;
+
+    job
+}
+
+fn running<F>(doing: &'static str, done: &'static str, title: String, work: F) -> Job
+where
+    F: FnOnce(&mut dyn FnMut(&str)) -> io::Result<process::ExitStatus> + Send + 'static,
+{
+    let (sender, receiver) = mpsc::channel();
 
     thread::spawn(move || {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let text = |chunk: &str| _ = sender.send(Feed::Text(chunk.to_owned()));
-        let status = git::sync(root(), &args, text);
+        let mut on_text = |chunk: &str| _ = sender.send(Feed::Text(chunk.to_owned()));
+        let status = work(&mut on_text);
 
         _ = sender.send(Feed::Done(status));
     });
@@ -724,9 +772,9 @@ fn job(doing: &'static str, done: &'static str, args: Vec<String>, is_live: bool
     Job {
         doing,
         done,
-        title,
+        title: Some(title),
 
-        is_live,
+        is_live: false,
         text: String::new(),
         receiver,
     }
@@ -738,6 +786,7 @@ fn stamp(new_files_max: usize) -> io::Result<u64> {
 
     git::diff(root, ["--cached"])?.hash(&mut hasher);
     git::refs(root)?.hash(&mut hasher);
+    git::stash_ids(root)?.hash(&mut hasher);
 
     let (patch, blocked) = unstaged()?;
 
@@ -1128,7 +1177,7 @@ fn hunk_body(
 
                 continue;
             }
-            Line::File(_) | Line::Rename(_) | Line::Hunk(_) | Line::Binary(_) => continue,
+            Line::File(..) | Line::Rename(_) | Line::Hunk(_) | Line::Binary(_) => continue,
         };
 
         kept = mark.is_some();
@@ -1157,6 +1206,35 @@ fn hunk_body(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_knows_how_it_changed() {
+        let patch = "diff --git a/a b/a\nindex 1..2 100644\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-a\n+b\n\
+            diff --git a/b b/b\ndeleted file mode 100644\nindex 1..0\n--- a/b\n+++ /dev/null\n\
+            @@ -1 +0,0 @@\n-new file mode 1\n\
+            diff --git a/n b/n\nnew file mode 100644\nindex 0..1\n\
+            diff --git a/r b/r2\nsimilarity index 100%\nrename from r\nrename to r2\n\
+            diff --git a/x b/x\nold mode 100644\nnew mode 100755\n";
+        let changes: Vec<(String, Change)> = parse(patch)
+            .iter()
+            .filter_map(|line| match line {
+                Line::File(path, change) => Some((path.to_string(), *change)),
+                _ => None,
+            })
+            .collect();
+        let wanted = [
+            ("a", Change::Modified),
+            ("b", Change::Deleted),
+            ("n", Change::Added),
+            ("r2", Change::Renamed),
+            ("x", Change::Modified),
+        ];
+
+        assert_eq!(
+            changes,
+            wanted.map(|(path, change)| (path.to_owned(), change))
+        );
+    }
 
     #[test]
     fn a_pull_request_opens_by_number_or_link() {
@@ -1267,7 +1345,7 @@ mod tests {
         let t = |s: &str| -> Arc<str> { s.into() };
 
         vec![
-            Line::File(t("f")),
+            Line::File(t("f"), Change::Modified),
             Line::Hunk(t("@@ -1,3 +1,3 @@")),
             Line::Same {
                 old: 1,
@@ -1331,7 +1409,7 @@ mod tests {
         let t = |s: &str| -> Arc<str> { s.into() };
         let note = "\\ No newline at end of file";
         let lines = vec![
-            Line::File(t("f")),
+            Line::File(t("f"), Change::Modified),
             Line::Hunk(t("@@ -1 +1 @@")),
             Line::Del {
                 old: 1,
@@ -1440,7 +1518,7 @@ mod tests {
         let kinds: Vec<String> = lines
             .iter()
             .map(|l| match l {
-                Line::File(p) => format!("F {p}"),
+                Line::File(p, _) => format!("F {p}"),
                 Line::Rename(p) => format!("R {p}"),
                 Line::Hunk(h) => format!("H {h}"),
                 Line::Same { old, line, .. } => format!("= {old} {line}"),
@@ -1495,7 +1573,7 @@ mod tests {
         let shown: Vec<String> = lines
             .iter()
             .filter_map(|line| match line {
-                Line::File(path) => Some(path.to_string()),
+                Line::File(path, _) => Some(path.to_string()),
                 Line::Binary(binary) => Some(binary.label()),
                 Line::Note(note) => Some(note.to_string()),
                 _ => None,
@@ -1525,7 +1603,7 @@ mod tests {
         let lines = parse(patch);
 
         assert_eq!(lines.len(), 2);
-        assert!(matches!(&lines[0], Line::File(p) if p.as_ref() == "y/new.rs"));
+        assert!(matches!(&lines[0], Line::File(p, _) if p.as_ref() == "y/new.rs"));
         assert!(matches!(&lines[1], Line::Rename(p) if p.as_ref() == "x/old.rs"));
     }
 
@@ -1534,7 +1612,7 @@ mod tests {
         let patch = "diff --git \"a/t\\tab\" \"b/t\\tab\"\n@@ -1 +1,2 @@\n one\r\n+two\r\n";
         let lines = parse(patch);
 
-        assert!(matches!(&lines[0], Line::File(p) if p.as_ref() == "t\tab"));
+        assert!(matches!(&lines[0], Line::File(p, _) if p.as_ref() == "t\tab"));
         assert_eq!(
             partial_patch("t\tab", &lines, 0..4, &[3], false).unwrap(),
             "diff --git \"a/t\\011ab\" \"b/t\\011ab\"\n--- \"a/t\\011ab\"\n+++ \"b/t\\011ab\"\n\
@@ -1548,7 +1626,7 @@ mod tests {
                      rename from \"\\303\\251 b/x\"\nrename to y b/z\n";
         let lines = parse(patch);
 
-        assert!(matches!(&lines[0], Line::File(p) if p.as_ref() == "y b/z"));
+        assert!(matches!(&lines[0], Line::File(p, _) if p.as_ref() == "y b/z"));
         assert!(matches!(&lines[1], Line::Rename(p) if p.as_ref() == "é b/x"));
     }
 

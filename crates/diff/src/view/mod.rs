@@ -3,6 +3,8 @@ mod commits;
 mod copy;
 mod diff_tab;
 mod header;
+mod issue;
+mod issues;
 mod keys;
 mod log;
 mod popups;
@@ -17,6 +19,7 @@ mod render;
 mod review_list;
 mod screen;
 mod search;
+mod stash;
 
 use std::{
     borrow::Cow,
@@ -62,7 +65,7 @@ use unicode_width::UnicodeWidthStr;
 use ratatui::{Terminal, backend::TestBackend, buffer::Buffer};
 
 use crate::{
-    self as diff, Branch, Commit, Detail, Job, LogPage, Stage, Work, binary::Version,
+    self as diff, Branch, Change, Commit, Detail, Job, LogPage, Stage, Work, binary::Version,
     comments::Comment, palette, tree::Entry,
 };
 
@@ -71,6 +74,8 @@ use commits::*;
 use copy::*;
 use diff_tab::*;
 use header::*;
+use issue::*;
+use issues::*;
 use keys::*;
 use log::*;
 use popups::*;
@@ -85,20 +90,21 @@ use render::*;
 use review_list::*;
 use screen::*;
 use search::*;
+use stash::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum Tab {
     Diff,
     Commits,
     Prs,
-    Stash,
+    Issues,
 }
 
 const TAGS: [(Tab, &str); 4] = [
     (Tab::Diff, "Diff"),
     (Tab::Commits, "Commits"),
     (Tab::Prs, "PRs"),
-    (Tab::Stash, "Stash"),
+    (Tab::Issues, "Issues"),
 ];
 
 const IDLE_TICK: Duration = Duration::from_secs(1);
@@ -116,9 +122,10 @@ const LIST_HINTS: &[&str] = &[
     "\\ tree",
     "s split",
     "tab tabs",
-    "b branches",
+    "]/[ section",
     "e edit",
     "c commit",
+    "S stash",
     "R review",
     ": cmd",
     "? help",
@@ -140,7 +147,6 @@ const DIFF_HINTS: &[&str] = &[
     "\\ tree",
     "s split",
     "esc files",
-    "b branches",
     "e edit",
     ": cmd",
     "? help",
@@ -161,10 +167,38 @@ const BRANCH_HINTS: &[&str] = &[
     "j/k",
     "space switch",
     "/ find",
+    "]/[ section",
     "r reload",
     "f/p/P sync",
     "c commit",
     ": cmd",
+    "? help",
+    "q quit",
+];
+
+const STASH_HINTS: &[&str] = &[
+    "j/k",
+    "enter open",
+    "space take back",
+    "a take back, keep",
+    "d d delete",
+    "]/[ section",
+    "r reload",
+    "c commit",
+    ": cmd",
+    "? help",
+    "q quit",
+];
+
+const STASHED_HINTS: &[&str] = &[
+    "j/k",
+    "]/[ change",
+    "enter open",
+    "/ find",
+    "V/y copy",
+    "\\ tree",
+    "s split",
+    "esc back",
     "? help",
     "q quit",
 ];
@@ -218,6 +252,18 @@ const PULL_HINTS: &[&str] = &[
     "R review",
     "M merge",
     "o browser",
+    "? help",
+    "q quit",
+];
+
+const ISSUE_HINTS: &[&str] = &[
+    "j/k move",
+    "c comment",
+    "esc back",
+    "r reload",
+    "tab tabs",
+    "o browser",
+    ": cmd",
     "? help",
     "q quit",
 ];
@@ -290,12 +336,12 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("f / p / P", "fetch / pull / push (diff tab)"),
             ("/", "find in the focused pane"),
             ("n / N", "next / previous match"),
-            ("b", "jump to the branches"),
             ("e", "edit the file in your editor (diff tab)"),
             (
                 "c",
                 "commit staged changes, or a merge (diff tab, in the file list)",
             ),
+            ("S", "stash changes, asks what and a name (diff tab)"),
             ("R", "review your comments (diff tab)"),
             (":", "run a shell command"),
             ("?", "this help"),
@@ -307,13 +353,20 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         &[
             ("j / k", "move"),
             ("gg / G", "top / bottom"),
+            ("] / [", "next / previous section (diff tab)"),
             ("enter / l", "open file, toggle folder"),
             ("h", "fold folder, go to parent"),
             ("space", "stage / unstage file or folder"),
             ("space", "switch branch (branches section)"),
+            ("enter", "show what is in a stash; esc goes back"),
+            ("space", "take a stash back and remove it"),
+            ("a", "take a stash back and keep it"),
+            ("d d", "delete a stash"),
             ("\\", "hide / show tree"),
             ("s", "split / inline diff"),
             ("esc", "clear find"),
+            ("M A D R", "modified, added, deleted, renamed"),
+            ("U ?", "in conflict, new and unknown to git"),
         ],
     ),
     (
@@ -409,6 +462,24 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
         ],
     ),
     (
+        "issues",
+        &[
+            ("j / k", "move"),
+            ("gg / G", "top / bottom"),
+            ("enter", "apply the status or label, go to the list"),
+            ("h / l", "filters / list"),
+            ("esc", "clear find; back to the filters"),
+            ("/", "find in the list: number, title, author, label"),
+            ("n / N", "next / previous match"),
+            ("enter", "open the issue (in the list)"),
+            ("j / k", "in an issue: move through the text and comments"),
+            ("c", "comment on the issue; it posts right away"),
+            ("o", "open the issue in the browser"),
+            ("esc", "close the issue"),
+            ("r", "load issues again"),
+        ],
+    ),
+    (
         "conflicts",
         &[
             ("o", "take ours for the file or folder"),
@@ -420,7 +491,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
     (
         "mouse",
         &[
-            ("click", "pick a tab, file, folder, branch or commit"),
+            ("click", "pick a tab, file, folder, stash, branch or commit"),
             ("drag", "select and copy code, a header or an overview"),
             ("space / c", "after a drag in a diff: act on its lines"),
             ("wheel", "scroll the pane under the pointer"),
@@ -466,22 +537,41 @@ enum Spot {
     View,
     Files,
     File(usize),
+    Stashes,
+    Stash(usize),
     Branches,
     Branch(usize),
     Log,
     Commit(usize),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Section {
+    Files,
+    Stash,
+    Branches,
+}
+
+#[derive(Default)]
+struct OpenedScreens {
+    commit: Option<Screen>,
+    stash: Option<Screen>,
+}
+
 struct State {
     events: Events,
 
     work: Screen,
-    opened: Option<Screen>,
+    opened: OpenedScreens,
     tab: Tab,
 
     history: History,
     branches: Vec<Branch>,
+    stashes: Stashes,
+    stash_ask: Option<StashAsk>,
+
     pulls: Pulls,
+    issues: Issues,
 
     comments: Vec<Comment>,
     review: Option<ReviewList>,
@@ -504,7 +594,7 @@ struct State {
     pending_g: bool,
     pending_quit: bool,
 
-    on_branches: bool,
+    section: Section,
     reloading: bool,
     prs_only: bool,
 }
@@ -520,12 +610,16 @@ impl State {
             events: Events::default(),
 
             work: Screen::new(patch),
-            opened: None,
+            opened: OpenedScreens::default(),
             tab,
 
             history: History::new(Log::new(log), &branches),
             branches,
+            stashes: Stashes::default(),
+            stash_ask: None,
+
             pulls: Pulls::new(),
+            issues: Issues::new(),
 
             comments: Vec::new(),
             review: None,
@@ -548,7 +642,7 @@ impl State {
             pending_g: false,
             pending_quit: false,
 
-            on_branches: false,
+            section: Section::Files,
             reloading: false,
             prs_only: false,
         }
@@ -558,6 +652,7 @@ impl State {
 struct Layout {
     in_log: bool,
     in_branches: bool,
+    in_stashes: bool,
 
     head_rows: usize,
     height: usize,
@@ -714,6 +809,10 @@ fn read_checkout(state: &mut State) -> Option<u64> {
 
     state.history.head = diff::head_branch();
     state.history.sync = diff::ahead_behind();
+
+    let stashed = load_stashes(state);
+
+    note_failed(state, stashed);
     load_comments(state);
 
     stamp
@@ -842,10 +941,16 @@ fn note_failed(state: &mut State, result: io::Result<()>) {
 }
 
 fn land_synced(state: &mut State) -> io::Result<()> {
-    match sync_pulls(&mut state.pulls, state.tab) {
-        Some(synced) => tell(state, synced),
-        None => Ok(()),
+    let landed = [
+        sync_pulls(&mut state.pulls, state.tab),
+        sync_issues(&mut state.issues, state.tab),
+    ];
+
+    for synced in landed.into_iter().flatten() {
+        tell(state, synced)?;
     }
+
+    Ok(())
 }
 
 fn land_log(state: &mut State) {
@@ -892,13 +997,16 @@ fn tick_of(state: &State, layout: &Layout) -> Duration {
 
     tick.min(current(state).text_drag.wait(pane))
         .min(state.pulls.text_wait())
+        .min(state.issues.text_wait())
 }
 
 fn is_waiting(state: &State) -> bool {
     let log = &state.history.log;
     let wants_log = state.tab == Tab::Commits && log.wants_rest();
 
-    state.job.is_some() || state.pulls.is_loading() || wants_log || log.is_loading()
+    let is_loading = state.pulls.is_loading() || state.issues.is_loading();
+
+    state.job.is_some() || is_loading || wants_log || log.is_loading()
 }
 
 fn on_idle(
@@ -907,8 +1015,8 @@ fn on_idle(
     input_at: Instant,
     checked_at: &mut Instant,
 ) -> io::Result<()> {
-    let is_held =
-        current(state).text_drag.is_held || state.pulls.is_text_held() || state.head_drag.is_held;
+    let is_text_held = state.pulls.is_text_held() || state.issues.is_text_held();
+    let is_held = current(state).text_drag.is_held || state.head_drag.is_held || is_text_held;
 
     if !is_waiting(state) && !is_held && state.pictures.wait().is_none() {
         state.events.ask_again()?;
@@ -963,7 +1071,8 @@ fn exit_label(status: &io::Result<ExitStatus>) -> String {
 
 fn layout(state: &mut State, size: Size) -> Layout {
     let tab = state.tab;
-    let in_log = tab == Tab::Commits && state.opened.is_none();
+    let in_log = tab == Tab::Commits && state.opened.commit.is_none();
+    let section = shown_section(state);
     let inner = (size.width.saturating_sub(2), size.height.saturating_sub(2));
 
     state.history.local_only = tab == Tab::Diff;
@@ -971,6 +1080,7 @@ fn layout(state: &mut State, size: Size) -> Layout {
         .pulls
         .prepare(inner.0 as usize, head_cap(Tab::Prs, size.height as usize));
 
+    let has_sections = tab == Tab::Diff && state.opened.stash.is_none();
     let Screen {
         patch, nav, head, ..
     } = screen_mut(tab, &mut state.opened, &mut state.pulls, &mut state.work);
@@ -989,18 +1099,18 @@ fn layout(state: &mut State, size: Size) -> Layout {
     let width = (size.width as usize).saturating_sub(2);
 
     let list_cols = if nav.show_tree {
-        let branch_cols = (tab == Tab::Diff).then(|| branch_width_of(&state.history));
+        let section_cols = if has_sections {
+            branch_width_of(&state.history).max(state.stashes.cols())
+        } else {
+            0
+        };
 
-        list_width(patch, branch_cols.unwrap_or(0), width)
+        list_width(patch, section_cols, width)
     } else {
         0
     };
     let view_width = width.saturating_sub(list_cols);
-    let in_branches = tab == Tab::Diff
-        && nav.show_tree
-        && nav.focus == Focus::List
-        && !state.history.rows().is_empty()
-        && (state.on_branches || files.is_empty());
+    let in_list = has_sections && nav.show_tree && nav.focus == Focus::List;
 
     let range = file_range(lines.len(), rows, files, nav.selected, nav.is_split);
     let is_split = nav.is_split;
@@ -1019,7 +1129,8 @@ fn layout(state: &mut State, size: Size) -> Layout {
 
     Layout {
         in_log,
-        in_branches,
+        in_branches: in_list && section == Section::Branches,
+        in_stashes: in_list && section == Section::Stash,
 
         head_rows,
         height,
@@ -1057,17 +1168,17 @@ fn draw_frame(frame: &mut Frame, state: &mut State, layout: &Layout) {
         draw_log(
             frame,
             body,
-            &state.history,
+            &mut state.history,
             &state.branches,
             &state.find,
             &mut state.spots,
         );
     } else if state.tab == Tab::Prs && state.pulls.screen().is_none() {
         draw_pulls(frame, body, &mut state.pulls, &state.find);
+    } else if state.tab == Tab::Issues {
+        draw_issues(frame, body, &mut state.issues, &state.find);
     } else if in_review(state) {
         draw_review(frame, body, state);
-    } else if state.tab == Tab::Stash {
-        draw_placeholder(frame, body, state.tab);
     } else {
         let mut spots = Vec::new();
 
@@ -1101,6 +1212,7 @@ fn draw_frame(frame: &mut Frame, state: &mut State, layout: &Layout) {
         draw_help(frame, state.help.as_mut()),
         draw_command(frame, state.command.as_ref(), &state.commands),
         draw_output(frame, state.output.as_mut()),
+        draw_stash_ask(frame, state.stash_ask.as_ref()),
     ];
     let covered = popups
         .into_iter()
@@ -1141,12 +1253,12 @@ fn frame_block(state: &State, layout: &Layout, width: u16) -> Block<'static> {
         ),
         |prompt| prompt.target,
     );
-    let is_searchable =
-        matches!(state.tab, Tab::Diff | Tab::Commits | Tab::Prs) && !in_review(state);
 
-    if is_searchable && (state.prompt.is_some() || !query.is_empty()) {
+    if !in_review(state) && (state.prompt.is_some() || !query.is_empty()) {
         let count = if state.tab == Tab::Prs && state.pulls.screen().is_none() {
             pull_count(&state.pulls, query)
+        } else if state.tab == Tab::Issues {
+            issue_count(&state.issues, query)
         } else {
             search_count(target, patch, collapsed, *nav, &state.history, query)
         };
@@ -1164,10 +1276,10 @@ fn status_bar(state: &State, layout: &Layout) -> Line<'static> {
     } else if let Some(running) = &state.job {
         Some(format!("{}…", running.doing))
     } else {
-        let busy = if state.tab == Tab::Prs {
-            state.pulls.busy()
-        } else {
-            state.pulls.sending()
+        let busy = match state.tab {
+            Tab::Prs => state.pulls.busy().or(state.issues.sending()),
+            Tab::Issues => state.issues.busy().or(state.pulls.sending()),
+            Tab::Diff | Tab::Commits => state.pulls.sending().or(state.issues.sending()),
         };
 
         busy.map(|busy| format!("{busy}…"))
@@ -1183,6 +1295,8 @@ fn status_bar(state: &State, layout: &Layout) -> Line<'static> {
         review_status(state, note.as_deref())
     } else if state.tab == Tab::Prs && state.pulls.screen().is_none() {
         pulls_status(&state.pulls, note.as_deref())
+    } else if state.tab == Tab::Issues {
+        issues_status(&state.issues, note.as_deref())
     } else if state.tab == Tab::Prs
         && let Some(message) = state.pulls.pick_message()
     {
@@ -1197,7 +1311,7 @@ fn status_bar(state: &State, layout: &Layout) -> Line<'static> {
         )
     };
 
-    if state.tab == Tab::Diff && !in_review(state) && !state.comments.is_empty() {
+    if on_work(state) && !state.comments.is_empty() {
         let count = plural(state.comments.len(), "comment");
 
         status_line.push_span(Span::raw(format!("· {count} ")));
@@ -1318,6 +1432,10 @@ fn hints_of(state: &State, layout: &Layout) -> &'static [&'static str] {
     let in_prs = state.tab == Tab::Prs;
     let in_pr_screen = in_prs && state.pulls.screen().is_some();
 
+    if let Some(ask) = &state.stash_ask {
+        return ask.hints();
+    }
+
     match (layout.in_log, nav.focus) {
         _ if state.output.is_some() => OUTPUT_HINTS,
         _ if state.command.is_some() => COMMAND_HINTS,
@@ -1329,9 +1447,12 @@ fn hints_of(state: &State, layout: &Layout) -> &'static [&'static str] {
         (_, Focus::Diff) if in_pr_screen => PR_DIFF_HINTS,
         _ if in_prs && state.pulls.on_checks() => CHECK_HINTS,
         _ if in_prs && state.pulls.is_open() => PULL_HINTS,
-        _ if in_prs => PR_HINTS,
+        _ if state.tab == Tab::Issues && state.issues.opened.is_some() => ISSUE_HINTS,
+        _ if in_prs || state.tab == Tab::Issues => PR_HINTS,
         (true, _) => COMMIT_HINTS,
         (false, Focus::List) if layout.in_branches => BRANCH_HINTS,
+        (false, Focus::List) if layout.in_stashes => STASH_HINTS,
+        _ if state.tab == Tab::Diff && state.opened.stash.is_some() => STASHED_HINTS,
         (false, _) if is_conflict => CONFLICT_HINTS,
         (false, Focus::List) => LIST_HINTS,
         (false, Focus::Diff) => DIFF_HINTS,
@@ -1378,27 +1499,16 @@ fn tab_spots(area: Rect, prs_only: bool) -> Vec<(Rect, Spot)> {
     spots
 }
 
-fn draw_placeholder(frame: &mut Frame, area: Rect, tab: Tab) {
-    let name = TAGS
-        .iter()
-        .find(|(listed, _)| *listed == tab)
-        .expect("tab listed")
-        .1;
-    let middle = Rect {
-        y: area.y + area.height / 2,
-        height: 1.min(area.height),
-        ..area
-    };
-    let text = Line::styled(format!("{name}: not built yet"), palette::muted());
-
-    frame.render_widget(text.centered(), middle);
-}
-
 fn reload_now(state: &mut State) {
     state.reloading = false;
 
     if state.tab == Tab::Prs {
         state.pulls.reload();
+        return;
+    }
+
+    if state.tab == Tab::Issues {
+        state.issues.reload();
         return;
     }
 
@@ -1410,6 +1520,7 @@ fn reload_now(state: &mut State) {
 
 fn reload_all(state: &mut State) -> io::Result<()> {
     reload_work(state, true)?;
+    load_stashes(state)?;
 
     let State {
         history, branches, ..
@@ -1481,11 +1592,16 @@ fn in_review(state: &State) -> bool {
     state.tab == Tab::Diff && state.review.is_some()
 }
 
+fn on_work(state: &State) -> bool {
+    state.tab == Tab::Diff && !in_review(state) && state.opened.stash.is_none()
+}
+
 fn is_quiet(state: &State) -> bool {
     state.output.is_none()
         && state.command.is_none()
         && state.prompt.is_none()
         && state.help.is_none()
+        && state.stash_ask.is_none()
         && current(state).nav.anchor.is_none()
         && current(state).text_drag.is_idle()
         && state.head_drag.is_idle()
@@ -1499,14 +1615,27 @@ fn current(state: &State) -> &Screen {
     }
 
     match (state.tab, &state.opened) {
-        (Tab::Commits, Some(screen)) => screen,
+        (
+            Tab::Commits,
+            OpenedScreens {
+                commit: Some(screen),
+                ..
+            },
+        ) => screen,
+        (
+            Tab::Diff,
+            OpenedScreens {
+                stash: Some(screen),
+                ..
+            },
+        ) => screen,
         _ => &state.work,
     }
 }
 
 fn screen_mut<'a>(
     tab: Tab,
-    opened: &'a mut Option<Screen>,
+    opened: &'a mut OpenedScreens,
     pulls: &'a mut Pulls,
     work: &'a mut Screen,
 ) -> &'a mut Screen {
@@ -1516,8 +1645,21 @@ fn screen_mut<'a>(
         return screen;
     }
 
-    match (tab, opened.as_mut()) {
-        (Tab::Commits, Some(screen)) => screen,
+    match (tab, opened) {
+        (
+            Tab::Commits,
+            OpenedScreens {
+                commit: Some(screen),
+                ..
+            },
+        ) => screen,
+        (
+            Tab::Diff,
+            OpenedScreens {
+                stash: Some(screen),
+                ..
+            },
+        ) => screen,
         _ => work,
     }
 }

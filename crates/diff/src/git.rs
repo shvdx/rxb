@@ -121,6 +121,41 @@ pub fn refs(root: &Path) -> io::Result<String> {
     })
 }
 
+pub fn stashes(root: &Path) -> io::Result<String> {
+    git(root, &[0], |cmd| {
+        cmd.args(["stash", "list", "--format=%H%x00%P%x00%cr%x00%gs"])
+    })
+}
+
+pub fn stash_ids(root: &Path) -> io::Result<String> {
+    git(root, &[0], |cmd| cmd.args(["stash", "list", "--format=%H"]))
+}
+
+pub fn indexed(root: &Path, paths: &[&str]) -> io::Result<Vec<String>> {
+    let out = git(root, &[0], |cmd| {
+        cmd.args(["--literal-pathspecs", "ls-files", "--cached", "-z", "--"])
+            .args(paths)
+    })?;
+
+    Ok(out.split_terminator('\0').map(str::to_owned).collect())
+}
+
+pub fn committed(root: &Path, paths: &[&str]) -> io::Result<Vec<String>> {
+    let out = git(root, &[0], |cmd| {
+        cmd.args(["ls-tree", "-r", "-z", "--name-only", "HEAD", "--"])
+            .args(paths)
+    })?;
+
+    Ok(out.split_terminator('\0').map(str::to_owned).collect())
+}
+
+pub fn drop_stash(root: &Path, number: usize) -> io::Result<String> {
+    git(root, &[0], |cmd| {
+        cmd.args(["stash", "drop", "--quiet"])
+            .arg(format!("stash@{{{number}}}"))
+    })
+}
+
 pub fn remotes(root: &Path) -> io::Result<String> {
     git(root, &[0], |cmd| cmd.arg("remote"))
 }

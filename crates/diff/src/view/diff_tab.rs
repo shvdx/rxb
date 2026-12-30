@@ -3,7 +3,18 @@ use super::*;
 const PANE_COLS_MIN: usize = 24;
 const PANE_COLS_MAX: usize = 40;
 const _: () = assert!(PANE_COLS_MIN <= PANE_COLS_MAX);
-const SECTION_BANDS: [u16; 4] = [1, 0, 1, 1];
+const SECTIONS_USUAL: usize = 4;
+const SECTION_BANDS: [u16; 5] = [1, 0, 1, 1, 1];
+
+#[derive(Clone, Copy)]
+pub struct Below<'a> {
+    pub history: &'a History,
+    pub branches: &'a [Branch],
+    pub in_branches: bool,
+
+    pub stashes: &'a Stashes,
+    pub in_stashes: bool,
+}
 
 pub fn sections_tree(
     lines: &[diff::Line],
@@ -128,6 +139,7 @@ pub fn reload_work(state: &mut State, keep_file: bool) -> io::Result<()> {
     work.nav.focus = old.nav.focus;
     work.nav.is_split = old.nav.is_split;
     work.nav.show_tree = old.nav.show_tree;
+    work.nav.list_tops = old.nav.list_tops;
 
     let same = keep_file
         .then(|| same_file(&old.patch, old.nav.selected, &work.patch))
@@ -235,14 +247,9 @@ fn entry_label<'a>(
 
     if patch.stages.get(file) == Some(&Stage::Unmerged) {
         name_style = name_style.fg(Color::Red);
-        spans.push(Span::styled(
-            "! ",
-            Style::new().fg(Color::Red).add_modifier(Modifier::BOLD),
-        ));
-    } else {
-        spans.push(Span::raw("  "));
     }
 
+    spans.push(letter(stat.change, patch.stages.get(file)));
     spans.extend(lit(&entry.name, name_style, find));
 
     if stat.added > 0 {
@@ -262,6 +269,21 @@ fn entry_label<'a>(
     Line::from(spans)
 }
 
+fn letter(change: Change, stage: Option<&Stage>) -> Span<'static> {
+    let color = |color: Color| Style::new().fg(color);
+
+    let (letter, style) = match (stage, change) {
+        (Some(Stage::Unmerged), _) => ("U ", color(Color::Red).add_modifier(Modifier::BOLD)),
+        (Some(Stage::Untracked), _) => ("? ", palette::muted()),
+        (_, Change::Modified) => ("M ", color(Color::Yellow)),
+        (_, Change::Added) => ("A ", color(Color::Green)),
+        (_, Change::Deleted) => ("D ", color(Color::Red)),
+        (_, Change::Renamed) => ("R ", color(Color::Blue)),
+    };
+
+    Span::styled(letter, style)
+}
+
 pub fn pane_width(widest: usize, width: usize) -> usize {
     if width < 80 {
         return 0;
@@ -276,15 +298,15 @@ pub fn draw_files(
     frame: &mut Frame,
     area: Rect,
     screen: &Screen,
-    branch_part: Option<(&History, &[Branch], bool)>,
+    below: Option<Below>,
     find: &str,
     spots: &mut Vec<(Rect, Spot)>,
-) {
-    if area.width == 0 {
-        return;
-    }
-
+) -> [usize; 5] {
     let Screen { patch, nav, .. } = screen;
+
+    if area.width == 0 {
+        return nav.list_tops;
+    }
 
     let block = Block::new()
         .borders(Borders::RIGHT)
@@ -292,82 +314,131 @@ pub fn draw_files(
     let inner = block.inner(area);
 
     let shown = visible(&patch.tree, &screen.collapsed);
-    let changes_at = shown.partition_point(|&k| k < patch.changes_at);
-    let staged_at = shown.partition_point(|&k| k < patch.staged_at);
-
-    let conflicts = &shown[..changes_at];
-    let changes = &shown[changes_at..staged_at];
-    let staged = &shown[staged_at..];
-
-    let branch_rows = branch_part.map_or(Vec::new(), |(history, ..)| history.rows());
+    let parts = file_parts(patch, &shown);
     let counts = [
-        conflicts.len(),
-        changes.len(),
-        staged.len(),
-        branch_rows.len(),
+        parts[0].len(),
+        parts[1].len(),
+        parts[2].len(),
+        below.map_or(0, |below| below.stashes.list.len()),
+        below.map_or(0, |below| below.history.rows().len()),
     ];
     let areas = section_areas(inner, counts);
 
     let tints = palette::tints();
-    let has_cursor = nav.focus == Focus::List;
-    let in_branches = branch_part.is_some_and(|(.., in_branches)| in_branches);
+    let selects = [tints.conflict_select, tints.select, tints.staged_select];
+    let in_files = !below.is_some_and(|below| below.in_branches || below.in_stashes);
+    let has_cursor = in_files && nav.focus == Focus::List;
 
     frame.render_widget(block, area);
 
-    let conflict_list = draw_band(frame, areas[0], " Conflicts", tints.conflict_band, false);
-    let staged_list = draw_band(frame, areas[2], " Staged", tints.staged_band, staged_at > 0);
+    let lists = draw_file_bands(frame, areas, patch);
+    let mut tops = nav.list_tops;
 
-    for (list, part, color) in [
-        (conflict_list, conflicts, tints.conflict_select),
-        (areas[1], changes, tints.select),
-        (staged_list, staged, tints.staged_select),
-    ] {
-        let cursor = (has_cursor && !in_branches).then_some(color);
+    for (k, part) in parts.into_iter().enumerate() {
+        let at = part.iter().position(|&entry| entry == nav.entry);
+        let cursor = has_cursor.then_some(selects[k]);
 
-        spots.extend(draw_entries(frame, list, screen, part, cursor, find));
+        tops[k] = settled_top(tops[k], at, part.len(), lists[k].height);
+
+        let rows = &part[tops[k]..];
+
+        spots.extend(draw_entries(frame, lists[k], screen, rows, cursor, find));
     }
 
-    if let Some((history, branches, in_branches)) = branch_part {
-        let cursor = (has_cursor && in_branches).then_some(tints.branch_select);
+    if let Some(below) = below {
+        let has_files = !shown.is_empty();
+        let has_above = has_files || counts[3] > 0;
+        let [.., stash_top, branch_top] = &mut tops;
 
+        spots.extend(draw_stashes(frame, areas[3], below, has_files, stash_top));
         spots.extend(draw_branch_section(
-            frame,
-            areas[3],
-            (history, branches),
-            !shown.is_empty(),
-            cursor,
-            find,
+            frame, areas[4], below, has_above, find, branch_top,
         ));
+    }
+
+    tops
+}
+
+fn file_parts<'a>(patch: &Patch, shown: &'a [usize]) -> [&'a [usize]; 3] {
+    let changes_at = shown.partition_point(|&k| k < patch.changes_at);
+    let staged_at = shown.partition_point(|&k| k < patch.staged_at);
+
+    [
+        &shown[..changes_at],
+        &shown[changes_at..staged_at],
+        &shown[staged_at..],
+    ]
+}
+
+fn draw_file_bands(frame: &mut Frame, areas: [Rect; 5], patch: &Patch) -> [Rect; 3] {
+    let tints = palette::tints();
+    let conflicts = file_count(&patch.tree[..patch.changes_at]);
+    let staged = file_count(&patch.tree[patch.staged_at..]);
+
+    let title = format!(" Conflicts {conflicts}");
+    let conflict_list = draw_band(frame, areas[0], &title, tints.conflict_band, false);
+
+    let title = format!(" Staged {staged}");
+    let has_above = patch.staged_at > 0;
+    let staged_list = draw_band(frame, areas[2], &title, tints.staged_band, has_above);
+
+    [conflict_list, areas[1], staged_list]
+}
+
+fn file_count(entries: &[Entry]) -> usize {
+    entries.iter().filter(|entry| entry.file.is_some()).count()
+}
+
+pub fn settled_top(top: usize, at: Option<usize>, count: usize, height: u16) -> usize {
+    let height = usize::from(height);
+    let top = top.min(count.saturating_sub(height));
+
+    match at {
+        Some(at) if height > 0 => {
+            assert!(at < count);
+            kept_top(top, at, height)
+        }
+        _ => top,
     }
 }
 
 fn draw_branch_section(
     frame: &mut Frame,
     area: Rect,
-    (history, branches): (&History, &[Branch]),
+    below: Below,
     has_above: bool,
-    cursor: Option<Color>,
     find: &str,
+    top: &mut usize,
 ) -> Vec<(Rect, Spot)> {
-    let list = draw_band(
-        frame,
-        area,
-        " Branches",
-        palette::tints().branch_band,
-        has_above,
-    );
-    let head = branches.iter().position(|branch| branch.is_head);
+    let Below {
+        history, branches, ..
+    } = below;
+    let tints = palette::tints();
+    let rows = history.rows();
+    let count = rows.iter().filter(|&&k| history.tree[k].file.is_some());
+
+    let title = format!(" Branches {}", count.count());
+    let list = draw_band(frame, area, &title, tints.branch_band, has_above);
+    let mark = if below.in_branches {
+        BranchMark::Cursor(tints.branch_select)
+    } else {
+        BranchMark::Shown(branches.iter().position(|branch| branch.is_head))
+    };
+
+    *top = history.settled_top(&rows, *top, list.height);
+
+    let shown = &rows[*top..];
     let mut spots = vec![(area, Spot::Branches)];
 
     spots.extend(draw_branch_rows(
-        frame, list, history, branches, cursor, head, find,
+        frame, list, history, shown, branches, mark, find,
     ));
 
     spots
 }
 
-fn section_areas(inner: Rect, counts: [usize; 4]) -> [Rect; 4] {
-    let mut needs = [0; 4];
+fn section_areas(inner: Rect, counts: [usize; 5]) -> [Rect; 5] {
+    let mut needs = [0; 5];
     let mut above = 0;
 
     for ((need, rows), band) in needs.iter_mut().zip(counts).zip(SECTION_BANDS) {
@@ -398,7 +469,9 @@ fn section_heights<const N: usize>(height: u16, needs: [u16; N]) -> [u16; N] {
         return needs;
     }
 
-    let cap = (height / N as u16).max(3);
+    let shown = needs.iter().filter(|&&need| need > 0).count();
+    let parts = shown.max(SECTIONS_USUAL).min(N);
+    let cap = (height / parts as u16).max(3);
     let mut out = needs.map(|need| need.min(cap));
     let mut spare = height.saturating_sub(out.iter().sum());
 
@@ -452,7 +525,7 @@ fn draw_entries(
     frame: &mut Frame,
     area: Rect,
     screen: &Screen,
-    part: &[usize],
+    shown: &[usize],
     cursor: Option<Color>,
     find: &str,
 ) -> Vec<(Rect, Spot)> {
@@ -462,13 +535,9 @@ fn draw_entries(
         collapsed,
         ..
     } = screen;
-    let at = part.iter().position(|&k| k == nav.entry);
-    let first = at.map_or(0, |at| {
-        at.saturating_sub((area.height as usize).saturating_sub(1))
-    });
     let mut rows = Vec::new();
 
-    for (y, &k) in (area.y..area.bottom()).zip(part.iter().skip(first)) {
+    for (y, &k) in (area.y..area.bottom()).zip(shown) {
         let rect = row_rect(area, y);
         let entry = &patch.tree[k];
         let is_current = entry.file == Some(nav.selected);
@@ -495,9 +564,10 @@ fn draw_entries(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stash::tests::named;
 
     fn file(path: &str) -> diff::Line {
-        diff::Line::File(path.into())
+        diff::Line::File(path.into(), Change::Modified)
     }
 
     fn add() -> diff::Line {
@@ -600,14 +670,14 @@ mod tests {
         let screen = Screen::new(patch);
 
         let buffer = rendered(30, 12, |f| {
-            draw_files(f, f.area(), &screen, None, "", &mut Vec::new())
+            draw_files(f, f.area(), &screen, None, "", &mut Vec::new());
         });
         let row = |y: u16| row_text(&buffer, y);
 
         assert!(row(0).contains("notes.md"));
         assert!(row(2).contains("b.rs"));
         assert_eq!(row(3).trim(), "│");
-        assert!(row(4).starts_with(" Staged "));
+        assert!(row(4).starts_with(" Staged 1 "));
         assert!((0..29).all(|x| buffer[(x, 4)].bg == palette::tints().staged_band.0));
         assert!(row(6).contains("a.rs"));
     }
@@ -617,6 +687,11 @@ mod tests {
         assert_eq!(section_heights(20, [3, 4, 5]), [3, 4, 5]);
         assert_eq!(section_heights(20, [30, 4, 10]), [10, 4, 6]);
         assert_eq!(section_heights(4, [5, 4, 5]), [3, 1, 0]);
+
+        let four = section_heights(24, [0, 30, 9, 0, 30]);
+
+        assert_eq!(four, [0, 12, 6, 0, 6]);
+        assert_eq!(four.iter().sum::<u16>(), 24);
     }
 
     #[test]
@@ -633,11 +708,11 @@ mod tests {
 
         assert_eq!(names, ["z.txt", "a.rs", "s.rs"]);
         assert_eq!((patch.changes_at, patch.staged_at), (1, 2));
-        assert_eq!(label.spans[2].content, "! ");
+        assert_eq!(label.spans[2].content, "U ");
     }
 
     #[test]
-    fn branches_band_sits_below_staged() {
+    fn stashes_and_branches_sit_below_staged() {
         let patch = Patch::work(vec![
             (Stage::Staged, vec![file("a.rs"), add()]),
             (Stage::Unstaged, vec![file("b.rs"), add()]),
@@ -647,19 +722,134 @@ mod tests {
 
         let branches = diff::parse_branches("*\0refs/heads/main\n \0refs/heads/feat");
         let history = History::new(Log::new(LogPage::default()), &branches);
-        let part = Some((&history, &branches[..], false));
+        let mut stashes = Stashes::default();
+        let rows = |stashes: &Stashes| -> Vec<String> {
+            let below = Below {
+                history: &history,
+                branches: &branches,
+                in_branches: false,
 
-        let buffer = rendered(30, 12, |f| {
-            draw_files(f, f.area(), &screen, part, "", &mut Vec::new())
-        });
-        let row = |y: u16| row_text(&buffer, y);
+                stashes,
+                in_stashes: true,
+            };
+            let buffer = rendered(30, 12, |f| {
+                draw_files(f, f.area(), &screen, Some(below), "", &mut Vec::new());
+            });
 
-        assert!(row(0).contains("b.rs"));
-        assert!(row(2).starts_with(" Staged "));
-        assert!(row(3).contains("a.rs"));
-        assert!(row(5).starts_with(" Branches "));
-        assert!(row(6).contains("feat") || row(6).contains("main"));
-        assert!(row(7).contains("feat") || row(7).contains("main"));
+            (0..12).map(|y| row_text(&buffer, y)).collect()
+        };
+        let row = rows(&stashes);
+
+        assert!(row[0].contains("b.rs"));
+        assert!(row[2].starts_with(" Staged 1 "));
+        assert!(row[3].contains("a.rs"));
+        assert!(row[5].starts_with(" Branches 2 "));
+        assert!(row[6].contains("feat") || row[6].contains("main"));
+        assert!(row[7].contains("feat") || row[7].contains("main"));
+
+        stashes.list = vec![named("wip text", "2 hours ago")];
+
+        let row = rows(&stashes);
+
+        assert!(row[3].contains("a.rs"));
+        assert!(row[5].starts_with(" Stash 1 "));
+        assert!(row[6].starts_with("▌  wip text "), "{}", row[6]);
+        assert!(row[6].contains(" 2h"), "{}", row[6]);
+        assert!(row[8].starts_with(" Branches "));
+    }
+
+    #[test]
+    fn a_list_scrolls_only_when_its_cursor_leaves_the_shown_rows() {
+        assert_eq!(settled_top(0, Some(4), 30, 5), 0);
+        assert_eq!(settled_top(0, Some(5), 30, 5), 1);
+        assert_eq!(settled_top(10, Some(12), 30, 5), 10);
+        assert_eq!(settled_top(10, Some(9), 30, 5), 9);
+
+        assert_eq!(settled_top(10, None, 30, 5), 10);
+        assert_eq!(settled_top(28, None, 30, 5), 25);
+        assert_eq!(settled_top(10, Some(11), 12, 30), 0);
+
+        assert_eq!(settled_top(10, Some(12), 30, 0), 10);
+        assert_eq!(settled_top(10, None, 3, 0), 3);
+        assert_eq!(settled_top(10, None, 0, 5), 0);
+    }
+
+    #[test]
+    fn every_section_keeps_its_place_when_the_cursor_leaves() {
+        let files = |name: &str| -> Vec<diff::Line> {
+            (10..40)
+                .flat_map(|k| [file(&format!("src/{name}{k}")), add()])
+                .collect()
+        };
+        let patch = Patch::work(vec![
+            (Stage::Staged, files("s")),
+            (Stage::Unstaged, files("c")),
+            (Stage::Untracked, Vec::new()),
+        ]);
+        let mut screen = Screen::new(patch);
+
+        let refs: Vec<String> = (10..40).map(|k| format!(" \0refs/heads/b{k}")).collect();
+        let branches = diff::parse_branches(&refs.join("\n"));
+        let mut history = History::new(Log::new(LogPage::default()), &branches);
+        let mut stashes = Stashes {
+            list: (10..40)
+                .map(|k| named(&format!("t{k}"), "1 day ago"))
+                .collect(),
+            ..Stashes::default()
+        };
+
+        let mut tops = |entry: usize, stash: usize, branch: usize| {
+            screen.nav.entry = entry;
+            stashes.at = stash;
+            history.entry = branch;
+
+            let below = Below {
+                history: &history,
+                branches: &branches,
+                in_branches: false,
+
+                stashes: &stashes,
+                in_stashes: false,
+            };
+            let mut after = [0; 5];
+            let buffer = rendered(30, 32, |f| {
+                after = draw_files(f, f.area(), &screen, Some(below), "", &mut Vec::new());
+            });
+
+            screen.nav.list_tops = after;
+
+            let titles = [8, 16, 24].map(|y| row_text(&buffer, y + 1));
+
+            assert!(titles[0].starts_with(" Staged 30 "), "{titles:?}");
+            assert!(titles[1].starts_with(" Stash 30 "), "{titles:?}");
+            assert!(titles[2].starts_with(" Branches 30 "), "{titles:?}");
+
+            after
+        };
+
+        assert_eq!(tops(0, 0, 0), [0, 0, 0, 0, 0]);
+        assert_eq!(tops(20, 0, 0), [0, 13, 0, 0, 0]);
+        assert_eq!(tops(14, 0, 0), [0, 13, 0, 0, 0]);
+        assert_eq!(tops(31 + 20, 0, 0), [0, 13, 15, 0, 0]);
+        assert_eq!(tops(31 + 16, 9, 0), [0, 13, 15, 4, 0]);
+        assert_eq!(tops(31 + 16, 9, 29), [0, 13, 15, 4, 24]);
+        assert_eq!(tops(12, 5, 25), [0, 12, 15, 4, 24]);
+    }
+
+    #[test]
+    fn every_file_has_the_letter_of_its_change() {
+        let shown = |stage, change| letter(change, stage).content.trim().to_owned();
+
+        for (stage, change, wanted) in [
+            (Some(&Stage::Unstaged), Change::Modified, "M"),
+            (Some(&Stage::Staged), Change::Added, "A"),
+            (Some(&Stage::Staged), Change::Renamed, "R"),
+            (Some(&Stage::Untracked), Change::Added, "?"),
+            (Some(&Stage::Unmerged), Change::Modified, "U"),
+            (None, Change::Deleted, "D"),
+        ] {
+            assert_eq!(shown(stage, change), wanted);
+        }
     }
 
     #[test]

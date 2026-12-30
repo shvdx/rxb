@@ -8,33 +8,13 @@ pub fn on_key(
 ) -> io::Result<Flow> {
     state.notice = None;
 
+    if key.code != KeyCode::Char('d') {
+        state.stashes.doomed = None;
+    }
+
     let was_dragged = keep_dragged(state, key.code);
 
-    if state.prompt.is_some() {
-        prompt_key(state, layout, key.code)?;
-        return Ok(Flow::Done);
-    }
-
-    if state.command.is_some() {
-        command_key(terminal, state, key.code)?;
-        return Ok(Flow::Done);
-    }
-
-    if state.output.is_some() {
-        output_key(state, key.code)?;
-        return Ok(Flow::Done);
-    }
-
-    if let Some(top) = state.help {
-        state.help = match key.code {
-            KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') => None,
-            KeyCode::Char('j') | KeyCode::Down => Some(top.saturating_add(1)),
-            KeyCode::Char('k') | KeyCode::Up => Some(top.saturating_sub(1)),
-            KeyCode::Char('g') | KeyCode::Home => Some(0),
-            KeyCode::Char('G') | KeyCode::End => Some(usize::MAX),
-            _ => Some(top),
-        };
-
+    if popup_key(terminal, state, layout, key.code)? {
         return Ok(Flow::Done);
     }
 
@@ -47,7 +27,7 @@ pub fn on_key(
         return Ok(Flow::Done);
     }
 
-    match global_key(terminal, state, layout, key)? {
+    match global_key(terminal, state, key)? {
         Flow::Pass => {}
         flow => return Ok(flow),
     }
@@ -56,6 +36,8 @@ pub fn on_key(
         review_key(terminal, state, key)?;
     } else if layout.in_log {
         log_key(state, key.code);
+    } else if state.tab == Tab::Issues {
+        issues_key(terminal, state, key.code, layout.height)?;
     } else if state.tab != Tab::Prs || !prs_key(terminal, state, key, layout.height)? {
         screen_key(terminal, state, layout, key)?;
     }
@@ -63,8 +45,50 @@ pub fn on_key(
     Ok(Flow::Done)
 }
 
+fn popup_key(
+    terminal: &mut DefaultTerminal,
+    state: &mut State,
+    layout: &Layout,
+    code: KeyCode,
+) -> io::Result<bool> {
+    if state.prompt.is_some() {
+        prompt_key(state, layout, code)?;
+        return Ok(true);
+    }
+
+    if state.stash_ask.is_some() {
+        stash_ask_key(state, code);
+        return Ok(true);
+    }
+
+    if state.command.is_some() {
+        command_key(terminal, state, code)?;
+        return Ok(true);
+    }
+
+    if state.output.is_some() {
+        output_key(state, code)?;
+        return Ok(true);
+    }
+
+    if let Some(top) = state.help {
+        state.help = match code {
+            KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') => None,
+            KeyCode::Char('j') | KeyCode::Down => Some(top.saturating_add(1)),
+            KeyCode::Char('k') | KeyCode::Up => Some(top.saturating_sub(1)),
+            KeyCode::Char('g') | KeyCode::Home => Some(0),
+            KeyCode::Char('G') | KeyCode::End => Some(usize::MAX),
+            _ => Some(top),
+        };
+
+        return Ok(true);
+    }
+
+    Ok(false)
+}
+
 fn keep_dragged(state: &mut State, code: KeyCode) -> bool {
-    let had_text = state.pulls.clear_text() | state.head_drag.clear();
+    let had_text = state.pulls.clear_text() | state.issues.clear_text() | state.head_drag.clear();
     let screen = screen_mut(
         state.tab,
         &mut state.opened,
@@ -85,16 +109,16 @@ fn keep_dragged(state: &mut State, code: KeyCode) -> bool {
 fn global_key(
     terminal: &mut DefaultTerminal,
     state: &mut State,
-    layout: &Layout,
     key: KeyEvent,
 ) -> io::Result<Flow> {
     let after_g = mem::take(&mut state.pending_g);
     let after_quit = mem::take(&mut state.pending_quit);
     let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
 
-    let in_diff_tab = state.tab == Tab::Diff && !in_review(state);
+    let in_diff_tab = on_work(state);
     let has_code = !state.work.patch.files.is_empty();
     let on_code = in_diff_tab && has_code && state.work.nav.focus == Focus::Diff;
+    let in_list = in_diff_tab && state.work.nav.focus == Focus::List;
 
     match key.code {
         KeyCode::Char('q') if after_quit || !is_sending(state) => return Ok(Flow::Quit),
@@ -110,14 +134,11 @@ fn global_key(
             });
         }
         KeyCode::Char('r') if !ctrl => state.reloading = true,
-        KeyCode::Char('b') if !ctrl && in_diff_tab => jump_to_branches(state),
-        KeyCode::Char('b') if !ctrl && layout.in_log => {
-            state.history.show_branches = true;
-            state.history.focus = Pane::Branches;
-        }
+        KeyCode::Char(side @ (']' | '[')) if in_list => jump_section(state, side == ']'),
         KeyCode::Char('c') if !ctrl && on_code => comment_on_lines(terminal, state)?,
         KeyCode::Char('c') if !ctrl && in_diff_tab => commit_staged(terminal, state)?,
         KeyCode::Char('R') if in_diff_tab => open_review(state),
+        KeyCode::Char('S') if in_diff_tab => ask_stash(state),
         KeyCode::Char(c @ ('f' | 'p' | 'P')) if !ctrl && in_diff_tab => start_sync(state, c)?,
         KeyCode::Char('g') if !after_g => state.pending_g = true,
         KeyCode::Tab if !state.prs_only => {
@@ -137,7 +158,7 @@ fn global_key(
 fn is_sending(state: &State) -> bool {
     let is_job = state.job.as_ref().is_some_and(|job| job.title.is_some());
 
-    is_job || state.pulls.sending().is_some()
+    is_job || state.pulls.sending().is_some() || state.issues.sending().is_some()
 }
 
 fn commit_staged(terminal: &mut DefaultTerminal, state: &mut State) -> io::Result<()> {
@@ -210,16 +231,9 @@ fn screen_key(
     let code = key.code;
     let nav = current(state).nav;
 
-    if tab == Tab::Commits
-        && nav.focus == Focus::List
-        && code == KeyCode::Esc
-        && state.find.is_empty()
-    {
-        state.opened = None;
-        return Ok(());
-    }
+    let closes = code == KeyCode::Esc && nav.focus == Focus::List && state.find.is_empty();
 
-    if tab == Tab::Stash {
+    if closes && close_opened(state) {
         return Ok(());
     }
 
@@ -231,9 +245,12 @@ fn screen_key(
     let has_files = !current(state).patch.files.is_empty();
 
     if code == KeyCode::Char('/') && (layout.in_branches || has_files) {
-        let target = target_of(false, layout.in_branches, state.history.focus, nav.focus);
+        find_in_screen(state, layout, nav);
+        return Ok(());
+    }
 
-        open_prompt(state, target, nav);
+    if layout.in_stashes {
+        stash_key(state, key);
         return Ok(());
     }
 
@@ -250,12 +267,12 @@ fn screen_key(
         return copy_lines(state);
     }
 
-    if tab == Tab::Diff && code == KeyCode::Char('e') {
+    if on_work(state) && code == KeyCode::Char('e') {
         state.notice = Some(edit_file(terminal, state)?);
         return Ok(());
     }
 
-    if tab == Tab::Diff
+    if on_work(state)
         && let KeyCode::Char(side @ ('o' | 't')) = code
     {
         state.notice = Some(take_conflict_side(state, side));
@@ -268,6 +285,24 @@ fn screen_key(
     }
 
     Ok(())
+}
+
+fn close_opened(state: &mut State) -> bool {
+    match state.tab {
+        Tab::Diff => state.opened.stash.take().is_some(),
+        Tab::Commits => state.opened.commit.take().is_some(),
+        Tab::Prs | Tab::Issues => false,
+    }
+}
+
+fn find_in_screen(state: &mut State, layout: &Layout, nav: Nav) {
+    let target = target_of(false, layout.in_branches, state.history.focus, nav.focus);
+
+    if layout.in_stashes {
+        state.section = Section::Files;
+    }
+
+    open_prompt(state, target, nav);
 }
 
 fn toggle_tree(nav: &mut Nav) {
@@ -393,31 +428,21 @@ fn take_conflict_side(state: &mut State, side: char) -> String {
 }
 
 fn list_focus_key(state: &mut State, code: KeyCode) {
-    let tab = state.tab;
+    if on_work(state) && leave_files(state, code) {
+        return;
+    }
+
     let Screen {
         patch,
         nav,
         collapsed,
         ..
-    } = screen_mut(tab, &mut state.opened, &mut state.pulls, &mut state.work);
-
-    let shown = visible(&patch.tree, collapsed);
-    let branch_rows = state.history.rows();
-    let to_branches = match code {
-        KeyCode::Char('j') | KeyCode::Down if shown.last() == Some(&nav.entry) => {
-            branch_rows.first()
-        }
-        KeyCode::Char('G') | KeyCode::End => branch_rows.last(),
-        _ => None,
-    };
-
-    if tab == Tab::Diff
-        && let Some(&entry) = to_branches
-    {
-        state.on_branches = true;
-        state.history.entry = entry;
-        return;
-    }
+    } = screen_mut(
+        state.tab,
+        &mut state.opened,
+        &mut state.pulls,
+        &mut state.work,
+    );
 
     if patch.is_more(nav.entry) && matches!(code, KeyCode::Enter | KeyCode::Char('l')) {
         load_new_files(state);
@@ -440,6 +465,26 @@ fn list_focus_key(state: &mut State, code: KeyCode) {
         let reloaded = reload_work(state, false);
 
         note_failed(state, staged.and(reloaded));
+    }
+}
+
+fn leave_files(state: &mut State, code: KeyCode) -> bool {
+    let Screen {
+        patch,
+        nav,
+        collapsed,
+        ..
+    } = &state.work;
+    let is_last = visible(&patch.tree, collapsed).last() == Some(&nav.entry);
+
+    match code {
+        KeyCode::Char('j') | KeyCode::Down if is_last => {
+            enter_section(state, &[Section::Stash, Section::Branches], Edge::First)
+        }
+        KeyCode::Char('G') | KeyCode::End => {
+            enter_section(state, &[Section::Branches, Section::Stash], Edge::Last)
+        }
+        _ => false,
     }
 }
 
@@ -695,7 +740,7 @@ pub fn on_mouse(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Re
         return Ok(());
     }
 
-    if state.command.is_some() {
+    if state.command.is_some() || state.stash_ask.is_some() {
         return Ok(());
     }
 
@@ -703,28 +748,18 @@ pub fn on_mouse(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Re
         clear_dragged(state);
     }
 
-    let is_dragging = matches!(
-        event.kind,
-        MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
-    );
-
-    if is_dragging && state.head_drag.is_held {
-        return drag_head(state, layout, event);
-    }
-
-    if is_dragging && state.pulls.is_text_held() {
-        return drag_pull_text(state, event);
-    }
-
-    if is_dragging && current(state).text_drag.is_held {
-        return drag(state, layout, event);
-    }
-
-    if state.tab == Tab::Prs && pulls_mouse(state, layout.height, event) {
+    if drag_held(state, layout, event)? {
         return Ok(());
     }
 
-    if in_review(state) && review_mouse(state, event) {
+    let is_done = match state.tab {
+        Tab::Diff => in_review(state) && review_mouse(state, event),
+        Tab::Commits => false,
+        Tab::Prs => pulls_mouse(state, layout.height, event),
+        Tab::Issues => issues_mouse(state, layout.height, event),
+    };
+
+    if is_done {
         return Ok(());
     }
 
@@ -744,7 +779,13 @@ pub fn on_mouse(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Re
         (MouseEventKind::ScrollUp, _) => wheel(state, layout, spot, false),
         (
             MouseEventKind::Down(MouseButton::Left),
-            Some(spot @ (Spot::Tab(_) | Spot::File(_) | Spot::Branch(_) | Spot::Commit(_))),
+            Some(
+                spot @ (Spot::Tab(_)
+                | Spot::File(_)
+                | Spot::Stash(_)
+                | Spot::Branch(_)
+                | Spot::Commit(_)),
+            ),
         ) => click(state, layout, spot),
         _ => drag(state, layout, event),
     }
@@ -759,7 +800,33 @@ fn clear_dragged(state: &mut State) {
     )
     .clear_dragged();
     state.pulls.clear_text();
+    state.issues.clear_text();
     state.head_drag.clear();
+}
+
+fn drag_held(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Result<bool> {
+    let is_dragging = matches!(
+        event.kind,
+        MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
+    );
+
+    if !is_dragging {
+        return Ok(false);
+    }
+
+    if state.head_drag.is_held {
+        drag_head(state, layout, event)?;
+    } else if state.pulls.is_text_held() {
+        drag_pull_text(state, event)?;
+    } else if state.issues.is_text_held() {
+        drag_issue_text(state, event)?;
+    } else if current(state).text_drag.is_held {
+        drag(state, layout, event)?;
+    } else {
+        return Ok(false);
+    }
+
+    Ok(true)
 }
 
 fn drag_head(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Result<()> {
@@ -821,7 +888,7 @@ fn wheel(state: &mut State, layout: &Layout, spot: Option<Spot>, down: bool) -> 
             );
 
             if !visible(&patch.tree, collapsed).is_empty() {
-                state.on_branches = false;
+                state.section = Section::Files;
                 nav.focus = Focus::List;
                 list_key(
                     nav,
@@ -840,6 +907,11 @@ fn wheel(state: &mut State, layout: &Layout, spot: Option<Spot>, down: bool) -> 
         Some(Spot::Branches | Spot::Branch(_)) if !state.history.rows().is_empty() => {
             state.work.nav.focus = Focus::List;
             branches_key(state, step);
+        }
+        Some(Spot::Stashes | Spot::Stash(_)) => {
+            state.section = Section::Stash;
+            state.work.nav.focus = Focus::List;
+            stash_key(state, KeyEvent::from(step));
         }
         Some(Spot::Tab(_) | Spot::Branches | Spot::Branch(_)) | None => {}
     }
@@ -869,7 +941,7 @@ fn click(state: &mut State, layout: &Layout, spot: Spot) -> io::Result<()> {
                 collapsed[k] = !collapsed[k];
             }
 
-            state.on_branches = false;
+            state.section = Section::Files;
             nav.focus = Focus::List;
             pick(nav, &patch.tree, k);
 
@@ -883,15 +955,20 @@ fn click(state: &mut State, layout: &Layout, spot: Spot) -> io::Result<()> {
             follow_branch(&mut state.history, &state.branches)?;
         }
         Spot::Branch(k) => {
-            state.on_branches = true;
+            state.section = Section::Branches;
             state.work.nav.focus = Focus::List;
             pick_branch(&mut state.history, k);
+        }
+        Spot::Stash(k) => {
+            state.section = Section::Stash;
+            state.work.nav.focus = Focus::List;
+            state.stashes.at = k;
         }
         Spot::Commit(k) => {
             state.history.focus = Pane::Commits;
             state.history.at = k;
         }
-        Spot::View | Spot::Files | Spot::Branches | Spot::Log => {}
+        Spot::View | Spot::Files | Spot::Stashes | Spot::Branches | Spot::Log => {}
     }
 
     Ok(())
@@ -910,7 +987,7 @@ fn drag(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Result<()>
         Tab::Diff => true,
         Tab::Commits => !layout.in_log,
         Tab::Prs => state.pulls.screen().is_some(),
-        Tab::Stash => false,
+        Tab::Issues => false,
     };
 
     if !has_code {
@@ -946,7 +1023,7 @@ fn drag(state: &mut State, layout: &Layout, event: MouseEvent) -> io::Result<()>
 }
 
 pub fn scroll_dragged(state: &mut State, layout: &Layout) -> bool {
-    if state.pulls.scroll_text() {
+    if state.pulls.scroll_text() || state.issues.scroll_text() {
         return true;
     }
 

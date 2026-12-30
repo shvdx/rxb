@@ -28,6 +28,20 @@ impl ThreadPick {
 
         ThreadPick { threads, at: 0 }
     }
+
+    fn follow(&self, old: &[Thread], fresh: &[Thread]) -> Option<ThreadPick> {
+        let place = |&index: &usize| {
+            let id = &old[index].id;
+
+            fresh.iter().position(|thread| thread.id == *id)
+        };
+        let picked = place(&self.threads[self.at])?;
+
+        let threads: Vec<usize> = self.threads.iter().filter_map(place).collect();
+        let at = threads.iter().position(|&index| index == picked)?;
+
+        Some(ThreadPick { threads, at })
+    }
 }
 
 pub fn acting(number: u32, thread: &Thread, act: ThreadAct) -> Acting {
@@ -67,7 +81,11 @@ pub fn acting(number: u32, thread: &Thread, act: ThreadAct) -> Acting {
     }
 }
 
-pub fn sync_acting(acting: &mut Option<Acting>, threads: &mut Threads) -> Option<Synced> {
+pub fn sync_acting(
+    acting: &mut Option<Acting>,
+    threads: &mut Threads,
+    pick: &mut Option<ThreadPick>,
+) -> Option<Synced> {
     let acted = gh::answer(&acting.as_ref()?.receiver)?;
     let Acting {
         done, failed, body, ..
@@ -75,6 +93,9 @@ pub fn sync_acting(acting: &mut Option<Acting>, threads: &mut Threads) -> Option
 
     Some(match acted {
         Ok(Ok(fresh)) => {
+            *pick = pick
+                .take()
+                .and_then(|pick| pick.follow(&threads.list, &fresh.list));
             *threads = fresh;
             Synced::Notice(done.to_owned())
         }
@@ -372,6 +393,34 @@ mod tests {
     }
 
     #[test]
+    fn an_open_popup_follows_its_thread_into_a_new_list() {
+        let threads = |ids: &[&str]| -> Vec<Thread> {
+            ids.iter()
+                .map(|&id| Thread {
+                    id: id.to_owned(),
+                    ..Thread::sample("f", (Side::Right, 3), id)
+                })
+                .collect()
+        };
+        let old = threads(&["a", "b", "c", "d"]);
+        let pick = ThreadPick {
+            threads: vec![1, 2, 3],
+            at: 1,
+        };
+        let follow = |ids: &[&str]| {
+            let pick = pick.follow(&old, &threads(ids))?;
+
+            Some((pick.threads, pick.at))
+        };
+
+        assert_eq!(follow(&["a", "b", "c", "d"]), Some((vec![1, 2, 3], 1)));
+        assert_eq!(follow(&["c", "d"]), Some((vec![0, 1], 0)));
+        assert_eq!(follow(&["d", "new", "c", "b"]), Some((vec![3, 2, 0], 1)));
+        assert_eq!(follow(&["a", "b", "d"]), None);
+        assert_eq!(follow(&[]), None);
+    }
+
+    #[test]
     fn a_finished_thread_change_replaces_the_threads_or_reports() {
         let (sender, receiver) = std::sync::mpsc::channel();
         let mut threads = Threads {
@@ -387,12 +436,12 @@ mod tests {
             receiver,
         });
 
-        assert_eq!(sync_acting(&mut acting, &mut threads), None);
+        assert_eq!(sync_acting(&mut acting, &mut threads, &mut None), None);
 
         sender.send(Ok(Ok(Threads::default()))).expect("send");
 
         assert_eq!(
-            sync_acting(&mut acting, &mut threads),
+            sync_acting(&mut acting, &mut threads, &mut None),
             Some(Synced::Notice("thread resolved".to_owned()))
         );
         assert!(threads.list.is_empty());
@@ -414,7 +463,7 @@ mod tests {
             .expect("send");
 
         assert_eq!(
-            sync_acting(&mut acting, &mut threads),
+            sync_acting(&mut acting, &mut threads, &mut None),
             Some(Synced::Failed {
                 title: "reply not sent".to_owned(),
                 text: "GraphQL: no".to_owned(),

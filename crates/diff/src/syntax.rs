@@ -12,7 +12,7 @@ pub fn colors(lines: &[Line]) -> Vec<Vec<(Range<usize>, Color)>> {
 
     for (i, line) in lines.iter().enumerate() {
         match line {
-            Line::File(path) => {
+            Line::File(path, _) => {
                 syntax = Syntax::of(path);
                 state = None;
             }
@@ -43,6 +43,7 @@ pub fn colors(lines: &[Line]) -> Vec<Vec<(Range<usize>, Color)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Change;
 
     #[test]
     fn languages_beyond_the_builtin_set_get_colors() {
@@ -57,7 +58,7 @@ mod tests {
 
         for (path, code) in samples {
             let lines = vec![
-                Line::File(path.into()),
+                Line::File(path.into(), Change::Modified),
                 Line::Hunk("@@ -0,0 +1 @@".into()),
                 Line::Add {
                     new: 1,

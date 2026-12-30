@@ -137,7 +137,7 @@ pub fn with_files(lines: &mut [Line]) {
 
     for line in lines {
         match line {
-            Line::File(name) => path = Some(Arc::clone(name)),
+            Line::File(name, _) => path = Some(Arc::clone(name)),
             Line::Binary(binary) => {
                 let new = Arc::make_mut(binary).new.as_mut();
 
