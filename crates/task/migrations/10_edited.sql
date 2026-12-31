@@ -1,0 +1,1 @@
+ALTER TABLE activity ADD COLUMN edited_at INTEGER;

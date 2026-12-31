@@ -39,6 +39,8 @@ pub struct Activity {
     pub id: i64,
     pub author: String,
     pub at: i64,
+    pub edited_at: Option<i64>,
+
     pub is_unread: bool,
     pub entry: Entry,
 }
@@ -134,7 +136,7 @@ mod migrations {
 
     use super::begin;
 
-    const MIGRATIONS: [&str; 9] = [
+    const MIGRATIONS: [&str; 10] = [
         include_str!("../migrations/1_tables.sql"),
         include_str!("../migrations/2_deleted.sql"),
         include_str!("../migrations/3_position.sql"),
@@ -144,6 +146,7 @@ mod migrations {
         include_str!("../migrations/7_added.sql"),
         include_str!("../migrations/8_states.sql"),
         include_str!("../migrations/9_parent.sql"),
+        include_str!("../migrations/10_edited.sql"),
     ];
 
     pub fn run(conn: &Connection) -> io::Result<()> {
@@ -462,7 +465,7 @@ pub fn set_parent(conn: &Connection, row_id: i64, parent: Option<i64>) -> Result
 
 pub fn activity(conn: &Connection, row_id: i64, me: &str) -> Result<Vec<Activity>> {
     let mut query = conn.prepare(
-        "SELECT id, author, at, comment, state, seen = 0 AND author <> ?2, added
+        "SELECT id, author, at, comment, state, seen = 0 AND author <> ?2, added, edited_at
          FROM activity WHERE task = ?1 ORDER BY id",
     )?;
 
@@ -474,6 +477,7 @@ pub fn activity(conn: &Connection, row_id: i64, me: &str) -> Result<Vec<Activity
             id: row.get(0)?,
             author: one_line(row.get(1)?),
             at: row.get(2)?,
+            edited_at: row.get(7)?,
             is_unread: row.get(5)?,
             entry: match comment {
                 Some(text) => Entry::Comment(text),
@@ -500,6 +504,36 @@ pub fn add_comment(conn: &Connection, row_id: i64, author: &str, text: &str) -> 
     )?;
 
     change.commit()
+}
+
+pub fn set_comment(
+    conn: &Connection,
+    id: i64,
+    author: &str,
+    before: &str,
+    text: &str,
+) -> Result<bool> {
+    let change = begin(conn)?;
+
+    let count = change.execute(
+        "UPDATE activity SET comment = ?4, edited_at = unixepoch()
+         WHERE id = ?1 AND author = ?2 AND comment = ?3",
+        params![id, author, before, text],
+    )?;
+
+    if count == 0 {
+        return Ok(false);
+    }
+
+    change.execute(
+        "UPDATE task SET updated = unixepoch()
+         WHERE id = (SELECT task FROM activity WHERE id = ?1)",
+        [id],
+    )?;
+
+    change.commit()?;
+
+    Ok(true)
 }
 
 pub fn mark_read(conn: &Connection, row_id: i64, newest: i64) -> Result<usize> {

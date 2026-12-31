@@ -780,16 +780,18 @@ fn pull_effect(
     opened: &mut Opened,
     flow: PullFlow,
 ) -> io::Result<Synced> {
-    let Some(template) = template_of(opened, &flow) else {
+    let written = if let Some(old) = opened.old_text(&flow) {
+        edit_text(terminal, events, &old)?
+    } else if let Some(template) = template_of(opened, &flow) {
+        write_text(terminal, events, &template, "nothing sent")?
+    } else {
         return Ok(effect_without_text(opened, flow));
     };
 
-    Ok(
-        match write_text(terminal, events, &template, "nothing sent")? {
-            Written::Text(body) => effect_with_text(opened, flow, body),
-            Written::Stopped(why) => why,
-        },
-    )
+    Ok(match written {
+        Written::Text(body) => effect_with_text(opened, flow, body),
+        Written::Stopped(why) => why,
+    })
 }
 
 fn template_of(opened: &Opened, flow: &PullFlow) -> Option<String> {
@@ -814,6 +816,11 @@ fn effect_with_text(opened: &mut Opened, flow: PullFlow, body: String) -> Synced
             Err(err) => not_sent("reply not sent", &err, &body),
         },
         PullFlow::Converse(_) => Synced::Notice(opened.converse(body)),
+        PullFlow::Edit(edit) => Synced::Notice(opened.edit(edit, body)),
+        PullFlow::Redraft(index) => Synced::Notice(match opened.redraft(index, body) {
+            Ok(()) => "pending comment changed".to_owned(),
+            Err(err) => format!("pending comment changed here, not on disk: {err}"),
+        }),
         PullFlow::Comment(span, _) => {
             let label = span_label(&span);
 

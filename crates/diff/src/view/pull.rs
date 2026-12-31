@@ -6,8 +6,8 @@ use ratatui::widgets::Clear;
 
 use crate::{
     gh::{
-        self, Checks, CommentOn, Loaded, Posted, PrCommit, PrDetail, PrState, ThreadAct, Threads,
-        Verdict,
+        self, Checks, CommentOn, Edit, EditKind, Loaded, Posted, PrCommit, PrDetail, PrState,
+        ThreadAct, Threads, Verdict,
     },
     review::{self, Draft, ReviewEvent, Side},
 };
@@ -28,6 +28,10 @@ const MESSAGE_ROWS_MIN: usize = 3;
 
 const UNREADABLE: &str = "fix or remove the pending comments file first; Overview names it";
 const THREAD_BUSY: &str = "a thread change is already on its way";
+const REVIEW_BUSY: &str = "a review is already on its way";
+pub const COMMENT_BUSY: &str = "a comment is already on its way";
+pub const NO_COMMENT: &str = "move to a comment to edit it";
+pub const NOT_YOURS: &str = "you can only edit your own comments";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PullTab {
@@ -65,6 +69,9 @@ struct Submitting {
 pub struct Commenting {
     receiver: Receiver<Posted<Vec<gh::Note>>>,
     body: String,
+
+    done: &'static str,
+    failed: &'static str,
 }
 
 impl Commenting {
@@ -72,6 +79,19 @@ impl Commenting {
         Commenting {
             receiver: gh::post_comment(diff::root(), on, number, body.clone()),
             body,
+
+            done: "comment sent",
+            failed: "comment not sent",
+        }
+    }
+
+    pub fn edit(on: CommentOn, number: u32, edit: Edit, new: String) -> Commenting {
+        Commenting {
+            receiver: gh::edit_note(diff::root(), on, number, edit, new.clone()),
+            body: new,
+
+            done: "comment changed",
+            failed: "comment not changed",
         }
     }
 
@@ -80,6 +100,9 @@ impl Commenting {
         Commenting {
             receiver,
             body: body.to_owned(),
+
+            done: "comment sent",
+            failed: "comment not sent",
         }
     }
 }
@@ -122,6 +145,9 @@ pub enum PullFlow {
     Jump(OverviewItem),
     Delete(usize),
     Converse(String),
+    Amend(OverviewItem),
+    Edit(Edit),
+    Redraft(usize),
     Notice(String),
 }
 
@@ -184,6 +210,30 @@ impl Opened {
         self.commenting = Some(Commenting::new(CommentOn::Pr, self.number, body));
 
         "posting the comment".to_owned()
+    }
+
+    pub fn old_text(&self, flow: &PullFlow) -> Option<String> {
+        match flow {
+            PullFlow::Edit(edit) => Some(edit.old.clone()),
+            PullFlow::Redraft(index) => Some(self.view.as_ref()?.drafts[*index].body.clone()),
+            _ => None,
+        }
+    }
+
+    pub fn edit(&mut self, edit: Edit, new: String) -> String {
+        assert!(!new.trim().is_empty());
+
+        if edit.kind == EditKind::Reply {
+            let view = self.view.as_mut().expect("a reply sits in a loaded page");
+
+            assert!(view.acting.is_none());
+            view.acting = Some(editing(self.number, edit, new));
+        } else {
+            assert!(self.commenting.is_none());
+            self.commenting = Some(Commenting::edit(CommentOn::Pr, self.number, edit, new));
+        }
+
+        "changing the comment".to_owned()
     }
 
     pub fn act(&mut self, index: usize, act: ThreadAct) -> io::Result<String> {
@@ -389,6 +439,18 @@ impl Opened {
         Ok(view.drafts.len())
     }
 
+    pub fn redraft(&mut self, index: usize, body: String) -> io::Result<()> {
+        let view = self.view.as_mut().expect("a draft sits in a loaded page");
+
+        assert!(!body.trim().is_empty());
+
+        view.drafts[index].body = body;
+        place_notes(view);
+
+        review::review_key(&view.detail.url)
+            .map_or(Ok(()), |key| review::save_drafts(&key, &view.drafts))
+    }
+
     pub fn on_checks(&self) -> bool {
         self.view.is_some() && PULL_TABS[self.tab].0 == PullTab::Checks
     }
@@ -553,31 +615,30 @@ fn drop_sent(view: &mut PullView, sent: &[Draft]) -> io::Result<()> {
 }
 
 fn sync_comment(opened: &mut Opened) -> Option<Synced> {
-    let landed = land_comment(&mut opened.commenting)?;
+    let (notes, told) = land_comment(&mut opened.commenting)?;
 
     opened.load = None;
 
-    let notes = match landed {
-        Ok(notes) => notes,
-        Err(why) => return Some(why),
-    };
-
-    if let Some(view) = opened.view.as_mut() {
+    if let Some((view, notes)) = opened.view.as_mut().zip(notes) {
         view.detail.notes = notes;
         view.overview = None;
     }
 
-    Some(Synced::Notice("comment sent".to_owned()))
+    Some(told)
 }
 
-pub fn land_comment(commenting: &mut Option<Commenting>) -> Option<Result<Vec<gh::Note>, Synced>> {
+pub fn land_comment(
+    commenting: &mut Option<Commenting>,
+) -> Option<(Option<Vec<gh::Note>>, Synced)> {
     let ended = gh::answer(&commenting.as_ref()?.receiver)?;
-    let Commenting { body, .. } = commenting.take().expect("a comment is sending");
+    let Commenting {
+        body, done, failed, ..
+    } = commenting.take().expect("a comment is sending");
 
     Some(match ended {
-        Ok(Ok(notes)) => Ok(notes),
-        Ok(Err(err)) => Err(Synced::Notice(stale("comment sent", &err))),
-        Err(err) => Err(not_sent("comment not sent", &err, &body)),
+        Ok(Ok(notes)) => (Some(notes), Synced::Notice(done.to_owned())),
+        Ok(Err(err)) => (None, Synced::Notice(stale(done, &err))),
+        Err(err) => (None, not_sent(failed, &err, &body)),
     })
 }
 
@@ -605,6 +666,7 @@ fn land_pull(opened: &mut Opened, loaded: io::Result<Loaded>) -> Option<Synced> 
         diff,
         commits_error,
         threads_error,
+        asked_error,
     } = match loaded {
         Ok(loaded) => loaded,
         Err(err) if opened.view.is_some() => {
@@ -629,7 +691,8 @@ fn land_pull(opened: &mut Opened, loaded: io::Result<Loaded>) -> Option<Synced> 
 
     let (what, err) = threads_error
         .map(|err| ("comments not loaded", err))
-        .or(commits_error.map(|err| ("only the first commits loaded", err)))?;
+        .or(commits_error.map(|err| ("only the first commits loaded", err)))
+        .or(asked_error.map(|err| ("requested reviewers not loaded", err)))?;
 
     Some(Synced::Notice(format!("{what}: {}", gh_failure(&err))))
 }
@@ -1005,7 +1068,7 @@ fn file_count(view: &PullView) -> usize {
         .map_or(listed, |screen| screen.patch.files.len())
 }
 
-fn verdict_span(verdict: Verdict) -> Span<'static> {
+pub fn verdict_span(verdict: Verdict) -> Span<'static> {
     let (text, color) = match verdict {
         Verdict::Approved => ("approved", Color::Green),
         Verdict::ChangesRequested => ("changes requested", Color::Red),
@@ -1013,6 +1076,7 @@ fn verdict_span(verdict: Verdict) -> Span<'static> {
         Verdict::Dismissed => ("dismissed", palette::tints().muted),
         Verdict::Pending => ("pending review", Color::Yellow),
         Verdict::Required => ("review required", Color::Yellow),
+        Verdict::Waiting => ("waiting", Color::Yellow),
     };
 
     Span::styled(text, Style::new().fg(color))
@@ -1328,6 +1392,9 @@ fn overview_page(view: &PullView, width: usize) -> OverviewPage {
             .push(Line::styled(labels, Style::new().fg(Color::Cyan)));
     }
 
+    let reviewers = reviewers_of(&detail.notes, &detail.asked, &detail.pr.author);
+
+    page.lines.extend(reviewer_lines(&reviewers, width));
     page.lines.push(Line::styled(detail.url.clone(), muted));
 
     if let Some(hidden) = hidden_label(detail) {
@@ -1369,7 +1436,7 @@ fn overview_page(view: &PullView, width: usize) -> OverviewPage {
 }
 
 fn hidden_label(detail: &PrDetail) -> Option<String> {
-    let Threads { list, hidden } = &detail.threads;
+    let Threads { list, hidden, .. } = &detail.threads;
     let comments = list.iter().map(|thread| thread.hidden_comments);
     let parts: Vec<String> = [
         (detail.hidden_commits, "commit"),
@@ -1436,18 +1503,18 @@ fn draft_span(draft: &Draft) -> LineSpan {
 }
 
 fn push_notes(page: &mut OverviewPage, detail: &PrDetail) {
-    for note in &detail.notes {
-        push_note(page, note);
+    for (index, note) in detail.notes.iter().enumerate() {
+        push_note(page, note, index);
 
-        if let Some(review) = &note.review {
-            push_review_comments(page, detail, review);
+        if note.verdict.is_some() {
+            push_review_comments(page, detail, &note.id);
         }
 
         page.lines.push(Line::raw(""));
     }
 }
 
-pub fn push_note(page: &mut OverviewPage, note: &gh::Note) {
+pub fn push_note(page: &mut OverviewPage, note: &gh::Note, index: usize) {
     let start = page.lines.len();
     let muted = palette::muted();
     let mut head = vec![Span::styled(
@@ -1464,7 +1531,7 @@ pub fn push_note(page: &mut OverviewPage, note: &gh::Note) {
     page.lines.push(Line::from(head));
     page.push_markdown(&note.body, NOTE_INDENT);
     page.items
-        .push((start..page.lines.len(), OverviewItem::Note));
+        .push((start..page.lines.len(), OverviewItem::Note(index)));
 }
 
 fn push_review_comments(page: &mut OverviewPage, detail: &PrDetail, review: &str) {
@@ -1502,7 +1569,7 @@ fn push_review_comments(page: &mut OverviewPage, detail: &PrDetail, review: &str
 
             if thread.is_resolved {
                 page.items
-                    .push((start..page.lines.len(), OverviewItem::Comment(index)));
+                    .push((start..page.lines.len(), OverviewItem::Comment(index, k)));
                 break;
             }
 
@@ -1512,7 +1579,7 @@ fn push_review_comments(page: &mut OverviewPage, detail: &PrDetail, review: &str
 
             page.push_markdown(&comment.body, body_indent.len());
             page.items
-                .push((start..page.lines.len(), OverviewItem::Comment(index)));
+                .push((start..page.lines.len(), OverviewItem::Comment(index, k)));
         }
     }
 }
@@ -1623,7 +1690,7 @@ pub fn pull_key(opened: &mut Opened, code: KeyCode) -> PullFlow {
 
     if code == KeyCode::Char('R') {
         if opened.submitting.is_some() {
-            return PullFlow::Notice("a review is already on its way".to_owned());
+            return PullFlow::Notice(REVIEW_BUSY.to_owned());
         }
 
         if view.drafts_error.is_some() {
@@ -1828,7 +1895,7 @@ fn pick_commit(view: &mut PullView, pick: usize) {
 
 fn overview_tab_key(opened: &mut Opened, code: KeyCode) -> PullFlow {
     if code == KeyCode::Char('c') && opened.commenting.is_some() {
-        return PullFlow::Notice("a comment is already on its way".to_owned());
+        return PullFlow::Notice(COMMENT_BUSY.to_owned());
     }
 
     if code == KeyCode::Char('c') {
@@ -1849,8 +1916,70 @@ fn overview_tab_key(opened: &mut Opened, code: KeyCode) -> PullFlow {
             opened.deleting = Some(draft);
             PullFlow::Notice("d again deletes this pending comment".to_owned())
         }
+        PullFlow::Amend(OverviewItem::Draft(_)) if opened.submitting.is_some() => {
+            PullFlow::Notice(REVIEW_BUSY.to_owned())
+        }
+        PullFlow::Amend(item) => amend_item(view, item, opened.commenting.is_some()),
         flow => flow,
     }
+}
+
+fn amend_item(view: &PullView, item: OverviewItem, is_sending: bool) -> PullFlow {
+    let Threads { list, viewer, .. } = &view.detail.threads;
+    let notice = |text: &str| PullFlow::Notice(text.to_owned());
+
+    match item {
+        OverviewItem::Top => notice(NO_COMMENT),
+        OverviewItem::Draft(index) => PullFlow::Redraft(index),
+        OverviewItem::Note(index) => note_edit(&view.detail.notes[index], Some(viewer), is_sending),
+        OverviewItem::Comment(index, _) if list[index].is_resolved => {
+            notice("the thread is resolved, unresolve it to edit a comment")
+        }
+        OverviewItem::Comment(index, nth) => {
+            let comment = &list[index].comments[nth];
+
+            if !comment.is_own || comment.id.is_empty() {
+                notice(NOT_YOURS)
+            } else if view.acting.is_some() {
+                notice(THREAD_BUSY)
+            } else {
+                PullFlow::Edit(Edit {
+                    kind: EditKind::Reply,
+                    id: comment.id.clone(),
+                    old: comment.body.clone(),
+                })
+            }
+        }
+    }
+}
+
+pub fn note_edit(note: &gh::Note, viewer: Option<&String>, is_sending: bool) -> PullFlow {
+    let notice = |text: &str| PullFlow::Notice(text.to_owned());
+    let is_review = note.verdict.is_some();
+
+    if is_review && viewer.is_none_or(String::is_empty) {
+        return notice("your login is not loaded, r loads it");
+    }
+
+    let is_own = note.is_own || is_review && viewer == Some(&note.author);
+
+    if !is_own || note.id.is_empty() {
+        return notice(NOT_YOURS);
+    }
+
+    if is_sending {
+        return notice(COMMENT_BUSY);
+    }
+
+    PullFlow::Edit(Edit {
+        kind: if is_review {
+            EditKind::Review
+        } else {
+            EditKind::Comment
+        },
+        id: note.id.clone(),
+        old: note.body.clone(),
+    })
 }
 
 fn delete_draft(view: &mut PullView, index: usize) -> PullFlow {
@@ -1871,7 +2000,7 @@ fn delete_draft(view: &mut PullView, index: usize) -> PullFlow {
 fn jump_to_item(view: &mut PullView, tab: &mut usize, item: OverviewItem) -> PullFlow {
     let notice = |text: &str| PullFlow::Notice(text.to_owned());
     let (path, end) = match item {
-        OverviewItem::Comment(index) => {
+        OverviewItem::Comment(index, _) => {
             let thread = &view.detail.threads.list[index];
 
             if thread.is_outdated {
@@ -1885,7 +2014,7 @@ fn jump_to_item(view: &mut PullView, tab: &mut usize, item: OverviewItem) -> Pul
 
             (draft.path.clone(), draft.end)
         }
-        OverviewItem::Top | OverviewItem::Note => unreachable!("only comments jump"),
+        OverviewItem::Top | OverviewItem::Note(_) => unreachable!("only comments jump"),
     };
 
     let Some(screen) = view.screens[0].as_mut() else {
@@ -2082,6 +2211,7 @@ mod tests {
             deletions: 2,
 
             review: Some(Verdict::Required),
+            asked: Vec::new(),
             has_conflicts: false,
             labels: Vec::new(),
 
@@ -2122,6 +2252,7 @@ mod tests {
             diff: Ok(patch),
             commits_error: None,
             threads_error: None,
+            asked_error: None,
         })
     }
 
@@ -2157,6 +2288,7 @@ mod tests {
             diff: Err(failed("HTTP 406: too long")),
             commits_error: None,
             threads_error: Some(failed("no such field")),
+            asked_error: Some(failed("no scope")),
         };
 
         assert_eq!(
@@ -2409,6 +2541,34 @@ mod tests {
     }
 
     #[test]
+    fn a_pending_comment_stays_as_it_is_while_its_review_is_sent() {
+        let mut opened = landed(detail(12), "");
+        let (_sender, receiver) = std::sync::mpsc::channel();
+        let view = opened.view.as_mut().expect("view");
+
+        view.drafts = vec![draft("src/x.rs", 1..=1, "nit")];
+        opened.overview.cols = 60;
+        opened.overview.rows = 40;
+
+        assert_eq!(pull_key(&mut opened, KeyCode::Char('j')), PullFlow::Done);
+        assert_eq!(
+            pull_key(&mut opened, KeyCode::Char('a')),
+            PullFlow::Redraft(0)
+        );
+
+        opened.submitting = Some(Submitting {
+            receiver,
+            body: String::new(),
+            sent: Vec::new(),
+        });
+
+        assert_eq!(
+            pull_key(&mut opened, KeyCode::Char('a')),
+            PullFlow::Notice(REVIEW_BUSY.to_owned())
+        );
+    }
+
+    #[test]
     fn an_approval_without_a_comment_asks_first() {
         let mut opened = landed(detail(12), "");
 
@@ -2508,10 +2668,7 @@ mod tests {
         let mut opened = landed(detail(12), "");
         let (sender, receiver) = std::sync::mpsc::channel();
 
-        opened.commenting = Some(Commenting {
-            receiver,
-            body: "hello".to_owned(),
-        });
+        opened.commenting = Some(Commenting::sample(receiver, "hello"));
 
         assert_eq!(opened.sending(), Some("sending the comment"));
 
@@ -2573,13 +2730,14 @@ mod tests {
 
         gone.is_outdated = true;
         noted.notes = vec![gh::Note {
+            id: "PRR_1".to_owned(),
             author: "al".to_owned(),
             age: "1 hour ago".to_owned(),
             at: 0,
 
             verdict: Some(Verdict::Commented),
             body: String::new(),
-            review: Some("PRR_1".to_owned()),
+            is_own: false,
         }];
         noted.threads.list = vec![gh::Thread::sample("f", (Side::Left, 2), "old b"), gone];
 
@@ -2926,20 +3084,24 @@ mod tests {
         let mut noted = detail(12);
 
         noted.notes = vec![gh::Note {
+            id: "PRR_1".to_owned(),
             author: "al".to_owned(),
             age: "1 hour ago".to_owned(),
             at: 0,
 
             verdict: Some(Verdict::Approved),
             body: "ok".to_owned(),
-            review: Some("PRR_1".to_owned()),
+            is_own: false,
         }];
 
         let comment = |review: &str, body: &str| gh::ThreadComment {
+            id: format!("PRRC of {review}"),
             author: "al".to_owned(),
             age: "1 hour ago".to_owned(),
+
             body: body.to_owned(),
             review: review.to_owned(),
+            is_own: true,
         };
 
         let mut thread = gh::Thread::sample("src/x.rs", (Side::Right, 3), "");
@@ -2951,6 +3113,79 @@ mod tests {
         noted.threads.list = vec![thread];
 
         noted
+    }
+
+    #[test]
+    fn the_comment_under_the_cursor_is_edited_when_it_is_yours() {
+        let mut noted = reviewed();
+
+        noted.threads.viewer = "bo".to_owned();
+        noted.notes[0].author = "bo".to_owned();
+
+        let mut opened = landed(noted, "");
+        let view = opened.view.as_mut().expect("view");
+        let press = |view: &PullView, item| amend_item(view, item, false);
+        let notice = |text: &str| PullFlow::Notice(text.to_owned());
+        let edit = |kind, id: &str, old: &str| {
+            PullFlow::Edit(Edit {
+                kind,
+                id: id.to_owned(),
+                old: old.to_owned(),
+            })
+        };
+
+        view.drafts = vec![draft("src/x.rs", 1..=1, "nit")];
+
+        assert_eq!(press(view, OverviewItem::Top), notice(NO_COMMENT));
+        assert_eq!(press(view, OverviewItem::Draft(0)), PullFlow::Redraft(0));
+        assert_eq!(
+            press(view, OverviewItem::Note(0)),
+            edit(EditKind::Review, "PRR_1", "ok")
+        );
+        assert_eq!(
+            press(view, OverviewItem::Comment(0, 1)),
+            edit(EditKind::Reply, "PRRC of PRR_2", "later")
+        );
+        assert_eq!(
+            amend_item(view, OverviewItem::Note(0), true),
+            notice(COMMENT_BUSY)
+        );
+
+        view.detail.threads.list[0].comments[1].is_own = false;
+        view.detail.notes[0].author = "al".to_owned();
+
+        assert_eq!(press(view, OverviewItem::Comment(0, 1)), notice(NOT_YOURS));
+        assert_eq!(press(view, OverviewItem::Note(0)), notice(NOT_YOURS));
+
+        view.detail.threads.list[0].is_resolved = true;
+        view.detail.threads.viewer.clear();
+
+        for item in [OverviewItem::Comment(0, 0), OverviewItem::Note(0)] {
+            assert!(matches!(press(view, item), PullFlow::Notice(_)));
+            assert_ne!(press(view, item), notice(NOT_YOURS));
+        }
+    }
+
+    #[test]
+    fn the_overview_names_the_reviewers_when_there_are_any() {
+        let text = |detail: PrDetail| -> Vec<String> {
+            let opened = landed(detail, "");
+            let page = overview_page(opened.view.as_ref().expect("view"), 60);
+
+            page.lines.iter().map(Line::to_string).collect()
+        };
+        let mut asked = reviewed();
+
+        asked.asked = vec!["acme/core".to_owned()];
+
+        assert_eq!(
+            text(asked)[..2],
+            [
+                "reviewers  al approved · acme/core waiting",
+                "https://github.com/o/r/pull/12"
+            ]
+        );
+        assert_eq!(text(detail(12))[0], "https://github.com/o/r/pull/12");
     }
 
     #[test]

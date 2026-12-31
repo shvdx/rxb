@@ -9,8 +9,8 @@ pub type PageItem = (Range<usize>, OverviewItem);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OverviewItem {
     Top,
-    Note,
-    Comment(usize),
+    Note(usize),
+    Comment(usize, usize),
     Draft(usize),
 }
 
@@ -299,11 +299,12 @@ pub fn overview_key(nav: &mut OverviewNav, items: &[PageItem], code: KeyCode) ->
 
     match code {
         KeyCode::Enter => match items[nav.at].1 {
-            item @ (OverviewItem::Comment(_) | OverviewItem::Draft(_)) => {
+            item @ (OverviewItem::Comment(..) | OverviewItem::Draft(_)) => {
                 return PullFlow::Jump(item);
             }
-            OverviewItem::Top | OverviewItem::Note => {}
+            OverviewItem::Top | OverviewItem::Note(_) => {}
         },
+        KeyCode::Char('a') => return PullFlow::Amend(items[nav.at].1),
         KeyCode::Char('d') => {
             if let OverviewItem::Draft(draft) = items[nav.at].1 {
                 return PullFlow::Delete(draft);
@@ -448,8 +449,8 @@ mod tests {
     fn enter_jumps_only_from_review_comments() {
         let items = [
             (0..2, OverviewItem::Top),
-            (3..4, OverviewItem::Note),
-            (4..6, OverviewItem::Comment(7)),
+            (3..4, OverviewItem::Note(0)),
+            (4..6, OverviewItem::Comment(7, 0)),
         ];
         let mut nav = OverviewNav {
             rows: 10,
@@ -466,7 +467,7 @@ mod tests {
         );
         assert_eq!(
             overview_key(&mut nav, &items, KeyCode::Enter),
-            PullFlow::Jump(OverviewItem::Comment(7))
+            PullFlow::Jump(OverviewItem::Comment(7, 0))
         );
         assert_eq!(
             overview_key(&mut nav, &items, KeyCode::Char('k')),
@@ -494,7 +495,7 @@ mod tests {
             page.lines.push(Line::raw("al · 1 hour ago"));
             page.push_markdown(source, NOTE_INDENT);
             page.items
-                .push((start..page.lines.len(), OverviewItem::Note));
+                .push((start..page.lines.len(), OverviewItem::Note(0)));
             page.lines.push(Line::raw(""));
         }
 
@@ -622,8 +623,8 @@ mod tests {
     fn a_clicked_line_picks_its_item_and_reports_a_second_click() {
         let items = [
             (0..2, OverviewItem::Top),
-            (3..5, OverviewItem::Note),
-            (5..8, OverviewItem::Comment(0)),
+            (3..5, OverviewItem::Note(0)),
+            (5..8, OverviewItem::Comment(0, 0)),
         ];
         let mut nav = OverviewNav::default();
 

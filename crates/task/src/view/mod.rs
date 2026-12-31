@@ -31,12 +31,12 @@ use theme::Events;
 use crate::{
     add_comment, add_sub, add_task,
     author::login_name,
-    db::{self, Project, State, Task},
+    db::{self, Activity, Entry, Project, State, Task},
     draft,
     input::Input,
     move_task,
     page::Page,
-    rename_task, save_text,
+    rename_task, save_comment, save_text,
     style::state_name,
     tree::{Branch, branches, subs_of, tree_order},
 };
@@ -174,6 +174,7 @@ enum After {
     Nothing,
     EditPage,
     Comment,
+    EditComment,
     Copy(String),
     Quit,
 }
@@ -254,6 +255,7 @@ fn event_loop(
             After::Nothing => {}
             After::EditPage => edit_page(terminal, &mut events, conn, view)?,
             After::Comment => write_comment(terminal, &mut events, conn, view)?,
+            After::EditComment => edit_comment(terminal, &mut events, conn, view)?,
             After::Copy(text) => view.say_copied(text::copy(&text, &line_count(&text))),
             After::Quit => break,
         }
@@ -309,6 +311,39 @@ fn write_comment(
         (Ok(()), Some(page)) if page.task.id == task.id => page.go_bottom(),
         (Ok(()), _) => {}
     }
+
+    Ok(())
+}
+
+fn edit_comment(
+    terminal: &mut DefaultTerminal,
+    events: &mut Events,
+    conn: &Connection,
+    view: &mut View,
+) -> io::Result<()> {
+    let Some(page) = &view.page else {
+        return Ok(());
+    };
+
+    let Some(Activity {
+        id,
+        entry: Entry::Comment(before),
+        ..
+    }) = page.picked_activity()
+    else {
+        return Ok(());
+    };
+
+    let name = format!("{}-comment", page.task.id);
+
+    let result = outside(terminal, events, || {
+        draft::edit(&name, &format!("{before}\n"), |text| {
+            save_comment(conn, *id, &view.author, before, text)
+        })
+    })?;
+
+    view.refresh(conn);
+    view.action_error = result.err().map(|err| err.to_string());
 
     Ok(())
 }
@@ -648,7 +683,7 @@ mod tests {
         draw::{summary, tab_line},
         *,
     };
-    use crate::{db::Entry, tests::conn_with};
+    use crate::tests::conn_with;
 
     pub fn view_of(conn: &Connection) -> View {
         let mut view = View::new("me".to_owned());
@@ -874,6 +909,35 @@ mod tests {
         press(&mut view, &conn, "ggdd");
         assert!(view.page.is_some());
         assert_eq!(view.tasks.len(), 2);
+    }
+
+    #[test]
+    fn only_your_own_comment_opens_for_editing() {
+        let conn = conn_with(&["Login"]);
+        add_comment(&conn, "APP-1", "me", "mine").unwrap();
+        add_comment(&conn, "APP-1", "claude", "theirs").unwrap();
+        let mut view = view_of(&conn);
+        view.on_key(&conn, KeyCode::Enter.into());
+        screen(&mut view, 60, 20);
+
+        press(&mut view, &conn, "a");
+        let error = view.action_error.as_deref();
+        assert_eq!(error, Some("only comments can be edited with a"));
+
+        press(&mut view, &conn, "Ga");
+        let error = view.action_error.as_deref();
+        assert_eq!(error, Some("you can only edit your own comments"));
+
+        screen(&mut view, 60, 20);
+        press(&mut view, &conn, "k");
+        let after = view.on_key(&conn, KeyCode::Char('a').into());
+        assert!(matches!(after, After::EditComment));
+
+        save_comment(&conn, 2, "me", "mine", "better").unwrap();
+        view.refresh(&conn);
+        let rows = screen(&mut view, 60, 20);
+        let row = rows.iter().position(|row| row == "▌│ better").unwrap();
+        assert_eq!(rows[row - 1], "▌me · just now · edited just now");
     }
 
     #[test]

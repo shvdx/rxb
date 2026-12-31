@@ -452,6 +452,17 @@ fn opened_key(terminal: &mut DefaultTerminal, state: &mut State, code: KeyCode) 
 
             tell(state, told)?;
         }
+        PullFlow::Edit(edit) => {
+            let told = match edit_text(terminal, &mut state.events, &edit.old)? {
+                Written::Stopped(why) => why,
+                Written::Text(new) => {
+                    open.edit(edit, new);
+                    Synced::Notice("changing the comment".to_owned())
+                }
+            };
+
+            tell(state, told)?;
+        }
         _ => {}
     }
 

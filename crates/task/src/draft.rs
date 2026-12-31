@@ -25,9 +25,10 @@ pub fn edit(id: &str, text: &str, save: impl FnOnce(&str) -> io::Result<()>) -> 
 }
 
 fn with_kept_text(path: TempPath, before: &str, err: &io::Error) -> io::Error {
-    let is_unchanged = fs::read(&path).is_ok_and(|text| text == before.as_bytes());
+    let has_nothing_new =
+        fs::read(&path).is_ok_and(|text| text == before.as_bytes() || text.trim_ascii().is_empty());
 
-    if is_unchanged {
+    if has_nothing_new {
         return io::Error::other(format!("nothing changed: {err}"));
     }
 

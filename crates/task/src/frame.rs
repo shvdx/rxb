@@ -46,6 +46,7 @@ const HELP: [(&str, &[(&str, &str)]); 3] = [
             ("e", "edit the title"),
             ("e", "in an open task: title and notes, in your editor"),
             ("m", "in an open task: comment, in your editor"),
+            ("a", "in an open task: edit your comment under the cursor"),
             (
                 "d d",
                 "in an open task: delete the comment under the cursor",

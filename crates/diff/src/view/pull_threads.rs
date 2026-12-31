@@ -2,7 +2,7 @@ use super::*;
 
 use std::sync::mpsc::Receiver;
 
-use crate::gh::{self, Posted, Thread, ThreadAct, Threads};
+use crate::gh::{self, Edit, Posted, Thread, ThreadAct, Threads};
 
 const THREAD_COLS_MAX: u16 = 84;
 const THREAD_MARK_COLS: usize = 2;
@@ -41,6 +41,18 @@ impl ThreadPick {
         let at = threads.iter().position(|&index| index == picked)?;
 
         Some(ThreadPick { threads, at })
+    }
+}
+
+pub fn editing(number: u32, edit: Edit, new: String) -> Acting {
+    Acting {
+        doing: "changing the comment",
+        started: "changing the comment",
+        done: "comment changed",
+        failed: "comment not changed",
+
+        body: new.clone(),
+        receiver: gh::edit_reply(diff::root(), number, edit, new),
     }
 }
 
@@ -441,6 +453,7 @@ mod tests {
         let mut threads = Threads {
             list: threads(),
             hidden: 2,
+            viewer: String::new(),
         };
         let mut acting = Some(Acting {
             doing: "resolving",

@@ -7,12 +7,13 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 
 use crate::{
+    age_of,
     db::{Activity, Entry, Task},
     detail::about_row,
     drawn::Drawn,
     row::{Cell, Row},
     style::{UNREAD_COLOR, color_of, state_name},
-    text::{ago, shorten},
+    text::shorten,
     tree::{sub_cells, subs_heading},
 };
 
@@ -366,7 +367,7 @@ fn activity_rows<'a>(
     drawn: &mut impl Iterator<Item = &'a Rc<Drawn>>,
 ) -> Vec<Row> {
     let author = Span::from(activity.author.clone()).fg(color);
-    let age = Span::styled(format!(" · {}", ago(activity.at)), theme::muted());
+    let age = Span::styled(format!(" · {}", age_of(activity)), theme::muted());
     let mark = Span::from(mark.to_owned());
     let new = Span::from(if is_new { " · new" } else { "" }).fg(UNREAD_COLOR);
 
@@ -409,6 +410,7 @@ mod tests {
             id: 1,
             author: "me".to_owned(),
             at: 0,
+            edited_at: None,
             is_unread: false,
             entry: Entry::Comment((*text).to_owned()),
         });
@@ -424,6 +426,7 @@ mod tests {
             id: 1,
             author: "codex".to_owned(),
             at: 0,
+            edited_at: None,
             is_unread: false,
             entry: Entry::State(state),
         });

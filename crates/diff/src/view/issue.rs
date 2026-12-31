@@ -2,7 +2,7 @@ use super::*;
 
 use std::sync::mpsc::Receiver;
 
-use crate::gh::{self, CommentOn, IssueDetail, IssueState};
+use crate::gh::{self, CommentOn, Edit, IssueDetail, IssueState};
 
 pub struct OpenIssue {
     number: u32,
@@ -46,6 +46,14 @@ impl OpenIssue {
         self.commenting = Some(Commenting::new(CommentOn::Issue, self.number, body));
     }
 
+    pub fn edit(&mut self, edit: Edit, new: String) {
+        assert!(self.commenting.is_none());
+
+        let on = CommentOn::Issue;
+
+        self.commenting = Some(Commenting::edit(on, self.number, edit, new));
+    }
+
     pub fn reload(&mut self) {
         if self.load.is_none() {
             self.load = Some(gh::load_issue(diff::root(), self.number));
@@ -87,21 +95,16 @@ pub fn sync_issue(open: &mut OpenIssue) -> Option<Synced> {
 }
 
 fn sync_comment(open: &mut OpenIssue) -> Option<Synced> {
-    let landed = land_comment(&mut open.commenting)?;
+    let (notes, told) = land_comment(&mut open.commenting)?;
 
     open.load = None;
 
-    let notes = match landed {
-        Ok(notes) => notes,
-        Err(why) => return Some(why),
-    };
-
-    if let Some(detail) = &mut open.detail {
+    if let Some((detail, notes)) = open.detail.as_mut().zip(notes) {
         detail.notes = notes;
         open.page = None;
     }
 
-    Some(Synced::Notice("comment sent".to_owned()))
+    Some(told)
 }
 
 fn sync_detail(open: &mut OpenIssue) -> Option<Synced> {
@@ -214,9 +217,9 @@ fn issue_page(detail: &IssueDetail, width: usize) -> OverviewPage {
 
     page.items.push((0..page.lines.len(), OverviewItem::Top));
 
-    for note in &detail.notes {
+    for (index, note) in detail.notes.iter().enumerate() {
         page.lines.push(Line::raw(""));
-        push_note(&mut page, note);
+        push_note(&mut page, note, index);
     }
 
     page
@@ -237,13 +240,19 @@ pub fn issue_key(open: &mut OpenIssue, code: KeyCode) -> PullFlow {
 
     if code == KeyCode::Char('c') {
         return if open.is_sending() {
-            PullFlow::Notice("a comment is already on its way".to_owned())
+            PullFlow::Notice(COMMENT_BUSY.to_owned())
         } else {
             PullFlow::Converse(converse_template(open.number))
         };
     }
 
-    overview_key(&mut open.nav, &page.items, code)
+    match overview_key(&mut open.nav, &page.items, code) {
+        PullFlow::Amend(OverviewItem::Note(index)) => {
+            note_edit(&detail.notes[index], None, open.is_sending())
+        }
+        PullFlow::Amend(_) => PullFlow::Notice(NO_COMMENT.to_owned()),
+        flow => flow,
+    }
 }
 
 pub fn issue_status(open: &OpenIssue, note: &str) -> Line<'static> {
@@ -259,15 +268,18 @@ pub fn issue_status(open: &OpenIssue, note: &str) -> Line<'static> {
 mod tests {
     use super::*;
 
+    use crate::gh::EditKind;
+
     fn detail(number: u32, comments: usize) -> IssueDetail {
         let note = |k: usize| gh::Note {
+            id: format!("IC_{k}"),
             author: format!("co{k}"),
             age: "1 day ago".to_owned(),
             at: k as u64,
 
             verdict: None,
             body: format!("comment **{k}**"),
-            review: None,
+            is_own: k == 1,
         };
 
         IssueDetail {
@@ -346,6 +358,34 @@ mod tests {
         assert_eq!(
             issue_key(&mut open, KeyCode::Char('o')),
             PullFlow::Open(url)
+        );
+    }
+
+    #[test]
+    fn only_your_own_comment_can_be_edited() {
+        let mut open = opened(detail(48, 2));
+        let mut press = |code| {
+            drawn(&mut open, 60, 16);
+            issue_key(&mut open, code)
+        };
+
+        assert_eq!(
+            press(KeyCode::Char('a')),
+            PullFlow::Notice(NO_COMMENT.to_owned())
+        );
+        press(KeyCode::Char('j'));
+        assert_eq!(
+            press(KeyCode::Char('a')),
+            PullFlow::Notice(NOT_YOURS.to_owned())
+        );
+        press(KeyCode::Char('j'));
+        assert_eq!(
+            press(KeyCode::Char('a')),
+            PullFlow::Edit(Edit {
+                kind: EditKind::Comment,
+                id: "IC_1".to_owned(),
+                old: "comment **1**".to_owned(),
+            })
         );
     }
 
