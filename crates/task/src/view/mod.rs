@@ -1080,6 +1080,28 @@ mod tests {
     }
 
     #[test]
+    fn a_small_window_shows_what_the_keys_act_on() {
+        let conn = conn_with(&["Login", "Upload", "Search"]);
+        let mut view = view_of(&conn);
+
+        press(&mut view, &conn, "G");
+        assert_eq!(
+            screen(&mut view, 40, 1),
+            [" ▌ APP-3   Search   app   just now"]
+        );
+
+        press(&mut view, &conn, "cjj");
+        for height in 3..8 {
+            let rows = screen(&mut view, 40, height);
+            assert!(
+                rows.contains(&" ▌ APP-3   Search   app   just now".to_owned()),
+                "{rows:?}"
+            );
+            assert!(rows.contains(&" ▌ duplicate".to_owned()), "{rows:?}");
+        }
+    }
+
+    #[test]
     fn half_pages_follow_the_window() {
         let conn = conn_with(&["a"; 30]);
         let mut view = view_of(&conn);

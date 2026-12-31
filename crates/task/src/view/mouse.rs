@@ -277,6 +277,10 @@ impl Marking {
         if self.is_in_detail { detail } else { sheet }
     }
 
+    pub fn leads(&self) -> bool {
+        self.is_held || self.items.len() > 1
+    }
+
     fn is_upward(&self) -> bool {
         let selection = self.drag.selection.as_ref();
 

@@ -181,14 +181,26 @@ impl Page {
         self.top = self.top.min(item.start);
     }
 
-    pub fn fit(&mut self, width: usize, height: usize) -> Vec<Row> {
+    pub fn fit(&mut self, width: usize, height: usize, follows_picked: bool) -> Vec<Row> {
+        self.picked = self.picked.min(self.last_item());
+
         let rows = self.rows(width);
 
         self.height = height;
-        self.picked = self.picked.min(self.last_item());
         self.top = self.top.min(rows.len().saturating_sub(height));
 
+        if follows_picked && !self.is_picked_in_view() {
+            self.show_picked();
+        }
+
         rows
+    }
+
+    fn is_picked_in_view(&self) -> bool {
+        let bottom = self.top + self.height;
+        let picked = self.items.get(self.picked);
+
+        picked.is_some_and(|item| item.start < bottom && item.end > self.top)
     }
 
     fn rows(&mut self, width: usize) -> Vec<Row> {
@@ -467,7 +479,7 @@ mod tests {
     #[test]
     fn moving_scrolls_through_long_items_first() {
         let mut page = page(&["a\nb\nc\nd\ne\nf", "g"]);
-        page.fit(40, 4);
+        page.fit(40, 4, true);
 
         for _ in 0..5 {
             page.down();
@@ -488,12 +500,28 @@ mod tests {
         page.go_bottom();
         page.down();
         page.half_down();
-        page.fit(40, 4);
+        page.fit(40, 4, true);
         assert_eq!((page.picked, page.top), (2, 15));
 
         for _ in 0..20 {
             page.up();
         }
         assert_eq!((page.picked, page.top), (0, 0));
+    }
+
+    #[test]
+    fn the_picked_item_stays_in_view_when_the_window_changes() {
+        let mut page = page(&["a long comment that wraps", "last"]);
+        page.fit(80, 40, true);
+        page.go_bottom();
+
+        for (width, height) in [(80, 40), (80, 6), (12, 5), (12, 1), (80, 3)] {
+            page.fit(width, height, true);
+            assert!(page.is_picked_in_view(), "{width}x{height}");
+        }
+
+        page.top = 0;
+        page.fit(80, 3, false);
+        assert_eq!(page.top, 0);
     }
 }

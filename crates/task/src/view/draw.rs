@@ -207,15 +207,21 @@ fn hints(view: &View) -> &'static [&'static str] {
 }
 
 fn draw_inside(frame: &mut Frame, view: &mut View, area: Rect) {
-    let (foot_lines, cursor) = foot_lines(view, area.width.into());
+    let (foot_lines, cursor) = foot_lines(view, area.width.into(), area.height.into());
     let foot_height = u16::try_from(foot_lines.len()).unwrap_or(u16::MAX);
+    let has_gap = foot_height > 0 && foot_height.saturating_add(1) < area.height;
 
-    let foot_rows = Constraint::Length(foot_height);
-    let [above, foot] = Layout::vertical([Constraint::Min(0), foot_rows]).areas(area);
+    let [above, _, foot] = Layout::vertical([
+        Constraint::Min(0),
+        Constraint::Length(has_gap.into()),
+        Constraint::Length(foot_height),
+    ])
+    .areas(area);
 
     match &mut view.page {
         Some(page) => {
-            let rows = page.fit(above.width.into(), above.height.into());
+            let follows_picked = !view.marking.leads();
+            let rows = page.fit(above.width.into(), above.height.into(), follows_picked);
 
             view.sheet = Sheet::new(above, page.top, rows);
             view.detail = Sheet::default();
@@ -228,13 +234,13 @@ fn draw_inside(frame: &mut Frame, view: &mut View, area: Rect) {
     frame.render_widget(Paragraph::new(foot_lines), foot);
 
     if let Some(column) = cursor
-        && foot.height > 1
+        && foot.height > 0
     {
-        frame.set_cursor_position((foot.x + column, foot.y + 1));
+        frame.set_cursor_position((foot.x + column, foot.y));
     }
 }
 
-fn foot_lines(view: &View, width: usize) -> (Vec<Line<'static>>, Option<u16>) {
+fn foot_lines(view: &View, width: usize, height: usize) -> (Vec<Line<'static>>, Option<u16>) {
     let mut lines = Vec::new();
     let mut cursor = None;
 
@@ -246,7 +252,7 @@ fn foot_lines(view: &View, width: usize) -> (Vec<Line<'static>>, Option<u16>) {
             picked,
         } => {
             lines.push(Line::from(question.clone()).bold());
-            lines.extend(choice_lines(choices, *picked));
+            lines.extend(choice_lines(choices, *picked, height.saturating_sub(2)));
         }
         Mode::Write { target, input } => {
             let (line, column) = input_line(&target.label(), input, width);
@@ -272,17 +278,15 @@ fn foot_lines(view: &View, width: usize) -> (Vec<Line<'static>>, Option<u16>) {
         lines.extend(rows.map(|row| Line::from(format!(" {row}")).fg(Color::Red)));
     }
 
-    if !lines.is_empty() {
-        lines.insert(0, Line::default());
-    }
-
     (lines, cursor)
 }
 
-fn choice_lines(choices: &[Choice], picked: usize) -> Vec<Line<'static>> {
+fn choice_lines(choices: &[Choice], picked: usize, room: usize) -> Vec<Line<'static>> {
     let key_width = choices.iter().map(|choice| choice.label().0.width()).max();
-    let top = (picked + 1).saturating_sub(CHOICE_ROWS_MAX);
-    let visible = choices.iter().enumerate().skip(top).take(CHOICE_ROWS_MAX);
+
+    let count = room.clamp(1, CHOICE_ROWS_MAX);
+    let top = (picked + 1).saturating_sub(count);
+    let visible = choices.iter().enumerate().skip(top).take(count);
 
     visible
         .map(|(index, choice)| {
@@ -325,7 +329,7 @@ fn draw_list(frame: &mut Frame, view: &mut View, area: Rect) {
     let detail_height = if has_detail { detail::HEIGHT } else { 0 };
 
     let [labels, body, detail] = Layout::vertical([
-        Constraint::Length(1),
+        Constraint::Length(u16::from(area.height > 1)),
         Constraint::Min(0),
         Constraint::Length(detail_height),
     ])
