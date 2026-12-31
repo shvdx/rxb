@@ -736,6 +736,11 @@ mod tests {
         let row = line_of(&rows, "│ one");
 
         drag(&mut view, &conn, (4, row), (6, row + 4));
+        press(&mut view, &conn, "a");
+        let error = view.action_error.as_deref();
+        assert_eq!(error, Some("mark only one comment for this"));
+
+        drag(&mut view, &conn, (4, row), (6, row + 4));
         press(&mut view, &conn, "dd");
         assert!(matches!(view.mode, Mode::List));
         assert_eq!(view.page.as_ref().unwrap().activity.len(), 3);

@@ -52,7 +52,9 @@ impl View {
         let has_items = self.marking.items.len() > 1;
 
         match (&self.page, key.code) {
-            (Some(page), KeyCode::Char('d')) if has_items && page.picked_activity().is_some() => {
+            (Some(page), KeyCode::Char('a' | 'd'))
+                if has_items && page.picked_activity().is_some() =>
+            {
                 Some("mark only one comment for this")
             }
             (Some(_), KeyCode::Char('m')) if has_tasks => Some(ONE_TASK),
@@ -124,6 +126,7 @@ impl View {
             KeyCode::Char('j') | KeyCode::Down => page.down(),
             KeyCode::Char('k') | KeyCode::Up => page.up(),
             KeyCode::Char('m') => return After::Comment,
+            KeyCode::Char('a') => return self.start_comment_edit(),
             KeyCode::Char('d') => self.start_delete(),
             KeyCode::Char('e') => return After::EditPage,
             KeyCode::Esc => self.close_page(conn),
@@ -132,7 +135,7 @@ impl View {
                     self.open_page(conn, &sub);
                 }
             }
-            KeyCode::Char('/' | 'a' | 'p' | 'J' | 'K') => {}
+            KeyCode::Char('/' | 'p' | 'J' | 'K') => {}
             KeyCode::Tab | KeyCode::BackTab => {
                 self.close_page(conn);
                 self.close_page(conn);
@@ -352,6 +355,22 @@ impl View {
             },
             _ => {}
         }
+    }
+
+    fn start_comment_edit(&mut self) -> After {
+        let picked = self.page.as_ref().and_then(Page::picked_activity);
+
+        let Some(comment) = picked.filter(|activity| activity.is_comment()) else {
+            self.fail("only comments can be edited with a");
+            return After::Nothing;
+        };
+
+        if comment.author != self.author {
+            self.fail("you can only edit your own comments");
+            return After::Nothing;
+        }
+
+        After::EditComment
     }
 
     fn start_delete(&mut self) {

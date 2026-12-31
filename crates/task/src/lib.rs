@@ -81,7 +81,7 @@ pub enum Cmd {
         #[arg(long, value_name = "NAME", value_parser = valid_name, help = BY)]
         by: Option<String>,
     },
-    #[command(about = "Show what others wrote or moved since your last entry")]
+    #[command(about = "Show what others wrote, edited or moved since your last entry")]
     Replies {
         #[arg(
             long,
@@ -359,7 +359,7 @@ fn task_text(task: &Task, subs: &[Task], activity: &[Activity]) -> String {
 
 fn activity_text(activity: &Activity) -> String {
     let author = &activity.author;
-    let age = ago(activity.at);
+    let age = age_of(activity);
 
     match &activity.entry {
         Entry::Added => format!("{author} added it · {age}\n"),
@@ -371,6 +371,15 @@ fn activity_text(activity: &Activity) -> String {
             let comment = printable(comment).replace('\n', "\n  ");
             format!("{author} · {age}\n  {comment}\n")
         }
+    }
+}
+
+fn age_of(activity: &Activity) -> String {
+    let age = ago(activity.at);
+
+    match activity.edited_at {
+        Some(edited_at) => format!("{age} · edited {}", ago(edited_at)),
+        None => age,
     }
 }
 
@@ -390,6 +399,14 @@ fn piped_text() -> io::Result<String> {
 }
 
 fn add_comment(conn: &Connection, id: &str, author: &str, text: &str) -> io::Result<String> {
+    let text = checked_comment(text)?;
+    let task = find_task(conn, id)?;
+    db::add_comment(conn, task.row_id, author, text).map_err(io::Error::other)?;
+
+    Ok(task.id)
+}
+
+fn checked_comment(text: &str) -> io::Result<&str> {
     let text = text.trim();
 
     if text.is_empty() {
@@ -404,10 +421,7 @@ fn add_comment(conn: &Connection, id: &str, author: &str, text: &str) -> io::Res
         )));
     }
 
-    let task = find_task(conn, id)?;
-    db::add_comment(conn, task.row_id, author, text).map_err(io::Error::other)?;
-
-    Ok(task.id)
+    Ok(text)
 }
 
 fn replies(conn: &Connection, me: &str) -> io::Result<String> {
@@ -424,7 +438,14 @@ fn replies(conn: &Connection, me: &str) -> io::Result<String> {
         has_written = true;
 
         let is_open = !task.state.is_closed();
-        let new = activity[last + 1..].iter();
+        let is_new = |(index, entry): &(usize, &Activity)| {
+            let is_edited = entry.edited_at >= Some(activity[last].at);
+
+            *index > last || (is_edited && entry.author != me)
+        };
+
+        let new = activity.iter().enumerate().filter(is_new);
+        let new = new.map(|(_, entry)| entry);
         let new: Vec<&Activity> = new.filter(|entry| is_open || entry.is_comment()).collect();
 
         if let Some(newest) = new.last() {
@@ -559,6 +580,28 @@ fn split_text(text: &str) -> (&str, &str) {
     (title, trimmed_notes(notes))
 }
 
+fn save_comment(
+    conn: &Connection,
+    id: i64,
+    author: &str,
+    before: &str,
+    text: &str,
+) -> io::Result<()> {
+    let text = checked_comment(text)?;
+
+    if text == before.trim() {
+        return Ok(());
+    }
+
+    if !db::set_comment(conn, id, author, before, text).map_err(io::Error::other)? {
+        return Err(io::Error::other(
+            "the comment was changed or deleted meanwhile",
+        ));
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use clap::Command;
@@ -666,6 +709,7 @@ mod tests {
             id: 1,
             author: "me".to_owned(),
             at: i64::MAX,
+            edited_at: None,
             is_unread: false,
             entry,
         });
@@ -706,5 +750,61 @@ mod tests {
         add_comment(&conn, "APP-2", "claude", "on it").unwrap();
         let expected = "APP-1 · done · Login\n\nme · just now\n  one\n  two\n";
         assert_eq!(replies(&conn, "claude").unwrap(), expected);
+    }
+
+    #[test]
+    fn an_edited_comment_is_a_reply_again() {
+        let conn = conn_with(&["Login"]);
+        add_comment(&conn, "APP-1", "me", "two files").unwrap();
+        add_comment(&conn, "APP-1", "claude", "done").unwrap();
+        conn.execute_batch("UPDATE activity SET at = at - 7200;")
+            .unwrap();
+        assert_eq!(replies(&conn, "claude").unwrap(), "no replies to claude\n");
+
+        save_comment(&conn, 2, "me", "two files", "one file\n").unwrap();
+        let expected = "APP-1 · backlog · Login\n\nme · 2h ago · edited just now\n  one file\n";
+        assert_eq!(replies(&conn, "claude").unwrap(), expected);
+        let expected = "APP-1 · backlog · Login\n\nclaude · 2h ago\n  done\n";
+        assert_eq!(replies(&conn, "me").unwrap(), expected);
+
+        conn.execute_batch("UPDATE activity SET edited_at = edited_at - 60 WHERE id = 2;")
+            .unwrap();
+        add_comment(&conn, "APP-1", "claude", "one file now").unwrap();
+        assert_eq!(replies(&conn, "claude").unwrap(), "no replies to claude\n");
+    }
+
+    #[test]
+    fn only_a_real_edit_of_your_own_comment_is_saved() {
+        let conn = conn_with(&["Login"]);
+        add_comment(&conn, "APP-1", "me", "mine").unwrap();
+        let save = |author, before, text| save_comment(&conn, 2, author, before, text);
+        let saved = || {
+            let entry = db::activity(&conn, 1, "me").unwrap().remove(1);
+            let Entry::Comment(text) = entry.entry else {
+                panic!("the comment is gone");
+            };
+
+            (text, entry.edited_at.is_some())
+        };
+
+        let too_long = "x".repeat(16 * 1024 + 1);
+
+        save("me", "mine", "\nmine\n").unwrap();
+        for (author, before, text) in [
+            ("me", "mine", " \n"),
+            ("me", "mine", too_long.as_str()),
+            ("me", "older", "new"),
+            ("claude", "mine", "new"),
+        ] {
+            assert!(save(author, before, text).is_err());
+        }
+        assert_eq!(saved(), ("mine".to_owned(), false));
+
+        save("me", "mine", "new").unwrap();
+        assert_eq!(saved(), ("new".to_owned(), true));
+
+        db::delete_comment(&conn, 2).unwrap();
+        let err = save("me", "new", "newer").unwrap_err();
+        assert!(err.to_string().contains("deleted meanwhile"));
     }
 }

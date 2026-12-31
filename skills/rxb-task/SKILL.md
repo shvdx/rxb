@@ -15,7 +15,7 @@ If `rxb` has no `task` command, it's too old. Ask the user to run `rxb upgrade`.
 ## Starting
 
 ```sh
-rxb task replies --by '<you>'    # what the user answered since your last entry
+rxb task replies --by '<you>'    # what the user wrote or edited since your last entry
 rxb task ls                      # open tasks of every project
 rxb task show RXB-11             # notes, sub-issues and history; read it before you start
 ```
