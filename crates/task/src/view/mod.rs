@@ -728,10 +728,10 @@ mod tests {
         let expected = [
             "",
             " In progress 1",
-            " ▌ APP-2   A title that…    app",
+            " ▌ APP-2   A title that is too…",
             "",
             " Backlog 1",
-            "   APP-1   Login            app",
+            "   APP-1   Login",
         ];
         assert_eq!(screen(&mut view, 31, 10)[..6], expected);
     }
@@ -1077,6 +1077,64 @@ mod tests {
         wheel(&mut view, ScrollDown);
         assert!(matches!(&view.mode, Mode::Search(input) if input.text() == "b"));
         assert!(view.action_error.is_some());
+    }
+
+    #[test]
+    fn a_narrow_list_gives_the_titles_the_room() {
+        let conn = conn_with(&["Login page forgets the session"]);
+        add_sub(&conn, "APP-1", "Set the cookie", "", "me").unwrap();
+        db::register(&conn, "ARC", "payments-service", "/arc").unwrap();
+        let arc = db::project_at(&conn, "/arc").unwrap().unwrap();
+        db::add(
+            &conn,
+            arc.id,
+            None,
+            "Upload fails for large files",
+            "",
+            "me",
+        )
+        .unwrap();
+        let mut view = view_of(&conn);
+
+        let expected = [
+            " Backlog 2",
+            " ▌ APP-1     Login page forgets the…  0/1",
+            "   └ APP-2   Set the cookie       backlog",
+            "   ARC-1     Upload fails for large files",
+        ];
+        assert_eq!(screen(&mut view, 41, 10)[1..5], expected);
+
+        let wide = screen(&mut view, 70, 10);
+        assert!(wide[4].contains("   payments-service   "), "{wide:#?}");
+
+        let tiny = screen(&mut view, 26, 10);
+        assert_eq!(tiny[3], "   └ APP-2   Set the cook…");
+    }
+
+    #[test]
+    fn the_bottom_line_keeps_help_or_the_message() {
+        let conn = conn_with(&["Login", "Upload"]);
+        add_sub(&conn, "APP-1", "Form", "", "me").unwrap();
+        let mut view = view_of(&conn);
+        let bottom = |view: &mut View, width| {
+            let mut terminal = Terminal::new(TestBackend::new(width, 12)).unwrap();
+            terminal.draw(|frame| draw(frame, view)).unwrap();
+            let cells = terminal.backend().buffer().content();
+
+            cells[cells.len() - usize::from(width)..]
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>()
+        };
+
+        press(&mut view, &conn, " ");
+        let expected = "╰ APP-1 is done, 1 sub-issue still open ─╯";
+        assert_eq!(bottom(&mut view, 42), expected);
+        assert!(bottom(&mut view, 80).starts_with("╰ 2 open · 1 closed · APP-1 is done"));
+
+        view.on_key(&conn, KeyCode::Enter.into());
+        assert!(bottom(&mut view, 32).ends_with("… ─ ? help  q quit ╯"));
+        assert!(bottom(&mut view, 20).starts_with("╰ APP-"));
     }
 
     #[test]

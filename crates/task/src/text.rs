@@ -3,6 +3,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use ::text::clip;
+use ratatui::text::{Line, Span};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 const MINUTE: i64 = 60;
@@ -105,6 +107,32 @@ pub fn shorten(text: &str, width: usize) -> String {
     format!("{}…", short.trim_end())
 }
 
+pub fn cut_line(mut line: Line<'static>, width: usize) -> Line<'static> {
+    if line.to_string().trim_end().width() <= width {
+        return line;
+    }
+
+    let mut room = width.saturating_sub(1);
+    let mut spans = Vec::new();
+
+    for span in mem::take(&mut line.spans) {
+        let kept = clip(&span.content, room).to_owned();
+        let is_cut = kept.len() < span.content.len();
+
+        room -= kept.width();
+        spans.push(Span::styled(kept, span.style));
+
+        if is_cut {
+            spans.push(Span::styled("…", span.style));
+            break;
+        }
+    }
+
+    line.spans = spans;
+
+    line
+}
+
 pub fn pad(text: &str, width: usize) -> String {
     let gap = width.saturating_sub(text.width());
 
@@ -158,6 +186,17 @@ mod tests {
         assert_eq!(wrap("- fix", 3), ["- ", "fix"]);
         assert_eq!(wrap("-fix the crash", 9), ["-fix the ", "crash"]);
         assert_eq!(wrap("   ", 9), ["   "]);
+    }
+
+    #[test]
+    fn a_cut_line_says_so() {
+        let line = || Line::from(vec![Span::from("日本 "), Span::from("moved it  ")]);
+        let cut = |width| cut_line(line(), width).to_string();
+
+        assert_eq!(cut(13), "日本 moved it  ");
+        assert_eq!(cut(12), "日本 moved …");
+        assert_eq!(cut(4), "日…");
+        assert_eq!(cut(0), "…");
     }
 
     #[test]

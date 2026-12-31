@@ -1,4 +1,5 @@
 use ratatui::text::{Line, Span};
+use unicode_width::UnicodeWidthStr;
 
 use crate::{
     db::Task,
@@ -14,7 +15,11 @@ pub fn rows(task: &Task, width: usize) -> Vec<Row> {
     let room = width.saturating_sub(2);
     let rule = Line::styled(format!(" {}", "─".repeat(room)), theme::rule());
 
-    let mut rows = vec![Row::bare(rule), title_row(task, room), about_row(task)];
+    let mut rows = vec![
+        Row::bare(rule),
+        title_row(task, room),
+        about_row(task, room),
+    ];
 
     if task.notes.is_empty() {
         rows.push(Row::hint(" no notes yet, enter opens the task"));
@@ -37,22 +42,33 @@ fn title_row(task: &Task, room: usize) -> Row {
     Row::cells(line, 1, &[cell])
 }
 
-pub fn about_row(task: &Task) -> Row {
-    let line = Line::from(vec![Span::from(" "), Span::from(about(task))]);
+pub fn about_row(task: &Task, room: usize) -> Row {
+    let whole = about(task);
+
+    let text = if whole.width() <= room {
+        whole
+    } else {
+        shorten(&about_with(task, ""), room)
+    };
+
+    let line = Line::from(vec![Span::from(" "), Span::from(text)]);
 
     Row::new(line.style(theme::muted()), 1..2)
 }
 
 pub fn about(task: &Task) -> String {
+    about_with(task, &format!(" · created {}", task.created))
+}
+
+fn about_with(task: &Task, created: &str) -> String {
     let parent = task.parent.as_ref();
     let under = parent.map_or(String::new(), |parent| format!(" · under {parent}"));
 
     format!(
-        "{}{under} · {} · {} · created {} · updated {}",
+        "{}{under} · {} · {}{created} · updated {}",
         task.id,
         state_name(task.state),
         task.project.name,
-        task.created,
         ago(task.updated),
     )
 }

@@ -294,7 +294,7 @@ fn numbered(mut rows: Vec<Row>, item: usize) -> Vec<Row> {
 
 fn task_rows(task: &Task, notes: Option<&Rc<Drawn>>, room: usize) -> Vec<Row> {
     let mut rows = Row::wrapped(&task.title, room, |text| Row::indented(text).bold());
-    rows.extend([about_row(task), Row::gap()]);
+    rows.extend([about_row(task, room), Row::gap()]);
 
     if task.notes.is_empty() {
         rows.push(Row::hint(" no notes yet, press e to write some"));

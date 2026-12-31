@@ -16,7 +16,7 @@ use crate::{
     page::Page,
     row::{Cell, Row},
     style::{UNREAD_COLOR, color_of, state_name},
-    text::{ago, pad, shorten, wrap},
+    text::{ago, cut_line, pad, shorten, wrap},
     tree::{Branch, Columns, branches, group_name, root_count, title_note},
 };
 
@@ -24,7 +24,10 @@ const TABS: [(Tab, &str); 2] = [(Tab::Open, "Open"), (Tab::Closed, "Closed")];
 
 const LIST_ROWS_MIN: u16 = 8;
 const CHOICE_ROWS_MAX: usize = 8;
+
 const TITLE_WIDTH_MIN: usize = 24;
+const SUB_TITLE_WIDTH_MIN: usize = 12;
+const STATUS_WIDTH_MIN: usize = 8;
 const MARK_COLS: usize = 3;
 
 const LIST_HINTS: &[&str] = &[
@@ -104,7 +107,9 @@ const HELP_HINTS: &[&str] = &["j/k scroll", "esc close"];
 
 pub fn draw(frame: &mut Frame, view: &mut View) {
     let area = frame.area();
-    let block = frame::outer(tab_line(view), &summary(view), hints(view), area.width);
+    let hints = hints(view);
+    let status = status(view, hints, area.width.into());
+    let block = frame::outer(tab_line(view), &status, hints, area.width);
     let inside = block.inner(area);
 
     frame.render_widget(block, area);
@@ -142,6 +147,34 @@ pub fn tab_line(view: &View) -> Line<'static> {
     }
 
     Line::from(spans)
+}
+
+fn status(view: &View, hints: &[&str], width: usize) -> String {
+    let whole = summary(view);
+    let room = width.saturating_sub(4);
+
+    if let Some(message) = message(view) {
+        return if whole.width() <= room {
+            whole
+        } else {
+            shorten(message, room)
+        };
+    }
+
+    let last_hints = frame::LAST_HINTS.join("  ").width() + 3;
+    let beside_hints = room.saturating_sub(last_hints);
+
+    if hints.ends_with(&frame::LAST_HINTS) && beside_hints >= STATUS_WIDTH_MIN {
+        shorten(&whole, beside_hints)
+    } else {
+        shorten(&whole, room)
+    }
+}
+
+fn message(view: &View) -> Option<&str> {
+    let notice = view.notice.as_ref().filter(|_| view.page.is_none());
+
+    view.said.as_ref().or(notice).map(String::as_str)
 }
 
 pub fn summary(view: &View) -> String {
@@ -252,7 +285,12 @@ fn foot_lines(view: &View, width: usize, height: usize) -> (Vec<Line<'static>>, 
             picked,
         } => {
             lines.push(Line::from(question.clone()).bold());
-            lines.extend(choice_lines(choices, *picked, height.saturating_sub(2)));
+            lines.extend(choice_lines(
+                choices,
+                *picked,
+                width,
+                height.saturating_sub(2),
+            ));
         }
         Mode::Write { target, input } => {
             let (line, column) = input_line(&target.label(), input, width);
@@ -281,7 +319,12 @@ fn foot_lines(view: &View, width: usize, height: usize) -> (Vec<Line<'static>>, 
     (lines, cursor)
 }
 
-fn choice_lines(choices: &[Choice], picked: usize, room: usize) -> Vec<Line<'static>> {
+fn choice_lines(
+    choices: &[Choice],
+    picked: usize,
+    width: usize,
+    room: usize,
+) -> Vec<Line<'static>> {
     let key_width = choices.iter().map(|choice| choice.label().0.width()).max();
 
     let count = room.clamp(1, CHOICE_ROWS_MAX);
@@ -294,7 +337,7 @@ fn choice_lines(choices: &[Choice], picked: usize, room: usize) -> Vec<Line<'sta
             let key = pad(key, key_width.unwrap_or(0));
             let text = Span::from(format!("{key}   {name}"));
 
-            picked_line(text, Color::Magenta, index == picked)
+            cut_line(picked_line(text, Color::Magenta, index == picked), width)
         })
         .collect()
 }
@@ -368,6 +411,14 @@ fn fitted_columns(tasks: &[Task], width: usize) -> Columns {
         columns.updated = 0;
     }
 
+    if room(&columns) < title_min {
+        columns.drop_project(tasks);
+    }
+
+    if room(&columns) < title_min.min(SUB_TITLE_WIDTH_MIN) {
+        columns.project = 0;
+    }
+
     columns.title = columns.title.min(room(&columns));
 
     columns
@@ -429,7 +480,10 @@ fn task_row(task: &Task, branch: Branch, columns: &Columns, is_picked: bool) -> 
     let color = color_of(task.state);
 
     let note_width = title_note(task, branch).width();
-    let title = shorten(&task.title, columns.title.saturating_sub(note_width));
+    let title = shorten(
+        &task.title,
+        columns.title_of(branch).saturating_sub(note_width),
+    );
     let [text, note, last] = columns.cells(task, branch, &title);
     let dates = columns.dates(&task.created, &ago(task.updated));
 
