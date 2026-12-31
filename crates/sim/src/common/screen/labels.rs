@@ -4,13 +4,17 @@ use ratatui::{style::Color, text::Span};
 
 const EDGE: usize = 2;
 
-pub const FOOTER_ROWS: usize = 3;
-
 const HINTS: [&[&str]; 3] = [
     &["ctrl+x background   ctrl+q shutdown"],
     &["ctrl+x background", "ctrl+q shutdown"],
     &["^x background", "^q shutdown"],
 ];
+const HINTS_BELOW: [&[&str]; 2] = [
+    &["ctrl+x background   ctrl+q shutdown"],
+    &["^x background   ^q shutdown"],
+];
+
+const TEXT_ROWS: usize = 2;
 
 pub struct Label {
     column: usize,
@@ -41,6 +45,37 @@ impl Status {
 pub struct Note<'a> {
     pub text: &'a str,
     pub is_error: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hints {
+    Beside(&'static [&'static str]),
+    Below(&'static [&'static str]),
+    Alone(&'static [&'static str]),
+}
+
+impl Hints {
+    pub fn beside(toolbar_left: usize, lines_min: usize) -> Option<Hints> {
+        let room = toolbar_left.saturating_sub(EDGE + 1);
+        let hints = HINTS.into_iter().filter(|lines| lines.len() >= lines_min);
+
+        fitting(hints, room).map(Hints::Beside)
+    }
+
+    pub fn below(columns: usize) -> Option<Hints> {
+        fitting(HINTS_BELOW.into_iter(), room(columns)).map(Hints::Below)
+    }
+
+    pub fn alone(columns: usize) -> Hints {
+        Hints::Alone(fitting(HINTS.into_iter(), room(columns)).unwrap_or(&[]))
+    }
+}
+
+fn fitting(
+    mut hints: impl Iterator<Item = &'static [&'static str]>,
+    room: usize,
+) -> Option<&'static [&'static str]> {
+    hints.find(|lines| lines.iter().all(|line| width(line) <= room))
 }
 
 impl Label {
@@ -109,7 +144,7 @@ fn room(columns: usize) -> usize {
 }
 
 fn fitted(text: &str, room: usize) -> String {
-    let text: String = text.chars().filter(|letter| !letter.is_control()).collect();
+    let text = printable(text);
 
     if width(&text) <= room {
         return text;
@@ -133,50 +168,60 @@ fn fitted(text: &str, room: usize) -> String {
     short
 }
 
+fn printable(text: &str) -> String {
+    text.chars().filter(|letter| !letter.is_control()).collect()
+}
+
 fn width(text: &str) -> usize {
     Span::raw(text).width()
 }
 
-pub fn footer(
-    columns: usize,
-    note: Option<Note>,
-    toolbar: Option<usize>,
-) -> [Option<Label>; FOOTER_ROWS] {
+pub fn footer(columns: usize, rows: usize, note: Option<Note>, hints: Hints) -> Vec<Option<Label>> {
     let colors = theme::tints();
+    let texts_start = rows - TEXT_ROWS;
 
-    if let Some(note) = note {
+    let (start, texts) = if let Some(note) = note {
         let color = match note.is_error {
             true => colors.conflict_band.0,
             false => Color::Reset,
         };
 
-        return [None, Some(centered(columns, note.text, color)), None];
-    }
+        (texts_start, note_lines(columns, note.text, color))
+    } else {
+        let centered = |line: &&str| centered(columns, line, colors.muted);
+        let beside = |line: &&str| Label::new(EDGE, *line, colors.muted);
 
-    let label = |line: &str| match toolbar {
-        Some(_) => Label::new(EDGE, line, colors.muted),
-        None => centered(columns, line, colors.muted),
+        match hints {
+            Hints::Beside(lines) => (texts_start, lines.iter().map(beside).collect()),
+            Hints::Below(lines) => (rows - lines.len(), lines.iter().map(centered).collect()),
+            Hints::Alone(lines) => (texts_start, lines.iter().map(centered).collect()),
+        }
     };
 
-    match hints(columns, toolbar) {
-        Some([line]) => [None, Some(label(line)), None],
-        Some([first, second]) => [None, Some(label(first)), Some(label(second))],
-        _ => [None, None, None],
-    }
+    let mut labels: Vec<Option<Label>> = (0..start).map(|_| None).collect();
+    labels.extend(texts.into_iter().map(Some));
+    labels.resize_with(rows, || None);
+
+    labels
 }
 
-fn centered(columns: usize, text: &str, color: Color) -> Label {
+fn note_lines(columns: usize, text: &str, color: Color) -> Vec<Label> {
+    let mut lines = text::word_wrap(&printable(text), room(columns));
+
+    if lines.len() > TEXT_ROWS {
+        let rest = lines.split_off(TEXT_ROWS - 1);
+        lines.push(rest.join(" "));
+    }
+
+    let lines = lines.iter();
+    lines.map(|line| centered(columns, line, color)).collect()
+}
+
+pub fn centered(columns: usize, text: &str, color: Color) -> Label {
     let text = fitted(text, room(columns));
     let column = columns.saturating_sub(width(&text)) / 2;
 
     Label::new(column, text, color)
-}
-
-pub fn hints(columns: usize, toolbar: Option<usize>) -> Option<&'static [&'static str]> {
-    let room = toolbar.map_or(room(columns), |left| left.saturating_sub(EDGE + 1));
-    let mut hints = HINTS.into_iter();
-
-    hints.find(|lines| lines.iter().all(|line| width(line) <= room))
 }
 
 pub fn command(row: usize, labels: impl IntoIterator<Item = Label>) -> String {
@@ -224,45 +269,82 @@ mod tests {
         assert_eq!(texts(10), [text(2, "iPhon…")]);
     }
 
+    fn places(labels: Vec<Option<Label>>) -> Vec<Option<(usize, String)>> {
+        let labels = labels.into_iter();
+
+        labels
+            .map(|label| label.map(|label| (label.column, label.text)))
+            .collect()
+    }
+
+    fn at(column: usize, text: &str) -> Option<(usize, String)> {
+        Some((column, text.to_owned()))
+    }
+
     #[test]
-    fn a_long_note_ends_with_dots() {
-        let note = |text| Note {
-            text,
-            is_error: true,
+    fn a_long_note_takes_two_rows_and_ends_with_dots() {
+        let shown = |text| {
+            let note = Note {
+                text,
+                is_error: true,
+            };
+
+            places(footer(20, 3, Some(note), Hints::alone(20)))
         };
 
-        let shown = |text, toolbar| {
-            let [_, label, _] = footer(20, Some(note(text)), toolbar);
-
-            label.unwrap()
-        };
-
-        let label = shown("no input: the simulator is gone", Some(9));
-        assert_eq!((label.column, label.text.as_str()), (2, "no input: the s…"));
-
-        let label = shown("saved\n", None);
-        assert_eq!((label.column, label.text.as_str()), (7, "saved"));
+        assert_eq!(shown("saved\n"), [None, at(7, "saved"), None]);
+        assert_eq!(
+            shown("no input: it is gone"),
+            [None, at(2, "no input: it is"), at(8, "gone")]
+        );
+        assert_eq!(
+            shown("no input: the simulator is gone"),
+            [None, at(3, "no input: the"), at(2, "simulator is go…")]
+        );
     }
 
     #[test]
     fn the_hints_make_room_for_the_toolbar() {
-        let shown = |columns, toolbar| {
-            footer(columns, None, toolbar)
-                .map(|label| label.map(|label| (label.column, label.text)))
+        let shown = |left| {
+            let hints = Hints::beside(left, 1)?;
+
+            Some(places(footer(80, 3, None, hints)))
         };
-        let at = |column: usize, text: &str| Some((column, text.to_owned()));
 
-        let line = "ctrl+x background   ctrl+q shutdown";
-        assert_eq!(shown(120, Some(38)), [None, at(2, line), None]);
+        let line = at(2, "ctrl+x background   ctrl+q shutdown");
+        assert_eq!(shown(38), Some(vec![None, line, None]));
 
-        let (first, second) = ("ctrl+x background", "ctrl+q shutdown");
-        assert_eq!(shown(80, Some(37)), [None, at(2, first), at(2, second)]);
-        assert_eq!(shown(66, Some(20)), [None, at(2, first), at(2, second)]);
+        let lines = vec![None, at(2, "ctrl+x background"), at(2, "ctrl+q shutdown")];
+        assert_eq!(shown(37), Some(lines.clone()));
+        assert_eq!(shown(20), Some(lines));
 
-        let (first, second) = ("^x background", "^q shutdown");
-        assert_eq!(shown(60, Some(16)), [None, at(2, first), at(2, second)]);
-        assert_eq!(shown(60, Some(15)), [None, None, None]);
-        assert_eq!(shown(18, None), [None, at(2, first), at(3, second)]);
+        let lines = vec![None, at(2, "^x background"), at(2, "^q shutdown")];
+        assert_eq!(shown(16), Some(lines));
+        assert_eq!(shown(15), None);
+
+        assert_eq!(Hints::beside(60, 2), Hints::beside(37, 1));
+    }
+
+    #[test]
+    fn hints_that_do_not_fit_beside_the_toolbar_go_below_it() {
+        let shown = |columns| Some(places(footer(columns, 4, None, Hints::below(columns)?)));
+
+        let line = at(2, "ctrl+x background   ctrl+q shutdown");
+        assert_eq!(shown(39), Some(vec![None, None, None, line]));
+
+        let line = at(2, "^x background   ^q shutdown");
+        assert_eq!(shown(31), Some(vec![None, None, None, line]));
+        assert_eq!(shown(30), None);
+    }
+
+    #[test]
+    fn hints_without_a_toolbar_are_centered() {
+        let shown = |columns, rows| places(footer(columns, rows, None, Hints::alone(columns)));
+        let (first, second) = (at(2, "^x background"), at(3, "^q shutdown"));
+
+        assert_eq!(shown(18, 3), [None, first.clone(), second.clone()]);
+        assert_eq!(shown(18, 2), [first, second]);
+        assert_eq!(shown(10, 2), [None, None]);
     }
 
     #[test]

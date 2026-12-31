@@ -9,6 +9,7 @@ mod platforms;
 use std::io::{self, ErrorKind, IsTerminal};
 
 use clap::{Args, Subcommand};
+use ratatui::crossterm::terminal::size;
 
 use android::edit;
 use common::{
@@ -186,7 +187,7 @@ pub fn run(cmd: Cmd) -> io::Result<()> {
         Cmd::List { json: true } => {
             print_result(&format!("{}\n", json_text(&platforms::devices()?)))
         }
-        Cmd::List { json: false } => print_result(&list_text(&devices_or_hint()?)),
+        Cmd::List { json: false } => print_result(&list_text(&devices_or_hint()?, columns())),
         Cmd::Act(act) => run_act(act),
     }
 }
@@ -305,6 +306,12 @@ fn delete(device: &Device, is_agreed: bool) -> io::Result<()> {
     platforms::delete(device)?;
 
     print(&format!("{name} is deleted\n"))
+}
+
+fn columns() -> Option<usize> {
+    let (columns, _) = size().ok().filter(|_| io::stdout().is_terminal())?;
+
+    (columns > 0).then_some(columns.into())
 }
 
 fn run_act(act: Act) -> io::Result<()> {

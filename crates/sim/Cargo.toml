@@ -13,6 +13,7 @@ resvg = { version = "0.51.0", default-features = false }
 serde_json = { version = "1.0.154", features = ["preserve_order"] }
 sha2 = "0.11.0"
 split = { path = "../split" }
+text = { path = "../text" }
 theme = { path = "../theme" }
 tiny-skia = "0.12.0"
 zlib-rs = "0.6.10"
