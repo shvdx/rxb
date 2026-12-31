@@ -138,7 +138,6 @@ pub fn reload_work(state: &mut State, keep_file: bool) -> io::Result<()> {
 
     work.nav.focus = old.nav.focus;
     work.nav.is_split = old.nav.is_split;
-    work.nav.show_tree = old.nav.show_tree;
     work.nav.list_tops = old.nav.list_tops;
 
     let same = keep_file

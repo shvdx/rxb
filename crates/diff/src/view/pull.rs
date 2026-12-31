@@ -1838,6 +1838,7 @@ fn changes_key(view: &mut PullView, code: KeyCode) -> PullFlow {
 
     match code {
         KeyCode::Esc => return PullFlow::Close,
+        KeyCode::Char('\\') => return PullFlow::Screen,
         KeyCode::Enter => {
             view.in_commits = false;
 

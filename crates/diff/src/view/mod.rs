@@ -287,6 +287,7 @@ const CHECK_HINTS: &[&str] = &[
 const CHANGES_HINTS: &[&str] = &[
     "j/k",
     "enter files",
+    "\\ tree",
     "1-3 h/l tabs",
     "esc back",
     "r reload",
@@ -366,7 +367,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("space", "take a stash back and remove it"),
             ("a", "take a stash back and keep it"),
             ("d d", "delete a stash"),
-            ("\\", "hide / show tree"),
+            ("\\", "hide / show tree; hidden, it opens with esc"),
             ("s", "split / inline diff"),
             ("esc", "clear find"),
             ("M A D R", "modified, added, deleted, renamed"),
@@ -605,6 +606,7 @@ struct State {
 
     section: Section,
     reloading: bool,
+    hides_files: bool,
     prs_only: bool,
 }
 
@@ -653,6 +655,7 @@ impl State {
 
             section: Section::Files,
             reloading: false,
+            hides_files: false,
             prs_only: false,
         }
     }
@@ -1094,24 +1097,18 @@ fn layout(state: &mut State, size: Size) -> Layout {
         .prepare(inner.0 as usize, head_cap(Tab::Prs, size.height as usize));
 
     let has_sections = tab == Tab::Diff && state.opened.stash.is_none();
+    let in_commits = tab == Tab::Prs && state.pulls.in_commits();
+
     let Screen {
         patch, nav, head, ..
     } = screen_mut(tab, &mut state.opened, &mut state.pulls, &mut state.work);
-    let Patch {
-        lines,
-        marks,
-        colors,
-        rows,
-        files,
-        notes,
-        ..
-    } = &*patch;
 
     let head_rows = head_rows_of(head.len(), tab, size.height as usize);
     let height = (size.height as usize).saturating_sub(2 + head_rows);
     let width = (size.width as usize).saturating_sub(2);
 
-    let list_cols = if nav.show_tree {
+    let in_list = nav.focus == Focus::List && !in_commits;
+    let list_cols = if in_list || !state.hides_files {
         let section_cols = if has_sections {
             branch_width_of(&state.history).max(state.stashes.cols())
         } else {
@@ -1123,33 +1120,50 @@ fn layout(state: &mut State, size: Size) -> Layout {
         0
     };
     let view_width = width.saturating_sub(list_cols);
-    let in_list = has_sections && nav.show_tree && nav.focus == Focus::List;
 
-    let range = file_range(lines.len(), rows, files, nav.selected, nav.is_split);
     let is_split = nav.is_split;
+    let range = file_range(
+        patch.lines.len(),
+        &patch.rows,
+        &patch.files,
+        nav.selected,
+        is_split,
+    );
 
     settle(nav, range.clone(), height, |at| {
-        if is_split {
-            pair_height(lines, marks, colors, rows[at], view_width)
-                + row_note_rows(notes, rows[at], view_width).len()
-        } else {
-            row(&lines[at], &marks[at], &colors[at], "", view_width).len()
-                + note_rows(&notes[at], view_width).len()
-        }
+        row_height(patch, is_split, at, view_width)
     });
 
     state.history.top = kept_top(state.history.top, state.history.at, height);
 
     Layout {
         in_log,
-        in_branches: in_list && section == Section::Branches,
-        in_stashes: in_list && section == Section::Stash,
+        in_branches: has_sections && in_list && section == Section::Branches,
+        in_stashes: has_sections && in_list && section == Section::Stash,
 
         head_rows,
         height,
         list_cols,
         view_width,
         range,
+    }
+}
+
+fn row_height(patch: &Patch, is_split: bool, at: usize, cols: usize) -> usize {
+    let Patch {
+        lines,
+        marks,
+        colors,
+        rows,
+        notes,
+        ..
+    } = patch;
+
+    if is_split {
+        pair_height(lines, marks, colors, rows[at], cols)
+            + row_note_rows(notes, rows[at], cols).len()
+    } else {
+        row(&lines[at], &marks[at], &colors[at], "", cols).len() + note_rows(&notes[at], cols).len()
     }
 }
 
