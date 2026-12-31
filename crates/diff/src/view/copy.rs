@@ -257,6 +257,7 @@ pub fn mark_dragged(frame: &mut Frame, screen: &Screen, drawn: &[(usize, Rect)])
         let Some(code) = code_on(patch, *nav, text_drag.side, at) else {
             continue;
         };
+
         let Some(bytes) = selection.bytes(at, code.text) else {
             continue;
         };

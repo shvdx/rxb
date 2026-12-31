@@ -27,9 +27,11 @@ const COMMIT_ROWS_MAX: usize = 7;
 const MESSAGE_ROWS_MIN: usize = 3;
 
 const UNREADABLE: &str = "fix or remove the pending comments file first; Overview names it";
+
 const THREAD_BUSY: &str = "a thread change is already on its way";
 const REVIEW_BUSY: &str = "a review is already on its way";
 pub const COMMENT_BUSY: &str = "a comment is already on its way";
+
 pub const NO_COMMENT: &str = "move to a comment to edit it";
 pub const NOT_YOURS: &str = "you can only edit your own comments";
 

@@ -133,6 +133,7 @@ fn mark_notes(
             let Some(kind) = note_mark(&patch.notes[line]) else {
                 continue;
             };
+
             let spot = (rect.x + x as u16, rect.y);
 
             if let Some(cell) = frame.buffer_mut().cell_mut(spot) {

@@ -985,6 +985,7 @@ pub fn pulls_mouse(state: &mut State, height: usize, event: MouseEvent) -> bool 
     else {
         return false;
     };
+
     let wheel = match event.kind {
         MouseEventKind::ScrollDown => Some(true),
         MouseEventKind::ScrollUp => Some(false),

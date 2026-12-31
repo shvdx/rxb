@@ -594,6 +594,7 @@ fn api_errors(stdout: &[u8]) -> Vec<String> {
     let Ok(json) = serde_json::from_slice::<Value>(stdout) else {
         return Vec::new();
     };
+
     let Some(errors) = json["errors"].as_array() else {
         return Vec::new();
     };
@@ -914,6 +915,7 @@ fn epoch_seconds(stamp: &str) -> Option<u64> {
     if !(1970..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
         return None;
     }
+
     if hour > 23 || minute > 59 || second > 60 {
         return None;
     }
@@ -957,9 +959,11 @@ fn age_text(seconds: u64) -> String {
     if days < 14 {
         return ago(days, "day");
     }
+
     if days < 70 {
         return ago((days + 3) / 7, "week");
     }
+
     if days < 365 {
         return ago((days + 15) / 30, "month");
     }

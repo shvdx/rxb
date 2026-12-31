@@ -587,6 +587,7 @@ pub fn issues_mouse(state: &mut State, height: usize, event: MouseEvent) -> bool
     let Some(&(rect, spot)) = under.find(|(rect, _)| rect.contains(at)) else {
         return false;
     };
+
     let wheel = match event.kind {
         MouseEventKind::ScrollDown => Some('j'),
         MouseEventKind::ScrollUp => Some('k'),
