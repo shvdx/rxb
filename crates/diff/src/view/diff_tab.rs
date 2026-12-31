@@ -2,7 +2,10 @@ use super::*;
 
 const PANE_COLS_MIN: usize = 24;
 const PANE_COLS_MAX: usize = 40;
+const WIDE_COLS_MIN: usize = 80;
 const _: () = assert!(PANE_COLS_MIN <= PANE_COLS_MAX);
+const _: () = assert!(PANE_COLS_MIN <= WIDE_COLS_MIN / 3);
+
 const SECTIONS_USUAL: usize = 4;
 const SECTION_BANDS: [u16; 5] = [1, 0, 1, 1, 1];
 
@@ -138,7 +141,6 @@ pub fn reload_work(state: &mut State, keep_file: bool) -> io::Result<()> {
 
     work.nav.focus = old.nav.focus;
     work.nav.is_split = old.nav.is_split;
-    work.nav.show_tree = old.nav.show_tree;
     work.nav.list_tops = old.nav.list_tops;
 
     let same = keep_file
@@ -177,7 +179,7 @@ fn same_file(old: &Patch, file: usize, new: &Patch) -> Option<usize> {
         .find(|&file| new.stages[file] == stage && file_path(&new.lines, new.files[file]) == path)
 }
 
-pub fn list_width(patch: &Patch, branch_cols: usize, width: usize) -> usize {
+pub fn list_width(patch: &Patch, branch_cols: usize, width: usize, in_list: bool) -> usize {
     let widest = patch
         .tree
         .iter()
@@ -187,7 +189,7 @@ pub fn list_width(patch: &Patch, branch_cols: usize, width: usize) -> usize {
         .unwrap_or(0)
         .max(branch_cols);
 
-    pane_width(widest, width)
+    pane_width(widest, width, in_list)
 }
 
 fn more_label(patch: &Patch) -> Line<'static> {
@@ -284,14 +286,39 @@ fn letter(change: Change, stage: Option<&Stage>) -> Span<'static> {
     Span::styled(letter, style)
 }
 
-pub fn pane_width(widest: usize, width: usize) -> usize {
-    if width < 80 {
-        return 0;
+pub fn is_narrow(width: usize) -> bool {
+    width < WIDE_COLS_MIN
+}
+
+pub fn in_narrow(frame: &Frame) -> bool {
+    is_narrow(frame.area().width.saturating_sub(2).into())
+}
+
+pub fn pane_width(widest: usize, width: usize, in_pane: bool) -> usize {
+    if is_narrow(width) {
+        return if in_pane { width } else { 0 };
     }
 
     (widest + 2)
         .clamp(PANE_COLS_MIN, PANE_COLS_MAX)
         .min(width / 3)
+}
+
+pub fn draw_side(frame: &mut Frame, area: Rect) -> Rect {
+    let is_alone = area.width + 2 == frame.area().width;
+
+    if is_alone {
+        return area;
+    }
+
+    let block = Block::new()
+        .borders(Borders::RIGHT)
+        .border_style(palette::rule());
+    let inner = block.inner(area);
+
+    frame.render_widget(block, area);
+
+    inner
 }
 
 pub fn draw_files(
@@ -308,10 +335,7 @@ pub fn draw_files(
         return nav.list_tops;
     }
 
-    let block = Block::new()
-        .borders(Borders::RIGHT)
-        .border_style(palette::rule());
-    let inner = block.inner(area);
+    let inner = draw_side(frame, area);
 
     let shown = visible(&patch.tree, &screen.collapsed);
     let parts = file_parts(patch, &shown);
@@ -328,8 +352,6 @@ pub fn draw_files(
     let selects = [tints.conflict_select, tints.select, tints.staged_select];
     let in_files = !below.is_some_and(|below| below.in_branches || below.in_stashes);
     let has_cursor = in_files && nav.focus == Focus::List;
-
-    frame.render_widget(block, area);
 
     let lists = draw_file_bands(frame, areas, patch);
     let mut tops = nav.list_tops;
@@ -854,10 +876,16 @@ mod tests {
 
     #[test]
     fn side_panes_stay_between_min_and_max() {
-        assert_eq!(pane_width(5, 79), 0);
-        assert_eq!(pane_width(5, 80), PANE_COLS_MIN);
-        assert_eq!(pane_width(30, 120), 32);
-        assert_eq!(pane_width(90, 200), PANE_COLS_MAX);
-        assert_eq!(pane_width(90, 90), 30);
+        assert_eq!(pane_width(5, 80, false), PANE_COLS_MIN);
+        assert_eq!(pane_width(30, 120, false), 32);
+        assert_eq!(pane_width(90, 200, true), PANE_COLS_MAX);
+        assert_eq!(pane_width(90, 90, true), 30);
+    }
+
+    #[test]
+    fn a_narrow_window_shows_the_pane_with_the_cursor_alone() {
+        assert_eq!(pane_width(5, 79, true), 79);
+        assert_eq!(pane_width(5, 79, false), 0);
+        assert_eq!(pane_width(5, 20, true), 20);
     }
 }

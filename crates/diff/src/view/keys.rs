@@ -238,7 +238,7 @@ fn screen_key(
     }
 
     if code == KeyCode::Char('\\') {
-        toggle_tree(&mut current_mut(state).nav);
+        toggle_files(state);
         return Ok(());
     }
 
@@ -260,6 +260,10 @@ fn screen_key(
     }
 
     if !has_files {
+        if code == KeyCode::Esc {
+            current_mut(state).nav.focus = Focus::List;
+        }
+
         return Ok(());
     }
 
@@ -305,13 +309,20 @@ fn find_in_screen(state: &mut State, layout: &Layout, nav: Nav) {
     open_prompt(state, target, nav);
 }
 
-fn toggle_tree(nav: &mut Nav) {
-    nav.show_tree = !nav.show_tree;
-    nav.focus = if nav.show_tree {
-        Focus::List
-    } else {
+fn toggle_files(state: &mut State) {
+    state.hides_files = !state.hides_files;
+
+    if state.tab == Tab::Prs && state.pulls.in_commits() {
+        return;
+    }
+
+    let focus = if state.hides_files {
         Focus::Diff
+    } else {
+        Focus::List
     };
+
+    current_mut(state).nav.focus = focus;
 }
 
 fn copy_lines(state: &mut State) -> io::Result<()> {
@@ -622,10 +633,7 @@ fn diff_key(
         KeyCode::Char(' ') => return Some(picked_lines(*nav, lines, rows)),
         KeyCode::Esc if nav.anchor.is_some() => nav.anchor = None,
         KeyCode::Esc if !find.is_empty() => find.clear(),
-        KeyCode::Esc => {
-            nav.focus = Focus::List;
-            nav.show_tree = true;
-        }
+        KeyCode::Esc => nav.focus = Focus::List,
         KeyCode::Char('j') | KeyCode::Down => nav.cursor += 1,
         KeyCode::Char('k') | KeyCode::Up => nav.cursor = nav.cursor.saturating_sub(1),
         KeyCode::Char('d') if ctrl => nav.cursor += height / 2,

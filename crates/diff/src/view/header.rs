@@ -160,6 +160,7 @@ impl HeadDrag {
             self.clear();
             return;
         };
+
         let Some(selection) = &self.drag.selection else {
             return;
         };
@@ -190,6 +191,7 @@ impl HeadDrag {
             let Some(HeadText { text, joint }) = text else {
                 continue;
             };
+
             let Some(bytes) = selection.bytes(line, text) else {
                 continue;
             };

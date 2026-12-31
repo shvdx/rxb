@@ -572,9 +572,11 @@ fn conflict_lines(path: &str, text: &str) -> Vec<Line> {
         let Some(mid) = (start..rows.len()).find(|&i| rows[i].starts_with("=======")) else {
             break;
         };
+
         let Some(end) = (mid..rows.len()).find(|&i| rows[i].starts_with(">>>>>>>")) else {
             break;
         };
+
         let ours_end = (start..mid)
             .find(|&i| rows[i].starts_with("|||||||"))
             .unwrap_or(mid);
@@ -939,6 +941,7 @@ fn start(mut cmd: process::Command) -> io::Result<()> {
     let Ok(ended) = receiver.recv_timeout(OPENER_WAIT_MAX) else {
         return Ok(());
     };
+
     let status = ended?;
 
     if status.success() || cfg!(windows) {

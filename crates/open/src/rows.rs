@@ -24,7 +24,7 @@ pub const BAR: &str = "▎ ";
 pub const OPEN: &str = "▼ ";
 pub const CLOSED: &str = "▶ ";
 const FOLD_COLS: usize = 2;
-const CODE_COLS_MIN: usize = 10;
+pub const CODE_COLS_MIN: usize = 10;
 
 #[derive(Debug, Default)]
 pub struct Row {

@@ -2,6 +2,7 @@ use crate::common::{
     screen::{
         input::Event,
         kitty::{Format, SentImage},
+        labels::Hints,
         reduced::Reduced,
         skin::Position,
         toolbar::Toolbar,
@@ -10,9 +11,43 @@ use crate::common::{
     turn::Turn,
 };
 
+const LOW_ROWS: usize = 24;
+const PHONE_ROWS_MIN: usize = 6;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rows {
+    pub header: usize,
+    pub phone: usize,
+    pub footer: usize,
+}
+
+impl Rows {
+    pub fn new(rows: usize, hint_rows: usize) -> Rows {
+        let (header, footer) = if is_low(rows) { (1, 2) } else { (3, 3) };
+        let footer = footer + hint_rows;
+
+        Rows {
+            header,
+            phone: rows.saturating_sub(header + footer),
+            footer,
+        }
+    }
+
+    pub fn has_phone(&self) -> bool {
+        self.phone >= PHONE_ROWS_MIN
+    }
+}
+
+pub fn is_low(rows: usize) -> bool {
+    rows < LOW_ROWS
+}
+
 pub struct Layout {
     pub window: Size,
     pub cell: (f64, f64),
+
+    pub rows: Rows,
+    pub hints: Hints,
 
     pub turn: Turn,
     pub position: Position,
@@ -59,10 +94,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_low_pane_gives_its_rows_to_the_phone() {
+        let rows = |rows, hint_rows| {
+            let Rows {
+                header,
+                phone,
+                footer,
+            } = Rows::new(rows, hint_rows);
+
+            (header, phone, footer)
+        };
+
+        assert_eq!(rows(24, 0), (3, 18, 3));
+        assert_eq!(rows(36, 1), (3, 29, 4));
+        assert_eq!(rows(23, 0), (1, 20, 2));
+        assert_eq!(rows(2, 0), (1, 0, 2));
+
+        assert!(Rows::new(9, 0).has_phone());
+        assert!(!Rows::new(8, 0).has_phone());
+        assert!(!Rows::new(9, 1).has_phone());
+    }
+
+    #[test]
     fn an_image_starts_at_its_exact_pixel() {
         let layout = Layout {
             window: (640, 384),
             cell: (8.0, 16.0),
+            rows: Rows::new(24, 0),
+            hints: Hints::alone(80),
             turn: Turn::Upright,
             position: Position::default(),
             screen: Rect {

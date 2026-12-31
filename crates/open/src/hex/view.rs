@@ -22,7 +22,7 @@ use super::{
 };
 use crate::{
     Contents, Document,
-    border::{Labels, border},
+    border::{Labels, border, place_cols},
     help::{HEX_KEYS, draw_help, help_key},
     input::Input,
     link::cols_of,
@@ -85,21 +85,32 @@ impl View {
         }
     }
 
-    fn labels(&self) -> Labels<'_> {
+    fn labels(&self, cols: usize) -> Labels<'_> {
         let (back, hints): (&[&str], _) = match self.help {
             Some(_) => (&[], HELP_HINTS),
             None if self.is_first => (&[], HINTS),
             None => (&["backspace back"], HINTS),
         };
-        let size = size_text(self.bytes.count);
+        let hints = [back, hints].concat();
 
         Labels {
             name: &self.name,
-            place: format!(" {}% ─ {size} ", self.percent_seen()),
+            place: self.place(place_cols(&hints, cols)),
 
             find: None,
             message: self.notices.message(),
-            hints: [back, hints].concat(),
+            hints,
+        }
+    }
+
+    fn place(&self, cols: usize) -> String {
+        let percent = self.percent_seen();
+        let place = format!(" {percent}% ─ {} ", size_text(self.bytes.count));
+
+        if text::text_cols(&place) <= cols {
+            place
+        } else {
+            format!(" {percent}% ")
         }
     }
 
@@ -353,8 +364,9 @@ impl Screen for View {
 
     fn draw(&mut self, frame: &mut Frame) {
         let area = frame.area();
+        let cols = area.width.into();
 
-        frame.render_widget(border(self.labels(), area.width.into()), area);
+        frame.render_widget(border(self.labels(cols), cols), area);
         self.draw_bytes(frame);
 
         if let Some(top) = &mut self.help {
@@ -466,6 +478,14 @@ mod tests {
         }
 
         view.top
+    }
+
+    #[test]
+    fn the_size_goes_before_the_hints_do() {
+        let view = view_of(vec![0; 2048], 60, 5);
+
+        assert_eq!(view.place(20), " 1% ─ 2.0 KB ");
+        assert_eq!(view.place(12), " 1% ");
     }
 
     #[test]

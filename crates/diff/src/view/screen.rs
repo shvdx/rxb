@@ -12,7 +12,6 @@ pub struct Nav {
     pub anchor: Option<usize>,
 
     pub is_split: bool,
-    pub show_tree: bool,
     center: bool,
     keep_top: bool,
 }
@@ -156,7 +155,6 @@ impl Screen {
             anchor: None,
 
             is_split: false,
-            show_tree: true,
             center: false,
             keep_top: false,
         };

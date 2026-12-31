@@ -58,6 +58,10 @@ impl Issues {
         }
     }
 
+    pub fn start_in_list(&mut self) {
+        self.side = Side::List;
+    }
+
     pub fn is_loading(&self) -> bool {
         let is_opening = self.opened.as_ref().is_some_and(OpenIssue::is_loading);
 
@@ -270,7 +274,7 @@ pub fn draw_issues(frame: &mut Frame, area: Rect, issues: &mut Issues, find: &st
         band: palette::tints().tab_bands[ISSUES_BAND],
         cursor: (issues.side == Side::Filters).then_some(issues.filter),
     };
-    let (pane, list) = split_filters(area, &filters.rows);
+    let (pane, list) = split_filters(area, &filters);
 
     let mut label_top = issues.label_top;
     let filters = draw_filters(frame, pane, &filters, &mut label_top);
@@ -314,6 +318,10 @@ fn draw_issue_rows(
     issues: &Issues,
     find: &str,
 ) -> Vec<(Rect, usize)> {
+    if area.width == 0 {
+        return Vec::new();
+    }
+
     let shown = issues.shown();
 
     if let Some(message) = issues_message(issues, shown.is_empty()) {
@@ -326,6 +334,8 @@ fn draw_issue_rows(
         listed
             .clone()
             .map(|issue| (issue.number, issue.age.as_str(), issue.author.as_str())),
+        area.width,
+        in_narrow(frame),
     );
 
     let first = kept_top(issues.top, issues.at, area.height as usize);
@@ -334,7 +344,7 @@ fn draw_issue_rows(
         .has_more()
         .then(|| (more_line(issues), Line::default()));
     let rows = listed
-        .map(|issue| issue_line(issue, cols, area.width as usize, find))
+        .map(|issue| issue_line(issue, cols, find))
         .chain(more);
 
     draw_list_rows(frame, area, rows, first, cursor)
@@ -365,20 +375,20 @@ fn more_line(issues: &Issues) -> Line<'static> {
     loaded_line(loaded, &total, issues.is_listing())
 }
 
-fn issue_line(
-    issue: &Issue,
-    cols: RowCols,
-    width: usize,
-    find: &str,
-) -> (Line<'static>, Line<'static>) {
+fn issue_line(issue: &Issue, cols: RowCols, find: &str) -> (Line<'static>, Line<'static>) {
     let spans = lead_spans(issue.number, &issue.age, &issue.author, cols, find);
     let used: usize = spans.iter().map(Span::width).sum();
-    let room = width.saturating_sub(used + 1);
+    let room = cols.width.saturating_sub(used + 1);
 
     let spare = room.saturating_sub(issue.title.width() + 1);
-    let labels = whole_labels(&issue.labels, spare.clamp(room / 3, room / 2));
+    let label_cols = if cols.is_narrow {
+        spare
+    } else {
+        spare.clamp(room / 3, room / 2)
+    };
+    let labels = whole_labels(&issue.labels, label_cols);
 
-    titled_row(spans, &issue.title, (&labels, Color::Cyan), width, find)
+    titled_row(spans, &issue.title, (&labels, Color::Cyan), cols, find)
 }
 
 fn whole_labels(labels: &[String], cols: usize) -> String {
@@ -577,6 +587,7 @@ pub fn issues_mouse(state: &mut State, height: usize, event: MouseEvent) -> bool
     let Some(&(rect, spot)) = under.find(|(rect, _)| rect.contains(at)) else {
         return false;
     };
+
     let wheel = match event.kind {
         MouseEventKind::ScrollDown => Some('j'),
         MouseEventKind::ScrollUp => Some('k'),
@@ -823,9 +834,9 @@ mod tests {
         assert_eq!(whole_labels(&labels, 2), "");
 
         let mut long = issue(7, IssueState::Open, &["bug", "priority-3", "gh-secret"]);
-        let cols = RowCols::of([(7, "1 hour ago", "al")].into_iter());
+        let cols = RowCols::of([(7, "1 hour ago", "al")].into_iter(), 84, false);
         let row = |issue: &Issue| {
-            let (left, right) = issue_line(issue, cols, 84, "");
+            let (left, right) = issue_line(issue, cols, "");
 
             (left.to_string(), right.to_string())
         };

@@ -22,9 +22,7 @@ pub fn draw_screen(
     spots: &mut Vec<(Rect, Spot)>,
 ) -> Vec<(usize, Rect)> {
     let screen = current(state);
-    let Screen {
-        patch, nav, head, ..
-    } = screen;
+    let Screen { nav, head, .. } = screen;
     let nav = *nav;
 
     let head_area = Rect {
@@ -60,8 +58,29 @@ pub fn draw_screen(
 
     let list_tops = draw_files(frame, list, screen, below, &state.find, spots);
 
-    let visible = nav.top..layout.range.end;
-    let drawn = draw_rows(frame, view, screen, visible, &state.find);
+    let drawn = if view.width == 0 {
+        Vec::new()
+    } else {
+        let visible = nav.top..layout.range.end;
+
+        draw_code(frame, view, screen, visible, &state.find)
+    };
+
+    current_mut(state).nav.list_tops = list_tops;
+
+    drawn
+}
+
+fn draw_code(
+    frame: &mut Frame,
+    view: Rect,
+    screen: &Screen,
+    visible: Range<usize>,
+    find: &str,
+) -> Vec<(usize, Rect)> {
+    let Screen { patch, nav, .. } = screen;
+    let nav = *nav;
+    let drawn = draw_rows(frame, view, screen, visible, find);
 
     if screen.text_drag.has_selection() {
         mark_dragged(frame, screen, &drawn);
@@ -72,8 +91,6 @@ pub fn draw_screen(
     }
 
     mark_notes(frame, view, patch, nav.is_split, &drawn);
-
-    current_mut(state).nav.list_tops = list_tops;
 
     drawn
 }
@@ -116,6 +133,7 @@ fn mark_notes(
             let Some(kind) = note_mark(&patch.notes[line]) else {
                 continue;
             };
+
             let spot = (rect.x + x as u16, rect.y);
 
             if let Some(cell) = frame.buffer_mut().cell_mut(spot) {

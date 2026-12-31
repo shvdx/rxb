@@ -221,6 +221,7 @@ impl OverviewPage {
             let Some(nth) = line.checked_sub(text.lines.start) else {
                 continue;
             };
+
             let Some(cols) = text.markdown.selected_cols(selection, nth) else {
                 continue;
             };

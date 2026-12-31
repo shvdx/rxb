@@ -55,14 +55,14 @@ fn remote_split(branch: &Branch) -> Option<(&str, &str)> {
         .and_then(|rest| rest.split_once('/'))
 }
 
-pub fn branch_width(tree: &[Entry], width: usize) -> usize {
+pub fn branch_width(tree: &[Entry], width: usize, in_pane: bool) -> usize {
     let widest = tree
         .iter()
         .map(|entry| branch_label(entry, false, false, false, "").width())
         .max()
         .unwrap_or(0);
 
-    pane_width(widest, width)
+    pane_width(widest, width, in_pane)
 }
 
 pub fn branch_width_of(history: &History) -> usize {
@@ -125,10 +125,7 @@ pub fn draw_branches(
         return Vec::new();
     }
 
-    let block = Block::new()
-        .borders(Borders::RIGHT)
-        .border_style(palette::rule());
-    let inner = block.inner(area);
+    let inner = draw_side(frame, area);
     let mark = if history.focus == Pane::Branches {
         BranchMark::Cursor(palette::tints().branch_select)
     } else {
@@ -137,7 +134,6 @@ pub fn draw_branches(
     let rows = history.rows();
 
     history.tree_top = history.settled_top(&rows, history.tree_top, inner.height);
-    frame.render_widget(block, area);
 
     let shown = &rows[history.tree_top..];
 

@@ -30,7 +30,7 @@ use std::{
     ops::{Range, RangeInclusive},
     panic,
     process::ExitStatus,
-    thread,
+    slice, thread,
     time::{Duration, Instant},
 };
 
@@ -112,6 +112,7 @@ const TAGS: [(Tab, &str); 4] = [
 const IDLE_TICK: Duration = Duration::from_secs(1);
 const IDLE_RELOAD: Duration = Duration::from_secs(5);
 const WHEEL_ROWS: usize = 3;
+const TALL_ROWS_MIN: u16 = 20;
 
 const LIST_HINTS: &[&str] = &[
     "j/k",
@@ -287,6 +288,7 @@ const CHECK_HINTS: &[&str] = &[
 const CHANGES_HINTS: &[&str] = &[
     "j/k",
     "enter files",
+    "\\ tree",
     "1-3 h/l tabs",
     "esc back",
     "r reload",
@@ -331,6 +333,8 @@ const COMMAND_HINTS: &[&str] = &["tab/↑ older", "↓ newer", "enter run", "esc
 const HELP_HINTS: &[&str] = &["j/k scroll", "g/G top/bottom", "esc close"];
 const OUTPUT_HINTS: &[&str] = &["j/k scroll", "y copy all", "esc close"];
 
+const HELP_TAIL: &str = "? help  q quit";
+
 const HELP: &[(&str, &[(&str, &str)])] = &[
     (
         "anywhere",
@@ -366,7 +370,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("space", "take a stash back and remove it"),
             ("a", "take a stash back and keep it"),
             ("d d", "delete a stash"),
-            ("\\", "hide / show tree"),
+            ("\\", "hide / show tree; hidden, it opens with esc"),
             ("s", "split / inline diff"),
             ("esc", "clear find"),
             ("M A D R", "modified, added, deleted, renamed"),
@@ -605,6 +609,7 @@ struct State {
 
     section: Section,
     reloading: bool,
+    hides_files: bool,
     prs_only: bool,
 }
 
@@ -653,6 +658,7 @@ impl State {
 
             section: Section::Files,
             reloading: false,
+            hides_files: false,
             prs_only: false,
         }
     }
@@ -678,6 +684,10 @@ impl Layout {
             width: self.view_width as u16,
             height: self.height as u16,
         }
+    }
+
+    fn is_narrow(&self) -> bool {
+        is_narrow(self.list_cols + self.view_width)
     }
 }
 
@@ -746,6 +756,10 @@ fn event_loop(
         state.pulls.open(number);
     }
 
+    if is_narrow(terminal.size()?.width.saturating_sub(2).into()) {
+        start_in_lists(&mut state);
+    }
+
     let stamp = read_checkout(&mut state);
 
     mouse(true)?;
@@ -755,6 +769,12 @@ fn event_loop(
 
     ended.and(left)?;
     state.events.settle()
+}
+
+fn start_in_lists(state: &mut State) {
+    state.history.focus = Pane::Commits;
+    state.pulls.start_in_list();
+    state.issues.start_in_list();
 }
 
 fn until_quit(
@@ -860,7 +880,7 @@ fn load_pictures(state: &mut State, layout: &Layout, size: Size) -> io::Result<(
 fn shown_versions(state: &State, layout: &Layout) -> Vec<(&'static str, Version)> {
     let has_file = matches!(state.tab, Tab::Diff | Tab::Commits);
 
-    if !has_file || layout.in_log || in_review(state) {
+    if !has_file || layout.in_log || layout.view_width == 0 || in_review(state) {
         return Vec::new();
     }
 
@@ -1086,64 +1106,59 @@ fn layout(state: &mut State, size: Size) -> Layout {
     let tab = state.tab;
     let in_log = tab == Tab::Commits && state.opened.commit.is_none();
     let section = shown_section(state);
-    let inner = (size.width.saturating_sub(2), size.height.saturating_sub(2));
+    let width = (size.width as usize).saturating_sub(2);
+    let is_short = size.height < TALL_ROWS_MIN;
 
     state.history.local_only = tab == Tab::Diff;
     state
         .pulls
-        .prepare(inner.0 as usize, head_cap(Tab::Prs, size.height as usize));
+        .prepare(width, head_cap(Tab::Prs, size.height as usize), is_short);
 
     let has_sections = tab == Tab::Diff && state.opened.stash.is_none();
+    let in_commits = tab == Tab::Prs && state.pulls.in_commits();
+
     let Screen {
         patch, nav, head, ..
     } = screen_mut(tab, &mut state.opened, &mut state.pulls, &mut state.work);
-    let Patch {
-        lines,
-        marks,
-        colors,
-        rows,
-        files,
-        notes,
-        ..
-    } = &*patch;
 
-    let head_rows = head_rows_of(head.len(), tab, size.height as usize);
+    let in_list = nav.focus == Focus::List && !in_commits;
+    let is_reading = is_short && !in_list && tab != Tab::Prs;
+    let head_rows = head_rows_of(head.len(), tab, size.height as usize, is_reading);
     let height = (size.height as usize).saturating_sub(2 + head_rows);
-    let width = (size.width as usize).saturating_sub(2);
 
-    let list_cols = if nav.show_tree {
+    let list_cols = if in_list || !state.hides_files {
         let section_cols = if has_sections {
             branch_width_of(&state.history).max(state.stashes.cols())
         } else {
             0
         };
 
-        list_width(patch, section_cols, width)
+        list_width(patch, section_cols, width, in_list)
     } else {
         0
     };
     let view_width = width.saturating_sub(list_cols);
-    let in_list = has_sections && nav.show_tree && nav.focus == Focus::List;
+    let code_cols = if view_width == 0 { width } else { view_width };
 
-    let range = file_range(lines.len(), rows, files, nav.selected, nav.is_split);
     let is_split = nav.is_split;
+    let range = file_range(
+        patch.lines.len(),
+        &patch.rows,
+        &patch.files,
+        nav.selected,
+        is_split,
+    );
 
     settle(nav, range.clone(), height, |at| {
-        if is_split {
-            pair_height(lines, marks, colors, rows[at], view_width)
-                + row_note_rows(notes, rows[at], view_width).len()
-        } else {
-            row(&lines[at], &marks[at], &colors[at], "", view_width).len()
-                + note_rows(&notes[at], view_width).len()
-        }
+        row_height(patch, is_split, at, code_cols)
     });
 
     state.history.top = kept_top(state.history.top, state.history.at, height);
 
     Layout {
         in_log,
-        in_branches: in_list && section == Section::Branches,
-        in_stashes: in_list && section == Section::Stash,
+        in_branches: has_sections && in_list && section == Section::Branches,
+        in_stashes: has_sections && in_list && section == Section::Stash,
 
         head_rows,
         height,
@@ -1153,12 +1168,32 @@ fn layout(state: &mut State, size: Size) -> Layout {
     }
 }
 
-fn head_rows_of(lines: usize, tab: Tab, height: usize) -> usize {
+fn row_height(patch: &Patch, is_split: bool, at: usize, cols: usize) -> usize {
+    let Patch {
+        lines,
+        marks,
+        colors,
+        rows,
+        notes,
+        ..
+    } = patch;
+
+    if is_split {
+        pair_height(lines, marks, colors, rows[at], cols)
+            + row_note_rows(notes, rows[at], cols).len()
+    } else {
+        row(&lines[at], &marks[at], &colors[at], "", cols).len() + note_rows(&notes[at], cols).len()
+    }
+}
+
+fn head_rows_of(lines: usize, tab: Tab, height: usize, is_reading: bool) -> usize {
     if lines == 0 {
         return 0;
     }
 
-    lines.min(head_cap(tab, height)) + 1
+    let cap = if is_reading { 1 } else { head_cap(tab, height) };
+
+    lines.min(cap) + 1
 }
 
 fn head_cap(tab: Tab, height: usize) -> usize {
@@ -1252,7 +1287,7 @@ fn frame_block(state: &State, layout: &Layout, width: u16) -> Block<'static> {
         .title(tabs_title(state.tab, state.prs_only))
         .title_bottom(status_line);
 
-    if let Some(hints) = hint_line(hints_of(state, layout), room) {
+    if let Some(hints) = hint_line(hints_of(state, layout), room, layout.is_narrow()) {
         block = block.title_bottom(hints);
     }
 
@@ -1321,17 +1356,31 @@ fn status_bar(state: &State, layout: &Layout) -> Line<'static> {
             &patch.files,
             *nav,
             note.as_deref(),
+            layout.is_narrow(),
         )
+    };
+    let has_room = |line: &Line, extra: &[Span]| {
+        let extra_cols: usize = extra.iter().map(Span::width).sum();
+        let cols = line.width() + extra_cols + HELP_TAIL.width() + 3;
+
+        !layout.is_narrow() || cols <= layout.list_cols + layout.view_width
     };
 
     if on_work(state) && !state.comments.is_empty() {
         let count = plural(state.comments.len(), "comment");
+        let count = Span::raw(format!("· {count} "));
 
-        status_line.push_span(Span::raw(format!("· {count} ")));
+        if has_room(&status_line, slice::from_ref(&count)) {
+            status_line.push_span(count);
+        }
     }
 
     if matches!(state.tab, Tab::Diff | Tab::Commits) {
-        status_line.spans.splice(0..0, head_spans(&state.history));
+        let head = head_spans(&state.history);
+
+        if has_room(&status_line, &head) {
+            status_line.spans.splice(0..0, head);
+        }
     }
 
     status_line.patch_style(Style::new().fg(Color::Reset))
@@ -1361,12 +1410,19 @@ fn status(
     files: &[FileStat],
     nav: Nav,
     notice: Option<&str>,
+    is_narrow: bool,
 ) -> Line<'static> {
     let note = note_text(notice);
 
     let Some(&stat) = files.get(nav.selected) else {
         return Line::from(format!(" no changes{note} "));
     };
+
+    if is_narrow {
+        let at = nav.selected + 1;
+
+        return Line::from(format!(" file {at}/{}{note} ", files.len()));
+    }
 
     let start = stat.line;
     let end = files
@@ -1476,11 +1532,13 @@ fn hints_of(state: &State, layout: &Layout) -> &'static [&'static str] {
     }
 }
 
-fn hint_line(hints: &[&str], room: usize) -> Option<Line<'static>> {
+fn hint_line(hints: &[&str], room: usize, keeps_help: bool) -> Option<Line<'static>> {
     let (last, rest) = hints.split_last()?;
+    let has_help = keeps_help && *last == "q quit" && HELP_TAIL.width() + 2 <= room;
+    let last = if has_help { HELP_TAIL } else { last };
     let mut text = String::from(" ");
 
-    for hint in rest {
+    for hint in rest.iter().filter(|&&hint| !last.contains(hint)) {
         if text.width() + hint.width() + 2 + last.width() + 1 > room {
             break;
         }
@@ -1854,7 +1912,7 @@ mod tests {
     #[test]
     fn hints_fill_the_room_and_keep_the_last_one() {
         let hints = ["j/k", "space stage", "/ find", "q quit"];
-        let text = |room: usize| hint_line(&hints, room).map(|line| line.to_string());
+        let text = |room: usize| hint_line(&hints, room, false).map(|line| line.to_string());
 
         assert_eq!(
             text(100).as_deref(),
@@ -1865,7 +1923,18 @@ mod tests {
         assert_eq!(text(8).as_deref(), Some(" q quit "));
         assert_eq!(text(7), None);
 
-        let arrows = hint_line(&["↑ older", "esc"], 14);
+        let hints = ["j/k", "space stage", "? help", "q quit"];
+        let text = |room: usize| hint_line(&hints, room, true).map(|line| line.to_string());
+
+        assert_eq!(
+            text(35).as_deref(),
+            Some(" j/k  space stage  ? help  q quit ")
+        );
+        assert_eq!(text(22).as_deref(), Some(" j/k  ? help  q quit "));
+        assert_eq!(text(16).as_deref(), Some(" ? help  q quit "));
+        assert_eq!(text(15).as_deref(), Some(" j/k  q quit "));
+
+        let arrows = hint_line(&["↑ older", "esc"], 14, false);
 
         assert_eq!(
             arrows.map(|line| line.to_string()).as_deref(),

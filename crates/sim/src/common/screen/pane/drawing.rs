@@ -10,8 +10,11 @@ use crate::common::{
     screen::{
         canvas::{Canvas, Color},
         kitty::{Format, SentImage},
-        labels::{self, FOOTER_ROWS, Status},
-        pane::{NoteKind, Pane, layout::Layout},
+        labels::{self, Hints, Status},
+        pane::{
+            NoteKind, Pane,
+            layout::{Layout, Rows, is_low},
+        },
         phone::Phone,
         reduced::Reduced,
         toolbar::{Tool, Toolbar},
@@ -20,7 +23,7 @@ use crate::common::{
     turn::Turn,
 };
 
-const HEADER_ROWS: usize = 3;
+const TOO_SMALL: &str = "too small for the phone";
 const NO_THEME: Color = (128, 128, 128);
 
 const MOVING_ROWS: f64 = 0.25;
@@ -107,12 +110,18 @@ impl Pane {
         let window = self.grid.size(cell);
         let (width, height) = (window.0 as f64, window.1 as f64);
 
-        let (header, footer) = (HEADER_ROWS as f64 * cell.1, FOOTER_ROWS as f64 * cell.1);
+        let (rows, toolbar, hints) = self.new_rows(cell, (width, height));
+        let (header, footer) = (rows.header as f64 * cell.1, rows.footer as f64 * cell.1);
+        let phone_height = match rows.has_phone() {
+            true => (height - header - footer).max(0.0),
+            false => 0.0,
+        };
+
         let room = Rect {
             x: cell.0,
             y: header,
             width: (width - 2.0 * cell.0).max(0.0),
-            height: (height - header - footer).max(0.0),
+            height: phone_height,
         };
 
         let turn = self.turn;
@@ -123,45 +132,78 @@ impl Pane {
             window,
             cell,
 
+            rows,
+            hints,
+
             turn,
             position,
             screen,
 
-            toolbar: self.new_toolbar(cell, (width, height)),
+            toolbar,
             reduced: Reduced::new(screen, cell, self.grid.cells()),
             is_live,
         }
     }
 
-    fn new_toolbar(&self, cell: (f64, f64), (width, height): (f64, f64)) -> Option<Toolbar> {
-        let footer = FOOTER_ROWS as f64 * cell.1;
+    fn new_rows(&self, cell: (f64, f64), window: (f64, f64)) -> (Rows, Option<Toolbar>, Hints) {
+        let (columns, all) = self.grid.cells();
+        let lines_min = if is_low(all) { 2 } else { 1 };
+
+        for hint_rows in [0, 1] {
+            let rows = Rows::new(all, hint_rows);
+            let toolbar = self.new_toolbar(rows.footer, hint_rows, cell, window);
+
+            let hints = toolbar.and_then(|toolbar| match hint_rows {
+                0 => Hints::beside(left_column(toolbar, cell), lines_min),
+                _ => Hints::below(columns),
+            });
+            let toolbar = match hints {
+                Some(Hints::Beside([_, _])) if !is_low(all) => {
+                    toolbar.map(|toolbar| toolbar.lowered(cell.1 / 2.0))
+                }
+                _ => toolbar,
+            };
+
+            if let Some(hints) = hints
+                && rows.has_phone()
+            {
+                return (rows, toolbar, hints);
+            }
+        }
+
+        (Rows::new(all, 0), None, Hints::alone(columns))
+    }
+
+    fn new_toolbar(
+        &self,
+        footer: usize,
+        hint_rows: usize,
+        cell: (f64, f64),
+        (width, height): (f64, f64),
+    ) -> Option<Toolbar> {
         let place = Rect {
             x: 0.0,
-            y: height - footer,
+            y: height - footer as f64 * cell.1,
             width,
-            height: footer,
+            height: (footer - hint_rows) as f64 * cell.1,
         };
 
-        let toolbar = Toolbar::fit(self.tools.len(), place, cell.1)?;
-        let left = left_column(toolbar, cell);
-
-        Some(match labels::hints(self.grid.cells().0, Some(left)) {
-            Some([_, _]) => toolbar.lowered(cell.1 / 2.0),
-            _ => toolbar,
-        })
+        Toolbar::fit(self.tools.len(), place, cell.1)
     }
 
     fn texts_command(&self, layout: &Layout) -> String {
-        let (columns, rows) = self.grid.cells();
+        let (columns, all) = self.grid.cells();
+        let rows = layout.rows;
         let status = if layout.is_live {
             Status::Live
         } else {
             self.status
         };
-        let labels = labels::header(columns, &self.title, &self.system, status);
-        let header = labels::command(HEADER_ROWS / 2, labels);
 
-        if rows < HEADER_ROWS + FOOTER_ROWS {
+        let labels = labels::header(columns, &self.title, &self.system, status);
+        let header = labels::command(rows.header / 2, labels);
+
+        if all < rows.header + rows.footer {
             return header;
         }
 
@@ -169,15 +211,13 @@ impl Pane {
             text: &note.text,
             is_error: note.kind == NoteKind::Error,
         });
-        let toolbar = layout.toolbar;
-        let left = toolbar.map(|toolbar| left_column(toolbar, layout.cell));
 
-        let footer = labels::footer(columns, note, left).into_iter();
+        let footer = labels::footer(columns, rows.footer, note, layout.hints).into_iter();
         let lines = footer
             .enumerate()
-            .map(|(row, label)| labels::command(rows - FOOTER_ROWS + row, label));
+            .map(|(row, label)| labels::command(all - rows.footer + row, label));
 
-        header + &lines.collect::<String>()
+        header + &too_small_command(columns, rows) + &lines.collect::<String>()
     }
 
     fn is_lit(&self, tool: Tool) -> bool {
@@ -254,6 +294,17 @@ impl Pane {
 
         Ok(self.moved_at.is_some_and(|at| at.elapsed() < MOVING))
     }
+}
+
+fn too_small_command(columns: usize, rows: Rows) -> String {
+    if rows.phone == 0 || rows.has_phone() {
+        return String::new();
+    }
+
+    let row = rows.header + (rows.phone - 1) / 2;
+    let label = labels::centered(columns, TOO_SMALL, theme::tints().muted);
+
+    labels::command(row, [label])
 }
 
 fn left_column(toolbar: Toolbar, cell: (f64, f64)) -> usize {

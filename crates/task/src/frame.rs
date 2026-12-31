@@ -1,3 +1,4 @@
+use ::text::word_wrap;
 use ratatui::{
     Frame,
     layout::Rect,
@@ -8,6 +9,9 @@ use ratatui::{
 use unicode_width::UnicodeWidthStr;
 
 const HINTS_KEPT: usize = 2;
+pub const LAST_HINTS: [&str; HINTS_KEPT] = ["? help", "q quit"];
+
+const KEY_COLS: usize = 11;
 
 const HELP: [(&str, &[(&str, &str)]); 3] = [
     (
@@ -86,9 +90,9 @@ fn hint_text(hints: &[&str], room: usize) -> Option<String> {
 }
 
 pub fn draw_help(frame: &mut Frame, top: &mut usize) {
-    let lines = help_lines();
-    let widest = lines.iter().map(Line::width).max().unwrap_or(0);
     let area = frame.area();
+    let lines = help_lines(area.width.saturating_sub(7).into());
+    let widest = lines.iter().map(Line::width).max().unwrap_or(0);
 
     let width = u16::try_from(widest + 3).unwrap_or(u16::MAX);
     let height = u16::try_from(lines.len() + 2).unwrap_or(u16::MAX);
@@ -109,7 +113,8 @@ pub fn draw_help(frame: &mut Frame, top: &mut usize) {
     frame.render_widget(Paragraph::new(visible), inner);
 }
 
-fn help_lines() -> Vec<Line<'static>> {
+fn help_lines(cols: usize) -> Vec<Line<'static>> {
+    let what_cols = cols.saturating_sub(KEY_COLS + 5);
     let mut lines = Vec::new();
 
     for (section, keys) in HELP {
@@ -118,12 +123,17 @@ fn help_lines() -> Vec<Line<'static>> {
         }
 
         lines.push(Line::from(format!(" {section}")).bold());
-        lines.extend(keys.iter().map(|(key, what)| {
-            Line::from(vec![
-                Span::from(format!("   {key:<11}")).fg(Color::Blue),
-                Span::from(format!("  {what}")),
-            ])
-        }));
+
+        for (key, what) in keys {
+            for (nth, row) in word_wrap(what, what_cols).into_iter().enumerate() {
+                let key = if nth == 0 { key } else { "" };
+
+                lines.push(Line::from(vec![
+                    Span::from(format!("   {key:<KEY_COLS$}")).fg(Color::Blue),
+                    Span::from(format!("  {row}")),
+                ]));
+            }
+        }
     }
 
     lines
@@ -144,6 +154,22 @@ fn centered(area: Rect, width: u16, height: u16) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn help_wraps_beside_its_keys() {
+        let words = |cols| {
+            let lines = help_lines(cols);
+            let texts = lines.iter().flat_map(|line| line.spans.iter().skip(1));
+            let words = texts.flat_map(|text| text.content.split_whitespace());
+
+            words.collect::<String>()
+        };
+
+        let narrow = help_lines(39);
+        assert!(narrow.iter().all(|line| line.width() <= 39));
+        assert!(narrow.len() > help_lines(500).len());
+        assert_eq!(words(39), words(500));
+    }
 
     #[test]
     fn hints_drop_out_from_the_right_but_keep_the_last_two() {

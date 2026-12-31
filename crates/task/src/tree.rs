@@ -19,6 +19,7 @@ const GROUPS: [(&str, State); 7] = [
 ];
 
 const TITLE_WIDTH_MAX: usize = 60;
+const GAP: &str = "   ";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Branch {
@@ -43,6 +44,8 @@ pub struct Columns {
     pub project: usize,
     pub created: usize,
     pub updated: usize,
+
+    has_project: bool,
 }
 
 impl Columns {
@@ -60,18 +63,45 @@ impl Columns {
             project: widest(|task, branch| last_cell(task, branch).to_owned()),
             created: widest(|task, _| task.created.clone()),
             updated: widest(|task, _| ago(task.updated)),
+
+            has_project: true,
         }
+    }
+
+    pub fn drop_project(&mut self, tasks: &[Task]) {
+        let rows = tasks.iter().zip(branches(tasks));
+        let subs = rows.filter(|(_, branch)| *branch != Branch::Root);
+        let states = subs.map(|(task, _)| state_name(task.state).width());
+
+        self.project = states.max().unwrap_or(0);
+        self.has_project = false;
+    }
+
+    pub fn title_of(&self, branch: Branch) -> usize {
+        if self.has_last(branch) {
+            self.title
+        } else {
+            self.title + GAP.len() + self.project
+        }
+    }
+
+    fn has_last(&self, branch: Branch) -> bool {
+        self.has_project || (branch != Branch::Root && self.project > 0)
     }
 
     pub fn cells(&self, task: &Task, branch: Branch, title: &str) -> [String; 3] {
         let id = pad(&format!("{}{}", branch.mark(), task.id), self.id);
         let note = pad(
             &title_note(task, branch),
-            self.title.saturating_sub(title.width()),
+            self.title_of(branch).saturating_sub(title.width()),
         );
-        let last = pad(last_cell(task, branch), self.project);
+        let last = if self.has_last(branch) {
+            format!("{GAP}{}", pad(last_cell(task, branch), self.project))
+        } else {
+            String::new()
+        };
 
-        [format!("{id}   {title}"), note, format!("   {last}")]
+        [format!("{id}{GAP}{title}"), note, last]
     }
 
     pub fn dates(&self, created: &str, updated: &str) -> String {
@@ -79,7 +109,7 @@ impl Columns {
 
         for (text, width) in [(created, self.created), (updated, self.updated)] {
             if width > 0 {
-                dates.push_str("   ");
+                dates.push_str(GAP);
                 dates.push_str(&pad(text, width));
             }
         }
@@ -91,10 +121,10 @@ impl Columns {
         let dates = [self.created, self.updated].into_iter();
         let dates: usize = dates
             .filter(|width| *width > 0)
-            .map(|width| width + 3)
+            .map(|width| width + GAP.len())
             .sum();
 
-        self.id + self.project + 6 + dates
+        self.id + self.project + 2 * GAP.len() + dates
     }
 }
 

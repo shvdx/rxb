@@ -16,7 +16,7 @@ use text::Drag;
 
 use crate::{
     Contents, Document,
-    border::{Labels, border, with_edit},
+    border::{Labels, border, place_cols, with_edit},
     help::{JSON_KEYS, draw_help, help_key},
     input::Input,
     json::{
@@ -51,6 +51,8 @@ const FOUND_HINTS: &[&str] = &["j/k", "n/N match", "esc clear", "? help", "q qui
 const TYPING_HINTS: &[&str] = &["enter keep", "esc cancel"];
 const PATH_HINTS: &[&str] = &["tab complete", "enter keep", "esc cancel"];
 const HELP_HINTS: &[&str] = &["j/k", "esc close"];
+
+const PATH_COLS_MIN: usize = 6;
 
 pub struct View {
     input: Input,
@@ -147,15 +149,17 @@ impl View {
 
         let can_edit = self.is_editable && !is_busy && self.search.query.is_empty();
 
+        let hints = [back, &with_edit(self.hints(), can_edit)].concat();
+
         Labels {
             name: &self.name,
-            place: self.place(cols / 2),
+            place: self.place(place_cols(&hints, cols).min(cols / 2)),
 
             find: self
                 .search
                 .title(&self.tree, self.row(), cols.saturating_sub(2)),
             message: self.notices.message(),
-            hints: [back, &with_edit(self.hints(), can_edit)].concat(),
+            hints,
         }
     }
 
@@ -184,9 +188,15 @@ impl View {
 
         let progress = format!(" {percent}% ─ ");
         let path = self.tree.path(row.node());
-        let room = cols.saturating_sub(text::text_cols(&progress) + 1);
 
-        format!("{progress}{} ", end_of(&path, room))
+        let room = cols.saturating_sub(text::text_cols(&progress) + 1);
+        let has_room = text::text_cols(&path) <= room || room >= PATH_COLS_MIN;
+
+        if has_room {
+            format!("{progress}{} ", end_of(&path, room))
+        } else {
+            format!(" {percent}% ")
+        }
     }
 
     fn draw_row(&self, buffer: &mut Buffer, index: usize, line: Rect) {
@@ -265,6 +275,10 @@ impl View {
     fn navigate(&mut self, key: KeyEvent) -> After {
         let is_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let after_g = mem::take(&mut self.pending_g);
+
+        if self.column.is_empty() && !works_unseen(key.code) {
+            return After::Nothing;
+        }
 
         if is_ctrl {
             match key.code {
@@ -580,6 +594,10 @@ impl Screen for View {
     }
 }
 
+fn works_unseen(key: KeyCode) -> bool {
+    matches!(key, KeyCode::Char('q' | 'r' | '?') | KeyCode::Backspace)
+}
+
 fn safe_to_paste(text: &str) -> String {
     let is_safe = |letter: &char| !letter.is_control() || matches!(letter, '\n' | '\t');
 
@@ -647,6 +665,32 @@ mod tests {
 
     fn press_path(view: &View) -> String {
         view.tree.path(view.row().expect("a row").node())
+    }
+
+    #[test]
+    fn keys_wait_while_no_row_is_on_screen() {
+        let mut view = view_of("[1, 2, 3]", 40, 2);
+
+        for key in ['j', 'y', 'G', '/', 'C'] {
+            let after = view.on_key(KeyCode::Char(key).into());
+            assert!(matches!(after, After::Nothing));
+        }
+
+        assert_eq!((view.current, view.search.is_typing), (0, false));
+        assert!(matches!(
+            view.on_key(KeyCode::Char('q').into()),
+            After::Go(Go::Quit)
+        ));
+    }
+
+    #[test]
+    fn the_path_leaves_room_for_the_hints() {
+        let mut view = view_of(r#"{"customer": {"address": 1}}"#, 60, 9);
+        view.go_to(2);
+
+        assert_eq!(view.place(30), " 100% ─ .customer.address ");
+        assert_eq!(view.place(20), " 100% ─ …er.address ");
+        assert_eq!(view.place(12), " 100% ");
     }
 
     #[test]

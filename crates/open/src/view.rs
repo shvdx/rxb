@@ -56,6 +56,7 @@ const HEADING_HINTS: &[&str] = &[
     "q quit",
 ];
 
+const CONTENTS_HINTS: &[&str] = &["enter go", "esc close", "j/k", "? help", "q quit"];
 const STRIP_HINTS: &[&str] = &["j/k", "h/l sideways", "/ find", "? help", "q quit"];
 const PICTURE_HINTS: &[&str] = &["? help", "q quit"];
 
@@ -247,7 +248,7 @@ impl View {
     }
 
     fn labels(&self, cols: usize) -> Labels<'_> {
-        let is_busy = self.help.is_some() || self.find.is_typing;
+        let is_busy = self.help.is_some() || self.find.is_typing || self.outline.has_window();
         let can_go_back = !is_busy && (!self.is_first || !self.jumps.is_empty());
         let back: &[&str] = if can_go_back {
             &["backspace back"]
@@ -272,6 +273,8 @@ impl View {
             HELP_HINTS
         } else if self.find.is_typing {
             TYPING_HINTS
+        } else if self.outline.has_window() {
+            CONTENTS_HINTS
         } else if self.shape == Shape::Picture && self.is_whole() {
             PICTURE_HINTS
         } else if !self.find.query.is_empty() {
@@ -432,6 +435,10 @@ impl View {
             return self.help_key(key, top);
         }
 
+        if self.outline.has_window() {
+            return self.contents_key(key);
+        }
+
         let after_g = mem::take(&mut self.pending_g);
         let half = (self.sheet.height / 2).max(1);
 
@@ -459,7 +466,7 @@ impl View {
             KeyCode::Char('h') | KeyCode::Left => self.sheet.step_strip(false),
             KeyCode::Char(']') => self.go_to_heading(true),
             KeyCode::Char('[') => self.go_to_heading(false),
-            KeyCode::Char('t') => self.outline.toggle(),
+            KeyCode::Char('t') => self.toggle_contents(),
             KeyCode::Backspace => return self.back(),
             KeyCode::Char('/') => self.start_find(),
             KeyCode::Char('?') => self.help = Some(0),
@@ -477,6 +484,48 @@ impl View {
         }
 
         After::Nothing
+    }
+
+    fn contents_key(&mut self, key: KeyEvent) -> After {
+        let is_ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let after_g = mem::take(&mut self.pending_g);
+        let half = self.outline.half();
+
+        match key.code {
+            KeyCode::Char('c') if is_ctrl => return After::Quit,
+            KeyCode::Char('d') if is_ctrl => self.outline.step(true, half),
+            KeyCode::Char('u') if is_ctrl => self.outline.step(false, half),
+            _ if is_ctrl => {}
+
+            KeyCode::Char('q') => return After::Quit,
+            KeyCode::Char('?') => self.help = Some(0),
+            KeyCode::Char('t') | KeyCode::Esc => self.outline.close(),
+            KeyCode::Enter => self.go_to_contents(self.outline.picked()),
+
+            KeyCode::Char('j') | KeyCode::Down => self.outline.step(true, 1),
+            KeyCode::Char('k') | KeyCode::Up => self.outline.step(false, 1),
+            KeyCode::Char('g') if !after_g => self.pending_g = true,
+            KeyCode::Char('g') | KeyCode::Home => self.outline.step(false, usize::MAX),
+            KeyCode::Char('G') | KeyCode::End => self.outline.step(true, usize::MAX),
+            _ => {}
+        }
+
+        After::Nothing
+    }
+
+    fn go_to_contents(&mut self, block: Option<usize>) {
+        if let Some(block) = block {
+            self.sheet.go_to_block(block);
+            self.outline.close();
+        }
+    }
+
+    fn toggle_contents(&mut self) {
+        self.outline.toggle();
+
+        if self.outline.has_window() {
+            self.drag = Drag::default();
+        }
     }
 
     fn go_to_heading(&mut self, is_next: bool) {
@@ -603,6 +652,11 @@ impl View {
         let is_ctrl = mouse.modifiers.contains(KeyModifiers::CONTROL);
         let is_outline = self.help.is_none() && self.outline.is_over(mouse.column, mouse.row);
 
+        if self.help.is_none() && self.outline.has_window() {
+            self.contents_mouse(mouse);
+            return After::Nothing;
+        }
+
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) if is_outline => {
                 if let Some(block) = self.outline.block_at(mouse.column, mouse.row) {
@@ -629,6 +683,17 @@ impl View {
         }
 
         After::Nothing
+    }
+
+    fn contents_mouse(&mut self, mouse: MouseEvent) {
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.go_to_contents(self.outline.block_at(mouse.column, mouse.row));
+            }
+            MouseEventKind::ScrollDown => self.outline.scroll(true),
+            MouseEventKind::ScrollUp => self.outline.scroll(false),
+            _ => {}
+        }
     }
 
     fn open_at(&self, pointer: Position) -> After {
@@ -814,17 +879,23 @@ impl Screen for View {
             frame.render_widget(note, column);
         }
 
+        let is_seen = !self.outline.has_window();
         self.outline.draw(frame.buffer_mut());
-        self.draw_text(frame.buffer_mut(), column);
-        self.draw_selection(frame.buffer_mut(), column);
+
+        if is_seen {
+            self.draw_text(frame.buffer_mut(), column);
+            self.draw_selection(frame.buffer_mut(), column);
+        }
 
         let covered = match &mut self.help {
             Some(top) => draw_help(frame, PAGE_KEYS, top),
             None => Rect::default(),
         };
 
-        self.draw_pictures(frame.buffer_mut(), column, covered);
-        self.draw_links(frame.buffer_mut(), column, covered);
+        if is_seen {
+            self.draw_pictures(frame.buffer_mut(), column, covered);
+            self.draw_links(frame.buffer_mut(), column, covered);
+        }
     }
 
     fn handle(&mut self, event: Event) -> Go {
@@ -948,6 +1019,73 @@ mod tests {
         assert_eq!(after, After::Nothing);
 
         view.on_event(mouse(MouseEventKind::Up(MouseButton::Left), column, row))
+    }
+
+    #[test]
+    fn a_table_without_room_moves_sideways() {
+        let source = "| one | two | three | four | five |\n|---|---|---|---|---|\n\
+            | aaaaaaaa | bbbbbbbb | cccccccc | dddddddd | [eeeeeeee](https://a.b) |";
+        let mut view = new_view("a", blocks(source));
+        view.resized(34, 10);
+
+        let shown = draw(&mut view, 34, 10);
+        assert!(shown.contains("│ ╭──────────┬──────────┬─────── │"));
+        assert!(shown.contains("│ │ aaaaaaaa │ bbbbbbbb │ cccccc │"));
+        assert!(shown.contains("53% ›"));
+        assert!(view.sheet.rows.iter().all(|row| row.links.is_empty()));
+
+        press(&mut view, "ll");
+        let shown = draw(&mut view, 34, 10);
+        assert!(shown.contains("cc │ dddddddd │"));
+        assert!(shown.contains("‹ 100%"));
+        assert!(view.sheet.rows.iter().any(|row| !row.links.is_empty()));
+
+        press(&mut view, "h/bbb");
+        draw(&mut view, 34, 10);
+        assert!(draw(&mut view, 34, 10).contains("bbbbbbbb"));
+
+        assert!(!draw(&mut view, 80, 10).contains('›'));
+    }
+
+    #[test]
+    fn contents_take_a_narrow_window_and_its_keys() {
+        let source: Vec<String> = (0..9).map(|nth| format!("# h{nth}\n\ntext")).collect();
+        let mut view = new_view("a", blocks(&source.join("\n\n")));
+        view.resized(40, 8);
+
+        assert!(draw(&mut view, 40, 8).contains("text"));
+        press(&mut view, "tjj");
+        let shown = draw(&mut view, 40, 8);
+        assert!(shown.contains("▌ h2"));
+        assert!(shown.contains("enter go"));
+        assert!(!shown.contains("text"));
+
+        press(&mut view, "/r]l");
+        view.on_event(mouse(MouseEventKind::ScrollRight, 5, 3));
+        assert_eq!((view.sheet.top, view.find.is_typing), (0, false));
+
+        view.on_key(KeyCode::Enter.into());
+        assert_eq!(view.sheet.current_block(), 4);
+        assert!(draw(&mut view, 40, 8).contains("text"));
+
+        press(&mut view, "t");
+        draw(&mut view, 40, 8);
+        view.on_event(mouse(MouseEventKind::Down(MouseButton::Left), 5, 1));
+        assert!(!view.outline.has_window());
+        assert_eq!(view.sheet.current_block(), 0);
+    }
+
+    #[test]
+    fn contents_of_a_narrow_window_are_not_kept_for_a_wide_one() {
+        let mut view = new_view("a", blocks("# a\n\n# b"));
+
+        draw(&mut view, 40, 8);
+        press(&mut view, "t");
+        assert!(!draw(&mut view, 100, 8).contains("┬"));
+
+        press(&mut view, "t");
+        assert!(draw(&mut view, 100, 8).contains("┬"));
+        assert!(!draw(&mut view, 40, 8).contains("enter go"));
     }
 
     #[test]

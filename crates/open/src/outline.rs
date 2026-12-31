@@ -25,9 +25,12 @@ pub struct Outline {
     headings: Vec<Heading>,
     wish: Option<bool>,
 
+    pane: Rect,
     area: Option<Rect>,
     top: usize,
+
     current: Option<usize>,
+    cursor: Option<usize>,
 }
 
 struct Heading {
@@ -42,9 +45,12 @@ impl Outline {
             headings: headings(blocks),
             wish: None,
 
+            pane: Rect::default(),
             area: None,
             top: 0,
+
             current: None,
+            cursor: None,
         }
     }
 
@@ -57,10 +63,38 @@ impl Outline {
     }
 
     pub fn toggle(&mut self) {
-        self.wish = Some(self.area.is_none());
+        if self.pane.width >= PANE_COLS_MIN {
+            self.wish = Some(self.area.is_none());
+        } else if self.is_useful() && !self.pane.is_empty() {
+            self.cursor = match self.cursor {
+                Some(_) => None,
+                None => Some(self.current.unwrap_or(0)),
+            };
+        }
+    }
+
+    pub fn close(&mut self) {
+        self.cursor = None;
+    }
+
+    pub fn has_window(&self) -> bool {
+        self.cursor.is_some()
     }
 
     pub fn split(&mut self, pane: Rect) -> Rect {
+        self.pane = pane;
+
+        if pane.width >= PANE_COLS_MIN || pane.is_empty() {
+            self.close();
+        }
+
+        if self.has_window() {
+            self.area = Some(pane);
+            self.show_marked();
+
+            return pane;
+        }
+
         let is_wished = self.wish.unwrap_or(pane.width >= WIDE_COLS_MIN);
 
         if !is_wished || !self.is_useful() || pane.width < PANE_COLS_MIN {
@@ -94,19 +128,46 @@ impl Outline {
 
         if current != self.current {
             self.current = current;
-            self.show_current();
+            self.show_marked();
         }
     }
 
-    fn show_current(&mut self) {
-        let (Some(current), Some(area)) = (self.current, self.area) else {
+    fn show_marked(&mut self) {
+        let (Some(marked), Some(_)) = (self.marked(), self.area) else {
             return;
         };
 
-        let height = usize::from(area.height).max(1);
-        let lowest = current.saturating_sub(height - 1);
+        let lowest = marked.saturating_sub(self.height() - 1);
 
-        self.top = self.top.clamp(lowest, current);
+        self.top = self.top.clamp(lowest, marked);
+    }
+
+    fn marked(&self) -> Option<usize> {
+        self.cursor.or(self.current)
+    }
+
+    fn height(&self) -> usize {
+        self.area.map_or(1, |area| area.height.max(1).into())
+    }
+
+    pub fn step(&mut self, is_down: bool, count: usize) {
+        if let Some(cursor) = self.cursor {
+            let target = if is_down {
+                cursor.saturating_add(count)
+            } else {
+                cursor.saturating_sub(count)
+            };
+
+            self.cursor = Some(target.min(self.headings.len() - 1));
+        }
+    }
+
+    pub fn half(&self) -> usize {
+        (self.height() / 2).max(1)
+    }
+
+    pub fn picked(&self) -> Option<usize> {
+        self.cursor.map(|cursor| self.headings[cursor].block)
     }
 
     pub fn current(&self) -> Option<usize> {
@@ -142,7 +203,15 @@ impl Outline {
             self.top + 1
         } else {
             self.top.saturating_sub(1)
-        };
+        }
+        .min(self.last_top());
+
+        let lowest = self.top + self.height() - 1;
+        self.cursor = self.cursor.map(|cursor| cursor.clamp(self.top, lowest));
+    }
+
+    fn last_top(&self) -> usize {
+        self.headings.len().saturating_sub(self.height())
     }
 
     pub fn draw(&mut self, buffer: &mut Buffer) {
@@ -150,13 +219,13 @@ impl Outline {
             return;
         };
 
-        let last_top = self.headings.len().saturating_sub(area.height.into());
-        self.top = self.top.min(last_top);
+        self.top = self.top.min(self.last_top());
 
+        let marked = self.marked();
         let shown = self.headings.iter().enumerate().skip(self.top);
 
         for ((nth, heading), line) in shown.zip(area.rows()) {
-            let is_current = self.current == Some(nth);
+            let is_current = marked == Some(nth);
 
             buffer.set_line(
                 line.x,
@@ -166,7 +235,9 @@ impl Outline {
             );
         }
 
-        draw_border(buffer, area.right() + 1);
+        if !self.has_window() {
+            draw_border(buffer, area.right() + 1);
+        }
     }
 }
 
@@ -329,6 +400,36 @@ mod tests {
 
         outline.follow(99, &Folds::default());
         assert_eq!(outline.next(), None);
+    }
+
+    #[test]
+    fn a_narrow_window_is_all_contents() {
+        let source: Vec<String> = (0..9).map(|nth| format!("# h{nth}")).collect();
+        let mut outline = outline(&source.join("\n\n"));
+        let narrow = Rect { width: 40, ..PANE };
+
+        outline.split(narrow);
+        outline.follow(5, &Folds::default());
+        outline.toggle();
+        assert_eq!(outline.split(narrow), narrow);
+        assert_eq!(drawn(&mut outline), ["  h2", "  h3", "  h4", "▌ h5"]);
+
+        outline.step(true, 1);
+        outline.split(narrow);
+        assert_eq!(drawn(&mut outline), ["  h3", "  h4", "  h5", "▌ h6"]);
+        assert_eq!(outline.picked(), Some(6));
+
+        outline.scroll(false);
+        assert_eq!(drawn(&mut outline), ["  h2", "  h3", "  h4", "▌ h5"]);
+
+        outline.step(true, usize::MAX);
+        assert_eq!(outline.picked(), Some(8));
+        outline.step(false, usize::MAX);
+        assert_eq!(outline.picked(), Some(0));
+
+        let middle = Rect { width: 90, ..PANE };
+        assert_eq!(outline.split(middle), middle);
+        assert!(!outline.has_window());
     }
 
     #[test]

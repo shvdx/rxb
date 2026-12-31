@@ -8,16 +8,19 @@ use crate::{
     img::{
         album::Album,
         picture::{Picture, Room},
+        shelf::place_of,
     },
     markdown::{
         inline::{self, Inline, Text},
         laid::{Laid, laid},
     },
-    rows::{Part, wrap_laid},
+    rows::{CODE_COLS_MIN, Part, Strip, wrap_laid},
 };
 
 pub const COLUMN_FRAME: usize = 3;
-const COLUMN_COLS_MIN: usize = 4;
+const COLUMN_COLS_MIN: usize = 8;
+const SQUEEZED_COLS_MIN: usize = 4;
+const COLUMN_COLS_MAX: usize = 24;
 
 #[derive(Debug, PartialEq)]
 pub struct Table {
@@ -28,7 +31,7 @@ pub struct Table {
 }
 
 impl Table {
-    pub fn parts(&self, room: Room, album: &mut Album) -> Option<Vec<Part>> {
+    pub fn parts(&self, start: usize, room: Room, album: &mut Album) -> Option<Vec<Part>> {
         let mut rows: Vec<Vec<Laid>> = Vec::with_capacity(self.rows.len());
 
         for row in &self.rows {
@@ -42,8 +45,40 @@ impl Table {
             }
         }
 
-        let widths = self.widths(&rows, room.cols)?;
-        let edge = |edges| Part::new_line(border(&widths, edges));
+        let wishes = self.wishes(&rows);
+
+        if room.wraps_code || room.cols < CODE_COLS_MIN {
+            let widths = fitted(&wishes, room.cols, SQUEEZED_COLS_MIN)?;
+
+            return Some(self.framed(&rows, &widths));
+        }
+
+        let widest = COLUMN_COLS_MAX.min(room.cols - COLUMN_FRAME - 1);
+        let least = COLUMN_COLS_MIN.min(widest);
+
+        if let Some(widths) = fitted(&wishes, room.cols, least) {
+            return Some(self.framed(&rows, &widths));
+        }
+
+        let widths: Vec<usize> = wishes.iter().map(|&wish| wish.min(widest)).collect();
+
+        Some(moved(self.framed(&rows, &widths), start, room.cols))
+    }
+
+    fn wishes(&self, rows: &[Vec<Laid>]) -> Vec<usize> {
+        let mut wishes = vec![1; self.aligns.len()];
+
+        for row in rows {
+            for (wish, cell) in wishes.iter_mut().zip(row) {
+                *wish = cell_cols(&cell.spans).max(*wish);
+            }
+        }
+
+        wishes
+    }
+
+    fn framed(&self, rows: &[Vec<Laid>], widths: &[usize]) -> Vec<Part> {
+        let edge = |edges| Part::new_line(border(widths, edges));
         let mut out = vec![edge(["╭", "┬", "╮"])];
 
         for (nth, row) in rows.iter().enumerate() {
@@ -51,38 +86,12 @@ impl Table {
                 out.push(edge(["├", "┼", "┤"]));
             }
 
-            out.extend(self.row_parts(row, &widths));
+            out.extend(self.row_parts(row, widths));
         }
 
         out.push(edge(["╰", "┴", "╯"]));
 
-        Some(out)
-    }
-
-    fn widths(&self, rows: &[Vec<Laid>], cols: usize) -> Option<Vec<usize>> {
-        let count = self.aligns.len();
-        let room = cols.checked_sub(count * COLUMN_FRAME + 1)?;
-
-        let mut widths = vec![1; count];
-
-        for row in rows {
-            for (width, cell) in widths.iter_mut().zip(row) {
-                *width = cell_cols(&cell.spans).max(*width);
-            }
-        }
-
-        let widest = (1..=room).rev().find(|&widest| {
-            let used: usize = widths.iter().map(|width| widest.min(*width)).sum();
-            used <= room
-        })?;
-
-        let is_cut = widths.iter().any(|&width| width > widest);
-
-        if is_cut && widest < COLUMN_COLS_MIN {
-            return None;
-        }
-
-        Some(widths.iter().map(|width| widest.min(*width)).collect())
+        out
     }
 
     fn row_parts(&self, row: &[Laid], widths: &[usize]) -> Vec<Part> {
@@ -133,6 +142,53 @@ impl Table {
             })
             .collect()
     }
+}
+
+fn fitted(wishes: &[usize], cols: usize, least: usize) -> Option<Vec<usize>> {
+    let room = cols.checked_sub(wishes.len() * COLUMN_FRAME + 1)?;
+
+    let widest = (1..=room).rev().find(|&widest| {
+        let used: usize = wishes.iter().map(|wish| widest.min(*wish)).sum();
+        used <= room
+    })?;
+
+    let is_cut = wishes.iter().any(|&wish| wish > widest);
+
+    if is_cut && widest < least {
+        return None;
+    }
+
+    Some(wishes.iter().map(|wish| widest.min(*wish)).collect())
+}
+
+fn moved(parts: Vec<Part>, start: usize, cols: usize) -> Vec<Part> {
+    let table_cols = parts[0].line.width();
+    assert!(table_cols > cols);
+
+    let strip = Strip::by_half(start, table_cols - cols, cols);
+    let seen = strip.start..strip.start + cols;
+
+    let percent = seen.end * 100 / table_cols;
+    let place = Line::from(place_of(strip, &format!("{percent}%")));
+
+    let shown = parts.into_iter().map(|part| Part {
+        pictures: part
+            .pictures
+            .iter()
+            .filter_map(|it| it.cut(&seen))
+            .collect(),
+        links: part.links.iter().filter_map(|it| it.cut(&seen)).collect(),
+        strip: Some(strip),
+        seen: Some(seen.clone()),
+        ..part
+    });
+
+    let place = Part {
+        strip: Some(strip),
+        ..Part::new_line(place)
+    };
+
+    shown.chain([place]).collect()
 }
 
 pub fn text_of(rows: &[Vec<Inline>]) -> Vec<Vec<Text>> {
@@ -219,7 +275,11 @@ pub fn border(widths: &[usize], [left, cross, right]: [&str; 3]) -> Line<'static
 
 #[cfg(test)]
 mod tests {
-    use crate::rows::shown;
+    use crate::{lines::Markdown, rows::shown};
+
+    fn moves(source: &str, cols: usize) -> bool {
+        shown(source, cols).iter().any(|line| line.ends_with('›'))
+    }
 
     #[test]
     fn columns_line_up_and_follow_their_alignment() {
@@ -241,17 +301,18 @@ mod tests {
     fn the_widest_columns_shrink_and_their_cells_wrap() {
         let source = "| id | text |\n|---|---|\n| 1 | one two three |\n| 2 | four |";
         let expected = [
-            "╭────┬─────────╮",
-            "│ id │ text    │",
-            "├────┼─────────┤",
-            "│ 1  │ one two │",
-            "│    │ three   │",
-            "├────┼─────────┤",
-            "│ 2  │ four    │",
-            "╰────┴─────────╯",
+            "╭────┬──────────╮",
+            "│ id │ text     │",
+            "├────┼──────────┤",
+            "│ 1  │ one two  │",
+            "│    │ three    │",
+            "├────┼──────────┤",
+            "│ 2  │ four     │",
+            "╰────┴──────────╯",
         ];
 
-        assert_eq!(shown(source, 16), expected);
+        assert_eq!(shown(source, 17), expected);
+        assert!(moves(source, 16));
     }
 
     #[test]
@@ -267,7 +328,7 @@ mod tests {
     fn every_line_of_a_table_is_as_wide_as_the_others() {
         let source = "| a | b |\n|---|---|\n| ❤️ one two | 漢字漢字 three |\n| `x` |";
 
-        for cols in 16..40 {
+        for cols in 23..40 {
             let widths: Vec<usize> = shown(source, cols)
                 .iter()
                 .map(|line| text::text_cols(line))
@@ -275,6 +336,41 @@ mod tests {
 
             assert!(widths[0] <= cols);
             assert!(widths.iter().all(|width| *width == widths[0]));
+        }
+    }
+
+    #[test]
+    fn short_columns_keep_their_width_and_move_nothing() {
+        let short =
+            "| a | b | c | d | e | f |\n|---|---|---|---|---|---|\n| 1 | 2 | 3 | 4 | 5 | 6 |";
+        assert_eq!(shown(short, 25)[1], "│ a │ b │ c │ d │ e │ f │");
+        assert!(moves(short, 24));
+
+        let mixed = "| a | b | c |\n|---|---|---|\n| 1 | 2 | one two three |";
+        assert_eq!(shown(mixed, 20)[1], "│ a │ b │ c        │");
+        assert!(moves(mixed, 19));
+    }
+
+    #[test]
+    fn what_can_not_move_still_squeezes_its_columns() {
+        let source = "| a | b | c |\n|---|---|---|\n| 1 | 2 | one two three |";
+        let line = |cols| Markdown::new(source, cols).lines()[1].to_string();
+
+        assert_eq!(line(16), "│ a │ b │ c    │");
+        assert_eq!(line(15), "|---|---|---|");
+    }
+
+    #[test]
+    fn any_table_has_a_place_in_any_window() {
+        for columns in 1..8 {
+            for word in ["a", "abcdef", "abcdefgh", "one two three four five six"] {
+                let row = format!("|{}", format!("{word}|").repeat(columns));
+                let source = format!("{row}\n|{}\n{row}", "-|".repeat(columns));
+
+                for cols in 1..60 {
+                    assert!(!shown(&source, cols).is_empty());
+                }
+            }
         }
     }
 }

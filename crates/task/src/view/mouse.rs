@@ -12,7 +12,10 @@ use rusqlite::Connection;
 use text::{Drag, Pane, Released, Selection, Spot};
 
 use super::{After, Mode, View};
-use crate::row::{Piece, Row, Text, copied_text, marked_cols, pieces};
+use crate::{
+    row::{Piece, Row, Text, copied_text, marked_cols, pieces},
+    text::cut_line,
+};
 
 #[derive(Default)]
 pub struct Sheet {
@@ -224,7 +227,8 @@ impl Sheet {
 
     fn draw(&self, frame: &mut Frame) {
         let visible = self.rows.iter().skip(self.top).take(self.height());
-        let lines: Vec<Line> = visible.map(|row| row.line.clone()).collect();
+        let lines = visible.map(|row| cut_line(row.line.clone(), self.area.width.into()));
+        let lines: Vec<Line> = lines.collect();
 
         frame.render_widget(Paragraph::new(lines), self.area);
     }
@@ -275,6 +279,10 @@ impl Marking {
 
     fn sheet<'a>(&self, sheet: &'a Sheet, detail: &'a Sheet) -> &'a Sheet {
         if self.is_in_detail { detail } else { sheet }
+    }
+
+    pub fn leads(&self) -> bool {
+        self.is_held || self.items.len() > 1
     }
 
     fn is_upward(&self) -> bool {
@@ -576,7 +584,7 @@ mod tests {
         add_sub(&conn, "APP-1", "Form", "", "me").unwrap();
         let mut view = view_of(&conn);
         let rows = screen(&mut view, 34, 10);
-        assert!(rows[4].contains("A title th…"), "{rows:#?}");
+        assert!(rows[4].contains("A title that is too…"), "{rows:#?}");
 
         let text = drag(&mut view, &conn, (1, 3), (30, 6));
         let expected = "APP-1 Login\nAPP-4 Form\nAPP-2 A title that is too long\nAPP-3 Upload";

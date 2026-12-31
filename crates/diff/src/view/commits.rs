@@ -1,6 +1,7 @@
 use super::*;
 
 pub const AUTHOR_COLS_MAX: usize = 20;
+const TITLE_COLS_MIN: usize = 28;
 const REFS_COLS_MIN: usize = 4;
 const HEAD_TAIL: usize = 3;
 
@@ -23,6 +24,19 @@ struct LogCols {
     graph: usize,
     age: usize,
     author: usize,
+    is_narrow: bool,
+}
+
+impl LogCols {
+    fn narrowed(mut self, width: usize) -> LogCols {
+        let sha_cols = " 0123456  ".len();
+        let room = width.saturating_sub(sha_cols + 2 * self.graph + 1);
+
+        self.is_narrow = true;
+        (self.age, self.author) = narrow_cols(self.age, self.author, room);
+
+        self
+    }
 }
 
 pub struct History {
@@ -121,7 +135,9 @@ pub fn draw_log(
     spots: &mut Vec<(Rect, Spot)>,
 ) {
     let pane_cols = if history.show_branches {
-        branch_width(&history.tree, area.width as usize)
+        let in_pane = history.focus == Pane::Branches;
+
+        branch_width(&history.tree, area.width as usize, in_pane)
     } else {
         0
     };
@@ -156,7 +172,16 @@ fn draw_commits(
     at: usize,
     find: &str,
 ) -> Vec<(Rect, Spot)> {
-    let cols = log_cols(log, top..top + area.height as usize);
+    if area.width == 0 {
+        return Vec::new();
+    }
+
+    let mut cols = log_cols(log, top..top + area.height as usize);
+
+    if in_narrow(frame) {
+        cols = cols.narrowed(area.width.into());
+    }
+
     let shown = log.commits.iter().enumerate().skip(top);
     let mut rows = Vec::new();
 
@@ -195,7 +220,42 @@ fn log_cols(log: &Log, shown: Range<usize>) -> LogCols {
             .max()
             .unwrap_or(0)
             .min(AUTHOR_COLS_MAX),
+        is_narrow: false,
     }
+}
+
+pub fn narrow_cols(age: usize, author: usize, room: usize) -> (usize, usize) {
+    if age + author + 4 + TITLE_COLS_MIN <= room {
+        (age, author)
+    } else if age + 2 + TITLE_COLS_MIN <= room {
+        (age, 0)
+    } else {
+        (0, 0)
+    }
+}
+
+pub fn side_cols(
+    age: &str,
+    author: &str,
+    (age_cols, author_cols): (usize, usize),
+    find: &str,
+) -> Vec<Span<'static>> {
+    let mut spans = Vec::new();
+
+    if age_cols > 0 {
+        let age = format!("{age:<age_cols$}");
+
+        spans.extend([Span::styled(age, palette::muted()), Span::raw("  ")]);
+    }
+
+    if author_cols > 0 {
+        let author = padded(author, author_cols);
+
+        spans.extend(lit(&author, Style::new().fg(Color::Blue), find));
+        spans.push(Span::raw("  "));
+    }
+
+    spans
 }
 
 fn commit_line(
@@ -206,19 +266,16 @@ fn commit_line(
     find: &str,
 ) -> (Line<'static>, Line<'static>) {
     let sha = commit.sha.get(..7).unwrap_or(&commit.sha);
-    let age = format!("{:<cols$}", commit.age, cols = cols.age);
-    let author = padded(&commit.author, cols.author);
-
     let mut spans = vec![Span::raw(" ")];
 
     spans.extend(lit(sha, Style::new().fg(Color::Yellow), find));
-    spans.extend([
-        Span::raw("  "),
-        Span::styled(age, palette::muted()),
-        Span::raw("  "),
-    ]);
-    spans.extend(lit(&author, Style::new().fg(Color::Blue), find));
     spans.push(Span::raw("  "));
+    spans.extend(side_cols(
+        &commit.age,
+        &commit.author,
+        (cols.age, cols.author),
+        find,
+    ));
 
     for &(glyph, fill, lane) in cells {
         let style = Style::new().fg(LANE_COLORS[lane % LANE_COLORS.len()]);
@@ -231,15 +288,26 @@ fn commit_line(
 
     let used: usize = spans.iter().map(Span::width).sum();
     let room = width.saturating_sub(used + 1);
-    let refs = refs_label(&commit.refs, room / 2);
+    let refs_cols = if cols.is_narrow { room / 3 } else { room / 2 };
+    let refs = refs_label(&commit.refs, refs_cols);
     let gap = if refs.is_empty() { 0 } else { 1 };
-    let subject = clip(&commit.subject, room.saturating_sub(refs.width() + gap));
 
-    spans.extend(lit(subject, Style::new(), find));
+    let subject_cols = room.saturating_sub(refs.width() + gap);
+    let subject = fitted_text(&commit.subject, subject_cols, cols.is_narrow);
+
+    spans.extend(lit(&subject, Style::new(), find));
 
     let refs = Line::from(lit(&refs, Style::new().fg(Color::Magenta), find));
 
     (Line::from(spans), refs)
+}
+
+pub fn fitted_text(text: &str, cols: usize, is_narrow: bool) -> String {
+    if is_narrow {
+        cut_end(text, cols)
+    } else {
+        clip(text, cols).to_owned()
+    }
 }
 
 pub fn padded(text: &str, cols: usize) -> String {
@@ -368,10 +436,40 @@ pub fn draw_head(frame: &mut Frame, area: Rect, head: &[Line<'static>]) {
     frame.render_widget(block, area);
 
     for (pick, rect) in head_rows(area, head.len()) {
-        let line = pick.map_or_else(|| more.clone(), |k| head[k].clone());
+        let mut line = pick.map_or_else(|| more.clone(), |k| head[k].clone());
+
+        if in_narrow(frame) {
+            line = cut_line(line, rect.width.into());
+        }
 
         frame.render_widget(line, rect);
     }
+}
+
+pub fn cut_line(mut line: Line<'static>, cols: usize) -> Line<'static> {
+    if line.width() <= cols {
+        return line;
+    }
+
+    let mut room = cols;
+
+    for span in &mut line.spans {
+        if room > 0 && span.width() < room {
+            room -= span.width();
+            continue;
+        }
+
+        let text = if room == 0 {
+            String::new()
+        } else {
+            cut_end(&format!("{}…", span.content), room)
+        };
+
+        span.content = text.into();
+        room = 0;
+    }
+
+    line
 }
 
 pub fn head_rows(area: Rect, len: usize) -> Vec<(Option<usize>, Rect)> {
@@ -743,6 +841,34 @@ mod tests {
 
         assert_eq!(places, [places[0]; 4]);
         assert_eq!(cols.author, AUTHOR_COLS_MAX);
+    }
+
+    #[test]
+    fn a_cut_line_says_so_with_an_ellipsis() {
+        let line = Line::from(vec![
+            Span::raw("one "),
+            Span::raw("two"),
+            Span::raw(" three"),
+        ]);
+        let cut = |cols: usize| cut_line(line.clone(), cols).to_string();
+
+        assert_eq!(cut(13), "one two three");
+        assert_eq!(cut(12), "one two thr…");
+        assert_eq!(cut(7), "one tw…");
+        assert_eq!(cut(4), "one…");
+        assert_eq!(cut(1), "…");
+        assert_eq!(cut(0), "");
+
+        for cols in 0..13 {
+            assert!(cut_line(line.clone(), cols).width() <= cols);
+        }
+    }
+
+    #[test]
+    fn a_narrow_list_gives_the_subject_the_room() {
+        assert_eq!(narrow_cols(12, 6, 60), (12, 6));
+        assert_eq!(narrow_cols(12, 6, 45), (12, 0));
+        assert_eq!(narrow_cols(12, 6, 41), (0, 0));
     }
 
     #[test]

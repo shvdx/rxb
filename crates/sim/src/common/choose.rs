@@ -33,7 +33,7 @@ pub fn devices_or_hint() -> io::Result<Vec<Device>> {
     }
 }
 
-pub fn list_text(devices: &[Device]) -> String {
+pub fn list_text(devices: &[Device], columns: Option<usize>) -> String {
     let usable = only(devices, |device| device.is_available);
 
     let name_width = name_width(&usable);
@@ -46,15 +46,27 @@ pub fn list_text(devices: &[Device]) -> String {
         };
 
         let line = format!(
-            "  {:<name_width$}   {:<state_width$}   {:>SIZE_WIDTH$}   {}{id}",
+            "  {:<name_width$}   {:<state_width$}   {:>SIZE_WIDTH$}",
             device.name,
             device.state.label(),
             size_text(device),
-            memory_column(device, &usable),
         );
+        let more = format!("{}{id}", memory_column(device, &usable));
 
-        line.trim_end().to_owned()
+        in_columns(&line, more.trim_end(), columns)
     })
+}
+
+fn in_columns(line: &str, more: &str, columns: Option<usize>) -> String {
+    let whole = format!("{line}   {more}");
+    let whole = whole.trim_end();
+
+    match columns {
+        Some(columns) if whole.chars().count() > columns && !more.is_empty() => {
+            format!("{}\n      {}", line.trim_end(), more.trim_start())
+        }
+        _ => whole.to_owned(),
+    }
 }
 
 fn only(devices: &[Device], is_wanted: impl Fn(&Device) -> bool) -> Vec<&Device> {
@@ -354,7 +366,27 @@ iOS 27.2
   iPhone 16             shut down      19 MB   6 GB storage, 4 GB RAM
 ";
 
-        assert_eq!(list_text(&devices), expected);
+        assert_eq!(list_text(&devices, None), expected);
+        assert_eq!(list_text(&devices, Some(70)), expected);
+    }
+
+    #[test]
+    fn a_narrow_list_puts_the_rest_on_a_second_line() {
+        let mut devices = devices();
+        devices[2].storage = Some(6 << 30);
+        devices[2].ram = Some(4 << 30);
+        let expected = "\
+iOS 18.5
+  iPhone 16             booted         19 MB
+      A-1
+  iPad mini (A17 Pro)   shut down     2.8 GB
+
+iOS 27.2
+  iPhone 16             shut down      19 MB
+      6 GB storage, 4 GB RAM
+";
+
+        assert_eq!(list_text(&devices, Some(46)), expected);
     }
 
     #[test]
