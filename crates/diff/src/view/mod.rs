@@ -245,6 +245,7 @@ const PULL_HINTS: &[&str] = &[
     "j/k move",
     "enter go to line",
     "c comment",
+    "a edit",
     "1-3 h/l tabs",
     "esc back",
     "r reload",
@@ -259,6 +260,7 @@ const PULL_HINTS: &[&str] = &[
 const ISSUE_HINTS: &[&str] = &[
     "j/k move",
     "c comment",
+    "a edit",
     "esc back",
     "r reload",
     "tab tabs",
@@ -450,6 +452,10 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
                 "overview: comment on the pull request; it posts right away",
             ),
             (
+                "a",
+                "overview: edit your comment under the cursor, or a pending one",
+            ),
+            (
                 "d d",
                 "overview: delete the pending comment under the cursor",
             ),
@@ -474,6 +480,7 @@ const HELP: &[(&str, &[(&str, &str)])] = &[
             ("enter", "open the issue (in the list)"),
             ("j / k", "in an issue: move through the text and comments"),
             ("c", "comment on the issue; it posts right away"),
+            ("a", "edit your comment under the cursor"),
             ("o", "open the issue in the browser"),
             ("esc", "close the issue"),
             ("r", "load issues again"),

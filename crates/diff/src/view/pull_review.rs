@@ -5,11 +5,15 @@ use std::io::Write;
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 
-use crate::review::{self, Side};
+use crate::{
+    gh,
+    review::{self, Side},
+};
 
 pub const COMMENT_HEAD: &str =
     "# Lines starting with # are dropped; an empty comment is discarded.";
 
+const UNCHANGED: &str = "the comment is unchanged";
 const REVIEW_PICK: &str = " c comment · a approve · r request changes · esc cancel ";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,6 +159,47 @@ pub fn write_text(
     template: &str,
     undone: &str,
 ) -> io::Result<Written> {
+    Ok(match write_raw(terminal, events, template, undone)? {
+        Written::Text(text) => Written::Text(comment_body(&text)),
+        stopped => stopped,
+    })
+}
+
+pub fn edit_text(
+    terminal: &mut DefaultTerminal,
+    events: &mut Events,
+    old: &str,
+) -> io::Result<Written> {
+    Ok(
+        match write_raw(terminal, events, &format!("{old}\n"), UNCHANGED)? {
+            Written::Text(text) => changed_text(old, &text),
+            stopped => stopped,
+        },
+    )
+}
+
+fn changed_text(old: &str, text: &str) -> Written {
+    let new = gh::comment_text(text);
+
+    if new == old {
+        return Written::Stopped(Synced::Notice(UNCHANGED.to_owned()));
+    }
+
+    if new.is_empty() {
+        let why = format!("{UNCHANGED}, the new text was empty");
+
+        return Written::Stopped(Synced::Notice(why));
+    }
+
+    Written::Text(new)
+}
+
+fn write_raw(
+    terminal: &mut DefaultTerminal,
+    events: &mut Events,
+    template: &str,
+    undone: &str,
+) -> io::Result<Written> {
     let stopped = |why: String| Written::Stopped(Synced::Notice(format!("{undone}, {why}")));
 
     let file = match template_file(template) {
@@ -191,7 +236,7 @@ fn template_file(template: &str) -> io::Result<NamedTempFile> {
 
 fn written(bytes: Vec<u8>, undone: &str) -> Written {
     match String::from_utf8(bytes) {
-        Ok(text) => Written::Text(comment_body(&text)),
+        Ok(text) => Written::Text(text),
         Err(err) => Written::Stopped(Synced::Failed {
             title: undone.to_owned(),
             text: format!("the text is not UTF-8\n\n{}", unsent_note(err.as_bytes())),
@@ -231,6 +276,25 @@ pub fn comment_body(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_edited_text_keeps_its_headings_and_only_a_change_counts() {
+        let stopped = |why: &str| Written::Stopped(Synced::Notice(why.to_owned()));
+        let old = "# Steps\n\nrun it";
+
+        assert_eq!(
+            changed_text(old, "# Steps\n\nrun it twice\n"),
+            Written::Text("# Steps\n\nrun it twice".to_owned())
+        );
+        assert_eq!(
+            changed_text(old, "# Steps\n\nrun it\n\n"),
+            stopped("the comment is unchanged")
+        );
+        assert_eq!(
+            changed_text(old, " \n"),
+            stopped("the comment is unchanged, the new text was empty")
+        );
+    }
 
     const PATCH: &str = "diff --git a/src/x.rs b/src/x.rs\n--- a/src/x.rs\n+++ b/src/x.rs\n\
         @@ -1,3 +1,3 @@\n keep\n-old\n+new\n same\n";

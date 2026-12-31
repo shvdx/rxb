@@ -24,6 +24,7 @@ static HOST: Mutex<Option<String>> = Mutex::new(None);
 
 const DOTCOM: &str = "github.com";
 const UNSENT: &str = "not sent yet";
+const NO_NODE: &str = "Could not resolve to a node";
 const NO_LOGIN: &str = "Authenticated requests get a higher rate limit";
 
 const STAMP_LEN: usize = "2026-01-01T00:00:00Z".len();
@@ -101,6 +102,7 @@ const COMMITS_QUERY: &str = "query($owner: String!, $repo: String!, $number: Int
 
 const THREADS_QUERY: &str = "query($owner: String!, $repo: String!, $number: Int!,
     $after: String) {
+  viewer { login }
   repository(owner: $owner, name: $repo) {
     pullRequest(number: $number) {
       reviewThreads(first: 100, after: $after) {
@@ -111,7 +113,10 @@ const THREADS_QUERY: &str = "query($owner: String!, $repo: String!, $number: Int
           id isResolved viewerCanReply viewerCanResolve viewerCanUnresolve
           comments(first: 100) {
             totalCount
-            nodes { author { login } body state createdAt diffHunk pullRequestReview { id } }
+            nodes {
+              id author { login } body state createdAt diffHunk pullRequestReview { id }
+              viewerDidAuthor includesCreatedEdit
+            }
           }
         }
       }
@@ -129,6 +134,27 @@ const RESOLVE_MUTATION: &str = "mutation($thread: ID!) {
 }";
 const UNRESOLVE_MUTATION: &str = "mutation($thread: ID!) {
   unresolveReviewThread(input: {threadId: $thread}) { thread { id } }
+}";
+
+const BODY_QUERY: &str = "query($id: ID!) {
+  node(id: $id) {
+    ... on IssueComment { body }
+    ... on PullRequestReview { body }
+    ... on PullRequestReviewComment { body }
+  }
+}";
+const EDIT_COMMENT_MUTATION: &str = "mutation($id: ID!, $body: String!) {
+  updateIssueComment(input: {id: $id, body: $body}) { issueComment { id } }
+}";
+const EDIT_REVIEW_MUTATION: &str = "mutation($id: ID!, $body: String!) {
+  updatePullRequestReview(input: {pullRequestReviewId: $id, body: $body}) {
+    pullRequestReview { id }
+  }
+}";
+const EDIT_REPLY_MUTATION: &str = "mutation($id: ID!, $body: String!) {
+  updatePullRequestReviewComment(input: {pullRequestReviewCommentId: $id, body: $body}) {
+    pullRequestReviewComment { id }
+  }
 }";
 
 #[derive(Debug)]
@@ -217,11 +243,20 @@ pub struct Loaded {
 pub struct Threads {
     pub list: Vec<Thread>,
     pub hidden: usize,
+    pub viewer: String,
 }
 
 struct Paged {
     nodes: Vec<Value>,
     hidden: usize,
+    viewer: String,
+}
+
+struct NodePage {
+    nodes: Vec<Value>,
+    total: usize,
+    next: Option<String>,
+    viewer: String,
 }
 
 #[derive(Debug)]
@@ -273,13 +308,14 @@ pub struct PrCommit {
 
 #[derive(Debug)]
 pub struct Note {
+    pub id: String,
     pub author: String,
     pub age: String,
     pub at: u64,
 
     pub verdict: Option<Verdict>,
     pub body: String,
-    pub review: Option<String>,
+    pub is_own: bool,
 }
 
 #[derive(Debug)]
@@ -327,10 +363,13 @@ pub struct Thread {
 
 #[derive(Debug)]
 pub struct ThreadComment {
+    pub id: String,
     pub author: String,
     pub age: String,
+
     pub body: String,
     pub review: String,
+    pub is_own: bool,
 }
 
 #[cfg(test)]
@@ -350,10 +389,13 @@ impl Thread {
 
             hunk: String::new(),
             comments: vec![ThreadComment {
+                id: format!("PRRC_{path}_{}", end.1),
                 author: "al".to_owned(),
                 age: "1 hour ago".to_owned(),
+
                 body: body.to_owned(),
                 review: "PRR_1".to_owned(),
+                is_own: true,
             }],
             hidden_comments: 0,
         }
@@ -366,6 +408,20 @@ pub type Posted<T> = io::Result<io::Result<T>>;
 pub enum CommentOn {
     Pr,
     Issue,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditKind {
+    Comment,
+    Review,
+    Reply,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Edit {
+    pub kind: EditKind,
+    pub id: String,
+    pub old: String,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -828,6 +884,10 @@ fn id_of<'a>(item: &'a Value, key: &str) -> io::Result<&'a str> {
     }
 }
 
+fn flag(item: &Value, key: &str) -> bool {
+    item.get(key).and_then(Value::as_bool) == Some(true)
+}
+
 fn missing(key: &str) -> io::Error {
     io::Error::other(format!("gh: missing {key}"))
 }
@@ -989,7 +1049,7 @@ fn add_commits(root: &Path, number: &str, detail: &mut PrDetail) -> io::Result<(
         return Ok(());
     }
 
-    let Paged { nodes, hidden } = pr_nodes(root, number, COMMITS_QUERY, "commits")?;
+    let Paged { nodes, hidden, .. } = pr_nodes(root, number, COMMITS_QUERY, "commits")?;
 
     detail.commits = paged_commits(&nodes, now_seconds())?;
     detail.hidden_commits = hidden;
@@ -1001,15 +1061,17 @@ fn pr_nodes(root: &Path, number: &str, query: &str, field: &str) -> io::Result<P
     let number = format!("number={number}");
     let mut nodes = Vec::new();
     let mut total = 0;
+    let mut viewer = String::new();
     let mut after: Option<String> = None;
 
     for _ in 0..PR_PAGES_MAX {
         let json = graphql(root, query, &number, after.as_deref())?;
-        let (page, count, next) = parse_nodes(&json, field)?;
+        let page = parse_nodes(&json, field)?;
 
-        nodes.extend(page);
-        total = count;
-        after = next;
+        nodes.extend(page.nodes);
+        total = page.total;
+        viewer = page.viewer;
+        after = page.next;
 
         if after.is_none() {
             break;
@@ -1019,10 +1081,11 @@ fn pr_nodes(root: &Path, number: &str, query: &str, field: &str) -> io::Result<P
     Ok(Paged {
         hidden: total.saturating_sub(nodes.len()),
         nodes,
+        viewer,
     })
 }
 
-fn parse_nodes(json: &str, field: &str) -> io::Result<(Vec<Value>, usize, Option<String>)> {
+fn parse_nodes(json: &str, field: &str) -> io::Result<NodePage> {
     let value: Value = serde_json::from_str(json).map_err(io::Error::other)?;
     let page = value
         .pointer(&format!("/data/repository/pullRequest/{field}"))
@@ -1032,8 +1095,14 @@ fn parse_nodes(json: &str, field: &str) -> io::Result<(Vec<Value>, usize, Option
         .get("nodes")
         .and_then(Value::as_array)
         .ok_or_else(|| missing(field))?;
+    let viewer = value.pointer("/data/viewer/login").and_then(Value::as_str);
 
-    Ok((nodes.clone(), total_of(page, nodes.len()), next_of(page)))
+    Ok(NodePage {
+        nodes: nodes.clone(),
+        total: total_of(page, nodes.len()),
+        next: next_of(page),
+        viewer: viewer.unwrap_or_default().to_owned(),
+    })
 }
 
 fn total_of(page: &Value, count: usize) -> usize {
@@ -1254,15 +1323,16 @@ fn notes_of(item: &Value, now: u64) -> io::Result<Vec<Note>> {
             Some(stamp_of(review, "submittedAt")?)
         };
 
-        let mut note = note_of(review, at, Some(verdict), now)?;
+        let id = id_of(review, "id")?;
 
-        note.review = Some(id_of(review, "id")?.to_owned());
-
-        Ok(note)
+        note_of(review, id, at, Some(verdict), now)
     });
-    let comments = list(item, "comments")
-        .iter()
-        .map(|comment| note_of(comment, Some(stamp_of(comment, "createdAt")?), None, now));
+    let comments = list(item, "comments").iter().map(|comment| {
+        let id = text(comment, "id").unwrap_or_default();
+        let at = stamp_of(comment, "createdAt")?;
+
+        note_of(comment, id, Some(at), None, now)
+    });
 
     let mut notes = reviews.chain(comments).collect::<io::Result<Vec<Note>>>()?;
 
@@ -1276,23 +1346,54 @@ fn stamp_of(item: &Value, key: &str) -> io::Result<u64> {
     epoch_seconds(text(item, key)?).ok_or_else(|| missing(key))
 }
 
-fn note_of(item: &Value, at: Option<u64>, verdict: Option<Verdict>, now: u64) -> io::Result<Note> {
+fn note_of(
+    item: &Value,
+    id: &str,
+    at: Option<u64>,
+    verdict: Option<Verdict>,
+    now: u64,
+) -> io::Result<Note> {
     Ok(Note {
+        id: id.to_owned(),
         author: login_of(item),
-        age: at.map_or_else(|| UNSENT.to_owned(), |at| age_text(now.saturating_sub(at))),
+        age: at.map_or_else(|| UNSENT.to_owned(), |at| comment_age(item, at, now)),
         at: at.unwrap_or(now),
 
         verdict,
-        body: text(item, "body")?.trim().to_owned(),
-        review: None,
+        body: comment_text(text(item, "body")?),
+        is_own: flag(item, "viewerDidAuthor"),
     })
 }
 
+fn comment_age(item: &Value, at: u64, now: u64) -> String {
+    let age = age_text(now.saturating_sub(at));
+
+    if flag(item, "includesCreatedEdit") {
+        format!("{age} · edited")
+    } else {
+        age
+    }
+}
+
+pub fn comment_text(body: &str) -> String {
+    let body = body.replace("\r\n", "\n");
+
+    body.trim_end().trim_start_matches('\n').to_owned()
+}
+
 fn threads_of(root: &Path, number: &str) -> io::Result<Threads> {
-    let Paged { nodes, hidden } = pr_nodes(root, number, THREADS_QUERY, "reviewThreads")?;
+    let Paged {
+        nodes,
+        hidden,
+        viewer,
+    } = pr_nodes(root, number, THREADS_QUERY, "reviewThreads")?;
     let list = threads_in(&nodes, now_seconds())?;
 
-    Ok(Threads { list, hidden })
+    Ok(Threads {
+        list,
+        hidden,
+        viewer,
+    })
 }
 
 fn threads_in(nodes: &[Value], now: u64) -> io::Result<Vec<Thread>> {
@@ -1301,8 +1402,6 @@ fn threads_in(nodes: &[Value], now: u64) -> io::Result<Vec<Thread>> {
 
 fn thread_of(thread: &Value, now: u64) -> io::Result<Thread> {
     let number = |key: &str| count(thread, key).ok().filter(|&line| line > 0);
-    let flag = |key: &str| thread.get(key).and_then(Value::as_bool) == Some(true);
-
     let side = review::side_of(text(thread, "diffSide")?)?;
     let start_side = match text(thread, "startDiffSide") {
         Ok(name) => review::side_of(name)?,
@@ -1332,11 +1431,11 @@ fn thread_of(thread: &Value, now: u64) -> io::Result<Thread> {
         start: (start_side, start_line),
         end: (side, line),
 
-        is_outdated: flag("isOutdated"),
-        is_resolved: flag("isResolved"),
-        can_reply: flag("viewerCanReply"),
-        can_resolve: flag("viewerCanResolve"),
-        can_unresolve: flag("viewerCanUnresolve"),
+        is_outdated: flag(thread, "isOutdated"),
+        is_resolved: flag(thread, "isResolved"),
+        can_reply: flag(thread, "viewerCanReply"),
+        can_resolve: flag(thread, "viewerCanResolve"),
+        can_unresolve: flag(thread, "viewerCanUnresolve"),
 
         hunk: hunk.to_owned(),
         hidden_comments: total_of(page, comments.len()).saturating_sub(comments.len()),
@@ -1351,14 +1450,17 @@ fn thread_comment_of(comment: &Value, now: u64) -> io::Result<ThreadComment> {
     let age = if text(comment, "state").is_ok_and(|state| state == "PENDING") {
         UNSENT.to_owned()
     } else {
-        age_text(now.saturating_sub(at))
+        comment_age(comment, at, now)
     };
 
     Ok(ThreadComment {
+        id: text(comment, "id").unwrap_or_default().to_owned(),
         author: text(author, "login").unwrap_or("ghost").to_owned(),
         age,
-        body: text(comment, "body")?.trim().to_owned(),
+
+        body: comment_text(text(comment, "body")?),
         review: text(review, "id").unwrap_or_default().to_owned(),
+        is_own: flag(comment, "viewerDidAuthor"),
     })
 }
 
@@ -1438,21 +1540,106 @@ pub fn post_comment(
 
     background(move || {
         let number = number.to_string();
-        let (noun, fields) = match on {
-            CommentOn::Pr => ("pr", "reviews,comments"),
-            CommentOn::Issue => ("issue", "comments"),
-        };
-        let args = [noun, "comment", &number, "--body-file", "-"];
+        let args = [noun_of(on), "comment", &number, "--body-file", "-"];
 
-        gh_with(root, &args, Some(&body)).map(|_| reload_notes(root, noun, &number, fields))
+        gh_with(root, &args, Some(&body)).map(|_| reload_notes(root, on, &number))
     })
 }
 
-fn reload_notes(root: &Path, noun: &str, number: &str, fields: &str) -> io::Result<Vec<Note>> {
+fn noun_of(on: CommentOn) -> &'static str {
+    match on {
+        CommentOn::Pr => "pr",
+        CommentOn::Issue => "issue",
+    }
+}
+
+fn reload_notes(root: &Path, on: CommentOn, number: &str) -> io::Result<Vec<Note>> {
+    let noun = noun_of(on);
+    let fields = match on {
+        CommentOn::Pr => "reviews,comments",
+        CommentOn::Issue => "comments",
+    };
     let json = gh(root, &[noun, "view", number, "--json", fields])?;
     let item: Value = serde_json::from_str(&json).map_err(io::Error::other)?;
 
     notes_of(&item, now_seconds())
+}
+
+pub fn edit_note(
+    root: &'static Path,
+    on: CommentOn,
+    number: u32,
+    edit: Edit,
+    new: String,
+) -> Receiver<Posted<Vec<Note>>> {
+    assert!(number > 0);
+    assert_ne!(edit.kind, EditKind::Reply);
+
+    background(move || {
+        send_edit(root, &edit, &new).map(|()| reload_notes(root, on, &number.to_string()))
+    })
+}
+
+pub fn edit_reply(
+    root: &'static Path,
+    number: u32,
+    edit: Edit,
+    new: String,
+) -> Receiver<Posted<Threads>> {
+    assert!(number > 0);
+    assert_eq!(edit.kind, EditKind::Reply);
+
+    background(move || send_edit(root, &edit, &new).map(|()| threads_of(root, &number.to_string())))
+}
+
+fn send_edit(root: &Path, edit: &Edit, new: &str) -> io::Result<()> {
+    assert!(!edit.id.is_empty());
+    assert!(!new.trim().is_empty());
+
+    let id = format!("id={}", edit.id);
+    let query = format!("query={BODY_QUERY}");
+    let json = gh(root, &["api", "graphql", "-f", &query, "-f", &id]).map_err(|err| {
+        if err.to_string().contains(NO_NODE) {
+            gone()
+        } else {
+            err
+        }
+    })?;
+
+    if parse_body(&json)? != edit.old {
+        return Err(io::Error::other(
+            "it was changed on GitHub since it was loaded, r loads it again",
+        ));
+    }
+
+    let mutation = match edit.kind {
+        EditKind::Comment => EDIT_COMMENT_MUTATION,
+        EditKind::Review => EDIT_REVIEW_MUTATION,
+        EditKind::Reply => EDIT_REPLY_MUTATION,
+    };
+    let query = format!("query={mutation}");
+    let body = format!("body={new}");
+
+    gh(
+        root,
+        &["api", "graphql", "-f", &query, "-f", &id, "-f", &body],
+    )
+    .map(drop)
+}
+
+fn parse_body(json: &str) -> io::Result<String> {
+    let value: Value = serde_json::from_str(json).map_err(io::Error::other)?;
+    let node = value.pointer("/data/node").unwrap_or(&Value::Null);
+
+    if node.is_null() {
+        return Err(gone());
+    }
+
+    text(node, "body").map(comment_text)
+}
+
+fn gone() -> io::Error {
+    io::Error::other("it is gone from GitHub, r loads the rest")
 }
 
 pub fn act_on_thread(
@@ -1619,7 +1806,9 @@ mod tests {
              "submittedAt": "2026-12-20T17:20:00Z"}
         ],
         "comments": [
-            {"author": {"login": "bo"}, "body": "first", "createdAt": "2026-12-20T17:00:00Z"}
+            {"id": "IC_1", "author": {"login": "bo"}, "body": "first",
+             "createdAt": "2026-12-20T17:00:00Z", "viewerDidAuthor": true,
+             "includesCreatedEdit": true}
         ],
         "statusCheckRollup": [
             {"__typename": "CheckRun", "workflowName": "ci", "name": "check (ubuntu)",
@@ -1687,9 +1876,29 @@ mod tests {
             .collect();
 
         assert_eq!(notes, [("bo", None), ("al", Some(Verdict::Approved))]);
-        assert_eq!(detail.notes[0].age, "23 minutes ago");
-        assert_eq!(detail.notes[0].review, None);
-        assert_eq!(detail.notes[1].review.as_deref(), Some("PRR_1"));
+        assert_eq!(detail.notes[0].age, "23 minutes ago · edited");
+        assert_eq!(detail.notes[1].age, "3 minutes ago");
+        assert_eq!([0, 1].map(|k| detail.notes[k].is_own), [true, false]);
+        assert_eq!(detail.notes[0].id, "IC_1");
+        assert_eq!(detail.notes[1].id, "PRR_1");
+    }
+
+    #[test]
+    fn a_comment_text_keeps_its_first_indent_and_plain_line_ends() {
+        assert_eq!(
+            comment_text("\r\n    code\r\n\r\ntext \r\n"),
+            "    code\n\ntext"
+        );
+        assert_eq!(comment_text(" \n"), "");
+    }
+
+    #[test]
+    fn the_text_on_github_is_read_before_it_is_changed() {
+        let body = |node: &str| parse_body(&format!(r#"{{"data": {{"node": {node}}}}}"#));
+
+        assert_eq!(body(r##"{"body": "# a\r\nb\r\n"}"##).unwrap(), "# a\nb");
+        assert!(body("null").unwrap_err().to_string().contains("gone"));
+        assert!(body("{}").is_err());
     }
 
     #[test]
@@ -1843,7 +2052,9 @@ mod tests {
                  "authors": {"nodes": [{"name": "Bo C", "user": null}]}}}
             ]}}}}}"#;
 
-        let (nodes, total, next) = parse_nodes(json, "commits").unwrap();
+        let NodePage {
+            nodes, total, next, ..
+        } = parse_nodes(json, "commits").unwrap();
         let commits = paged_commits(&nodes, NOW).unwrap();
 
         assert_eq!((total, next.as_deref()), (424, Some("MTAw")));
@@ -1853,19 +2064,20 @@ mod tests {
 
         let last = json.replace("true", "false");
 
-        assert_eq!(parse_nodes(&last, "commits").unwrap().2, None);
+        assert_eq!(parse_nodes(&last, "commits").unwrap().next, None);
         assert!(parse_nodes(json, "reviewThreads").is_err());
     }
 
     #[test]
     fn review_threads_keep_their_lines_and_reviews() {
-        let json = r#"{"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": [
+        let json = r#"{"data": {"viewer": {"login": "al"},
+            "repository": {"pullRequest": {"reviewThreads": {"nodes": [
             {"path": "src/a.rs", "line": 368, "startLine": 368, "originalLine": 368,
              "originalStartLine": null, "diffSide": "LEFT", "startDiffSide": null,
              "isOutdated": false, "isResolved": true, "id": "PRRT_1", "viewerCanReply": true,
              "viewerCanResolve": false, "viewerCanUnresolve": true, "comments": {"nodes": [
                 {"author": {"login": "al"}, "body": " nit \n", "createdAt": "2026-12-20T17:20:00Z",
-                 "diffHunk": "@@ -1 +1 @@\n-a",
+                 "diffHunk": "@@ -1 +1 @@\n-a", "id": "PRRC_1", "viewerDidAuthor": true,
                  "pullRequestReview": {"id": "PRR_1"}},
                 {"author": null, "body": "ok", "createdAt": "2026-12-20T17:21:00Z",
                  "pullRequestReview": {"id": "PRR_2"}}
@@ -1875,10 +2087,11 @@ mod tests {
              "isOutdated": true, "id": "PRRT_2", "comments": {"totalCount": 7, "nodes": []}}
         ]}}}}}"#;
 
-        let (nodes, total, next) = parse_nodes(json, "reviewThreads").unwrap();
-        let threads = threads_in(&nodes, NOW).unwrap();
+        let page = parse_nodes(json, "reviewThreads").unwrap();
+        let threads = threads_in(&page.nodes, NOW).unwrap();
 
-        assert_eq!((total, next), (2, None));
+        assert_eq!((page.total, page.next), (2, None));
+        assert_eq!(page.viewer, "al");
 
         assert_eq!(threads.len(), 2);
         assert_eq!([0, 1].map(|k| threads[k].hidden_comments), [0, 7]);
@@ -1908,7 +2121,12 @@ mod tests {
             })
             .collect();
 
-        assert_eq!(comments, [("al", "nit", "PRR_1"), ("ghost", "ok", "PRR_2")]);
+        assert_eq!(
+            comments,
+            [("al", " nit", "PRR_1"), ("ghost", "ok", "PRR_2")]
+        );
+        assert_eq!(threads[0].comments[0].id, "PRRC_1");
+        assert_eq!([0, 1].map(|k| threads[0].comments[k].is_own), [true, false]);
         assert_eq!(threads[0].comments[0].age, "3 minutes ago");
         assert_eq!(threads[1].start, (Side::Right, 10));
         assert_eq!(threads[1].end, (Side::Right, 14));
