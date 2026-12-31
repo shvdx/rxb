@@ -1022,6 +1022,32 @@ mod tests {
     }
 
     #[test]
+    fn a_table_without_room_moves_sideways() {
+        let source = "| one | two | three | four | five |\n|---|---|---|---|---|\n\
+            | aaaaaaaa | bbbbbbbb | cccccccc | dddddddd | [eeeeeeee](https://a.b) |";
+        let mut view = new_view("a", blocks(source));
+        view.resized(34, 10);
+
+        let shown = draw(&mut view, 34, 10);
+        assert!(shown.contains("│ ╭──────────┬──────────┬─────── │"));
+        assert!(shown.contains("│ │ aaaaaaaa │ bbbbbbbb │ cccccc │"));
+        assert!(shown.contains("53% ›"));
+        assert!(view.sheet.rows.iter().all(|row| row.links.is_empty()));
+
+        press(&mut view, "ll");
+        let shown = draw(&mut view, 34, 10);
+        assert!(shown.contains("cc │ dddddddd │"));
+        assert!(shown.contains("‹ 100%"));
+        assert!(view.sheet.rows.iter().any(|row| !row.links.is_empty()));
+
+        press(&mut view, "h/bbb");
+        draw(&mut view, 34, 10);
+        assert!(draw(&mut view, 34, 10).contains("bbbbbbbb"));
+
+        assert!(!draw(&mut view, 80, 10).contains('›'));
+    }
+
+    #[test]
     fn contents_take_a_narrow_window_and_its_keys() {
         let source: Vec<String> = (0..9).map(|nth| format!("# h{nth}\n\ntext")).collect();
         let mut view = new_view("a", blocks(&source.join("\n\n")));

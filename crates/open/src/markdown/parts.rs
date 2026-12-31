@@ -35,7 +35,7 @@ pub fn content_parts(
         Content::Heading { level, text } => heading(*level, text, room, album),
         Content::Paragraph(text) | Content::Summary { text, .. } => text_parts(text, room, album),
         Content::Table(table) => table
-            .parts(room, album)
+            .parts(strip_start, room, album)
             .unwrap_or_else(|| source_parts(&table.source, cols)),
         Content::Facts(facts) => facts
             .parts(room, album)

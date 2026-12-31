@@ -25,7 +25,7 @@ pub const PAGE_KEYS: &Keys = &[
             ("backspace", "back to where you clicked the last link"),
             (
                 "h / l",
-                "move pictures, diagrams or long code sideways; the arrows too",
+                "move tables, pictures, diagrams or code sideways; arrows too",
             ),
         ],
     ),

@@ -8,16 +8,18 @@ use crate::{
     img::{
         album::Album,
         picture::{Picture, Room},
+        shelf::place_of,
     },
     markdown::{
         inline::{self, Inline, Text},
         laid::{Laid, laid},
     },
-    rows::{Part, wrap_laid},
+    rows::{CODE_COLS_MIN, Part, Strip, wrap_laid},
 };
 
 pub const COLUMN_FRAME: usize = 3;
 const COLUMN_COLS_MIN: usize = 4;
+const COLUMN_COLS_MAX: usize = 24;
 
 #[derive(Debug, PartialEq)]
 pub struct Table {
@@ -28,7 +30,7 @@ pub struct Table {
 }
 
 impl Table {
-    pub fn parts(&self, room: Room, album: &mut Album) -> Option<Vec<Part>> {
+    pub fn parts(&self, start: usize, room: Room, album: &mut Album) -> Option<Vec<Part>> {
         let mut rows: Vec<Vec<Laid>> = Vec::with_capacity(self.rows.len());
 
         for row in &self.rows {
@@ -42,8 +44,36 @@ impl Table {
             }
         }
 
-        let widths = self.widths(&rows, room.cols)?;
-        let edge = |edges| Part::new_line(border(&widths, edges));
+        let wishes = self.wishes(&rows);
+
+        if let Some(widths) = fitted(&wishes, room.cols) {
+            return Some(self.framed(&rows, &widths));
+        }
+
+        if room.wraps_code || room.cols < CODE_COLS_MIN {
+            return None;
+        }
+
+        let widest = COLUMN_COLS_MAX.min(room.cols - COLUMN_FRAME - 1);
+        let widths: Vec<usize> = wishes.iter().map(|&wish| wish.min(widest)).collect();
+
+        Some(moved(self.framed(&rows, &widths), start, room.cols))
+    }
+
+    fn wishes(&self, rows: &[Vec<Laid>]) -> Vec<usize> {
+        let mut wishes = vec![1; self.aligns.len()];
+
+        for row in rows {
+            for (wish, cell) in wishes.iter_mut().zip(row) {
+                *wish = cell_cols(&cell.spans).max(*wish);
+            }
+        }
+
+        wishes
+    }
+
+    fn framed(&self, rows: &[Vec<Laid>], widths: &[usize]) -> Vec<Part> {
+        let edge = |edges| Part::new_line(border(widths, edges));
         let mut out = vec![edge(["╭", "┬", "╮"])];
 
         for (nth, row) in rows.iter().enumerate() {
@@ -51,38 +81,12 @@ impl Table {
                 out.push(edge(["├", "┼", "┤"]));
             }
 
-            out.extend(self.row_parts(row, &widths));
+            out.extend(self.row_parts(row, widths));
         }
 
         out.push(edge(["╰", "┴", "╯"]));
 
-        Some(out)
-    }
-
-    fn widths(&self, rows: &[Vec<Laid>], cols: usize) -> Option<Vec<usize>> {
-        let count = self.aligns.len();
-        let room = cols.checked_sub(count * COLUMN_FRAME + 1)?;
-
-        let mut widths = vec![1; count];
-
-        for row in rows {
-            for (width, cell) in widths.iter_mut().zip(row) {
-                *width = cell_cols(&cell.spans).max(*width);
-            }
-        }
-
-        let widest = (1..=room).rev().find(|&widest| {
-            let used: usize = widths.iter().map(|width| widest.min(*width)).sum();
-            used <= room
-        })?;
-
-        let is_cut = widths.iter().any(|&width| width > widest);
-
-        if is_cut && widest < COLUMN_COLS_MIN {
-            return None;
-        }
-
-        Some(widths.iter().map(|width| widest.min(*width)).collect())
+        out
     }
 
     fn row_parts(&self, row: &[Laid], widths: &[usize]) -> Vec<Part> {
@@ -133,6 +137,53 @@ impl Table {
             })
             .collect()
     }
+}
+
+fn fitted(wishes: &[usize], cols: usize) -> Option<Vec<usize>> {
+    let room = cols.checked_sub(wishes.len() * COLUMN_FRAME + 1)?;
+
+    let widest = (1..=room).rev().find(|&widest| {
+        let used: usize = wishes.iter().map(|wish| widest.min(*wish)).sum();
+        used <= room
+    })?;
+
+    let is_cut = wishes.iter().any(|&wish| wish > widest);
+
+    if is_cut && widest < COLUMN_COLS_MIN {
+        return None;
+    }
+
+    Some(wishes.iter().map(|wish| widest.min(*wish)).collect())
+}
+
+fn moved(parts: Vec<Part>, start: usize, cols: usize) -> Vec<Part> {
+    let table_cols = parts[0].line.width();
+    assert!(table_cols > cols);
+
+    let strip = Strip::by_half(start, table_cols - cols, cols);
+    let seen = strip.start..strip.start + cols;
+
+    let percent = seen.end * 100 / table_cols;
+    let place = Line::from(place_of(strip, &format!("{percent}%")));
+
+    let shown = parts.into_iter().map(|part| Part {
+        pictures: part
+            .pictures
+            .iter()
+            .filter_map(|it| it.cut(&seen))
+            .collect(),
+        links: part.links.iter().filter_map(|it| it.cut(&seen)).collect(),
+        strip: Some(strip),
+        seen: Some(seen.clone()),
+        ..part
+    });
+
+    let place = Part {
+        strip: Some(strip),
+        ..Part::new_line(place)
+    };
+
+    shown.chain([place]).collect()
 }
 
 pub fn text_of(rows: &[Vec<Inline>]) -> Vec<Vec<Text>> {
