@@ -862,7 +862,7 @@ pub fn prepare_pull(opened: &mut Opened, width: usize, cap: usize) {
     view.pick_top = kept_top(view.pick_top, view.pick, rows);
     view.pick_rows = rows;
     lines.push(rule);
-    lines.extend(commit_rows(view, rows));
+    lines.extend(commit_rows(view, rows, width));
 
     if view.pick > 0 {
         let room = cap.saturating_sub(lines.len() + 1);
@@ -1140,7 +1140,7 @@ fn tabs_line(counts: [usize; 3], active: usize) -> Line<'static> {
     Line::from(spans)
 }
 
-fn commit_rows(view: &PullView, rows: usize) -> Vec<Line<'static>> {
+fn commit_rows(view: &PullView, rows: usize, width: usize) -> Vec<Line<'static>> {
     let muted = palette::muted();
     let select = Style::new().bg(palette::tints().select);
 
@@ -1156,6 +1156,13 @@ fn commit_rows(view: &PullView, rows: usize) -> Vec<Line<'static>> {
         .max()
         .unwrap_or(0)
         .min(AUTHOR_COLS_MAX);
+    let cols = if is_narrow(width) {
+        let sha_cols = "▌ 0123456  ".width();
+
+        narrow_cols(age_cols, author_cols, width.saturating_sub(sha_cols))
+    } else {
+        (age_cols, author_cols)
+    };
 
     let files = plural(file_count(view), "file");
     let shown = (0..view.screens.len()).skip(view.pick_top).take(rows);
@@ -1173,18 +1180,13 @@ fn commit_rows(view: &PullView, rows: usize) -> Vec<Line<'static>> {
             spans.push(Span::styled(format!("  {files}"), muted));
         } else {
             let commit = &commits[k - 1];
-            let age = format!("{:<cols$}", commit.age, cols = age_cols);
-            let author = padded(&commit.author, author_cols);
 
             spans.extend([
                 Span::styled(commit.sha.clone(), Style::new().fg(Color::Yellow)),
                 Span::raw("  "),
-                Span::styled(age, muted),
-                Span::raw("  "),
-                Span::styled(author, Style::new().fg(Color::Blue)),
-                Span::raw("  "),
-                Span::raw(commit.headline.clone()),
             ]);
+            spans.extend(side_cols(&commit.age, &commit.author, cols, ""));
+            spans.push(Span::raw(commit.headline.clone()));
         }
 
         if k == view.pick {
@@ -2263,7 +2265,7 @@ mod tests {
             let opened = landed(detail(12), patch);
             let view = opened.view.as_ref().expect("view");
 
-            commit_rows(view, 1)[0].to_string()
+            commit_rows(view, 1, 80)[0].to_string()
         };
 
         assert_eq!(row(PATCH_A_B), "▌ all changes  1 file");

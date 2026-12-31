@@ -25,10 +25,10 @@ pub fn draw_help(frame: &mut Frame, top: Option<&mut usize>) -> Rect {
         return Rect::default();
     };
 
-    let lines = help_lines();
+    let area = frame.area();
+    let lines = help_lines(area.width.saturating_sub(7).into());
     let widest = lines.iter().map(Line::width).max().unwrap_or(0) as u16;
 
-    let area = frame.area();
     let width = (widest + 3).min(area.width.saturating_sub(4));
     let height = (lines.len() as u16 + 2).min(area.height.saturating_sub(2));
     let shown = height.saturating_sub(2) as usize;
@@ -45,12 +45,13 @@ pub fn draw_help(frame: &mut Frame, top: Option<&mut usize>) -> Rect {
     popup
 }
 
-fn help_lines() -> Vec<Line<'static>> {
+fn help_lines(cols: usize) -> Vec<Line<'static>> {
     let key_cols = HELP
         .iter()
         .flat_map(|(_, keys)| keys.iter().map(|(key, _)| key.len()))
         .max()
         .unwrap_or(0);
+    let what_cols = cols.saturating_sub(key_cols + 5);
     let title = Style::new().add_modifier(Modifier::BOLD);
     let key = Style::new().fg(Color::Blue);
 
@@ -64,10 +65,14 @@ fn help_lines() -> Vec<Line<'static>> {
         lines.push(Line::styled(format!(" {section}"), title));
 
         for (name, what) in *keys {
-            lines.push(Line::from(vec![
-                Span::styled(format!("   {name:<key_cols$}"), key),
-                Span::raw(format!("  {what}")),
-            ]));
+            for (nth, row) in word_wrap(what, what_cols).into_iter().enumerate() {
+                let name = if nth == 0 { name } else { "" };
+
+                lines.push(Line::from(vec![
+                    Span::styled(format!("   {name:<key_cols$}"), key),
+                    Span::raw(format!("  {row}")),
+                ]));
+            }
         }
     }
 
@@ -359,6 +364,23 @@ mod tests {
         };
 
         assert_eq!(widest(&output), 9);
+    }
+
+    #[test]
+    fn help_lines_wrap_beside_their_key() {
+        let lines = help_lines(39);
+        let whole = help_lines(500);
+        let text = |lines: &[Line]| -> String {
+            lines
+                .iter()
+                .flat_map(|line| line.spans.iter().skip(1))
+                .flat_map(|span| span.content.split_whitespace())
+                .collect()
+        };
+
+        assert!(lines.iter().all(|line| line.width() <= 39));
+        assert!(lines.len() > whole.len());
+        assert_eq!(text(&lines), text(&whole));
     }
 
     #[test]
