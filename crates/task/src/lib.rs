@@ -647,6 +647,18 @@ mod tests {
         }
     }
 
+    pub fn activity(author: &str, entry: Entry) -> Activity {
+        Activity {
+            id: 1,
+            author: author.to_owned(),
+            at: i64::MAX,
+            edited_at: None,
+
+            is_unread: false,
+            entry,
+        }
+    }
+
     #[test]
     fn every_command_and_option_says_what_it_does() {
         let task = Cmd::augment_subcommands(Command::new("task"));
@@ -705,14 +717,7 @@ mod tests {
             Entry::State(State::Progress),
             Entry::Comment("a\nb".to_owned()),
         ]
-        .map(|entry| Activity {
-            id: 1,
-            author: "me".to_owned(),
-            at: i64::MAX,
-            edited_at: None,
-            is_unread: false,
-            entry,
-        });
+        .map(|entry| activity("me", entry));
 
         let expected = "Login\n\
                         APP-1 · in progress · app · created 2026-12-20 · updated just now\n\

@@ -411,21 +411,19 @@ fn activity_rows<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{db::State, tests::task};
+    use crate::{
+        db::State,
+        tests::{activity, task},
+    };
 
     fn page(comments: &[&str]) -> Page {
         let task = Task {
             notes: "1\n2\n3\n4".to_owned(),
             ..task("APP-1", "Title", State::Progress)
         };
-        let comments = comments.iter().map(|text| Activity {
-            id: 1,
-            author: "me".to_owned(),
-            at: 0,
-            edited_at: None,
-            is_unread: false,
-            entry: Entry::Comment((*text).to_owned()),
-        });
+        let comments = comments
+            .iter()
+            .map(|text| activity("me", Entry::Comment((*text).to_owned())));
 
         Page::new(task, comments.collect(), "me")
     }
@@ -434,14 +432,8 @@ mod tests {
     fn comments_stand_apart_and_others_have_colors() {
         let mut page = page(&["look", "done"]);
         page.activity[1].author = "claude".to_owned();
-        let moves = [State::Progress, State::Done].map(|state| Activity {
-            id: 1,
-            author: "codex".to_owned(),
-            at: 0,
-            edited_at: None,
-            is_unread: false,
-            entry: Entry::State(state),
-        });
+        let moves =
+            [State::Progress, State::Done].map(|state| activity("codex", Entry::State(state)));
         page.activity.extend(moves);
 
         let drawn = page.rows(40);

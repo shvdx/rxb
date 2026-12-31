@@ -277,13 +277,9 @@ fn edit_page(
 
     let text = format!("{}\n\n{}", task.title, task.notes);
     let text = format!("{}\n", text.trim_end());
+    let save = |edited: &str| save_text(conn, &task.id, edited);
 
-    let result = outside(terminal, events, || {
-        draft::edit(&task.id, &text, |edited| save_text(conn, &task.id, edited))
-    })?;
-
-    view.refresh(conn);
-    view.action_error = result.err().map(|err| err.to_string());
+    edit_draft(terminal, events, conn, view, &task.id, &text, save)?;
 
     Ok(())
 }
@@ -298,18 +294,17 @@ fn write_comment(
         return Ok(());
     };
 
-    let result = outside(terminal, events, || {
-        draft::edit(&format!("{}-comment", task.id), "", |text| {
-            add_comment(conn, &task.id, &view.author, text).map(|_| ())
-        })
-    })?;
+    let name = format!("{}-comment", task.id);
+    let author = view.author.clone();
+    let save = |text: &str| add_comment(conn, &task.id, &author, text).map(|_| ());
 
-    view.refresh(conn);
+    let is_saved = edit_draft(terminal, events, conn, view, &name, "", save)?;
 
-    match (result, &mut view.page) {
-        (Err(err), _) => view.fail(err),
-        (Ok(()), Some(page)) if page.task.id == task.id => page.go_bottom(),
-        (Ok(()), _) => {}
+    if let Some(page) = &mut view.page
+        && is_saved
+        && page.task.id == task.id
+    {
+        page.go_bottom();
     }
 
     Ok(())
@@ -334,18 +329,34 @@ fn edit_comment(
         return Ok(());
     };
 
+    let (id, before) = (*id, before.clone());
     let name = format!("{}-comment", page.task.id);
+    let text = format!("{before}\n");
 
-    let result = outside(terminal, events, || {
-        draft::edit(&name, &format!("{before}\n"), |text| {
-            save_comment(conn, *id, &view.author, before, text)
-        })
-    })?;
+    let author = view.author.clone();
+    let save = |text: &str| save_comment(conn, id, &author, &before, text);
+
+    edit_draft(terminal, events, conn, view, &name, &text, save)?;
+
+    Ok(())
+}
+
+fn edit_draft(
+    terminal: &mut DefaultTerminal,
+    events: &mut Events,
+    conn: &Connection,
+    view: &mut View,
+    name: &str,
+    text: &str,
+    save: impl FnOnce(&str) -> io::Result<()>,
+) -> io::Result<bool> {
+    let result = outside(terminal, events, || draft::edit(name, text, save))?;
+    let is_saved = result.is_ok();
 
     view.refresh(conn);
     view.action_error = result.err().map(|err| err.to_string());
 
-    Ok(())
+    Ok(is_saved)
 }
 
 fn outside<T>(
