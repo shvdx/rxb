@@ -230,9 +230,9 @@ impl Pulls {
         self.opened.as_ref()?.pick_message()
     }
 
-    pub fn prepare(&mut self, width: usize, height: usize) {
+    pub fn prepare(&mut self, width: usize, height: usize, is_short: bool) {
         if let Some(opened) = self.opened.as_mut() {
-            prepare_pull(opened, width, height);
+            prepare_pull(opened, width, height, is_short);
         }
     }
 

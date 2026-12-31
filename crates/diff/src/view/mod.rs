@@ -112,6 +112,7 @@ const TAGS: [(Tab, &str); 4] = [
 const IDLE_TICK: Duration = Duration::from_secs(1);
 const IDLE_RELOAD: Duration = Duration::from_secs(5);
 const WHEEL_ROWS: usize = 3;
+const TALL_ROWS_MIN: u16 = 20;
 
 const LIST_HINTS: &[&str] = &[
     "j/k",
@@ -1105,12 +1106,13 @@ fn layout(state: &mut State, size: Size) -> Layout {
     let tab = state.tab;
     let in_log = tab == Tab::Commits && state.opened.commit.is_none();
     let section = shown_section(state);
-    let inner = (size.width.saturating_sub(2), size.height.saturating_sub(2));
+    let width = (size.width as usize).saturating_sub(2);
+    let is_short = size.height < TALL_ROWS_MIN;
 
     state.history.local_only = tab == Tab::Diff;
     state
         .pulls
-        .prepare(inner.0 as usize, head_cap(Tab::Prs, size.height as usize));
+        .prepare(width, head_cap(Tab::Prs, size.height as usize), is_short);
 
     let has_sections = tab == Tab::Diff && state.opened.stash.is_none();
     let in_commits = tab == Tab::Prs && state.pulls.in_commits();
@@ -1119,11 +1121,11 @@ fn layout(state: &mut State, size: Size) -> Layout {
         patch, nav, head, ..
     } = screen_mut(tab, &mut state.opened, &mut state.pulls, &mut state.work);
 
-    let head_rows = head_rows_of(head.len(), tab, size.height as usize);
-    let height = (size.height as usize).saturating_sub(2 + head_rows);
-    let width = (size.width as usize).saturating_sub(2);
-
     let in_list = nav.focus == Focus::List && !in_commits;
+    let is_reading = is_short && !in_list && tab != Tab::Prs;
+    let head_rows = head_rows_of(head.len(), tab, size.height as usize, is_reading);
+    let height = (size.height as usize).saturating_sub(2 + head_rows);
+
     let list_cols = if in_list || !state.hides_files {
         let section_cols = if has_sections {
             branch_width_of(&state.history).max(state.stashes.cols())
@@ -1184,12 +1186,14 @@ fn row_height(patch: &Patch, is_split: bool, at: usize, cols: usize) -> usize {
     }
 }
 
-fn head_rows_of(lines: usize, tab: Tab, height: usize) -> usize {
+fn head_rows_of(lines: usize, tab: Tab, height: usize, is_reading: bool) -> usize {
     if lines == 0 {
         return 0;
     }
 
-    lines.min(head_cap(tab, height)) + 1
+    let cap = if is_reading { 1 } else { head_cap(tab, height) };
+
+    lines.min(cap) + 1
 }
 
 fn head_cap(tab: Tab, height: usize) -> usize {

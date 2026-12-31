@@ -18,7 +18,7 @@ const PULL_TABS: [(PullTab, &str); 3] = [
     (PullTab::Changes, "Changes"),
 ];
 const HEAD_ROWS: u16 = 7;
-const TAB_ROW: u16 = 5;
+const HEAD_ROWS_SHORT: u16 = 3;
 
 pub const NOTE_INDENT: usize = 2;
 const HUNK_LINES_MAX: usize = 4;
@@ -49,6 +49,7 @@ pub struct Opened {
     tab: usize,
     scroll: usize,
     overview: OverviewNav,
+    is_short: bool,
 
     asking: Option<ReviewAsk>,
     submitting: Option<Submitting>,
@@ -350,16 +351,29 @@ impl Opened {
         }
     }
 
+    fn head_rows(&self) -> u16 {
+        if self.is_short {
+            HEAD_ROWS_SHORT
+        } else {
+            HEAD_ROWS
+        }
+    }
+
+    fn tab_row(&self) -> u16 {
+        self.head_rows() - 2
+    }
+
     pub fn head_texts(&self, width: usize, head_rows: usize) -> Option<(HeadTexts, usize)> {
         let view = self.view.as_ref()?;
 
         let Some(screen) = self.screen() else {
-            let lines = head_lines(view, self.tab, width);
+            let lines = head_lines(view, self.tab, width, self.is_short);
+            let head = texts_above_tabs(&lines, self.tab_row());
 
-            return Some((texts_above_tabs(&lines), HEAD_ROWS.into()));
+            return Some((head, self.head_rows().into()));
         };
 
-        let mut head = texts_above_tabs(&screen.head);
+        let mut head = texts_above_tabs(&screen.head, self.tab_row());
 
         if view.pick > 0 {
             let start = screen.head.len().saturating_sub(view.message_picks.len());
@@ -489,9 +503,9 @@ impl Opened {
     }
 }
 
-fn texts_above_tabs(lines: &[Line]) -> HeadTexts {
+fn texts_above_tabs(lines: &[Line], tab_row: u16) -> HeadTexts {
     let mut head = HeadTexts::of(lines);
-    let from_tabs = head.texts.iter_mut().skip(TAB_ROW.into());
+    let from_tabs = head.texts.iter_mut().skip(tab_row.into());
 
     from_tabs.for_each(|text| *text = None);
 
@@ -510,6 +524,7 @@ pub fn open_pull(number: u32) -> Opened {
         tab: 0,
         scroll: 0,
         overview: OverviewNav::default(),
+        is_short: false,
 
         asking: None,
         submitting: None,
@@ -844,7 +859,9 @@ fn sync_commit(view: &mut PullView) {
     }
 }
 
-pub fn prepare_pull(opened: &mut Opened, width: usize, cap: usize) {
+pub fn prepare_pull(opened: &mut Opened, width: usize, cap: usize, is_short: bool) {
+    opened.is_short = is_short;
+
     let tab = opened.tab;
     let Some(view) = opened.view.as_mut() else {
         return;
@@ -854,9 +871,18 @@ pub fn prepare_pull(opened: &mut Opened, width: usize, cap: usize) {
         return;
     }
 
-    let mut lines = head_lines(view, tab, width);
+    let mut lines = head_lines(view, tab, width, is_short);
+
+    if is_short && !view.in_commits {
+        view.pick_rows = 0;
+        view.message_picks.clear();
+        set_head(view, lines);
+        return;
+    }
+
     let rule = Line::styled("─".repeat(width), palette::rule());
-    let room = cap.saturating_sub(lines.len() + 2 + MESSAGE_ROWS_MIN);
+    let below = if is_short { 1 } else { 2 + MESSAGE_ROWS_MIN };
+    let room = cap.saturating_sub(lines.len() + below);
     let rows = view.screens.len().min(room).min(COMMIT_ROWS_MAX);
 
     view.pick_top = kept_top(view.pick_top, view.pick, rows);
@@ -864,7 +890,9 @@ pub fn prepare_pull(opened: &mut Opened, width: usize, cap: usize) {
     lines.push(rule);
     lines.extend(commit_rows(view, rows, width));
 
-    if view.pick > 0 {
+    view.message_picks.clear();
+
+    if view.pick > 0 && !is_short {
         let room = cap.saturating_sub(lines.len() + 1);
         let commit = &view.detail.commits[view.pick - 1];
 
@@ -875,21 +903,32 @@ pub fn prepare_pull(opened: &mut Opened, width: usize, cap: usize) {
         lines.extend(message_lines(&rows, &view.message_picks));
     }
 
+    set_head(view, lines);
+}
+
+fn set_head(view: &mut PullView, lines: Vec<Line<'static>>) {
     let screen = view.screens[view.pick].as_mut().unwrap_or(&mut view.blank);
 
     screen.head = lines;
 }
 
-fn head_lines(view: &PullView, tab: usize, width: usize) -> Vec<Line<'static>> {
+fn head_lines(view: &PullView, tab: usize, width: usize, is_short: bool) -> Vec<Line<'static>> {
     assert!(tab < PULL_TABS.len());
 
+    let title = title_line(&view.detail, width);
+    let tabs = tabs_line(tab_counts(&view.detail), tab);
+
+    if is_short {
+        return vec![title, tabs];
+    }
+
     vec![
-        title_line(&view.detail, width),
+        title,
         Line::raw(""),
         meta_line(&view.detail, width),
         status_line(view, width),
         Line::raw(""),
-        tabs_line(tab_counts(&view.detail), tab),
+        tabs,
     ]
 }
 
@@ -1302,6 +1341,8 @@ fn message_rows(commit: &PrCommit, width: usize) -> Vec<(Line<'static>, HeadText
 }
 
 pub fn draw_pull(frame: &mut Frame, area: Rect, opened: &mut Opened) {
+    let head_rows = opened.head_rows();
+
     let Some(view) = &mut opened.view else {
         let message = opened
             .error
@@ -1312,14 +1353,14 @@ pub fn draw_pull(frame: &mut Frame, area: Rect, opened: &mut Opened) {
         return;
     };
 
-    let lines = head_lines(view, opened.tab, area.width as usize);
+    let lines = head_lines(view, opened.tab, area.width as usize, opened.is_short);
     let head = Rect {
         height: (lines.len() as u16 + 1).min(area.height),
         ..area
     };
 
-    assert_eq!(lines.len() as u16 + 1, HEAD_ROWS);
-    assert_eq!(lines.len() as u16 - 1, TAB_ROW);
+    assert_eq!(lines.len() as u16 + 1, head_rows);
+
     let page = Rect {
         y: head.bottom(),
         height: area.height - head.height,
@@ -2065,6 +2106,7 @@ pub fn pull_clicks(opened: &Opened, area: Rect) -> Vec<(Rect, PullSpot)> {
         return Vec::new();
     };
 
+    let head_rows = opened.head_rows();
     let row = |y: u16| row_rect(area, area.y + y).intersection(area);
     let mut clicks = Vec::new();
     let mut x = area.x + 1;
@@ -2076,7 +2118,7 @@ pub fn pull_clicks(opened: &Opened, area: Rect) -> Vec<(Rect, PullSpot)> {
             Rect {
                 x,
                 width,
-                ..row(TAB_ROW)
+                ..row(opened.tab_row())
             },
             PullSpot::Tab(k),
         ));
@@ -2087,7 +2129,7 @@ pub fn pull_clicks(opened: &Opened, area: Rect) -> Vec<(Rect, PullSpot)> {
         PullTab::Changes => {
             let rows = (0..view.pick_rows as u16).map(|r| {
                 (
-                    row(HEAD_ROWS + r),
+                    row(head_rows + r),
                     PullSpot::Commit(view.pick_top + r as usize),
                 )
             });
@@ -2098,9 +2140,9 @@ pub fn pull_clicks(opened: &Opened, area: Rect) -> Vec<(Rect, PullSpot)> {
         PullTab::Overview => opened.overview.top(),
         PullTab::Checks => opened.scroll,
     };
-    let page = HEAD_ROWS..area.height;
+    let page = head_rows..area.height;
 
-    clicks.extend(page.map(|y| (row(y), PullSpot::Line(top + (y - HEAD_ROWS) as usize))));
+    clicks.extend(page.map(|y| (row(y), PullSpot::Line(top + (y - head_rows) as usize))));
 
     clicks
 }
@@ -2237,6 +2279,7 @@ mod tests {
             tab: 0,
             scroll: 0,
             overview: OverviewNav::default(),
+            is_short: false,
 
             asking: None,
             submitting: None,
@@ -2837,6 +2880,37 @@ mod tests {
     }
 
     #[test]
+    fn a_short_window_leaves_the_commits_out_while_you_read() {
+        let mut opened = landed(detail(12), PATCH_A_B);
+
+        opened.tab = 2;
+
+        let head_rows = |opened: &mut Opened, cap: usize, is_short: bool| {
+            prepare_pull(opened, 98, cap, is_short);
+
+            let clicks = pull_clicks(opened, Rect::new(0, 0, 98, 12));
+            let commits = clicks
+                .iter()
+                .filter(|(_, spot)| matches!(spot, PullSpot::Commit(_)))
+                .count();
+
+            (
+                opened.screen().expect("changes").head.len(),
+                commits,
+                clicks[0].0.y,
+            )
+        };
+
+        assert_eq!(head_rows(&mut opened, 20, false), (8, 1, 5));
+        assert_eq!(head_rows(&mut opened, 8, true), (4, 1, 1));
+
+        opened.leave_commits();
+
+        assert_eq!(head_rows(&mut opened, 20, false), (8, 1, 5));
+        assert_eq!(head_rows(&mut opened, 8, true), (2, 0, 1));
+    }
+
+    #[test]
     fn clicks_land_on_tabs_lines_and_commits() {
         let mut opened = landed(reviewed(), "");
         let area = Rect::new(0, 0, 80, 20);
@@ -2850,7 +2924,7 @@ mod tests {
             let column = text.find(name).expect("tab name");
 
             assert_eq!(spot, PullSpot::Tab(k));
-            assert_eq!(rect.y, TAB_ROW);
+            assert_eq!(rect.y, opened.tab_row());
             assert!(rect.x as usize <= column);
             assert!(column + name.len() <= rect.right() as usize);
         }
