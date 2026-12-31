@@ -666,6 +666,7 @@ fn land_pull(opened: &mut Opened, loaded: io::Result<Loaded>) -> Option<Synced> 
         diff,
         commits_error,
         threads_error,
+        asked_error,
     } = match loaded {
         Ok(loaded) => loaded,
         Err(err) if opened.view.is_some() => {
@@ -690,7 +691,8 @@ fn land_pull(opened: &mut Opened, loaded: io::Result<Loaded>) -> Option<Synced> 
 
     let (what, err) = threads_error
         .map(|err| ("comments not loaded", err))
-        .or(commits_error.map(|err| ("only the first commits loaded", err)))?;
+        .or(commits_error.map(|err| ("only the first commits loaded", err)))
+        .or(asked_error.map(|err| ("requested reviewers not loaded", err)))?;
 
     Some(Synced::Notice(format!("{what}: {}", gh_failure(&err))))
 }
@@ -1066,7 +1068,7 @@ fn file_count(view: &PullView) -> usize {
         .map_or(listed, |screen| screen.patch.files.len())
 }
 
-fn verdict_span(verdict: Verdict) -> Span<'static> {
+pub fn verdict_span(verdict: Verdict) -> Span<'static> {
     let (text, color) = match verdict {
         Verdict::Approved => ("approved", Color::Green),
         Verdict::ChangesRequested => ("changes requested", Color::Red),
@@ -1074,6 +1076,7 @@ fn verdict_span(verdict: Verdict) -> Span<'static> {
         Verdict::Dismissed => ("dismissed", palette::tints().muted),
         Verdict::Pending => ("pending review", Color::Yellow),
         Verdict::Required => ("review required", Color::Yellow),
+        Verdict::Waiting => ("waiting", Color::Yellow),
     };
 
     Span::styled(text, Style::new().fg(color))
@@ -1389,6 +1392,9 @@ fn overview_page(view: &PullView, width: usize) -> OverviewPage {
             .push(Line::styled(labels, Style::new().fg(Color::Cyan)));
     }
 
+    let reviewers = reviewers_of(&detail.notes, &detail.asked, &detail.pr.author);
+
+    page.lines.extend(reviewer_lines(&reviewers, width));
     page.lines.push(Line::styled(detail.url.clone(), muted));
 
     if let Some(hidden) = hidden_label(detail) {
@@ -2205,6 +2211,7 @@ mod tests {
             deletions: 2,
 
             review: Some(Verdict::Required),
+            asked: Vec::new(),
             has_conflicts: false,
             labels: Vec::new(),
 
@@ -2245,6 +2252,7 @@ mod tests {
             diff: Ok(patch),
             commits_error: None,
             threads_error: None,
+            asked_error: None,
         })
     }
 
@@ -2280,6 +2288,7 @@ mod tests {
             diff: Err(failed("HTTP 406: too long")),
             commits_error: None,
             threads_error: Some(failed("no such field")),
+            asked_error: Some(failed("no scope")),
         };
 
         assert_eq!(
@@ -3155,6 +3164,28 @@ mod tests {
             assert!(matches!(press(view, item), PullFlow::Notice(_)));
             assert_ne!(press(view, item), notice(NOT_YOURS));
         }
+    }
+
+    #[test]
+    fn the_overview_names_the_reviewers_when_there_are_any() {
+        let text = |detail: PrDetail| -> Vec<String> {
+            let opened = landed(detail, "");
+            let page = overview_page(opened.view.as_ref().expect("view"), 60);
+
+            page.lines.iter().map(Line::to_string).collect()
+        };
+        let mut asked = reviewed();
+
+        asked.asked = vec!["acme/core".to_owned()];
+
+        assert_eq!(
+            text(asked)[..2],
+            [
+                "reviewers  al approved · acme/core waiting",
+                "https://github.com/o/r/pull/12"
+            ]
+        );
+        assert_eq!(text(detail(12))[0], "https://github.com/o/r/pull/12");
     }
 
     #[test]

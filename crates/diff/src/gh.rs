@@ -237,6 +237,7 @@ pub struct Loaded {
     pub diff: io::Result<String>,
     pub commits_error: Option<io::Error>,
     pub threads_error: Option<io::Error>,
+    pub asked_error: Option<io::Error>,
 }
 
 #[derive(Debug, Default)]
@@ -273,6 +274,7 @@ pub struct PrDetail {
     pub deletions: u32,
 
     pub review: Option<Verdict>,
+    pub asked: Vec<String>,
     pub has_conflicts: bool,
     pub labels: Vec<String>,
 
@@ -292,6 +294,7 @@ pub enum Verdict {
     Dismissed,
     Pending,
     Required,
+    Waiting,
 }
 
 #[derive(Debug)]
@@ -1024,16 +1027,21 @@ pub fn load_pr(root: &'static Path, number: u32) -> Receiver<io::Result<Loaded>>
 
 fn pr_with_diff(root: &Path, number: u32) -> io::Result<Loaded> {
     let name = number.to_string();
-    let (json, diff, threads) = thread::scope(|scope| {
+    let (json, diff, threads, asked) = thread::scope(|scope| {
         let diff = scope.spawn(|| gh(root, &["pr", "diff", &name, "--color", "never"]));
         let threads = scope.spawn(|| threads_of(root, &name));
+        let asked = scope.spawn(|| gh(root, &["pr", "view", &name, "--json", "reviewRequests"]));
         let json = gh(root, &["pr", "view", &name, "--json", PR_DETAIL_FIELDS]);
 
-        (json, joined(diff), joined(threads))
+        (json, joined(diff), joined(threads), joined(asked))
     });
     let mut detail = parse_pr_detail(&json?, number, now_seconds())?;
 
     let threads_error = threads.map(|threads| detail.threads = threads).err();
+    let asked_error = asked
+        .and_then(|json| parse_asked(&json))
+        .map(|asked| detail.asked = asked)
+        .err();
     let commits_error = add_commits(root, &name, &mut detail).err();
 
     Ok(Loaded {
@@ -1041,7 +1049,24 @@ fn pr_with_diff(root: &Path, number: u32) -> io::Result<Loaded> {
         diff,
         commits_error,
         threads_error,
+        asked_error,
     })
+}
+
+fn parse_asked(json: &str) -> io::Result<Vec<String>> {
+    let item: Value = serde_json::from_str(json).map_err(io::Error::other)?;
+
+    list(&item, "reviewRequests")
+        .iter()
+        .map(|asked| {
+            ["login", "slug", "name"]
+                .iter()
+                .filter_map(|key| text(asked, key).ok())
+                .find(|name| !name.is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| missing("reviewRequests"))
+        })
+        .collect()
 }
 
 fn add_commits(root: &Path, number: &str, detail: &mut PrDetail) -> io::Result<()> {
@@ -1146,6 +1171,7 @@ fn parse_pr_detail(json: &str, number: u32, now: u64) -> io::Result<PrDetail> {
         deletions: count(&item, "deletions")?,
 
         review,
+        asked: Vec::new(),
         has_conflicts: text(&item, "mergeable").is_ok_and(|answer| answer == "CONFLICTING"),
         labels: label_names(list(&item, "labels"))?,
 
@@ -1899,6 +1925,19 @@ mod tests {
         assert_eq!(body(r##"{"body": "# a\r\nb\r\n"}"##).unwrap(), "# a\nb");
         assert!(body("null").unwrap_err().to_string().contains("gone"));
         assert!(body("{}").is_err());
+    }
+
+    #[test]
+    fn people_bots_and_teams_can_be_asked_to_review() {
+        let json = r#"{"reviewRequests": [
+            {"__typename": "User", "login": "sam"},
+            {"__typename": "Team", "name": "Core", "slug": "acme/core"},
+            {"__typename": "Team", "name": "Docs", "slug": ""}
+        ]}"#;
+
+        assert_eq!(parse_asked(json).unwrap(), ["sam", "acme/core", "Docs"]);
+        assert!(parse_asked(r#"{"reviewRequests": []}"#).unwrap().is_empty());
+        assert!(parse_asked(r#"{"reviewRequests": [{}]}"#).is_err());
     }
 
     #[test]
