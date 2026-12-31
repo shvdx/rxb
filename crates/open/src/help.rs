@@ -7,6 +7,10 @@ use ratatui::{
     widgets::{Block as Border, BorderType, Clear, Paragraph},
 };
 
+const POPUP_COLS: usize = 3;
+const KEY_COLS: usize = 10;
+const WHAT_AT: usize = 3 + KEY_COLS + 2;
+
 type Keys = [(&'static str, &'static [(&'static str, &'static str)])];
 
 pub const PAGE_KEYS: &Keys = &[
@@ -170,11 +174,12 @@ pub fn help_key(key: KeyEvent, top: usize) -> Option<usize> {
 }
 
 pub fn draw_help(frame: &mut Frame, keys: &Keys, top: &mut usize) -> Rect {
-    let lines = lines(keys);
+    let room = frame.area().inner(Margin::new(2, 1));
+    let lines = lines(keys, usize::from(room.width).saturating_sub(POPUP_COLS));
     let widest = lines.iter().map(Line::width).max().unwrap_or(0);
 
-    let popup = frame.area().inner(Margin::new(2, 1)).centered(
-        Constraint::Max(u16::try_from(widest + 3).unwrap_or(u16::MAX)),
+    let popup = room.centered(
+        Constraint::Max(u16::try_from(widest + POPUP_COLS).unwrap_or(u16::MAX)),
         Constraint::Max(u16::try_from(lines.len() + 2).unwrap_or(u16::MAX)),
     );
 
@@ -194,7 +199,8 @@ pub fn draw_help(frame: &mut Frame, keys: &Keys, top: &mut usize) -> Rect {
     popup
 }
 
-fn lines(keys: &Keys) -> Vec<Line<'static>> {
+fn lines(keys: &Keys, cols: usize) -> Vec<Line<'static>> {
+    let what_cols = cols.saturating_sub(WHAT_AT);
     let mut out = Vec::new();
 
     for (section, keys) in keys {
@@ -203,13 +209,49 @@ fn lines(keys: &Keys) -> Vec<Line<'static>> {
         }
 
         out.push(Line::from(format!(" {section}")).bold());
-        out.extend(keys.iter().map(|(key, what)| {
-            Line::from(vec![
-                Span::from(format!("   {key:<10}")).blue(),
-                Span::from(format!("  {what}")),
-            ])
-        }));
+
+        for (key, what) in *keys {
+            out.extend(key_lines(key, what, what_cols));
+        }
     }
 
     out
+}
+
+fn key_lines(key: &str, what: &str, cols: usize) -> impl Iterator<Item = Line<'static>> {
+    let rows = text::word_wrap(what, cols).into_iter().enumerate();
+
+    rows.map(move |(nth, row)| {
+        let key = if nth == 0 { key } else { "" };
+
+        Line::from(vec![
+            Span::from(format!("   {key:<KEY_COLS$}")).blue(),
+            Span::from(format!("  {row}")),
+        ])
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_lines_wrap_beside_their_key() {
+        let keys: &Keys = &[("move", &[("j / k", "one row down / up"), ("q", "quit")])];
+        let shown = |cols| -> Vec<String> {
+            let lines = lines(keys, cols);
+            lines.iter().map(Line::to_string).collect()
+        };
+
+        assert_eq!(
+            shown(26),
+            [
+                " move",
+                "   j / k       one row",
+                "               down / up",
+                "   q           quit",
+            ]
+        );
+        assert_eq!(shown(80)[1], "   j / k       one row down / up");
+    }
 }
